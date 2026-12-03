@@ -2,6 +2,7 @@ import React, { createContext, useContext, useState, useEffect, useCallback, use
 import { getApiUrl } from '../utils/api';
 import { resilientFetch } from '../utils/mutationQueue';
 import { saveUserCache, getUserCache } from '../utils/documentStorage';
+import { getCustomTimelineOrder, saveCustomTimelineOrder, clearCustomTimelineOrder } from '../utils/itineraryTimeline';
 import { useAuth } from './AuthContext';
 
 const WayfinderContext = createContext(null);
@@ -18,6 +19,7 @@ export function WayfinderProvider({ children }) {
   const [documents, setDocuments] = useState([]);
   const [jobs, setJobs] = useState([]);
   const [bookmarks, setBookmarks] = useState([]);
+  const [timelineOrder, setTimelineOrder] = useState(() => getCustomTimelineOrder());
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState(null);
   // Server-resolved agenda role: 'owner' | 'admin' | 'editor' | 'viewer' | 'none' | null (unknown)
@@ -85,6 +87,11 @@ export function WayfinderProvider({ children }) {
         if (!signal.aborted) {
           setItinerary(items);
           if (userId) void saveUserCache(userId, `itinerary:${journeyId}`, items);
+          if (data.timelineOrder && typeof data.timelineOrder === 'object' && !Array.isArray(data.timelineOrder)) {
+            setTimelineOrder(data.timelineOrder);
+            saveCustomTimelineOrder(data.timelineOrder);
+            if (userId) void saveUserCache(userId, `timelineOrder:${journeyId}`, data.timelineOrder);
+          }
         }
         return;
       }
@@ -93,8 +100,15 @@ export function WayfinderProvider({ children }) {
       console.error('Failed to fetch itinerary:', err);
     }
     if (userId && !signal.aborted) {
-      const cached = await getUserCache(userId, `itinerary:${journeyId}`);
+      const [cached, cachedOrder] = await Promise.all([
+        getUserCache(userId, `itinerary:${journeyId}`),
+        getUserCache(userId, `timelineOrder:${journeyId}`)
+      ]);
       if (Array.isArray(cached) && !signal.aborted) setItinerary(cached);
+      if (cachedOrder && typeof cachedOrder === 'object' && !Array.isArray(cachedOrder) && !signal.aborted) {
+        setTimelineOrder(cachedOrder);
+        saveCustomTimelineOrder(cachedOrder);
+      }
     }
   }, [isAuthenticated, userId, beginSignal]);
 
@@ -526,6 +540,62 @@ export function WayfinderProvider({ children }) {
     }
   }, [isAuthenticated, savedItemIds, bookmarks, userId, fetchBookmarks]);
 
+  const saveTimelineDayOrder = useCallback(async (dayNumber, orderKeys, journeyId = 'poland-christmas-2026') => {
+    const cleanKeys = Array.isArray(orderKeys) ? orderKeys.filter((k) => typeof k === 'string' && k.length > 0) : [];
+    const nextOrder = { ...timelineOrder };
+    if (cleanKeys.length > 0) {
+      nextOrder[dayNumber] = cleanKeys;
+    } else {
+      delete nextOrder[dayNumber];
+    }
+    setTimelineOrder(nextOrder);
+    saveCustomTimelineOrder(nextOrder);
+    if (userId) void saveUserCache(userId, `timelineOrder:${journeyId}`, nextOrder);
+
+    if (!isAuthenticated) return true;
+    try {
+      const res = await resilientFetch(
+        getApiUrl('/api/wayfinder/itinerary/order'),
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ journey_id: journeyId, day_number: Number(dayNumber), order_keys: cleanKeys }),
+        },
+        { entityType: 'itinerary_order', entityId: `${journeyId}:day-${dayNumber}`, action: `Reorder Day ${dayNumber}` }
+      );
+      return res.ok || res.status === 202;
+    } catch (err) {
+      console.error('Failed to persist timeline order:', err);
+      return false;
+    }
+  }, [timelineOrder, isAuthenticated, userId]);
+
+  const resetTimelineDayOrder = useCallback(async (dayNumber, journeyId = 'poland-christmas-2026') => {
+    clearCustomTimelineOrder(dayNumber);
+    const nextOrder = getCustomTimelineOrder();
+    setTimelineOrder(nextOrder);
+    if (userId) void saveUserCache(userId, `timelineOrder:${journeyId}`, nextOrder);
+
+    if (!isAuthenticated) return true;
+    try {
+      const res = await resilientFetch(
+        getApiUrl('/api/wayfinder/itinerary/order'),
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ journey_id: journeyId, day_number: Number(dayNumber), order_keys: [] }),
+        },
+        { entityType: 'itinerary_order', entityId: `${journeyId}:day-${dayNumber}`, action: `Reset Day ${dayNumber} order` }
+      );
+      return res.ok || res.status === 202;
+    } catch (err) {
+      console.error('Failed to reset timeline order:', err);
+      return false;
+    }
+  }, [isAuthenticated, userId]);
+
   return (
     <WayfinderContext.Provider value={{
       itinerary,
@@ -534,6 +604,9 @@ export function WayfinderProvider({ children }) {
       jobs,
       bookmarks,
       savedItemIds,
+      timelineOrder,
+      saveTimelineDayOrder,
+      resetTimelineDayOrder,
       isLoading,
       error,
       agendaAccess,

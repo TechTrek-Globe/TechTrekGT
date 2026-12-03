@@ -9,8 +9,8 @@ Wayfinder employs a hybrid state management model combining immutable client-sid
 Client state is partitioned into specialized React Context providers:
 
 - WayfinderContext: Declared in [wayfinder/src/context/WayfinderContext.jsx](file:///e:/TechTrekGT/wayfinder/src/context/WayfinderContext.jsx).
-  - State Fields: itinerary (chronological list of travel events), accommodations (active lodging bookings enriched with check-in/out dates, vouchers, and metadata), documents (uploaded travel files), jobs (background document extraction tasks), bookmarks, savedItemIds, isLoading, and error.
-  - Action Handlers: fetchItinerary, fetchAccommodations, fetchDocuments, fetchJobs, fetchBookmarks, toggleBookmark, uploadDocument, getJobFields, saveExtractedFields, and refreshAgendaAccess.
+  - State Fields: itinerary (chronological list of travel events), accommodations (active lodging bookings enriched with check-in/out dates, vouchers, and metadata), documents (uploaded travel files), jobs (background document extraction tasks), bookmarks, savedItemIds, timelineOrder (per-day custom key arrays synced with D1 `wayfinder_timeline_orders`), isLoading, and error.
+  - Action Handlers: fetchItinerary, fetchAccommodations, fetchDocuments, fetchJobs, fetchBookmarks, toggleBookmark, saveTimelineDayOrder, resetTimelineDayOrder, uploadDocument, getJobFields, saveExtractedFields, and refreshAgendaAccess.
   - Lifecycle: Uses per-channel `AbortController` cancellation, falls back to user-scoped IndexedDB `offline_cache` snapshots on network failure, handles HTTP `202 { queued: true }` offline mutation deferral via `mutationQueue.js`, and synchronizes authenticated D1 bookmarks and agenda permissions.
 - AuthContext: Declared in [wayfinder/src/context/AuthContext.jsx](file:///e:/TechTrekGT/wayfinder/src/context/AuthContext.jsx).
   - State Fields: user (authenticated profile with id, email, name, is_admin), isAuthenticated, and isLoading.
@@ -21,10 +21,10 @@ Client state is partitioned into specialized React Context providers:
 - Client Document & Offline Cache Storage (IndexedDB): Declared in [wayfinder/src/utils/documentStorage.js](file:///e:/TechTrekGT/wayfinder/src/utils/documentStorage.js).
   - Database: `WayfinderDocumentDB` (`DB_VERSION = 3`, object stores: `document_files` and `offline_cache`).
   - Capabilities: Persists uploaded booking PDFs and images locally using WebKit-safe `ArrayBuffer` payloads alongside user-scoped offline API read snapshots (`itinerary`, `accommodations`, `documents`, `jobs`, `bookmarks`). Authenticated documents stored on the server are served exclusively via chunked D1 blobs (`wayfinder_document_blobs`) with zero unauthenticated static PDFs in `dist/client/Poland-2026/docs`.
-- Timeline Custom Ordering (localStorage): Governed by [wayfinder/src/utils/itineraryTimeline.js](file:///e:/TechTrekGT/wayfinder/src/utils/itineraryTimeline.js).
-  - Store: `localStorage` key `wayfinder_timeline_order_v1`.
+- Timeline Custom Ordering (D1 + localStorage + IndexedDB): Governed by [wayfinder/src/utils/itineraryTimeline.js](file:///e:/TechTrekGT/wayfinder/src/utils/itineraryTimeline.js), [WayfinderContext.jsx](file:///e:/TechTrekGT/wayfinder/src/context/WayfinderContext.jsx), and [itinerary.js](file:///e:/TechTrekGT/wayfinder/functions/api/wayfinder/itinerary.js).
+  - Primary Store: Cloudflare D1 table `wayfinder_timeline_orders` (`journey_id`, `day_number`, `order_keys`, `updated_by`, `updated_at`), hydrated on `GET /api/wayfinder/itinerary` (`timelineOrder`) and mutated via `PUT /api/wayfinder/itinerary/order` (gated by `canEdit(access.role)`).
+  - Local / Offline Cache: `localStorage` key `wayfinder_timeline_order_v1` (cleared on logout in [documentStorage.js](file:///e:/TechTrekGT/wayfinder/src/utils/documentStorage.js)) and IndexedDB `timelineOrder:<journeyId>`, with `resilientFetch` offline queue replay (`entityType: 'itinerary_order'`).
   - Structure: Record mapping day numbers to ordered arrays of timeline item keys (e.g. `{ "1": ["pub-1-confirmed_arrival...-13:30", "pub-1-ska1_airport...-14:15", "acc-1", ...] }`).
-  - Synchronization: Broadcasts window event `wayfinder:timeline-order-changed` on every reorder or reset, syncing state across [ItineraryView.jsx](file:///e:/TechTrekGT/wayfinder/src/components/ItineraryView.jsx) and [PolandLanding.jsx](file:///e:/TechTrekGT/wayfinder/src/components/PolandLanding.jsx) without page reload.
 - Map Travel Navigation & Document Preview State: Governed by [PolandLanding.jsx](file:///e:/TechTrekGT/wayfinder/src/components/PolandLanding.jsx) and [ItineraryView.jsx](file:///e:/TechTrekGT/wayfinder/src/components/ItineraryView.jsx).
   - State Fields: `highlightedTravelId` (DOM id of active travel event, e.g. `travel-train-krakow-wroclaw`), `viewerDoc` (active document or synthetic ticket object passed to [DocumentViewerModal.jsx](file:///e:/TechTrekGT/wayfinder/src/components/DocumentViewerModal.jsx)), and `isDocViewerOpen`.
   - Capabilities: Highlights matched cards with a pulsating amber ring for 3.5s after clicking map train or airplane badges, while gating travel document inspection modals strictly behind `isAuthenticated === true`.
@@ -679,9 +679,9 @@ Governs the state invariants, atomic transaction guarantees, and edge lifecycle 
 - Upstream Fetch & Cache Bounds Invariant (`weather.js`, `exchange-rate.js`):
   - `weather.js` enforces strict ISO calendar validation (`400`), `AbortSignal.timeout(5000)` on Open-Meteo requests, bounded FIFO L1 memory caching (`MAX_CACHE_ENTRIES = 100`) paired with Cloudflare `caches.default` L2 caching (`3600s` / `s-maxage=10800` upstream, `300s` fallback TTL on transient upstream errors/525), and dynamic prior-year `Date.UTC` archive clamping.
   - `exchange-rate.js` queries NBP Table A (`api.nbp.pl`) with `open.er-api.com` secondary fallback and Cloudflare Cache API caching (`max-age=14400`), supplying all client FX calculations (`useExchangeRate.js`, `CurrencyConverterModal.jsx`, `expenseLedger.js`).
-- Dual Geospatial Verification & Asset Tree Invariant (`poland-2026.js`, `verify-pois-dual-geo.mjs`):
-  - All POI assets follow `public/Poland-2026/images/[city]/[category]/` (`attractions`, `food`, `markets` only; `general/` removed and opaque market/map PNGs standardized to optimized `.jpg` files, bringing `public/` to `21.66 MB` across `163` files) with legacy `city.restaurants` arrays pruned.
-  - `scripts/verify-pois-dual-geo.mjs` audits all 140 POIs across Geoapify and Google Places; note that Google Places CLI checks currently report `HTTP 403 PERMISSION_DENIED` until an unrestricted server key (`GOOGLE_PLACES_SERVER_KEY`) is configured without HTTP Referer restrictions.
+- Dual Geospatial Verification & Asset Tree Invariant (`poland-2026.js`, `verify-pois-dual-geo.mjs`, `fetch-new-poi-images.mjs`):
+  - All POI assets follow `public/Poland-2026/images/[city]/[category]/` (`attractions`, `food`, `markets` only; `general/` removed and opaque market/map PNGs standardized to optimized `.jpg` files, expanded with `22` new venue photos to `183` `.jpg` assets) with legacy `city.restaurants` arrays pruned.
+  - `scripts/verify-pois-dual-geo.mjs` audits `mustSee`, `markets`, `restaurantsDetailed`, `drinksDetailed`, `cafesDetailed`, and `lgbtq` venue arrays across Geoapify and Google Places (`GOOGLE_PLACES_SERVER_KEY` in `.dev.vars`, `< 250m` cross-provider delta threshold). All `37` newly added/updated stops in the Dec 4-13, 2026 sync passed `< 250m` dual verification (`1m` to `29m` delta).
 
 ### 16.23 Edge Asset Caching, Bundle Splitting & Compositor Invariants
 
@@ -728,6 +728,14 @@ Governs the state invariants, atomic transaction guarantees, and edge lifecycle 
   - The Recommended Base pill MUST NOT be rendered on days where `hasConfirmedHotelForDay` is true, keeping the day header uncluttered and prioritizing the confirmed private hotel card on the timeline.
 - Tooltip Truncation Guard Invariant:
   - Whenever the Recommended Base pill is rendered on unbooked days, it MUST provide both native `title={dayItem.base}` and a rich CSS floating tooltip with non-clipped full text so recommendations are never lost to ellipsis truncation.
+
+### 16.26 Verified Poland Catalog Trip-Status Schema (`poland-2026.js`, `tripStatusBadge.js`)
+
+- Optional Trip-Date Availability Fields:
+  - POI objects across `markets`, `mustSee`, `restaurantsDetailed`, `drinksDetailed`, `cafesDetailed`, and `lgbtq` (`barsAndClubs`, `cafesAndDining`, `communityAndCulture`) optionally carry `tripStatus` (`'open' | 'partial' | 'closed'`), `tripStatusLabel` (human-readable Dec 4-13 availability summary), `hours` (stay-specific operating hours), and `tripNotes` (watchouts such as closures, service fees, cash-only rules, or tram construction).
+  - `getTripStatusMeta(item)` in [tripStatusBadge.js](file:///e:/TechTrekGT/wayfinder/src/utils/tripStatusBadge.js) centralizes badge color tokens (`open`: emerald, `partial`: amber, `closed`: rose) across `CityFoodTab.jsx`, `CityLgbtqTab.jsx`, `CityMarketsTab.jsx`, and `MustSeeCard.jsx`.
+  - Excluded / closed venues (`LaF`, `Oberża Pod Dzwonkiem`, `Bruderschaft` / `Bruderszaft`, `HAH Gdańsk`) and hijacked/stale domains (`barstagiewna.pl`, `"Art Cafe"` in Toruń, `Chmielna 101` address) are omitted from active POI records (`Bar Mleczny Stągiewna` stores `websiteUrl: ""`).
+  - `torun.lgbtq` is populated (`Projekt Nano`, `Centrum Równik`) and `CityPage.jsx` preserves `/lgbtq` across all 5 route cities.
 
 
 

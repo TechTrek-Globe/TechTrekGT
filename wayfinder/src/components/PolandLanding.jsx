@@ -17,9 +17,6 @@ import { CalendarSubscribeModal } from './calendar/CalendarSubscribeModal';
 import { formatCompactStopDates } from './Formatters';
 import { 
   buildUnifiedDayTimeline, 
-  getCustomTimelineOrder, 
-  saveCustomTimelineOrder, 
-  clearCustomTimelineOrder,
   getItemDestination,
   isConfirmedIntercityRail,
   isFlightScheduleItem,
@@ -154,21 +151,13 @@ function JourneyStopSchedule({
   onOpenTravelDoc
 }) {
   const { isAuthenticated: contextIsAuth } = useAuth();
+  const { timelineOrder: customOrder = {}, saveTimelineDayOrder, resetTimelineDayOrder } = useWayfinder();
   const isAuthenticated = propIsAuth !== undefined ? propIsAuth : contextIsAuth;
   const krakowFlightDoc = isAuthenticated && city.id === 'krakow'
     ? (documents || []).find((d) => (d?.detected_doc_type || '').toLowerCase() === 'flight') || null
     : null;
-  const [customOrder, setCustomOrder] = useState(() => getCustomTimelineOrder());
   const [draggedItem, setDraggedItem] = useState(null);
   const [dropTarget, setDropTarget] = useState(null);
-
-  React.useEffect(() => {
-    const handleOrderChange = () => {
-      setCustomOrder(getCustomTimelineOrder());
-    };
-    window.addEventListener('wayfinder:timeline-order-changed', handleOrderChange);
-    return () => window.removeEventListener('wayfinder:timeline-order-changed', handleOrderChange);
-  }, []);
 
   const moveTimelineItem = (dayNumber, fromIndex, direction, currentItems) => {
     const toIndex = fromIndex + direction;
@@ -177,9 +166,7 @@ function JourneyStopSchedule({
     const [moved] = newItems.splice(fromIndex, 1);
     newItems.splice(toIndex, 0, moved);
     const newKeys = newItems.map(item => item.key);
-    const updatedMap = { ...customOrder, [dayNumber]: newKeys };
-    setCustomOrder(updatedMap);
-    saveCustomTimelineOrder(updatedMap);
+    void saveTimelineDayOrder(dayNumber, newKeys);
   };
 
   const handleDragStart = (e, dayNumber, index, key) => {
@@ -222,9 +209,7 @@ function JourneyStopSchedule({
     const [moved] = newItems.splice(sourceIndex, 1);
     newItems.splice(targetIndex, 0, moved);
     const newKeys = newItems.map(item => item.key);
-    const updatedMap = { ...customOrder, [dayNumber]: newKeys };
-    setCustomOrder(updatedMap);
-    saveCustomTimelineOrder(updatedMap);
+    void saveTimelineDayOrder(dayNumber, newKeys);
     setDraggedItem(null);
     setDropTarget(null);
   };
@@ -235,8 +220,7 @@ function JourneyStopSchedule({
   };
 
   const resetDayOrder = (dayNumber) => {
-    clearCustomTimelineOrder(dayNumber);
-    setCustomOrder(getCustomTimelineOrder());
+    void resetTimelineDayOrder(dayNumber);
   };
 
   return (

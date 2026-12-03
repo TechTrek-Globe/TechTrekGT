@@ -38,6 +38,7 @@ export const attractionImages = {
   'collegium-maius.jpg': '/wayfinder/Poland-2026/images/krakow/attractions/collegium-maius.jpg',
   'czartoryski-museum.jpg': '/wayfinder/Poland-2026/images/krakow/attractions/czartoryski-museum.jpg',
   'szopki-competition.jpg': '/wayfinder/Poland-2026/images/krakow/attractions/szopki-competition.jpg',
+  'town-hall-tower.jpg': '/wayfinder/Poland-2026/images/krakow/attractions/town-hall-tower.jpg',
   'lgbtq-kazimierz.jpg': '/wayfinder/Poland-2026/images/krakow/attractions/lgbtq-kazimierz.jpg',
   'lgbtq-wroclaw.jpg': '/wayfinder/Poland-2026/images/wroclaw/attractions/lgbtq-wroclaw.jpg',
   'beyond-club.jpg': '/wayfinder/Poland-2026/images/wroclaw/food/beyond-club.jpg',
@@ -74,6 +75,7 @@ export const attractionImages = {
   'torun-zamek-krzyzacki.jpg': '/wayfinder/Poland-2026/images/torun/attractions/torun-zamek-krzyzacki.jpg',
   'torun-katedra-sw-jana.jpg': '/wayfinder/Poland-2026/images/torun/attractions/torun-katedra-sw-jana.jpg',
   'torun-walking-tour.jpg': '/wayfinder/Poland-2026/images/torun/attractions/torun-walking-tour.jpg',
+  'lgbtq-torun.jpg': '/wayfinder/Poland-2026/images/torun/attractions/lgbtq-torun.jpg',
   'gdansk-dlugi-targ.jpg': '/wayfinder/Poland-2026/images/gdansk/attractions/gdansk-dlugi-targ.jpg',
   'gdansk-fontanna-neptuna.jpg': '/wayfinder/Poland-2026/images/gdansk/attractions/gdansk-fontanna-neptuna.jpg',
   'gdansk-bazylika-mariacka.jpg': '/wayfinder/Poland-2026/images/gdansk/attractions/gdansk-bazylika-mariacka.jpg',
@@ -84,7 +86,8 @@ export const attractionImages = {
   'gdansk-walking-tour.jpg': '/wayfinder/Poland-2026/images/gdansk/attractions/gdansk-walking-tour.jpg',
   'gdansk-katedra-oliwa.jpg': '/wayfinder/Poland-2026/images/gdansk/attractions/gdansk-katedra-oliwa.jpg',
   'sopot-pier.jpg': '/wayfinder/Poland-2026/images/gdansk/attractions/sopot-pier.jpg',
-  'gdansk-oliwa-park-illuminations.jpg': '/wayfinder/Poland-2026/images/gdansk/attractions/gdansk-oliwa-park-illuminations.jpg'
+  'gdansk-oliwa-park-illuminations.jpg': '/wayfinder/Poland-2026/images/gdansk/attractions/gdansk-oliwa-park-illuminations.jpg',
+  'gdansk-mariacka-street.jpg': '/wayfinder/Poland-2026/images/gdansk/attractions/gdansk-mariacka-street.jpg'
 };
 
 export function getAttractionImage(cardImage = '', cardTitle = '', cityName = 'Kraków') {
@@ -149,6 +152,7 @@ export function getAttractionImage(cardImage = '', cardTitle = '', cityName = 'K
     if (name.includes('oliwa') || name.includes('organ')) return attractionImages['gdansk-katedra-oliwa.jpg'];
     if (name.includes('sopot') || name.includes('molo')) return attractionImages['sopot-pier.jpg'];
     if (name.includes('neptune') || name.includes('neptun')) return attractionImages['gdansk-fontanna-neptuna.jpg'];
+    if (name.includes('mariacka street') || name.includes('ul. mariacka')) return attractionImages['gdansk-mariacka-street.jpg'];
     if (name.includes('mariacka') || name.includes('mary')) return attractionImages['gdansk-bazylika-mariacka.jpg'];
     if (name.includes('crane') || name.includes('żuraw') || name.includes('zuraw')) return attractionImages['gdansk-zuraw.jpg'];
     if (name.includes('world war') || name.includes('ii wojny')) return attractionImages['gdansk-muzeum-ii-wojny.jpg'];
@@ -162,6 +166,7 @@ export function getAttractionImage(cardImage = '', cardTitle = '', cityName = 'K
   if (name.includes('collegium') || name.includes('maius')) return attractionImages['collegium-maius.jpg'];
   if (name.includes('czartoryski') || name.includes('ermine')) return attractionImages['czartoryski-museum.jpg'];
   if (name.includes('szopki') || name.includes('crib')) return attractionImages['szopki-competition.jpg'];
+  if (name.includes('town hall tower') || name.includes('wieża ratuszowa')) return attractionImages['town-hall-tower.jpg'];
   if (name.includes('walk') || name.includes('tour') || name.includes('guided')) return attractionImages['walking-tour.jpg'];
   if (name.includes('thermal') || name.includes('termy') || name.includes('bath') || name.includes('chochoł')) return attractionImages['thermal-baths.jpg'];
   if (name.includes('wawel')) return attractionImages['wawel-castle.jpg'];

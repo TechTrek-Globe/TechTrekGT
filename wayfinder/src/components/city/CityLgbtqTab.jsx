@@ -1,6 +1,38 @@
 import React from 'react';
-import { Heart, MapPin, ShieldCheck, Phone, Compass, Sparkles, Utensils, Landmark, CheckCircle2, Plus, ExternalLink, Navigation } from 'lucide-react';
+import { Heart, MapPin, ShieldCheck, Phone, Compass, Sparkles, Utensils, Landmark, CheckCircle2, Plus, ExternalLink, Navigation, Clock, AlertTriangle } from 'lucide-react';
 import { getAttractionImage } from '../../utils/cityImages';
+import { getTripStatusMeta } from '../../utils/tripStatusBadge';
+
+function TripStatusDetails({ item }) {
+  const statusMeta = getTripStatusMeta(item);
+  if (!statusMeta && !item?.hours && !item?.tripNotes) return null;
+  return (
+    <div className="space-y-2 pt-1">
+      {statusMeta && (
+        <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${statusMeta.badgeClass}`}>
+          <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusMeta.dotClass}`} />
+          <span>{statusMeta.label}</span>
+        </div>
+      )}
+      {item.hours && (
+        <div className="p-2 rounded-xl bg-slate-950/75 border border-white/5 flex items-start space-x-2 text-[11px] text-slate-300">
+          <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+          <span className="leading-snug">{item.hours}</span>
+        </div>
+      )}
+      {item.tripNotes && (
+        <div className={`p-2 rounded-xl border flex items-start space-x-2 text-[11px] ${
+          statusMeta?.status === 'closed'
+            ? 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+            : 'bg-amber-500/10 border-amber-500/25 text-amber-200'
+        }`}>
+          <AlertTriangle className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${statusMeta?.status === 'closed' ? 'text-rose-400' : 'text-amber-400'}`} />
+          <span className="leading-snug font-medium">{item.tripNotes}</span>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function CityLgbtqTab({ 
   city, 
@@ -281,9 +313,14 @@ export function CityLgbtqTab({
               const mapSearchUrl = `https://www.google.com/maps/search/?api=1&query=${mapSearchQuery}`;
               const venueId = venue.id || `lgbtq-venue-${idx}`;
               const isSaved = savedItems.has(venueId);
+              const isClosedOnTrip = venue.tripStatus === 'closed';
 
               return (
-              <div key={idx} className="glass-panel rounded-3xl border border-purple-500/30 bg-wf-navy-mid/90 hover:border-purple-400/60 transition-all flex flex-col justify-between shadow-xl overflow-hidden">
+              <div key={idx} className={`glass-panel rounded-3xl border transition-all flex flex-col justify-between shadow-xl overflow-hidden ${
+                isClosedOnTrip
+                  ? 'border-rose-500/45 bg-rose-950/15 opacity-90'
+                  : 'border-purple-500/30 bg-wf-navy-mid/90 hover:border-purple-400/60'
+              }`}>
                 <div className="p-6 space-y-3">
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <h4 className="text-lg font-black text-white leading-snug">{venue.name}</h4>
@@ -293,6 +330,7 @@ export function CityLgbtqTab({
                       </span>
                     )}
                   </div>
+                  <TripStatusDetails item={venue} />
                   <p className="text-xs text-slate-300 leading-relaxed font-medium">
                     {venue.description}
                   </p>
@@ -401,6 +439,7 @@ export function CityLgbtqTab({
                   <p className="text-xs text-slate-300 leading-relaxed font-medium">
                     {rest.description}
                   </p>
+                  <TripStatusDetails item={rest} />
                   <div className="p-2.5 rounded-xl bg-slate-950/80 border border-white/5 text-xs text-amber-200">
                     🍽️ <span className="font-bold text-amber-300">Signature:</span> {rest.signature}
                   </div>
@@ -507,9 +546,16 @@ export function CityLgbtqTab({
                   <p className="text-xs sm:text-sm text-slate-300 leading-relaxed font-medium">
                     {spot.description}
                   </p>
+                  <TripStatusDetails item={spot} />
                   <div className="p-2.5 rounded-xl bg-sky-950/60 border border-sky-500/20 text-xs font-semibold text-sky-200">
                     💡 <span className="text-sky-300 font-bold">Highlight:</span> {spot.highlight}
                   </div>
+                  {spot.address && (
+                    <div className="pt-2 border-t border-white/10 text-xs font-medium text-slate-400 flex items-center space-x-1.5">
+                      <MapPin className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                      <span>{spot.address}</span>
+                    </div>
+                  )}
                 </div>
                 {/* Action Footer */}
                 <div className={`bg-slate-950/80 border-t border-white/10 p-3 sm:p-4 grid ${isAuthenticated ? 'grid-cols-2' : 'grid-cols-1'} gap-2 shrink-0 w-full`}>

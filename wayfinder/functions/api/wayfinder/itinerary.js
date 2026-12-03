@@ -6,6 +6,32 @@
 import { generateId } from '../../utils/id.js';
 import { resolveAgendaAccess, getCollaboratorIds, canEdit, isMember } from '../../utils/agendaAccess.js';
 
+let timelineOrdersTableReady = false;
+let timelineOrdersTablePromise = null;
+
+async function ensureTimelineOrdersTable(db) {
+  if (!db || timelineOrdersTableReady) return;
+  if (!timelineOrdersTablePromise) {
+    timelineOrdersTablePromise = (async () => {
+      await db.prepare(`
+        CREATE TABLE IF NOT EXISTS wayfinder_timeline_orders (
+          journey_id  TEXT NOT NULL,
+          day_number  INTEGER NOT NULL,
+          order_keys  TEXT NOT NULL,
+          updated_by  TEXT,
+          updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+          PRIMARY KEY (journey_id, day_number),
+          FOREIGN KEY (journey_id) REFERENCES wayfinder_journeys(id) ON DELETE CASCADE
+        )
+      `).run();
+      timelineOrdersTableReady = true;
+    })().finally(() => {
+      timelineOrdersTablePromise = null;
+    });
+  }
+  return timelineOrdersTablePromise;
+}
+
 export async function handleItinerary(context, url, method) {
   const { env, user, request } = context;
   const parts = url.pathname.split('/').filter(Boolean);
@@ -44,7 +70,29 @@ export async function handleItinerary(context, url, method) {
 
       // Strip any fields marked SENSITIVE_BLOCKED from response
       const safeItems = items.results.map(sanitizeItem);
-      return json({ items: safeItems });
+
+      let timelineOrder = {};
+      try {
+        const orderRows = await env.DB.prepare(
+          `SELECT day_number, order_keys
+           FROM wayfinder_timeline_orders
+           WHERE journey_id = ? OR journey_id = ?`
+        ).bind(journeyId, journey.id).all();
+        for (const row of orderRows?.results || []) {
+          try {
+            const parsed = JSON.parse(row.order_keys);
+            if (Array.isArray(parsed) && parsed.length > 0) {
+              timelineOrder[row.day_number] = parsed;
+            }
+          } catch (_) {}
+        }
+      } catch (err) {
+        if (!String(err?.message || '').includes('no such table')) {
+          console.error('[itinerary] failed to read timelineOrder:', err);
+        }
+      }
+
+      return json({ items: safeItems, timelineOrder });
     }
 
     if (method === 'POST') {
@@ -102,6 +150,60 @@ export async function handleItinerary(context, url, method) {
 
       const item = await env.DB.prepare('SELECT * FROM wayfinder_itinerary_items WHERE id = ?').bind(id).first();
       return json({ item: sanitizeItem(item) }, 201);
+    }
+
+    if (method === 'PUT' && itemId === 'order') {
+      const body = await request.json().catch(() => null);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        return json({ error: 'Valid JSON payload required' }, 400);
+      }
+
+      const journeyId = body.journey_id || body.journeyId || 'poland-christmas-2026';
+      const dayNumber = Number(body.day_number ?? body.dayNumber);
+      if (!Number.isInteger(dayNumber) || dayNumber < 1) {
+        return json({ error: 'Valid integer day_number required' }, 400);
+      }
+
+      const access = await resolveAgendaAccess(env, journeyId, user);
+      const journey = access.journey;
+      if (!journey) return json({ error: 'Journey not found' }, 404);
+      if (!canEdit(access.role)) return json({ error: 'You do not have permission to modify this agenda' }, 403);
+
+      await ensureTimelineOrdersTable(env.DB);
+
+      const rawKeys = body.order_keys ?? body.orderKeys;
+      const cleanKeys = Array.isArray(rawKeys)
+        ? rawKeys.filter((k) => typeof k === 'string' && k.length > 0)
+        : [];
+      const auditId = generateId();
+
+      if (cleanKeys.length === 0) {
+        await env.DB.batch([
+          env.DB.prepare(
+            'DELETE FROM wayfinder_timeline_orders WHERE journey_id = ? AND day_number = ?'
+          ).bind(journey.id, dayNumber),
+          env.DB.prepare(
+            'INSERT INTO wayfinder_audit_events (id, user_id, journey_id, entity_type, entity_id, action) VALUES (?,?,?,?,?,?)'
+          ).bind(auditId, user.userId, journey.id, 'timeline_order', `${journey.id}:day-${dayNumber}`, 'reset')
+        ]);
+        return json({ success: true, day_number: dayNumber, order_keys: [] });
+      }
+
+      await env.DB.batch([
+        env.DB.prepare(
+          `INSERT INTO wayfinder_timeline_orders (journey_id, day_number, order_keys, updated_by, updated_at)
+           VALUES (?, ?, ?, ?, datetime('now'))
+           ON CONFLICT(journey_id, day_number) DO UPDATE SET
+             order_keys = excluded.order_keys,
+             updated_by = excluded.updated_by,
+             updated_at = datetime('now')`
+        ).bind(journey.id, dayNumber, JSON.stringify(cleanKeys), user.userId),
+        env.DB.prepare(
+          'INSERT INTO wayfinder_audit_events (id, user_id, journey_id, entity_type, entity_id, action) VALUES (?,?,?,?,?,?)'
+        ).bind(auditId, user.userId, journey.id, 'timeline_order', `${journey.id}:day-${dayNumber}`, 'reorder')
+      ]);
+
+      return json({ success: true, day_number: dayNumber, order_keys: cleanKeys });
     }
 
     if (method === 'PUT' && itemId) {

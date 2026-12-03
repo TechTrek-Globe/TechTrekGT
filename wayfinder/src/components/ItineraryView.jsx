@@ -15,9 +15,6 @@ import { WeatherWidget } from './weather/WeatherWidget';
 import { CalendarSubscribeModal } from './calendar/CalendarSubscribeModal';
 import { 
   buildUnifiedDayTimeline, 
-  getCustomTimelineOrder, 
-  saveCustomTimelineOrder, 
-  clearCustomTimelineOrder,
   getItemDestination,
   isConfirmedIntercityRail,
   isFlightScheduleItem,
@@ -29,7 +26,14 @@ import { FormatTime } from './Formatters';
 
 export function ItineraryView() {
   const { isAuthenticated, setIsAuthModalOpen } = useAuth();
-  const { itinerary: privateItems = [], accommodations = [], documents = [] } = useWayfinder();
+  const {
+    itinerary: privateItems = [],
+    accommodations = [],
+    documents = [],
+    timelineOrder: customOrder = {},
+    saveTimelineDayOrder,
+    resetTimelineDayOrder
+  } = useWayfinder();
   const [selectedDay, setSelectedDay] = useState(() => {
     if (typeof window !== 'undefined') {
       const p = new URLSearchParams(window.location.search).get('day');
@@ -40,17 +44,8 @@ export function ItineraryView() {
   const [isDocViewerOpen, setIsDocViewerOpen] = useState(false);
   const [viewerDoc, setViewerDoc] = useState(null);
   const [isCalendarModalOpen, setIsCalendarModalOpen] = useState(false);
-  const [customOrder, setCustomOrder] = useState(() => getCustomTimelineOrder());
   const [draggedItem, setDraggedItem] = useState(null);
   const [dropTarget, setDropTarget] = useState(null);
-
-  useEffect(() => {
-    const handleOrderChange = () => {
-      setCustomOrder(getCustomTimelineOrder());
-    };
-    window.addEventListener('wayfinder:timeline-order-changed', handleOrderChange);
-    return () => window.removeEventListener('wayfinder:timeline-order-changed', handleOrderChange);
-  }, []);
 
   const moveTimelineItem = (dayNumber, fromIndex, direction, currentItems) => {
     const toIndex = fromIndex + direction;
@@ -59,9 +54,7 @@ export function ItineraryView() {
     const [moved] = newItems.splice(fromIndex, 1);
     newItems.splice(toIndex, 0, moved);
     const newKeys = newItems.map(item => item.key);
-    const updatedMap = { ...customOrder, [dayNumber]: newKeys };
-    setCustomOrder(updatedMap);
-    saveCustomTimelineOrder(updatedMap);
+    void saveTimelineDayOrder(dayNumber, newKeys);
   };
 
   const handleDragStart = (e, dayNumber, index, key) => {
@@ -104,9 +97,7 @@ export function ItineraryView() {
     const [moved] = newItems.splice(sourceIndex, 1);
     newItems.splice(targetIndex, 0, moved);
     const newKeys = newItems.map(item => item.key);
-    const updatedMap = { ...customOrder, [dayNumber]: newKeys };
-    setCustomOrder(updatedMap);
-    saveCustomTimelineOrder(updatedMap);
+    void saveTimelineDayOrder(dayNumber, newKeys);
     setDraggedItem(null);
     setDropTarget(null);
   };
@@ -117,8 +108,7 @@ export function ItineraryView() {
   };
 
   const resetDayOrder = (dayNumber) => {
-    clearCustomTimelineOrder(dayNumber);
-    setCustomOrder(getCustomTimelineOrder());
+    void resetTimelineDayOrder(dayNumber);
   };
 
   const [searchQuery, setSearchQuery] = useState('');

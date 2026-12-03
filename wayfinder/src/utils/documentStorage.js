@@ -324,7 +324,7 @@ async function clearStore(storeName) {
 
 export async function clearOfflineReadCaches() {
   if (typeof localStorage !== 'undefined') {
-    for (const k of ['wayfinder_offline_packing_v1', 'wayfinder_custom_timeline_order', 'wayfinder_saved_items']) {
+    for (const k of ['wayfinder_offline_packing_v1', 'wayfinder_timeline_order_v1', 'wayfinder_saved_items']) {
       try { localStorage.removeItem(k); } catch (_) {}
     }
   }

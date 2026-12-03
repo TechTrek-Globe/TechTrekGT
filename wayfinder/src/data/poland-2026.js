@@ -74,9 +74,9 @@ export const polandJourney = {
       "base": "Old Town or Kazimierz",
       "focus": "Biggest historic start: Rynek Główny, Wawel, cafés, market atmosphere, and optional deeper history day.",
       "marketStrategy": "First Christmas market pass. Keep dinner simple with pierogi, grilled oscypek, or mulled wine snacks.",
-      "dates": "Nov 28, 2026 - Jan 1, 2027",
-      "openingHours": "Open 10am-8pm. Early close on Dec 24 (~2pm).",
-      "hours": "Open 10am-8pm. Early close on Dec 24 (~2pm).",
+      "dates": "Nov 27, 2026 - Jan 1, 2027",
+      "openingHours": "Daily 10:00-20:00 (selected food stalls later)",
+      "hours": "Daily 10:00-20:00 (selected food stalls later)",
       "kaucja": "20-30 PLN (~$5.35-$8.00 USD)",
       "foodTargets": [
         "Morskie Oko",
@@ -85,7 +85,7 @@ export const polandJourney = {
         "Plac Nowy Zapiekanki"
       ],
       "quickReference": {
-        "dates": "Nov 28, 2026 - Jan 1, 2027",
+        "dates": "Nov 27, 2026 - Jan 1, 2027",
         "daylight": "Sunrise ~7:30 AM | Sunset ~3:30 PM (~8 hrs daylight)",
         "peakHours": "5:30 PM - 8:00 PM (Dusk illuminations & caroling)",
         "kaucja": "20-30 PLN (~$5.35-$8.00 USD) (Ceramic Mug Deposit, Cash Only)"
@@ -238,17 +238,17 @@ export const polandJourney = {
       "markets": [
         {
           "id": "rynek-glowny",
-          "name": "Rynek Główny Main Market",
+          "name": "Rynek Główny Christmas Market",
           "shortName": "Rynek Główny",
           "location": "Grand Main Square (Old Town)",
           "lat": 50.0614167,
           "lng": 19.9364255,
           "imageSrc": "/wayfinder/Poland-2026/images/krakow/markets/krakow-rynek-glowny.jpg",
           "imageUrl": "/wayfinder/Poland-2026/images/krakow/markets/krakow-rynek-glowny.jpg",
-          "hours": "Nov 28, 2026 - Jan 1, 2027 | Open 10am-8pm. Early close on Dec 24 (~2pm).",
-          "address": "Rynek Główny 1, 31-042 Kraków (Tram: Teatr Bagatela or Dworzec Główny)",
+          "hours": "Nov 27, 2026 - Jan 1, 2027 · Daily 10:00-20:00 (selected food stalls later) · Free entry",
+          "address": "Rynek Główny (Main Square, by the Cloth Hall), Old Town, Kraków",
           "vibe": "Bustling, Grand & Iconic",
-          "bestTime": "5:00 PM - 7:30 PM (Dusk illuminations & stage caroling)",
+          "bestTime": "17:00-20:00 for lights (St. Nicholas appearances Dec 5-6)",
           "highlights": [
             "Over 100 illuminated wooden chalets surrounding the Renaissance Cloth Hall",
             "SZOPKI Krakowskie Christmas Crib Competition (First Thursday of Dec)",
@@ -270,20 +270,23 @@ export const polandJourney = {
           "unescoTradition": "UNESCO Intangible Cultural Heritage: Szopki Krakowskie (Christmas Cribs). The annual competition takes place on the first Thursday of December (Dec 3, 2026) at the Mickiewicz monument, followed by an exhibition at Krzysztofory Palace.",
           "tips": "Peak crowds are 5:30 PM - 8:00 PM. Hot drink mugs require a 30 PLN (~$8.00 USD) cash deposit (refundable upon returning the mug). Stage caroling occurs daily around 5:00 PM / 6:00 PM. Dec 24 hours: 10:00 AM - 2:00 PM.",
           "specialty": "Hand-carved wooden trinkets, Baltic amber, hand-blown glass ornaments (Bombki), and piping hot Grzaniec Galicyjski.",
-          "description": "The crown jewel of Polish Christmas markets! Over 100 wooden chalets surround the Renaissance Cloth Hall (Sukiennice) under the illuminated towers of St. Mary's Basilica. Feast on grilled Oscypek smoked cheese with cranberry jam, sizzling pierogi, and roasted kielbasa while carols echo across the square.",
-          "details": "The crown jewel of Polish Christmas markets! Over 100 wooden chalets surround the Renaissance Cloth Hall (Sukiennice) under the illuminated towers of St. Mary's Basilica. Feast on grilled Oscypek smoked cheese with cranberry jam, sizzling pierogi, and roasted kielbasa while carols echo across the square."
+          "description": "~100 stalls around the Cloth Hall; best 17:00-20:00 for lights. St. Nicholas appearances Dec 5-6. Free entry; hot drink mugs require a 20-30 PLN cash deposit.",
+          "details": "~100 stalls around the Cloth Hall; best 17:00-20:00 for lights. St. Nicholas appearances Dec 5-6. Free entry; hot drink mugs require a 20-30 PLN cash deposit.",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 4 days (Dec 4-7)",
+          "tripNotes": "~100 stalls around the Cloth Hall; best 17:00-20:00 for lights. St. Nicholas appearances Dec 5-6."
         },
         {
           "id": "maly-rynek",
-          "name": "Mały Rynek Craft Corner",
+          "name": "Mały Rynek Christmas Market",
           "shortName": "Mały Rynek",
           "location": "Small Square (Behind St. Mary's)",
           "lat": 50.0610715,
           "lng": 19.9401271,
           "imageSrc": "/wayfinder/Poland-2026/images/krakow/markets/krakow-maly-rynek.jpg",
           "imageUrl": "/wayfinder/Poland-2026/images/krakow/markets/krakow-maly-rynek.jpg",
-          "hours": "Late Nov - Dec 26 | Daily 11:00 AM - 9:00 PM",
-          "address": "Mały Rynek, 31-041 Kraków (2-min walk from Main Square)",
+          "hours": "Nov 30, 2026 - Jan 3, 2027 · Fri-Sat 10:00-23:00, Sun-Mon 10:00-22:00 (craft stalls may close at 20:00) · Free entry",
+          "address": "Mały Rynek, Old Town, Kraków",
           "vibe": "Cozy, Artisanal & Intimate",
           "bestTime": "4:00 PM - 6:30 PM (Sip hot mead away from Main Square crowds)",
           "highlights": [
@@ -306,8 +309,11 @@ export const polandJourney = {
           ],
           "tips": "Much quieter and less crowded than the Main Square. Ideal spot to sip hot spiced mead without long lines and sample local organic honey jams.",
           "specialty": "Artisanal honeys, hot spiced mead (Miód Pitny), organic gingerbread, and boutique hand-loomed woolens.",
-          "description": "A cozy, intimate extension located just behind St. Mary's Basilica. Mały Rynek focuses on regional food producers, small-batch gingerbread bakers, and master craftsmen selling one-of-a-kind wooden toys and wool slippers.",
-          "details": "A cozy, intimate extension located just behind St. Mary's Basilica. Mały Rynek focuses on regional food producers, small-batch gingerbread bakers, and master craftsmen selling one-of-a-kind wooden toys and wool slippers."
+          "description": "64 stalls focused on handmade ornaments, Kraków szopki, ceramics, and pierogi; quieter than Rynek Główny.",
+          "details": "64 stalls focused on handmade ornaments, Kraków szopki, ceramics, and pierogi; quieter than Rynek Główny.",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 4 days (Dec 4-7)",
+          "tripNotes": "64 stalls focused on handmade ornaments, Kraków szopki, ceramics, and pierogi; quieter than Rynek Główny."
         },
         {
           "id": "kazimierz-wolnica",
@@ -634,6 +640,31 @@ export const polandJourney = {
           "hoursData": "Competition: Dec 3, 2026 at 12:00 PM; Exhibition: daily through Jan 5, 2027",
           "daysClosed": "Competition is a single annual event; exhibition closed Dec 25",
           "address": "Rynek Główny 35, 31-011 Kraków"
+        },
+        {
+          "id": "town-hall-tower",
+          "lat": 50.0615295,
+          "lng": 19.9364793,
+          "name": "Town Hall Tower (Wieża Ratuszowa)",
+          "title": "Town Hall Tower (Wieża Ratuszowa)",
+          "category": "Panoramic Viewpoint",
+          "websiteUrl": "https://www.muzeumkrakowa.pl/oddzialy/wieza-ratuszowa",
+          "description": "Panoramic view over the Rynek Główny Christmas market. Early Dec sunset is ~15:35, right before closing. Steep stairs, no elevator.",
+          "imageUrl": "/wayfinder/Poland-2026/images/krakow/attractions/town-hall-tower.jpg",
+          "imageSrc": "/wayfinder/Poland-2026/images/krakow/attractions/town-hall-tower.jpg",
+          "location": "Rynek Główny 1, Old Town, Kraków",
+          "locationData": "Rynek Główny 1, Old Town",
+          "address": "Rynek Główny 1, Old Town, Kraków",
+          "howToGetThere": "Center of Rynek Główny (Main Square), opposite the Cloth Hall.",
+          "pricing": "Fri-Sun 22 PLN / 16 PLN reduced; Mon free entry",
+          "costData": "22 PLN / Free Mon",
+          "openTimes": "Fri-Sun 09:00-17:00 (last entry 16:30); Mon 11:00-16:00 (last entry 15:30)",
+          "hoursData": "Fri-Sun 09:00-17:00; Mon 11:00-16:00",
+          "hours": "Fri-Sun 09:00-17:00 (last entry 16:30; 22 PLN / 16 PLN reduced); Mon 11:00-16:00 (last entry 15:30; free entry)",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 4 days (Dec 4-7)",
+          "tripNotes": "Early Dec sunset is ~15:35, right before closing. Steep stairs, no elevator.",
+          "daysClosed": "None during Dec 4-7 stay"
         }
       ],
       "restaurantsDetailed": [
@@ -822,19 +853,25 @@ export const polandJourney = {
         },
         {
           "id": "bar-mleczny-pod-temida",
-          "lat": 50.05858,
-          "lng": 19.9377078,
-          "name": "Bar Mleczny Pod Temidą",
+          "lat": 50.0577852,
+          "lng": 19.9379461,
+          "name": "Bar mleczny Pod Temidą",
           "category": "cheap",
           "categoryLabel": "Cheap Eats & Historic Milk Bar",
           "priceTier": "$",
-          "priceEstimatePln": "15 - 28 PLN per person",
-          "address": "ul. Grodzka 27 (Old Town Royal Route)",
+          "priceEstimatePln": "31 PLN (pierogi ruskie)",
+          "address": "ul. Grodzka 43, Old Town, Kraków",
           "neighborhood": "Stare Miasto (Royal Route)",
           "cuisine": "Authentic Post-Communist Polish Milk Bar",
-          "signature": "Żurek Sour Rye Soup, Placki Ziemniaczane (Potato Pancakes), Pierogi Ruskie",
-          "description": "Legendary subsidized Polish Milk Bar on Grodzka street serving dirt-cheap, piping-hot traditional home cooking.",
-          "imageSrc": "/wayfinder/Poland-2026/images/krakow/food/bar-mleczny-pod-temida.jpg"
+          "signature": "Pierogi ruskie (31 PLN), żurek, and potato pancakes",
+          "description": "Classic self-service milk bar since 1992. Pierogi ruskie (31 PLN), żurek, and potato pancakes. Pricier than non-tourist milk bars.",
+          "imageSrc": "/wayfinder/Poland-2026/images/krakow/food/bar-mleczny-pod-temida.jpg",
+          "hours": "Daily 09:00-20:00",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 4 days (Dec 4-7)",
+          "tripNotes": "Self-service milk bar since 1992; pricier than non-tourist milk bars.",
+          "rating": 4.1,
+          "ratingCount": 5405
         },
         {
           "id": "plac-nowy-zapiekanki",
@@ -867,6 +904,73 @@ export const polandJourney = {
           "signature": "Spinach & Feta Pierogi, Sweet Cottage Cheese Dumplings, Beetroot Barszcz",
           "description": "Whimsical, colorful budget pierogi spot in Kazimierz with Van Gogh-inspired wall murals and delicious low prices.",
           "imageSrc": "/wayfinder/Poland-2026/images/krakow/food/pierogarnia-u-vincenta.jpg"
+        },
+        {
+          "id": "jadlodajnia-u-stasi",
+          "lat": 50.0614738,
+          "lng": 19.9415913,
+          "name": "Jadłodajnia U Stasi",
+          "category": "cheap",
+          "categoryLabel": "Historic Family Canteen (Est. 1927)",
+          "priceTier": "$",
+          "priceEstimatePln": "25 - 45 PLN per person",
+          "address": "ul. Mikołajska 16, Old Town, Kraków",
+          "neighborhood": "Stare Miasto (Old Town)",
+          "cuisine": "Traditional Polish Home Cooking",
+          "signature": "Daily home-cooked weekday lunches, pierogi & classic Polish soups",
+          "description": "Family canteen founded in 1927 (~99 years old). Home-cooked weekday lunch; dishes sell out early. No restroom on site.",
+          "hours": "Fri & Mon 12:00-17:00 (Closed Sat-Sun Dec 5-6)",
+          "tripStatus": "partial",
+          "tripStatusLabel": "Partial: Fri Dec 4 & Mon Dec 7 ONLY (Closed Sat-Sun)",
+          "tripNotes": "Closed Sat-Sun Dec 5-6. Dishes sell out early. No restroom on site.",
+          "imageSrc": "/wayfinder/Poland-2026/images/krakow/food/jadlodajnia-u-stasi.jpg",
+          "websiteUrl": "",
+          "rating": 4.8,
+          "ratingCount": 1169
+        },
+        {
+          "id": "restauracja-wrega",
+          "lat": 50.0509928,
+          "lng": 19.9464525,
+          "name": "Restauracja Wręga",
+          "category": "local",
+          "categoryLabel": "Tavern & Live-Music Pub",
+          "priceTier": "$$",
+          "priceEstimatePln": "40 - 80 PLN per person",
+          "address": "ul. Józefa 17, Kazimierz, Kraków",
+          "neighborhood": "Kazimierz",
+          "cuisine": "Polish Tavern & Pub Fare",
+          "signature": "Żurek in bread and potato pancakes (placek po węgiersku)",
+          "description": "Polish pub & live-music venue. Serves żurek in bread and potato pancakes (placek po węgiersku).",
+          "hours": "Fri 12:00-23:45, Sat 11:00-23:45, Sun 11:00-23:00, Mon 12:00-23:00",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 4 days (Dec 4-7)",
+          "imageSrc": "/wayfinder/Poland-2026/images/krakow/food/restauracja-wrega.jpg",
+          "websiteUrl": "http://www.wrega.pl/",
+          "rating": 4.5,
+          "ratingCount": 4250
+        },
+        {
+          "id": "pod-aniolami",
+          "lat": 50.0583,
+          "lng": 19.937727,
+          "name": "Pod Aniołami",
+          "category": "local",
+          "categoryLabel": "Historic Cellar Tavern (Est. 1893)",
+          "priceTier": "$$$",
+          "priceEstimatePln": "80 - 160 PLN per person",
+          "address": "ul. Grodzka 35, Old Town, Kraków",
+          "neighborhood": "Stare Miasto (Royal Route)",
+          "cuisine": "Old-Polish Vaulted Cellar Dining",
+          "signature": "Bigos, Old-Polish żurek, and beechwood-grilled meats",
+          "description": "Family restaurant since 1893 in 13th-century vaulted cellars. Bigos, Old-Polish żurek, and beechwood-grilled meats.",
+          "hours": "Daily 13:00-23:00",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 4 days (Dec 4-7)",
+          "imageSrc": "/wayfinder/Poland-2026/images/krakow/food/pod-aniolami.jpg",
+          "websiteUrl": "http://www.podaniolami.pl/",
+          "rating": 4.5,
+          "ratingCount": 3184
         }
       ],
       "drinksDetailed": [
@@ -1116,6 +1220,51 @@ export const polandJourney = {
           "signature": "Draft Amber Lager, Spiced Mulled Cider, Craft Cider Pint Towers",
           "description": "Lively underground cellar bar hidden off Sławkowska street with rustic wooden tables, draft ciders, and unbeatable wallet-friendly prices.",
           "imageSrc": "/wayfinder/Poland-2026/images/krakow/food/taverna-krowa.jpg"
+        },
+        {
+          "id": "bull-pub",
+          "lat": 50.0617139,
+          "lng": 19.9406611,
+          "name": "Bull Pub",
+          "category": "pub-bars",
+          "categoryLabel": "Sports Pub & Karaoke",
+          "priceTier": "$$",
+          "priceEstimatePln": "30 - 65 PLN per person",
+          "address": "ul. Mikołajska 2, Old Town, Kraków",
+          "neighborhood": "Stare Miasto (Old Town)",
+          "drinkType": "Guinness on Tap, Burgers & Karaoke",
+          "signature": "Guinness on tap, fish and chips, burgers, and Thu-Sun karaoke",
+          "description": "Sports pub with karaoke (Thu-Sun), fish and chips, burgers, and Guinness on tap.",
+          "hours": "Fri-Sat 09:00-03:30, Sun 09:00-02:30, Mon 09:00-02:00",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 4 days (Dec 4-7)",
+          "imageSrc": "/wayfinder/Poland-2026/images/krakow/food/bull-pub.jpg",
+          "websiteUrl": "https://www.instagram.com/bullpubcracow?igsh=MWN5NG9nNmFzNWZhMw==",
+          "rating": 4.2,
+          "ratingCount": 3433
+        },
+        {
+          "id": "dutchpoint-krakow",
+          "lat": 50.0637822,
+          "lng": 19.9328255,
+          "name": "DutchPoint Kraków",
+          "category": "pub-bars",
+          "categoryLabel": "Dutch Sports Bar & Tour Hub",
+          "priceTier": "$$",
+          "priceEstimatePln": "35 - 70 PLN per person",
+          "address": "ul. Karmelicka 3, Kraków",
+          "neighborhood": "Piasek / Just North of Old Town",
+          "drinkType": "Dutch Snacks, Draft Beer & Sports",
+          "signature": "Dutch bitterballen, fish and chips, and burgers",
+          "description": "Dutch tour agency & sports bar (\"Holland House\"). Fish and chips, burgers, and Dutch snacks (bitterballen).",
+          "hours": "Fri 16:00-03:00, Sat 15:00-03:00, Sun 14:00-01:00 (kitchen closes 22:00); Closed Mon",
+          "tripStatus": "partial",
+          "tripStatusLabel": "Partial: Fri-Sun Dec 4-6 ONLY (Closed Mon Dec 7)",
+          "tripNotes": "Walk from Old Town (ul. Karmelicka tram reconstruction through March 2027).",
+          "imageSrc": "/wayfinder/Poland-2026/images/krakow/food/dutchpoint-krakow.jpg",
+          "websiteUrl": "https://www.dutchpointkrakow.nl/",
+          "rating": 4.7,
+          "ratingCount": 699
         }
       ],
       "cafesDetailed": [
@@ -1254,10 +1403,17 @@ export const polandJourney = {
           },
           {
             "name": "Lindo Bar",
-            "address": "ul. Sławkowska 11 (Old Town)",
-            "type": "Gay Cocktail Lounge & Social Bar",
-            "description": "Warm, stylish gay cocktail bar housed in historic Old Town cellar arches. Famous for rainbow-hued cocktails, friendly bartenders, and a convivial social vibe ideal for pre-club drinks.",
-            "vibe": "Cozy cellar cocktail lounge & friendly mingling"
+            "address": "ul. Sławkowska 23, Old Town, Kraków",
+            "type": "Two-Level Gay Café/Bar & Dancefloor",
+            "description": "Two-level gay café/bar with upstairs lounge and basement dancefloor; weekend DJs and Sunday karaoke.",
+            "vibe": "Upstairs lounge, basement dancefloor, weekend DJs & Sunday karaoke",
+            "lat": 50.0648969,
+            "lng": 19.9385449,
+            "hours": "Fri-Sat 16:00-04:00, Sun 16:00-01:00, Mon 16:00-02:00",
+            "tripStatus": "open",
+            "tripStatusLabel": "Open all 4 days (Dec 4-7)",
+            "websiteUrl": "https://www.facebook.com/LindoKrakow/",
+            "id": "lindo-bar"
           },
           {
             "name": "Piękny Pies (Beautiful Dog)",
@@ -1286,6 +1442,50 @@ export const polandJourney = {
             "type": "Artsy Cocktail Bar & Queer Social Hub",
             "description": "Charming, eccentric Kazimierz venue with vintage decor, craft cocktails, board games, and an openly inclusive crowd.",
             "vibe": "Intimate, eccentric & warm social setting"
+          },
+          {
+            "id": "club-papuga",
+            "lat": 50.0546128,
+            "lng": 19.9435154,
+            "name": "Club Papuga",
+            "address": "ul. Józefa Dietla 64, Kazimierz, Kraków",
+            "type": "LGBTQ+ Dance Club & Drag Venue",
+            "description": "2 bars, 2 dance floors, drag shows (karaoke is Thursdays, outside trip). Spiritual successor to Cocon.",
+            "vibe": "2 bars, 2 dance floors & weekend drag shows",
+            "hours": "Fri 22:00-05:00, Sat 22:00-06:00 (Closed Sun-Mon)",
+            "tripStatus": "partial",
+            "tripStatusLabel": "Partial: Fri Dec 4 & Sat Dec 5 ONLY (Closed Sun-Mon)",
+            "tripNotes": "Karaoke is Thursdays (outside trip). Spiritual successor to Cocon."
+          },
+          {
+            "id": "club-cabaret",
+            "lat": 50.05103,
+            "lng": 19.9420916,
+            "name": "Club Cabaret (Teatr Cabaret)",
+            "address": "ul. Krakowska 5, Kazimierz, Kraków",
+            "type": "Ticketed 1920s/30s Dinner-Theater",
+            "description": "Ticketed 1920s/30s dinner-theater (not a drop-in club). Fri Dec 4 Burlesque is sold out; Sat Dec 5 is 1920s/30s Revue; Sun Dec 6 is Burlesque. No drag scheduled Dec 4-7.",
+            "vibe": "1920s/30s burlesque & dinner-theater revue",
+            "hours": "Fri-Sat 18:00-02:00, Sun 18:00-23:30 (Closed Mon Dec 7)",
+            "tripStatus": "partial",
+            "tripStatusLabel": "Partial: Fri-Sun Dec 4-6 ONLY (Closed Mon Dec 7)",
+            "tripNotes": "Not a drop-in club. Fri Dec 4 Burlesque is SOLD OUT; Sat Dec 5 1920s/30s Revue; Sun Dec 6 Burlesque; no drag scheduled Dec 4-7.",
+            "websiteUrl": "https://clubcabaret.pl/"
+          },
+          {
+            "id": "slay-space",
+            "lat": 50.0470956,
+            "lng": 19.9477065,
+            "name": "Slay Space",
+            "address": "Bulwar Kurlandzki (vis-à-vis ul. Podgórska 16), Kraków",
+            "type": "Heated Pink Barge LGBTQ+ Club & Drag Venue",
+            "description": "Heated pink barge on the Vistula, open in winter. Fri Dec 4 ticketed Drag Queen Show (19:30) + DJ Party (22:00); Sat Dec 5 Drag Show (23:30 & 01:00). Karaoke (Tue) & Drag Bingo (Wed) fall outside trip.",
+            "vibe": "Heated pink river barge, drag shows & late DJ parties",
+            "hours": "Fri 15:00-04:00, Sat 12:00-04:00 (Closed Sun-Mon)",
+            "tripStatus": "partial",
+            "tripStatusLabel": "Partial: Fri Dec 4 & Sat Dec 5 ONLY (Closed Sun-Mon)",
+            "tripNotes": "Fri Dec 4 ticketed Drag Queen Show (19:30) + DJ Party (22:00); Sat Dec 5 Drag Show (23:30 & 01:00). Karaoke (Tue) & Drag Bingo (Wed) outside trip.",
+            "websiteUrl": "https://slayspace.pl/"
           }
         ],
         "cafesAndDining": [
@@ -1384,9 +1584,9 @@ export const polandJourney = {
       "base": "Market Square or Cathedral Island",
       "focus": "Most fairytale-like stop: colorful square, bridges, dwarfs, Ostrów Tumski, and strong evening lights.",
       "marketStrategy": "First Wrocław Christmas Market evening, ideally 5 PM to 7 PM.",
-      "dates": "Nov 21, 2026 - Jan 7, 2027",
-      "openingHours": "Open 10am-9pm. Closed Dec 24/25. Opens 1pm on Dec 26.",
-      "hours": "Open 10am-9pm. Closed Dec 24/25. Opens 1pm on Dec 26.",
+      "dates": "Nov 20, 2026 - Jan 7, 2027",
+      "openingHours": "Daily 10:00-21:00 (closed Dec 24, Dec 25, Jan 1)",
+      "hours": "Daily 10:00-21:00 (closed Dec 24, Dec 25, Jan 1)",
       "kaucja": "30 PLN (~$8.00 USD)",
       "foodTargets": [
         "Konspira",
@@ -1396,7 +1596,7 @@ export const polandJourney = {
         "Piwnica Świdnicka"
       ],
       "quickReference": {
-        "dates": "Nov 21, 2026 - Jan 7, 2027",
+        "dates": "Nov 20, 2026 - Jan 7, 2027",
         "daylight": "Sunrise ~7:40 AM | Sunset ~3:45 PM (~8 hrs daylight)",
         "peakHours": "5:00 PM - 8:30 PM (Fairytale illuminations & dwarf hunt)",
         "kaucja": "30 PLN (~$8.00 USD) deposit per mug (EXACT CASH REQUIRED)"
@@ -1552,16 +1752,16 @@ export const polandJourney = {
       "markets": [
         {
           "id": "wroclaw-rynek",
-          "name": "Rynek Main Christmas Market (Jarmark Bożonarodzenowy)",
+          "name": "Rynek (Wrocław Christmas Market)",
           "location": "Rynek, 50-106 Wrocław, Poland",
           "lat": 51.110049,
           "lng": 17.0306757,
           "dates": "Nov 21, 2026 - Jan 7, 2027",
-          "hours": "10:00 AM - 9:00 PM daily (Early close Dec 24, Closed Dec 25)",
+          "hours": "Nov 20, 2026 - Jan 7, 2027 (closed Dec 24, Dec 25, Jan 1) · Daily 10:00-21:00",
           "bestTime": "5:00 PM - 7:00 PM for peak illuminations",
           "specialty": "Silesian crafts & three-story wooden windmill bar",
-          "details": "The heart of Wrocław's winter magic. Over 150 stalls radiate from the historic Ratusz, featuring whimsical animatronic displays for children and traditional Polish culinary delights.",
-          "description": "One of Europe's most enchanting Christmas markets surrounding the massive Gothic Ratusz. Features a fairytale forest, a 3-story rotating wooden pyramid, glowing windmills, and over 150 wooden chalets.",
+          "details": "One of Europe's largest Christmas markets spanning ~250 stalls around the Gothic Ratusz (Nov 20, 2026 - Jan 7, 2027; closed Dec 24, Dec 25, Jan 1). Free entry; carry PLN cash as some food stalls are cash-only.",
+          "description": "One of Europe's largest Christmas markets spanning ~250 stalls around the Gothic Ratusz (Nov 20, 2026 - Jan 7, 2027; closed Dec 24, Dec 25, Jan 1). Free entry; carry PLN cash as some food stalls are cash-only.",
           "highlights": [
             "3-Story Wooden Pyramid & Windmill",
             "Fairytale Forest (Bajkowy Las)",
@@ -1578,20 +1778,25 @@ export const polandJourney = {
             "Wooden Toys",
             "Silesian Ceramics"
           ],
-          "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/markets/wroclaw.jpg"
+          "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/markets/wroclaw.jpg",
+          "shortName": "Rynek",
+          "address": "Rynek (Main Square & Town Hall), Wrocław",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 3 days (Dec 7-9)",
+          "tripNotes": "~250 stalls, free entry. Carry PLN cash as some food stalls are cash-only."
         },
         {
           "id": "wroclaw-plac-solny",
-          "name": "Plac Solny Christmas Market & Craft Village",
+          "name": "Plac Solny",
           "location": "Plac Solny, 50-062 Wrocław, Poland",
           "lat": 51.1091841,
           "lng": 17.0290201,
           "dates": "Nov 21, 2026 - Jan 7, 2027",
-          "hours": "10:00 AM - 9:00 PM daily",
+          "hours": "Daily 10:00-21:00",
           "bestTime": "8:00 PM for quieter browsing",
           "specialty": "Artisan woodcarvings, amber, and late-night flowers",
-          "details": "Tucked right next to the main square, this auxiliary market focuses on high-quality handmade gifts, regional Polish honeys, and intricate Baltic amber jewelry.",
-          "description": "Adjacent to Rynek, Plac Solny transforms into a magical artisan craft village featuring woodcarvers, hand-blown glass ornaments, hot mead tastings, and the historic 24/7 flower market stalls.",
+          "details": "Flower market square and official Christmas Market zone with food stalls and mulled wine pavilion.",
+          "description": "Flower market square and official Christmas Market zone with food stalls and mulled wine pavilion.",
           "highlights": [
             "Artisan Woodcarvings & Glass Ornaments",
             "Hot Spiced Mead & Honey Wine",
@@ -1608,20 +1813,24 @@ export const polandJourney = {
             "Beeswax Candles",
             "Hand-blown Glass"
           ],
-          "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/markets/wroclaw-plac-solny.jpg"
+          "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/markets/wroclaw-plac-solny.jpg",
+          "shortName": "Plac Solny",
+          "address": "Plac Solny, Wrocław",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 3 days (Dec 7-9)"
         },
         {
           "id": "wroclaw-swidnicka",
-          "name": "Świdnicka & Oławska Festive Pedestrian Avenues",
+          "name": "Świdnicka and Oławska",
           "location": "Świdnicka, 50-064 Wrocław, Poland",
           "lat": 51.1083639,
           "lng": 17.0326906,
           "dates": "Nov 21, 2026 - Jan 7, 2027",
-          "hours": "10:00 AM - 9:00 PM daily",
+          "hours": "Daily 10:00-21:00",
           "bestTime": "Mid-afternoon for street performers",
           "specialty": "Street food, gingerbread, and winter accessories",
-          "details": "These decorated pedestrian arteries leading to the Rynek are lined with festive light arches, offering a constant stream of hot street food, roasted nuts, and warm winter clothing stalls.",
-          "description": "The pedestrian avenues radiating from Market Square are lined with festive arches, street food vendors selling grilled sausages, Silesian gingerbread, and handmade wool gifts.",
+          "details": "Official Christmas Market streets running off the Rynek with food and craft huts.",
+          "description": "Official Christmas Market streets running off the Rynek with food and craft huts.",
           "highlights": [
             "Illuminated Festive Light Arches",
             "Fresh Silesian Gingerbread (Pierniczki)",
@@ -1638,7 +1847,11 @@ export const polandJourney = {
             "Sheepskin Slippers",
             "Festive Scarves"
           ],
-          "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/markets/wroclaw-swidnicka.jpg"
+          "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/markets/wroclaw-swidnicka.jpg",
+          "shortName": "Świdnicka & Oławska",
+          "address": "ul. Świdnicka & ul. Oławska, Wrocław",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 3 days (Dec 7-9)"
         }
       ],
       "mustSee": [
@@ -2015,16 +2228,18 @@ export const polandJourney = {
           "ratingCount": "3,800+ reviews",
           "priceTier": "$$$",
           "priceEstimatePln": "80 - 220 PLN per person",
-          "address": "Rynek Ratusz 1A, 50-106 Wrocław, Poland",
+          "address": "Rynek Ratusz 1A, Wrocław",
           "lat": 51.1094574,
           "lng": 17.0319896,
           "neighborhood": "Stare Miasto (Underground Ratusz)",
           "cuisine": "Medieval Royal Polish & Craft Brewery",
-          "signature": "Royal Roast Wild Boar, Silesian Heaven (Śląskie Niebo), White Wine Steamed Mussels",
-          "description": "Operating continuously in the brick vaults beneath Wrocław Town Hall since 1273. Fryderyk Chopin, Goethe, and Polish kings dined here over 700 years of history.",
-          "hours": "Open daily 12:00 PM - 12:00 AM",
+          "signature": "Soups, pork (golonka, schabowy), dumplings, and house-brewed beers",
+          "description": "Historic cellar under the Town Hall dating to 1273 with on-site brewery. Serves soups, pork (golonka, schabowy), and dumplings.",
+          "hours": "Mon-Wed 12:00-24:00",
           "websiteUrl": "https://piwnicaswidnicka.pl/",
-          "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/food/piwnica-swidnicka.jpg"
+          "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/food/piwnica-swidnicka.jpg",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 3 days (Dec 7-9)"
         },
         {
           "id": "restauracja-tarasowa",
@@ -2045,6 +2260,52 @@ export const polandJourney = {
           "hours": "Tue-Fri 4 PM-10 PM, Sat-Sun 12 PM-10 PM (Closed Mon)",
           "websiteUrl": "https://restauracjatarasowa.pl/",
           "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/food/restauracja-tarasowa.jpg"
+        },
+        {
+          "id": "szynkarnia",
+          "lat": 51.1093878,
+          "lng": 17.0250109,
+          "name": "Szynkarnia",
+          "category": "local",
+          "categoryLabel": "Craft Multitap & Bistro (17 Taps)",
+          "priceTier": "$$",
+          "priceEstimatePln": "45 - 85 PLN per person",
+          "address": "ul. Świętego Antoniego 15, Wrocław",
+          "neighborhood": "Four Denominations District",
+          "cuisine": "Craft Beer Bistro & Sourdough Podpłomyki",
+          "signature": "35 cm sourdough podpłomyki, meat/cheese boards, schabowy, and ribs",
+          "description": "Craft beer multitap (17 taps) and bistro. Serves 35 cm sourdough podpłomyki, meat/cheese boards, schabowy, and ribs (does NOT serve pierogi or roast pork knuckle).",
+          "hours": "Mon-Wed 16:00-24:00",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 3 days (Dec 7-9)",
+          "tripNotes": "Does NOT serve pierogi or roast pork knuckle.",
+          "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/food/szynkarnia.jpg",
+          "websiteUrl": "http://szynkarnia.com.pl/",
+          "rating": 4.6,
+          "ratingCount": 5777
+        },
+        {
+          "id": "big-fish-bistro",
+          "lat": 51.1102287,
+          "lng": 17.032103,
+          "name": "Big Fish Bistro",
+          "category": "local",
+          "categoryLabel": "Pub-Style Eats · Fish & Chips",
+          "priceTier": "$$",
+          "priceEstimatePln": "40 - 70 PLN per person",
+          "address": "Przejście Garncarskie 8, Wrocław",
+          "neighborhood": "Stare Miasto (Off Rynek)",
+          "cuisine": "Dedicated Fish & Chips Bistro",
+          "signature": "Fresh fish and chips, peas (groszek), and garlic/cocktail/joppie sauces",
+          "description": "Dedicated fish and chips with fresh fish, peas (groszek), and garlic/cocktail/joppie sauces (no tartar sauce listed). Also runs market stall Domek 465.",
+          "hours": "Mon-Wed 12:00-21:00",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 3 days (Dec 7-9)",
+          "tripNotes": "No tartar sauce listed. Also operates Christmas market stall Domek 465.",
+          "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/food/big-fish-bistro.jpg",
+          "websiteUrl": "https://www.bigfish.wroclaw.pl/",
+          "rating": 4.8,
+          "ratingCount": 551
         }
       ],
       "drinksDetailed": [
@@ -2130,23 +2391,26 @@ export const polandJourney = {
         },
         {
           "id": "setka-bar",
-          "name": "Setka Bar",
+          "name": "Setka",
           "category": "vodka-house",
-          "categoryLabel": "24/7 PRL Retro Polish Vodka",
+          "categoryLabel": "Polish Tavern & Flavored Vodkas",
           "rating": 4.9,
           "ratingCount": "13,000+ reviews",
           "priceTier": "$",
           "priceEstimatePln": "15 - 40 PLN per person",
-          "address": "ul. Kazimierza Wielkiego 50, 50-077 Wrocław, Poland",
+          "address": "Kazimierza Wielkiego 50, Wrocław (main entrance; Leszczyńskiego 4 is back/corporate)",
           "lat": 51.10842,
           "lng": 17.02781,
           "neighborhood": "Stare Miasto (Near Solny)",
           "drinkType": "Flavored Polish Vodkas & PRL Snacks",
-          "signature": "Wyborowa Vodka Flights, Pickled Herring (Śledzik), Bigos, Homemade Lardo Bread",
-          "description": "High-energy 24/7 retro communist-era vodka bar adorned with vintage posters. Famous for ultra-affordable vodka flights and classic Polish bar snacks.",
-          "hours": "Open 24/7 daily",
+          "signature": "Schabowy XL, herring, and house nalewki / flavoured vodkas",
+          "description": "Classic Polish dishes (Schabowy XL, herring) with house nalewki / flavoured vodkas.",
+          "hours": "Mon-Wed 13:00-00:00",
           "websiteUrl": "https://www.facebook.com/setkawroclaw/",
-          "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/food/setka-bar.jpg"
+          "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/food/setka-bar.jpg",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 3 days (Dec 7-9)",
+          "tripNotes": "Main entrance at Kazimierza Wielkiego 50 (Leszczyńskiego 4 is back/corporate). Automatic 10% service charge for groups of 6+."
         },
         {
           "id": "alegrano",
@@ -2187,6 +2451,28 @@ export const polandJourney = {
           "hours": "Mon-Thu 4 PM-1 AM, Fri-Sat 4 PM-4 AM, Sun 4 PM-12 AM",
           "websiteUrl": "https://www.facebook.com/SzajbaBar/",
           "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/food/szajba.jpg"
+        },
+        {
+          "id": "pub-felicita",
+          "lat": 51.1089137,
+          "lng": 17.0296523,
+          "name": "Pub Felicita",
+          "category": "pub-bars",
+          "categoryLabel": "Italian Sports Pub",
+          "priceTier": "$$",
+          "priceEstimatePln": "30 - 65 PLN per person",
+          "address": "Plac Solny 16, Wrocław",
+          "neighborhood": "Plac Solny",
+          "drinkType": "Live Sports, Beer & Italian Pub Food",
+          "signature": "Burgers, pasta (Makaron Dnia), fries, and draft beer",
+          "description": "Italian pub showing live sports Sun-Wed; burgers, pasta (Makaron Dnia), fries, and beer.",
+          "hours": "Mon-Wed 16:00-24:00",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 3 days (Dec 7-9)",
+          "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/food/pub-felicita.jpg",
+          "websiteUrl": "https://www.facebook.com/pubfelicita/?ref=page_internal",
+          "rating": 4.4,
+          "ratingCount": 990
         }
       ],
       "cafesDetailed": [
@@ -2312,26 +2598,36 @@ export const polandJourney = {
         ],
         "barsAndClubs": [
           {
-            "name": "Beyond Music & Club (formerly HAH)",
-            "address": "Łaciarska 61, 50-123 Wrocław, Poland",
+            "name": "Beyond Music Club",
+            "address": "Łaciarska 61, Old Town, Wrocław",
             "lat": 51.108102,
             "lng": 17.03483,
-            "type": "Premier Dedicated LGBTQ+ Nightclub",
-            "description": "The flagship inclusive LGBTQ+ multi-room dance club in central Wrocław (formerly HAH). Features multiple dance floors, drag queen shows, pop/techno rooms, karaoke, and welcoming queer energy.",
-            "vibe": "High-energy queer dance floors, drag spectacles & multi-level party rooms",
+            "type": "Inclusive Multi-Room Club",
+            "description": "Inclusive club hosting YOEO MONDAY Erasmus/student party on Dec 7 (drag/burlesque are weekend/special events).",
+            "vibe": "YOEO MONDAY Erasmus/student party on Dec 7",
             "websiteUrl": "https://www.beyondmusicclub.pl/",
-            "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/food/beyond-club.jpg"
+            "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/food/beyond-club.jpg",
+            "id": "beyond-music-club",
+            "hours": "Mon 23:00-04:00/05:30 (Closed Tue-Wed)",
+            "tripStatus": "partial",
+            "tripStatusLabel": "Partial: Mon Dec 7 ONLY (Closed Tue-Wed)",
+            "tripNotes": "YOEO MONDAY Erasmus/student party on Dec 7; drag/burlesque are weekend/special events."
           },
           {
             "name": "Surowiec",
-            "address": "Ruska 46A, 50-079 Wrocław, Poland",
+            "address": "Ruska 46A (Neon Side courtyard), Wrocław",
             "lat": 51.11037,
             "lng": 17.024469,
-            "type": "Queer Cultural Bar & Alternative Club",
-            "description": "Located in the iconic Ruska 46 neon courtyard. A celebrated alternative queer haven hosting drag bingo, queer DJ sets, live indie music, and open-minded community gatherings.",
-            "vibe": "Post-industrial neon courtyard, drag bingo & eclectic queer sets",
+            "type": "Queer-Friendly Klubogaleria & Club-Bar",
+            "description": "Queer-friendly club-bar/gallery (klubogaleria) with DJs, exhibitions, and drag (karaoke is Thursdays, outside trip). Not wheelchair accessible.",
+            "vibe": "Neon Side courtyard club-gallery with DJs, exhibitions & drag",
             "websiteUrl": "https://www.facebook.com/surowiec.wro/",
-            "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/food/surowiec.jpg"
+            "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/food/surowiec.jpg",
+            "hours": "Tue 19:00-23:00, Wed 19:00-00:00 (Mon hours vary/likely closed; check @surowiec.wro)",
+            "tripStatus": "partial",
+            "tripStatusLabel": "Partial: Tue Dec 8 & Wed Dec 9 (Mon likely closed)",
+            "tripNotes": "Mon hours vary/likely closed (check @surowiec.wro). Karaoke is Thursdays (outside trip). Not wheelchair accessible.",
+            "id": "surowiec"
           },
           {
             "name": "Klubokawiarnia Mleczarnia",
@@ -2365,6 +2661,36 @@ export const polandJourney = {
             "vibe": "Late-night vodka shots, art deco nostalgia & post-club mingling",
             "websiteUrl": "https://www.facebook.com/pages/Przedwojenna-Bistro/135956789794298",
             "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/food/przedwojenna.jpg"
+          },
+          {
+            "id": "sikalafa",
+            "lat": 51.1099409,
+            "lng": 17.0246015,
+            "name": "Sikalafą",
+            "address": "Ruska 46C (Neon Side courtyard), Wrocław",
+            "type": "Queer-Friendly Neon Bar",
+            "description": "Eclectic, queer-friendly neon bar next door to Surowiec. Closed during Dec 7-9 Mon-Wed stay (open Fri-Sat only).",
+            "vibe": "Eclectic neon bar (Fri-Sat only)",
+            "hours": "Open Fri-Sat only (19:00-03:00)",
+            "tripStatus": "closed",
+            "tripStatusLabel": "CLOSED on all travel dates (Mon-Wed Dec 7-9)",
+            "tripNotes": "CLOSED during Dec 7-9 Mon-Wed stay (open Fri-Sat 19:00-03:00 only).",
+            "websiteUrl": "https://www.r46.pl/"
+          },
+          {
+            "id": "cactus-club",
+            "lat": 51.1103572,
+            "lng": 17.0195288,
+            "name": "Cactus Club",
+            "address": "Aleksandra Zelwerowicza 18A, Wrocław",
+            "type": "Men-Only Dance & Cruise Club",
+            "description": "Men-only dance and cruise club. Closed during Dec 7-9 Mon-Wed stay (open Thu-Sun only from 21:00).",
+            "vibe": "Men-only dance & cruise club (Thu-Sun only)",
+            "hours": "Open Thu-Sun only from 21:00",
+            "tripStatus": "closed",
+            "tripStatusLabel": "CLOSED on all travel dates (Mon-Wed Dec 7-9)",
+            "tripNotes": "CLOSED during Dec 7-9 Mon-Wed stay (open Thu-Sun from 21:00 only).",
+            "websiteUrl": "http://cactus.wroclaw.pl/"
           }
         ],
         "cafesAndDining": [
@@ -2387,14 +2713,38 @@ export const polandJourney = {
             "description": "Immersive 1980s Solidarity-themed restaurant beloved by progressive crowds for its playful subversive history and hearty Polish fare.",
             "signature": "Solidarność ribs, giant pierogi platters & bigos",
             "imageSrc": "/wayfinder/Poland-2026/images/wroclaw/food/konspira.jpg"
+          },
+          {
+            "id": "coffee-planet",
+            "lat": 51.115418,
+            "lng": 17.0226361,
+            "name": "Coffee Planet",
+            "address": "Księcia Witolda 60/3, Wrocław",
+            "type": "LGBTQ+-Friendly Café & Events Bar",
+            "description": "LGBTQ+-friendly café reopened Aug 2026 (wheelchair accessible). Tue Dec 8 Karaoke (20:00); Wed Dec 9 Quiz (19:00).",
+            "signature": "Specialty coffee, Tue Dec 8 Karaoke (20:00), Wed Dec 9 Quiz (19:00)",
+            "hours": "Mon-Wed 08:00-00:00",
+            "tripStatus": "open",
+            "tripStatusLabel": "Open all 3 days (Dec 7-9)",
+            "tripNotes": "Reopened Aug 2026; wheelchair accessible. Tue Dec 8 Karaoke (20:00); Wed Dec 9 Quiz (19:00).",
+            "websiteUrl": "https://www.facebook.com/coffeeplanetwroclaw/"
           }
         ],
         "communityAndCulture": [
           {
-            "name": "Równe Miejsce  -  Centrum LGBT+ Wrocław",
-            "type": "Official LGBTQ+ Community Center & Safe Space",
-            "description": "Run by association Kultura Równości at ul. Kniaziewicza 28. Wrocław's dedicated queer community center featuring a queer library, cultural evenings, support groups, and integration events.",
-            "highlight": "Kultura Równości community hub, workshops & library"
+            "name": "Równe Miejsce",
+            "type": "LGBT+ Community Center",
+            "description": "LGBT+ community center (relocated Sept 2026 to ul. Władysława Łokietka 2/1). Mon Dec 7 board games (18:30); Tue Dec 8 LesGo FLINTA meetup (19:00, no general drop-in).",
+            "highlight": "Mon & Wed 15:00-19:00 drop-in; Mon board games (18:30); Tue FLINTA event only",
+            "id": "rowne-miejsce",
+            "lat": 51.1178913,
+            "lng": 17.0346483,
+            "address": "ul. Władysława Łokietka 2/1, Wrocław",
+            "hours": "Mon & Wed 15:00-19:00 (Tue event only)",
+            "tripStatus": "partial",
+            "tripStatusLabel": "Partial: Mon & Wed drop-in; Tue event only",
+            "tripNotes": "Relocated Sept 2026 to ul. Władysława Łokietka 2/1. Mon Dec 7 board games (18:30); Tue Dec 8 LesGo FLINTA meetup (19:00, no general drop-in).",
+            "websiteUrl": "http://kulturarownosci.org/"
           },
           {
             "name": "Wrocław Pride (Marsz Równości)",
@@ -2432,9 +2782,9 @@ export const polandJourney = {
       "base": "Old Town / Stare Miasto",
       "focus": "Efficient midpoint: compact historic core, Cathedral Island, markets, cafés, and easy rail positioning.",
       "marketStrategy": "First Poznań market evening. Seasonal displays, possible ice-sculpture or market events.",
-      "dates": "Nov 21, 2026 - Jan 6, 2027 (Plac Wolności)",
-      "openingHours": "Open 11am-9pm. Open on Christmas Day.",
-      "hours": "Open 11am-9pm. Open on Christmas Day.",
+      "dates": "Nov 20, 2026 - Jan 6, 2027 (Plac Wolności & Stary Rynek)",
+      "openingHours": "Daily 11:00-21:00 (MTP Wed-Thu 15:00-21:00)",
+      "hours": "Daily 11:00-21:00 (MTP Wed-Thu 15:00-21:00)",
       "kaucja": "30 PLN (~$8.00 USD)",
       "foodTargets": [
         "Brovaria",
@@ -2611,7 +2961,7 @@ export const polandJourney = {
         ]
       },
       "quickReference": {
-        "dates": "Nov 21, 2026 - Jan 6, 2027",
+        "dates": "Nov 20, 2026 - Jan 6, 2027",
         "daylight": "Sunrise ~7:45 AM | Sunset ~3:40 PM (~8 hrs daylight)",
         "peakHours": "5:00 PM - 8:00 PM (Ferris wheel illuminations & stage shows)",
         "kaucja": "30 PLN (~$8.00 USD) deposit per mug (EXACT CASH REQUIRED)"
@@ -2688,17 +3038,17 @@ export const polandJourney = {
       "markets": [
         {
           "id": "poznan-plac-wolnosci",
-          "name": "Plac Wolności Christmas Market (Betlejem Poznańskie)",
+          "name": "Plac Wolności (Betlejem Poznańskie)",
           "shortName": "Plac Wolności",
           "location": "Plac Wolności, 60-914 Poznan, Poland",
           "lat": 52.4078438,
           "lng": 16.9273774,
           "dates": "Nov 21, 2026 - Jan 6, 2027",
-          "hours": "11:00 AM - 9:00 PM daily (Open Christmas Day)",
+          "hours": "Nov 20, 2026 - Jan 6, 2027 · Daily 11:00-21:00",
           "bestTime": "5:00 PM - 7:30 PM (Ferris wheel illuminations & stage performances)",
           "specialty": "St. Martin's Croissants, artisan ceramics, and giant illuminated ferris wheel",
-          "details": "The centerpiece of Betlejem Poznańskie featuring over 60 wooden stalls, an open-air ice rink, an illuminated ferris wheel, and holiday stages.",
-          "description": "Set on Poznań's grand public square, Betlejem Poznańskie on Plac Wolności features an illuminated 33-meter ferris wheel, authentic wooden stalls, hot mulled wine in commemorative boot mugs, and fresh Rogale Świętomarcińskie.",
+          "details": "Nov 20, 2026 - Jan 6, 2027. Hosts the 33-meter Ferris wheel (30 PLN/ride) and rollercoaster.",
+          "description": "Nov 20, 2026 - Jan 6, 2027. Hosts the 33-meter Ferris wheel (30 PLN/ride) and rollercoaster.",
           "highlights": [
             "33-meter Panoramic Ferris Wheel",
             "Official St. Martin's Croissant Bakeries",
@@ -2716,21 +3066,25 @@ export const polandJourney = {
             "Artisan Gingerbread Hearts"
           ],
           "imageSrc": "/wayfinder/Poland-2026/images/poznan/markets/poznan-plac-wolnosci.jpg",
-          "imageUrl": "/wayfinder/Poland-2026/images/poznan/markets/poznan-plac-wolnosci.jpg"
+          "imageUrl": "/wayfinder/Poland-2026/images/poznan/markets/poznan-plac-wolnosci.jpg",
+          "address": "Plac Wolności (Liberty Square), Poznań",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open both days (Dec 9-10)",
+          "tripNotes": "Hosts the 33-meter Ferris wheel (30 PLN/ride) and rollercoaster."
         },
         {
           "id": "poznan-stary-rynek",
-          "name": "Stary Rynek Old Market Square Fair",
+          "name": "Stary Rynek (Betlejem Poznańskie)",
           "shortName": "Stary Rynek",
           "location": "Stary Rynek, 61-772 Poznan, Poland",
           "lat": 52.4077551,
           "lng": 16.9337029,
           "dates": "Nov 21, 2026 - Dec 23, 2026",
-          "hours": "11:00 AM - 9:00 PM daily",
+          "hours": "Nov 21, 2026 - Jan 6, 2027 · Daily 11:00-21:00",
           "bestTime": "11:45 AM (Daily Town Hall Goat Clashing) & 6:00 PM (Dusk glow)",
           "specialty": "Historic Renaissance backdrop & international ice sculpture displays",
-          "details": "Surrounding the iconic 16th-century Renaissance Town Hall, this historic fair hosts the annual International Ice Sculpture Festival and regional Wielkopolska crafts.",
-          "description": "Framed by colorful merchant houses and the Renaissance Town Hall, Stary Rynek is the cultural heart of Poznań festivities with live woodcarvers, ice sculptors, and regional folk choirs. The historic square returned to full capacity in 2026 following the completion of a major multi-year infrastructure restoration, now offering wider pedestrian access to all corners of the market.",
+          "details": "Nov 21, 2026 - Jan 6, 2027. Steps from Bamberka and Hotel Brovaria. Features Christmas tree, ice rink, and 19th-century carousel (Ferris wheel is at Plac Wolności & MTP, not here). Thu Dec 10 Silent Disco on Ice (17:00-21:00).",
+          "description": "Nov 21, 2026 - Jan 6, 2027. Steps from Bamberka and Hotel Brovaria. Features Christmas tree, ice rink, and 19th-century carousel (Ferris wheel is at Plac Wolności & MTP, not here). Thu Dec 10 Silent Disco on Ice (17:00-21:00).",
           "highlights": [
             "International Ice Sculpture Festival Competitions",
             "Renaissance Town Hall & Goat Clock Tower Backdrop",
@@ -2748,21 +3102,25 @@ export const polandJourney = {
             "Natural Beeswax Candles"
           ],
           "imageSrc": "/wayfinder/Poland-2026/images/poznan/markets/poznan-stary-rynek.jpg",
-          "imageUrl": "/wayfinder/Poland-2026/images/poznan/markets/poznan-stary-rynek.jpg"
+          "imageUrl": "/wayfinder/Poland-2026/images/poznan/markets/poznan-stary-rynek.jpg",
+          "address": "Stary Rynek (Old Market Square), Poznań",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open both days (Dec 9-10)",
+          "tripNotes": "Steps from Bamberka and Hotel Brovaria. Features Christmas tree, ice rink, and 19th-century carousel (Ferris wheel is at Plac Wolności & MTP, not here). Thu Dec 10 Silent Disco on Ice (17:00-21:00)."
         },
         {
           "id": "poznan-mtp",
-          "name": "Międzynarodowe Targi Poznańskie (MTP) Winter Fair",
-          "shortName": "Targi MTP",
+          "name": "MTP Fairgrounds (Betlejem Poznańskie)",
+          "shortName": "MTP Fairgrounds",
           "location": "Pawilon 12 (Pałac Targowy), Głogowska 14, 60-702 Poznan, Poland",
-          "lat": 52.4030144,
-          "lng": 16.9079869,
+          "lat": 52.4033291,
+          "lng": 16.9103143,
           "dates": "Dec 1, 2026 - Dec 22, 2026",
-          "hours": "12:00 PM - 8:00 PM daily",
+          "hours": "Nov 14 - Dec 20, 2026 · Wed-Thu 15:00-21:00 (closed Mondays; no morning access Dec 9-10)",
           "bestTime": "4:30 PM - 7:00 PM (Family light labyrinth & workshops)",
           "specialty": "Indoor-outdoor winter wonderland with massive light installations",
-          "details": "A contemporary winter fair hosted at Poland’s premier exhibition grounds featuring illuminated light labyrinths, indoor artisan gift halls, and gourmet culinary pavilions.",
-          "description": "MTP Winter Fair transforms the historic trade fair grounds with thousands of twinkling LEDs, covered winter artisan pavilions, food trucks, and interactive family activities.",
+          "details": "Nov 14 - Dec 20, 2026. Second Ferris wheel, Booster ride, 16 m tree, and Thursday karaoke. Opens at 15:00 on Wed-Thu (no morning access Dec 9-10).",
+          "description": "Nov 14 - Dec 20, 2026. Second Ferris wheel, Booster ride, 16 m tree, and Thursday karaoke. Opens at 15:00 on Wed-Thu (no morning access Dec 9-10).",
           "highlights": [
             "Massive Walk-Through LED Light Labyrinth",
             "Indoor Heated Artisan Market Pavilions",
@@ -2780,7 +3138,11 @@ export const polandJourney = {
             "Artisan Winter Textiles"
           ],
           "imageSrc": "/wayfinder/Poland-2026/images/poznan/markets/poznan-mtp.jpg",
-          "imageUrl": "/wayfinder/Poland-2026/images/poznan/markets/poznan-mtp.jpg"
+          "imageUrl": "/wayfinder/Poland-2026/images/poznan/markets/poznan-mtp.jpg",
+          "address": "ul. Głogowska 10, Poznań",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open both days (Dec 9-10 · Afternoons/Evenings)",
+          "tripNotes": "No morning access Dec 9-10 (opens 15:00). Second Ferris wheel, Booster ride, 16 m tree, and Thursday karaoke."
         }
       ],
       "mustSee": [
@@ -2988,16 +3350,20 @@ export const polandJourney = {
           "categoryLabel": "Must-Have & Heritage",
           "priceTier": "$$",
           "priceEstimatePln": "50 - 95 PLN per person",
-          "address": "Stary Rynek 2, 61-772 Poznan, Poland",
+          "address": "Stary Rynek 2, Poznań",
           "lat": 52.4085827,
           "lng": 16.933367,
           "neighborhood": "Stare Miasto (Old Market Square)",
           "cuisine": "Traditional Bambrzy & Greater Poland Heritage",
-          "signature": "Poznań Duck with Red Cabbage & Steamed Pyzy, Czernina Soup, Baked Zander",
-          "description": "Tribute restaurant honoring the 18th-century German Bambrzy settlers who shaped Poznań folklore, offering warm authentic dining beside the famous Bamberka fountain.",
+          "signature": "Goose with pyzy and żurek in bread",
+          "description": "Traditional cooking since 1972 in large portions. Goose with pyzy and żurek in bread.",
           "imageSrc": "/wayfinder/Poland-2026/images/poznan/food/bamberka.jpg",
           "imageUrl": "/wayfinder/Poland-2026/images/poznan/food/bamberka.jpg",
-          "websiteUrl": "https://bamberka.com.pl"
+          "websiteUrl": "https://bamberka.com.pl",
+          "hours": "12:00-21:00 (Google) / 10:00-23:00 (website; confirm past 21:00)",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open both days (Dec 9-10)",
+          "tripNotes": "Hours conflict between Google (12:00-21:00) and website (10:00-23:00); confirm if visiting past 21:00."
         },
         {
           "id": "wiejskie-jadlo-poznan",
@@ -3052,6 +3418,51 @@ export const polandJourney = {
           "imageSrc": "/wayfinder/Poland-2026/images/poznan/food/muga-poznan.jpg",
           "imageUrl": "/wayfinder/Poland-2026/images/poznan/food/muga-poznan.jpg",
           "websiteUrl": "https://restauracjamuga.pl"
+        },
+        {
+          "id": "restauracja-rynek-95",
+          "lat": 52.40889,
+          "lng": 16.9342179,
+          "name": "Restauracja Rynek 95",
+          "category": "local",
+          "categoryLabel": "Vaulted Brick Cellar Tavern",
+          "priceTier": "$$",
+          "priceEstimatePln": "55 - 105 PLN per person",
+          "address": "Stary Rynek 95, Poznań",
+          "neighborhood": "Stary Rynek",
+          "cuisine": "Traditional Polish Cellar Dining",
+          "signature": "Handmade pierogi and regional Polish classics",
+          "description": "Vaulted brick cellar serving pierogi (pork knuckle in beer not listed on May 2026 menu). Menu warns of 30-90 min waits; reserve ahead.",
+          "hours": "12:00-23:00 (kitchen until 22:30)",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open both days (Dec 9-10)",
+          "tripNotes": "Menu warns of 30-90 min waits; reserve ahead. Pork knuckle in beer not listed on May 2026 menu.",
+          "imageSrc": "/wayfinder/Poland-2026/images/poznan/food/restauracja-rynek-95.jpg",
+          "websiteUrl": "https://rynek95.pl/",
+          "rating": 4.6,
+          "ratingCount": 7692
+        },
+        {
+          "id": "fat-bob-burger",
+          "lat": 52.4090689,
+          "lng": 16.9357678,
+          "name": "Fat Bob Burger",
+          "category": "local",
+          "categoryLabel": "Pub-Style Eats · Smash & Beef Burgers",
+          "priceTier": "$$",
+          "priceEstimatePln": "40 - 70 PLN per person",
+          "address": "Kramarska 21, Poznań",
+          "neighborhood": "Stare Miasto (Off Stary Rynek)",
+          "cuisine": "Smash Burgers & Craft Burgers",
+          "signature": "Smash burgers and 200 g beef burgers",
+          "description": "Smash burgers and 200 g beef burgers (rated 4.6 on Google Maps / 4.8 on Zjedz.my).",
+          "hours": "12:00-22:00",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open both days (Dec 9-10)",
+          "imageSrc": "/wayfinder/Poland-2026/images/poznan/food/fat-bob-burger.jpg",
+          "websiteUrl": "https://fat-bob-burger.menu.pl/",
+          "rating": 4.6,
+          "ratingCount": 7053
         }
       ],
       "drinksDetailed": [
@@ -3089,6 +3500,28 @@ export const polandJourney = {
           "imageSrc": "/wayfinder/Poland-2026/images/poznan/food/ministerstwo-browaru.jpg",
           "imageUrl": "/wayfinder/Poland-2026/images/poznan/food/ministerstwo-browaru.jpg",
           "websiteUrl": "https://ministerstwobrowaru.pl"
+        },
+        {
+          "id": "royalpub-poznan",
+          "lat": 52.4067788,
+          "lng": 16.9203823,
+          "name": "RoyalPub",
+          "category": "pub-bars",
+          "categoryLabel": "British Pub (4.9★)",
+          "priceTier": "$$",
+          "priceEstimatePln": "35 - 75 PLN per person",
+          "address": "Święty Marcin 71, Poznań",
+          "neighborhood": "Centrum (Święty Marcin)",
+          "drinkType": "British Pub, Guinness & Full Breakfast",
+          "signature": "Fish and chips, Royal Burger, Full English Breakfast, and Guinness on tap",
+          "description": "British pub rated 4.9/5. Fish and chips, Royal Burger, Full English Breakfast, and Guinness on tap.",
+          "hours": "08:00-23:00",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open both days (Dec 9-10)",
+          "imageSrc": "/wayfinder/Poland-2026/images/poznan/food/royalpub-poznan.jpg",
+          "websiteUrl": "https://royalpubpoznan.pl/",
+          "rating": 4.9,
+          "ratingCount": 481
         }
       ],
       "cafesDetailed": [
@@ -3123,9 +3556,9 @@ export const polandJourney = {
       "base": "Day Stop Only (4-6 Hours)",
       "focus": "Time-boxed medieval break: station luggage lockers, Copernicus highlights, Rynek Staromiejski, quick lunch, and onward train.",
       "marketStrategy": "Maximize 4-6 hours: walk straight from the bus/station to Rynek Staromiejski, try authentic Toruń gingerbread, and grab lunch at a nearby spot.",
-      "dates": "Nov 21, 2026 - Dec 21, 2026",
-      "openingHours": "Mon-Thu 12pm-9pm, Fri 12pm-10pm, Sat 10am-10pm, Sun 10am-9pm.",
-      "hours": "Mon-Thu 12pm-9pm, Fri 12pm-10pm, Sat 10am-10pm, Sun 10am-9pm.",
+      "dates": "Nov 20, 2026 - Jan 6, 2027",
+      "openingHours": "Thu 12:30-20:30 (stalls open after midday)",
+      "hours": "Thu 12:30-20:30 (stalls open after midday)",
       "kaucja": "30 PLN (~$8.00 USD)",
       "foodTargets": [
         "Karczma Spichrz",
@@ -3178,7 +3611,7 @@ export const polandJourney = {
         }
       ],
       "quickReference": {
-        "dates": "Nov 21, 2026 - Dec 21, 2026",
+        "dates": "Nov 20, 2026 - Jan 6, 2027",
         "daylight": "Sunrise ~7:45 AM | Sunset ~3:35 PM (~7.8 hrs daylight)",
         "peakHours": "4:30 PM - 7:30 PM (Gothic Town Hall illumination & gingerbread aromas)",
         "kaucja": "30 PLN (~$8.00 USD) deposit per mug (EXACT CASH REQUIRED)"
@@ -3221,17 +3654,17 @@ export const polandJourney = {
       "markets": [
         {
           "id": "torun-rynek-staromiejski",
-          "name": "Rynek Staromiejski Medieval Christmas Market",
+          "name": "Rynek Staromiejski (Toruń Christmas Market)",
           "shortName": "Rynek Staromiejski",
           "location": "Rynek Staromiejski, 87-114 Toruń, Poland",
           "lat": 53.0105442,
           "lng": 18.6037339,
           "dates": "Nov 21, 2026 - Dec 21, 2026",
-          "hours": "Mon-Thu 12:00 PM - 9:00 PM, Fri 12:00 PM - 10:00 PM, Sat 10:00 AM - 10:00 PM, Sun 10:00 AM - 9:00 PM",
+          "hours": "Nov 20, 2026 - Jan 6, 2027 · Thu 12:30-20:30",
           "bestTime": "4:30 PM - 7:00 PM (Gothic Town Hall illumination & gingerbread aromas)",
           "specialty": "Authentic 700-year-old Toruń gingerbread, spiced honey wines, and Gothic square ambiance",
-          "details": "Nestled beneath the towering red-brick 13th-century Town Hall and Copernicus Monument, Toruń’s Christmas Market is famous for world-renowned spiced gingerbread and warm medieval charm.",
-          "description": "Enclosed by intact 13th-century brick Gothic townhouses, Toruń's market fills the medieval square with festive wooden chalets.",
+          "details": "Nov 20, 2026 - Jan 6, 2027 (~100 exhibitors) around the Copernicus statue. Stalls open at 12:30, so plan your visit after midday.",
+          "description": "Nov 20, 2026 - Jan 6, 2027 (~100 exhibitors) around the Copernicus statue. Stalls open at 12:30, so plan your visit after midday.",
           "highlights": [
             "Authentic Toruń Pierniki (Katarzynki & Heart Molds)",
             "Copernicus Monument & Gothic Ratusz Illumination",
@@ -3246,7 +3679,11 @@ export const polandJourney = {
             "Hand-Painted Copernicus Glass Ornaments"
           ],
           "imageSrc": "/wayfinder/Poland-2026/images/torun/markets/torun-rynek-staromiejski.jpg",
-          "imageUrl": "/wayfinder/Poland-2026/images/torun/markets/torun-rynek-staromiejski.jpg"
+          "imageUrl": "/wayfinder/Poland-2026/images/torun/markets/torun-rynek-staromiejski.jpg",
+          "address": "Rynek Staromiejski (Old Town Square, by Copernicus statue), Toruń",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open on Thu Dec 10 (12:30-20:30)",
+          "tripNotes": "~100 exhibitors. Stalls open at 12:30, so plan after midday."
         }
       ],
       "mustSee": [
@@ -3346,21 +3783,24 @@ export const polandJourney = {
       "restaurantsDetailed": [
         {
           "id": "karczma-spichrz",
-          "name": "Karczma Spichrz",
+          "name": "Restauracja Spichrz",
           "category": "must-haves",
           "categoryLabel": "Must-Have & Historic Granary",
           "priceTier": "$$",
           "priceEstimatePln": "50 - 100 PLN per person",
-          "address": "Mostowa 1",
+          "address": "Mostowa 1, Toruń",
           "lat": 53.0087101,
           "lng": 18.6086621,
           "neighborhood": "Stare Miasto (Vistula Gate)",
           "cuisine": "Authentic Kuyavian & Old Polish Hearth Cooking",
-          "signature": "Roasted Pork Ribs in Gingerbread Glaze",
-          "description": "Inside a monumental 18th-century timber-framed granary. Excellent for a fast, atmospheric sit-down lunch.",
+          "signature": "Żur Kujawski, handmade pierogi, and roast duck",
+          "description": "Restored 300-year-old granary serving Żur Kujawski, handmade pierogi, and roast duck.",
           "imageSrc": "/wayfinder/Poland-2026/images/torun/food/karczma-spichrz.jpg",
           "imageUrl": "/wayfinder/Poland-2026/images/torun/food/karczma-spichrz.jpg",
-          "websiteUrl": "https://spichrz.pl"
+          "websiteUrl": "https://spichrz.pl",
+          "hours": "Thu 13:00-22:00 (à la carte)",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open on Thu Dec 10"
         },
         {
           "id": "manekin-torun",
@@ -3379,6 +3819,74 @@ export const polandJourney = {
           "imageSrc": "/wayfinder/Poland-2026/images/torun/food/manekin-torun.jpg",
           "imageUrl": "/wayfinder/Poland-2026/images/torun/food/manekin-torun.jpg",
           "websiteUrl": "https://manekin.pl"
+        },
+        {
+          "id": "pod-modrym-fartuchem",
+          "lat": 53.0111722,
+          "lng": 18.6110468,
+          "name": "Gospoda Pod Modrym Fartuchem",
+          "category": "local",
+          "categoryLabel": "Historic Inn (Est. 1489)",
+          "priceTier": "$$",
+          "priceEstimatePln": "45 - 90 PLN per person",
+          "address": "Rynek Nowomiejski 8, Toruń",
+          "neighborhood": "New Town Square (Rynek Nowomiejski)",
+          "cuisine": "Traditional 15th-Century Polish Inn",
+          "signature": "Traditional Kuyavian tavern dishes and roasted meats",
+          "description": "Traditional inn with history dating to 1489 (15th century).",
+          "hours": "Thu 13:00-22:00 (Google) / 12:00-23:00 (website)",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open on Thu Dec 10",
+          "imageSrc": "/wayfinder/Poland-2026/images/torun/food/pod-modrym-fartuchem.jpg",
+          "websiteUrl": "https://podmodrymfartuchem.pl/",
+          "rating": 4.5,
+          "ratingCount": 2448
+        },
+        {
+          "id": "bar-malgoska",
+          "lat": 53.0109718,
+          "lng": 18.6063032,
+          "name": "Bar Małgośka",
+          "category": "cheap",
+          "categoryLabel": "Classic Społem Milk Bar",
+          "priceTier": "$",
+          "priceEstimatePln": "11 - 36 PLN per person",
+          "address": "Szczytna 10/12, Toruń",
+          "neighborhood": "Old Town (Stare Miasto)",
+          "cuisine": "Classic Społem Milk Bar",
+          "signature": "Soups (11 PLN), full schabowy dinner (36 PLN)",
+          "description": "Classic Społem milk bar for home-cooked lunch (closes 17:00). Soups 11 PLN; full schabowy dinner 36 PLN.",
+          "hours": "Thu 10:00-17:00 (Google) / 09:00-17:00 (website)",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open on Thu Dec 10 (Closes 17:00)",
+          "tripNotes": "Closes at 17:00; ideal for daytime stop lunch.",
+          "imageSrc": "/wayfinder/Poland-2026/images/torun/food/bar-malgoska.jpg",
+          "websiteUrl": "",
+          "rating": 3.9,
+          "ratingCount": 2425
+        },
+        {
+          "id": "smash-burger-torun",
+          "lat": 53.0111246,
+          "lng": 18.6048409,
+          "name": "Smash Burger and Belgian Fries",
+          "category": "cheap",
+          "categoryLabel": "Pub-Style Eats · Quick-Bite Smash Burgers",
+          "priceTier": "$",
+          "priceEstimatePln": "25 - 45 PLN per person",
+          "address": "Szewska 25, Toruń",
+          "neighborhood": "Old Town (Stare Miasto)",
+          "cuisine": "Quick-Bite Smash Burgers & Fries",
+          "signature": "Smash burgers, cheeseburgers, and Belgian fries",
+          "description": "Quick-bite spot for smash burgers, cheeseburgers, and Belgian fries (no restroom or table service).",
+          "hours": "Thu 11:00-22:00",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open on Thu Dec 10",
+          "tripNotes": "No restroom or table service.",
+          "imageSrc": "/wayfinder/Poland-2026/images/torun/food/smash-burger-torun.jpg",
+          "websiteUrl": "https://www.facebook.com/fryrogi/",
+          "rating": 4.5,
+          "ratingCount": 916
         }
       ],
       "drinksDetailed": [
@@ -3399,6 +3907,29 @@ export const polandJourney = {
           "imageSrc": "/wayfinder/Poland-2026/images/torun/food/jan-olbracht-browar-staromiejski.jpg",
           "imageUrl": "/wayfinder/Poland-2026/images/torun/food/jan-olbracht-browar-staromiejski.jpg",
           "websiteUrl": "https://browar-olbracht.pl"
+        },
+        {
+          "id": "pub-mentzen-torun",
+          "lat": 53.0105415,
+          "lng": 18.6052215,
+          "name": "Pub Mentzen Toruń",
+          "category": "pub-bars",
+          "categoryLabel": "Themed Burger & Beer Pub",
+          "priceTier": "$$",
+          "priceEstimatePln": "35 - 70 PLN per person",
+          "address": "Rynek Staromiejski 36/38, Toruń",
+          "neighborhood": "Old Town Square",
+          "drinkType": "Craft Beer, Burgers & Fries",
+          "signature": "Burgers, fries, and craft beers",
+          "description": "Political-themed pub serving burgers and fries (2024 Gigaburger challenge unverified for 2026).",
+          "hours": "Thu 16:00-23:00 (closed for lunch)",
+          "tripStatus": "partial",
+          "tripStatusLabel": "Open afternoon/evening ONLY (Thu 16:00-23:00)",
+          "tripNotes": "Closed for lunch (opens 16:00). 2024 Gigaburger challenge unverified for 2026.",
+          "imageSrc": "/wayfinder/Poland-2026/images/torun/food/pub-mentzen-torun.jpg",
+          "websiteUrl": "https://pubmentzen.pl/",
+          "rating": 4.4,
+          "ratingCount": 2725
         }
       ],
       "cafesDetailed": [
@@ -3465,6 +3996,70 @@ export const polandJourney = {
             "title": "Return to the Station",
             "description": "Walk back to Plac Rapackiego. Catch Bus 22 or 27 heading South back across the bridge to Toruń Główny. Retrieve your luggage from the lockers and board your onward train.",
             "icon": "Train"
+          }
+        ]
+      },
+      "lgbtq": {
+        "title": "LGBTQ+ Traveler's Guide to Toruń",
+        "subtitle": "Queer-friendly Old Town cafés and the Centrum Równik community hub",
+        "overview": "Toruń has 0 dedicated gay bars, but its UNESCO-listed university Old Town offers welcoming specialty cafés and community support. Projekt Nano on Podmurna 14 is a warm queer-friendly coffee stop, while Centrum Równik (Mostowa 9/41) serves as the local LGBTQ+ community hub.",
+        "primaryArea": "Old Town (Stare Miasto)",
+        "landmark": "Projekt Nano & Centrum Równik",
+        "landmarkDescription": "Gay-friendly specialty café on Podmurna 14 and the local LGBTQ+ community center on Mostowa 9/41.",
+        "imageUrl": "/wayfinder/Poland-2026/images/torun/attractions/lgbtq-torun.jpg",
+        "safetyAndLegal": {
+          "legalContext": "Toruń is a compact university town; while lacking dedicated gay nightlife, central Old Town cafés and cultural spaces are friendly to international visitors.",
+          "safetyRating": "Generally Safe (University Old Town)",
+          "pdaAdvice": "Public Displays of Affection: Standard urban caution applies outside busy Old Town daytime corridors.",
+          "helplines": [
+            {
+              "name": "Centrum Równik",
+              "contact": "Mostowa 9/41, Toruń - local LGBTQ+ community hub (stowarzyszenierownik.pl)"
+            }
+          ]
+        },
+        "neighborhoods": [
+          {
+            "name": "Stare Miasto (Old Town)",
+            "vibe": "UNESCO Gothic streets & student cafés",
+            "description": "Compact walkable core around Rynek Staromiejski, Podmurna, and Mostowa hosting Toruń’s queer-friendly coffee spots and community space."
+          }
+        ],
+        "barsAndClubs": [],
+        "cafesAndDining": [
+          {
+            "id": "projekt-nano",
+            "lat": 53.0100025,
+            "lng": 18.6090351,
+            "name": "Projekt Nano",
+            "address": "Podmurna 14, Old Town, Toruń",
+            "type": "Gay-Friendly Specialty Café & Bakery (4.9★)",
+            "description": "Gay-friendly specialty coffee and homemade pastries café (rated 4.9/5). Note: Toruń has 0 dedicated gay bars; Centrum Równik (Mostowa 9/41) is the local LGBTQ+ community hub.",
+            "signature": "Specialty coffee and homemade pastries",
+            "hours": "Daily 10:00-19:30",
+            "tripStatus": "open",
+            "tripStatusLabel": "Open on Thu Dec 10",
+            "tripNotes": "Toruń has 0 dedicated gay bars; Centrum Równik (Mostowa 9/41) is the local LGBTQ+ community hub.",
+            "websiteUrl": "https://www.facebook.com/projektnano/"
+          }
+        ],
+        "communityAndCulture": [
+          {
+            "id": "centrum-rownik",
+            "lat": 53.00945,
+            "lng": 18.608342,
+            "name": "Centrum Równik",
+            "address": "Mostowa 9/41, Old Town, Toruń",
+            "type": "Local LGBTQ+ Community Hub",
+            "description": "Toruń’s local LGBTQ+ community hub supporting queer cultural events, meetups, and regional equality advocacy.",
+            "highlight": "Local LGBTQ+ community hub on Mostowa 9/41 (Toruń has 0 dedicated gay bars)",
+            "websiteUrl": "https://stowarzyszenierownik.pl/"
+          }
+        ],
+        "winterExperiences": [
+          {
+            "title": "Warm Pastries & Coffee at Projekt Nano",
+            "description": "Take a mid-afternoon break from the Rynek Staromiejski market with specialty coffee and pastries on Podmurna 14."
           }
         ]
       }
@@ -3575,7 +4170,7 @@ export const polandJourney = {
       "lgbtq": {
         "title": "LGBTQ+ Traveler's Guide to Gdańsk & Tricity",
         "subtitle": "Baltic City of Freedom, Tolerado Association, Bunkier Club, and Stare Przedmieście",
-        "overview": "As the historic birthplace of Solidarity, Gdańsk proudly embodies the spirit of freedom, tolerance, and open maritime culture. Gdańsk was the first Polish city to adopt a comprehensive Model of Equal Treatment (Model na rzecz Równego Traktowania). Driven by the influential regional advocacy group Tolerado, Gdańsk and the broader Tricity (Sopot, Gdynia) offer an open and progressive coastal haven with vibrant multi-level nightlife at Bunkier Club and welcoming amber-lit cellar taverns along Piwna and Mariacka streets.",
+        "overview": "As the historic birthplace of Solidarity, Gdańsk embodies open maritime culture and was the first Polish city to adopt a comprehensive Model of Equal Treatment. Note for Dec 2026: HAH Gdańsk is permanently closed with no in-city successor; the closest dedicated LGBTQ+ club is Joy Club Sopot (ul. Armii Krajowej 111, Sopot, open Fri-Sat from 22:00 via a 20-min SKM train). Inside Gdańsk, 100cznia, Cooltura Okopowa 7, Pub Red Light, and Józef K. anchor queer-friendly nightlife.",
         "primaryArea": "Główne Miasto (Main Town) & Dolne Miasto",
         "landmark": "Bunkier Club & Motława Waterfront",
         "landmarkDescription": "A massive 6-story converted wartime air-raid bunker turned into an eclectic arts venue and inclusive multi-floor nightclub near the Old Town.",
@@ -3617,12 +4212,63 @@ export const polandJourney = {
             "imageUrl": "/wayfinder/Poland-2026/images/gdansk/food/bunkier-club-gdansk.jpg"
           },
           {
-            "name": "Red Light Pub",
-            "address": "ul. Piwna 28",
-            "type": "Artsy Queer-Welcoming Craft Beer Pub",
-            "description": "Intimate, atmospheric pub on picturesque Piwna street serving curated Polish craft beers, ciders, and vinyl beats in a cozy red-lit haven.",
-            "vibe": "Craft beers, red neon lights & bohemian chats",
-            "imageUrl": "/wayfinder/Poland-2026/images/gdansk/food/red-light-pub-gdansk.jpg"
+            "name": "Pub Red Light",
+            "address": "ul. Piwna 28/31, Main Town, Gdańsk",
+            "type": "Gay-Friendly Mainstream Pub",
+            "description": "Gdańsk's most reliably gay-friendly mainstream pub; red-lit rooms and pizza.",
+            "vibe": "Red-lit rooms, pizza & reliably gay-friendly mainstream crowd",
+            "imageUrl": "/wayfinder/Poland-2026/images/gdansk/food/red-light-pub-gdansk.jpg",
+            "id": "pub-red-light",
+            "lat": 54.3493062,
+            "lng": 18.6521693,
+            "hours": "Thu & Sun 14:00-02:00, Fri-Sat 14:00-02:50",
+            "tripStatus": "open",
+            "tripStatusLabel": "Open all 4 days (Dec 10-13)",
+            "websiteUrl": "https://www.facebook.com/redlight.gdansk/"
+          },
+          {
+            "id": "100cznia-gdansk",
+            "lat": 54.3637864,
+            "lng": 18.6450695,
+            "name": "100cznia",
+            "address": "ul. Księdza Jerzego Popiełuszki 5 (Shipyard; winter indoor spaces: 100cznia Inside at Malarzy 86 & Building 31B), Gdańsk",
+            "type": "Year-Round Shipyard Cultural Hub",
+            "description": "Year-round shipyard cultural hub with winter indoor venues and ice rink (opens Dec 5). Hosts queer-inclusive events (note: Gdańsk Queer Carnival is at nearby Plenum, Elektryków 1/4).",
+            "vibe": "Winter indoor shipyard hub, ice rink & queer-inclusive events",
+            "hours": "Thu 12:00/13:00-00:00, Fri-Sat to 02:00, Sun to 00:00",
+            "tripStatus": "open",
+            "tripStatusLabel": "Open all 4 days (Dec 10-13)",
+            "tripNotes": "Winter indoor spaces: 100cznia Inside at Malarzy 86 & Building 31B; ice rink opens Dec 5. Gdańsk Queer Carnival is at nearby Plenum, Elektryków 1/4.",
+            "websiteUrl": "https://100cznia.pl/"
+          },
+          {
+            "id": "cooltura-gdansk",
+            "lat": 54.3488784,
+            "lng": 18.6465963,
+            "name": "Cooltura Okopowa 7",
+            "address": "ul. Okopowa 7, Main Town, Gdańsk",
+            "type": "Gay-Friendly Late-Night Dance Club",
+            "description": "Gay-friendly late-night dance/music club (DJs, bottle service) rather than a cocktail bar. Relocated to ul. Okopowa 7.",
+            "vibe": "Late-night DJs, dancefloor & bottle service",
+            "hours": "Thu & Sun 22:00-05:00, Fri-Sat 21:00-05:00",
+            "tripStatus": "open",
+            "tripStatusLabel": "Open all 4 days (Dec 10-13)",
+            "tripNotes": "Relocated to ul. Okopowa 7. Late-night dance/music club (DJs, bottle service), not a cocktail bar.",
+            "websiteUrl": "https://coolturaokopowa7.pl/"
+          },
+          {
+            "id": "jozef-k-gdansk",
+            "lat": 54.3503972,
+            "lng": 18.6496075,
+            "name": "Józef K.",
+            "address": "ul. Piwna 1/2, Main Town, Gdańsk",
+            "type": "Bohemian Kafka-Themed Café-Bar",
+            "description": "Artsy, Kafka-themed bohemian cafe-bar welcoming diverse crowds.",
+            "vibe": "Artsy Kafka-themed bohemian cafe-bar",
+            "hours": "Thu 10:00-01:00, Fri-Sat 10:00-02:30, Sun 10:00-00:00",
+            "tripStatus": "open",
+            "tripStatusLabel": "Open all 4 days (Dec 10-13)",
+            "websiteUrl": "http://www.jozefk.pl/"
           }
         ],
         "cafesAndDining": [
@@ -3722,17 +4368,17 @@ export const polandJourney = {
       "markets": [
         {
           "id": "gdansk-targ-weglowy",
-          "name": "Targ Węglowy Main Christmas Market (Jarmark Bożonarodzeniowy)",
+          "name": "Targ Węglowy (Gdańsk Christmas Market)",
           "shortName": "Targ Węglowy",
           "location": "Targ Węglowy, 80-836 Gdańsk, Poland",
           "lat": 54.3509016,
           "lng": 18.6481787,
           "dates": "Nov 20, 2026 - Dec 23, 2026",
-          "hours": "Sun-Thu 12:00 PM - 8:00 PM, Fri-Sat 12:00 PM - 9:00 PM (Closed Dec 24/25)",
+          "hours": "Nov 20 - Dec 23, 2026 · Thu & Sun 12:00-20:00, Fri-Sat 12:00-21:00 · Free entry",
           "bestTime": "5:00 PM - 7:30 PM (Lucek the Moose speeches & carousel lights)",
           "specialty": "Talking Moose Lucek, 3-story Advent Pyramid, and Baltic Amber gifts",
-          "details": "Voted among the best European Christmas Markets, Gdańsk's fair features romantic Venetian carousels, an illuminated talking moose animatronic, and hundreds of Hanseatic chalets.",
-          "description": "Set against the historic Prison Tower and Great Armoury, Gdańsk's Christmas Market charms visitors with the animatronic Lucek the Moose, glowing Venetian carousel, steaming Grzaniec Gdański in boot mugs, and artisan Baltic amber craftsmen.",
+          "details": "Nov 20 - Dec 23, 2026 · Free entry. Set against the historic Prison Tower and Great Armoury with Lucek the Talking Moose, Venetian carousel, and 30 PLN refundable deposit for ceramic mugs.",
+          "description": "Nov 20 - Dec 23, 2026 · Free entry. Set against the historic Prison Tower and Great Armoury with Lucek the Talking Moose, Venetian carousel, and 30 PLN refundable deposit for ceramic mugs.",
           "highlights": [
             "Animatronic Talking Moose (Łoś Lucek)",
             "19th-Century Double-Decker Venetian Carousel",
@@ -3750,21 +4396,25 @@ export const polandJourney = {
             "Ceramic Gdańsk Merchant House Miniatures"
           ],
           "imageSrc": "/wayfinder/Poland-2026/images/gdansk/markets/gdansk-targ-weglowy.jpg",
-          "imageUrl": "/wayfinder/Poland-2026/images/gdansk/markets/gdansk-targ-weglowy.jpg"
+          "imageUrl": "/wayfinder/Poland-2026/images/gdansk/markets/gdansk-targ-weglowy.jpg",
+          "address": "Targ Węglowy (Coal Market), Gdańsk",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 4 days (Dec 10-13)",
+          "tripNotes": "30 PLN refundable deposit for ceramic mugs."
         },
         {
           "id": "gdansk-tkacka",
-          "name": "Ulica Tkacka & Zbrojownia Artisans Fair",
-          "shortName": "Ulica Tkacka",
+          "name": "Great Armoury (Wielka Zbrojownia)",
+          "shortName": "Great Armoury",
           "location": "Tkacka, 80-836 Gdańsk, Poland",
           "lat": 54.3500222,
           "lng": 18.6490434,
           "dates": "Nov 20, 2026 - Dec 23, 2026",
-          "hours": "12:00 PM - 8:00 PM daily",
+          "hours": "Thu & Sun 12:00-20:00, Fri-Sat 12:00-21:00",
           "bestTime": "4:00 PM - 6:30 PM (Fine jewelry browsing & hot mead tastings)",
           "specialty": "High-end Polish design, fine Baltic amber art, and artisanal honey wine",
-          "details": "An artisan extension extending past the Great Armoury along Tkacka street, featuring curated Polish fashion designers, jewelers, and craft spirits.",
-          "description": "Radiating from the Renaissance Great Armoury, this boutique pedestrian lane offers refined shopping for Baltic amber artists, hand-loomed woolens, and warm spice liqueurs.",
+          "details": "Second Jarmark zone with 19 indoor craft/art stalls and Zbrojownia na Święta après-ski (Smaki Pomorza food fair was Nov 20-22 only; outdoor food stalls sit outside).",
+          "description": "Second Jarmark zone with 19 indoor craft/art stalls and Zbrojownia na Święta après-ski (Smaki Pomorza food fair was Nov 20-22 only; outdoor food stalls sit outside).",
           "highlights": [
             "Curated Independent Polish Designers",
             "Master Baltic Amber Goldsmiths & Artisans",
@@ -3782,7 +4432,11 @@ export const polandJourney = {
             "Hand-Poured Soy Beeswax Candles"
           ],
           "imageSrc": "/wayfinder/Poland-2026/images/gdansk/markets/gdansk-tkacka.jpg",
-          "imageUrl": "/wayfinder/Poland-2026/images/gdansk/markets/gdansk-tkacka.jpg"
+          "imageUrl": "/wayfinder/Poland-2026/images/gdansk/markets/gdansk-tkacka.jpg",
+          "address": "Wielka Zbrojownia (off Targ Węglowy / ul. Tkacka), Gdańsk",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 4 days (Dec 10-13)",
+          "tripNotes": "Smaki Pomorza food fair was Nov 20-22 only; outdoor food stalls sit outside."
         },
         {
           "id": "gdansk-wyspa-spichrzow",
@@ -4010,6 +4664,30 @@ export const polandJourney = {
           "hoursData": "Illuminations on daily: 4:00 PM - 9:00 PM throughout December",
           "daysClosed": "Open every day in December including Christmas Eve and Christmas Day",
           "address": "ul. Opata Jacka Rybińskiego, 80-320 Gdańsk"
+        },
+        {
+          "id": "gdansk-mariacka-street",
+          "lat": 54.3496106,
+          "lng": 18.6554812,
+          "name": "Mariacka Street",
+          "title": "Mariacka Street",
+          "category": "Historic Amber Street",
+          "websiteUrl": "",
+          "description": "Lantern-lit 185 m cobblestone street by St. Mary's Basilica with amber shops, ~5-7 min walk from Targ Węglowy.",
+          "imageUrl": "/wayfinder/Poland-2026/images/gdansk/attractions/gdansk-mariacka-street.jpg",
+          "imageSrc": "/wayfinder/Poland-2026/images/gdansk/attractions/gdansk-mariacka-street.jpg",
+          "location": "ul. Mariacka, Main Town, Gdańsk",
+          "locationData": "ul. Mariacka, Main Town",
+          "address": "ul. Mariacka, Main Town, Gdańsk",
+          "howToGetThere": "~5-7 min walk east from Targ Węglowy past St. Mary's Basilica.",
+          "pricing": "Free (24/7 public street)",
+          "costData": "Free",
+          "openTimes": "24/7 public street",
+          "hoursData": "24/7 public street",
+          "hours": "24/7 public street",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 4 days (24/7 public street)",
+          "daysClosed": "None (24/7 public street)"
         }
       ],
       "restaurantsDetailed": [
@@ -4056,16 +4734,19 @@ export const polandJourney = {
           "categoryLabel": "Must-Have & Port Tavern",
           "priceTier": "$$",
           "priceEstimatePln": "60 - 120 PLN per person",
-          "address": "Karczma Piwna \"Gdański Bowke\", Długie Pobrzeże 11, 80-888 Gdańsk, Poland",
+          "address": "Długie Pobrzeże 11, Gdańsk",
           "lat": 54.3491099,
           "lng": 18.6564232,
           "neighborhood": "Główne Miasto (Motława Riverfront)",
           "cuisine": "Kashubian & Traditional Polish Port Tavern",
-          "signature": "Danziger Goldwasser, Herring in Mustard-Cream Sauce, Roast Goose Leg with Red Cabbage",
-          "description": "Vibrant maritime tavern on the Motława promenade themed around 19th-century port life, serving authentic Kashubian recipes, freshly baked sourdough, and house liqueurs.",
+          "signature": "Pork knuckle in beer, daily pierogi, and house beer",
+          "description": "Waterfront beer tavern serving pork knuckle in beer, daily pierogi, and house beer.",
           "imageSrc": "/wayfinder/Poland-2026/images/gdansk/food/gdanski-bowke.jpg",
           "imageUrl": "/wayfinder/Poland-2026/images/gdansk/food/gdanski-bowke.jpg",
-          "websiteUrl": "https://gdanskibowke.com"
+          "websiteUrl": "https://gdanskibowke.com",
+          "hours": "Thu & Sun 12:00-21:30, Fri-Sat 12:00-22:00",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 4 days (Dec 10-13)"
         },
         {
           "id": "bar-mleczny-neptun",
@@ -4101,26 +4782,119 @@ export const polandJourney = {
           "imageSrc": "/wayfinder/Poland-2026/images/gdansk/food/fino-gdansk.jpg",
           "imageUrl": "/wayfinder/Poland-2026/images/gdansk/food/fino-gdansk.jpg",
           "websiteUrl": "https://restauracjafino.pl"
+        },
+        {
+          "id": "restauracja-dominikanska",
+          "lat": 54.3492242,
+          "lng": 18.6482621,
+          "name": "Restauracja Dominikańska",
+          "category": "local",
+          "categoryLabel": "Traditional Polish Tavern",
+          "priceTier": "$$",
+          "priceEstimatePln": "45 - 85 PLN per person",
+          "address": "Garbary 2/4, Main Town, Gdańsk",
+          "neighborhood": "Główne Miasto (Near ul. Długa)",
+          "cuisine": "Traditional Polish Comfort Food",
+          "signature": "Beetroot soup (barszcz), bigos, pierogi, and beef rolls (zrazy wołowe)",
+          "description": "Polish dishes near ul. Długa: beetroot soup (barszcz), bigos, pierogi, and beef rolls (zrazy wołowe).",
+          "hours": "Daily 12:00-22:00",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 4 days (Dec 10-13)",
+          "imageSrc": "/wayfinder/Poland-2026/images/gdansk/food/restauracja-dominikanska.jpg",
+          "websiteUrl": "https://www.facebook.com/restauracjadominikanska",
+          "rating": 4.6,
+          "ratingCount": 4044
+        },
+        {
+          "id": "bar-mleczny-stagiewna",
+          "lat": 54.3472522,
+          "lng": 18.6589172,
+          "name": "Bar Mleczny Stągiewna",
+          "category": "cheap",
+          "categoryLabel": "Budget Milk Bar",
+          "priceTier": "$",
+          "priceEstimatePln": "15 - 35 PLN per person",
+          "address": "Stągiewna 15, Granary Island, Gdańsk",
+          "neighborhood": "Granary Island (Wyspa Spichrzów)",
+          "cuisine": "Traditional Polish Milk Bar",
+          "signature": "Pierogi, bigos, gołąbki, and kopytka",
+          "description": "Inexpensive milk bar (closes 18:00): pierogi, bigos, gołąbki, kopytka.",
+          "hours": "Daily 09:00-18:00",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 4 days (Dec 10-13 · Closes 18:00)",
+          "tripNotes": "Closes at 18:00.",
+          "imageSrc": "/wayfinder/Poland-2026/images/gdansk/food/bar-mleczny-stagiewna.jpg",
+          "websiteUrl": "",
+          "rating": 4.2,
+          "ratingCount": 5494
+        },
+        {
+          "id": "rybka-na-wartkiej",
+          "lat": 54.3536823,
+          "lng": 18.6594097,
+          "name": "Rybka Na Wartkiej",
+          "category": "local",
+          "categoryLabel": "Pub-Style Eats · Baltic Fish & Chips (4.5★)",
+          "priceTier": "$$",
+          "priceEstimatePln": "45 - 80 PLN per person",
+          "address": "Wartka 5, Gdańsk",
+          "neighborhood": "Główne Miasto (Motława Riverfront)",
+          "cuisine": "Seafood & Fish and Chips",
+          "signature": "Fish and chips, fish soup, and fried fish",
+          "description": "Fish and chips, fish soup, and fried fish. Rated 4.5/5 on Google Maps.",
+          "hours": "Daily 12:00-22:00",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 4 days (Dec 10-13)",
+          "imageSrc": "/wayfinder/Poland-2026/images/gdansk/food/rybka-na-wartkiej.jpg",
+          "websiteUrl": "https://www.facebook.com/rybkanawartkiej/",
+          "rating": 4.5,
+          "ratingCount": 3317
+        },
+        {
+          "id": "surfburger-gdansk",
+          "lat": 54.353042,
+          "lng": 18.6473388,
+          "name": "SurfBurger (SurfBurger & OMG SMASSSH)",
+          "category": "local",
+          "categoryLabel": "Pub-Style Eats · Smash Burgers (4.7★)",
+          "priceTier": "$$",
+          "priceEstimatePln": "35 - 65 PLN per person",
+          "address": "Garncarska 30, Gdańsk",
+          "neighborhood": "Główne Miasto",
+          "cuisine": "Smash Burgers & Dirty Fries",
+          "signature": "Smash burgers and dirty fries",
+          "description": "Smash burgers and dirty fries. Rated 4.7/5 on Google Maps.",
+          "hours": "Thu 12:00-22:00, Fri-Sat 12:00-02:00, Sun 12:00-00:00",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 4 days (Dec 10-13)",
+          "imageSrc": "/wayfinder/Poland-2026/images/gdansk/food/surfburger-gdansk.jpg",
+          "websiteUrl": "http://www.surfburger.pl/",
+          "rating": 4.7,
+          "ratingCount": 7271
         }
       ],
       "drinksDetailed": [
         {
           "id": "brovarnia-gdansk",
-          "name": "Brovarnia Gdańsk",
+          "name": "Brovarnia",
           "category": "brewery",
           "categoryLabel": "Craft Microbrewery & Hotel Gdańsk",
           "priceTier": "$$",
           "priceEstimatePln": "55 - 110 PLN per person",
-          "address": "Hotel Gdańsk, Szafarnia 9, 80-755 Gdańsk, Poland",
+          "address": "Szafarnia 9 (inside Hotel Gdańsk Boutique), Gdańsk",
           "lat": 54.3491698,
           "lng": 18.6605274,
           "neighborhood": "Granary Island / Marina District",
           "cuisine": "Artisan Microbrewery & Contemporary Polish Fare",
-          "signature": "Award-Winning Złoto Brovarni Pilsner, Dark Smoked Bock, Braised Beef Cheeks",
-          "description": "Celebrated microbrewery inside a restored 17th-century granary overlooking Gdańsk Marina, renowned for world-class craft beers and refined Polish cuisine.",
+          "signature": "Pork knuckle, Gdańsk-style duck, lard on bread, and house-brewed beers",
+          "description": "Oldest continuously operating brewpub in Gdańsk (17th-century granary). Pork knuckle, Gdańsk-style duck, lard on bread.",
           "imageSrc": "/wayfinder/Poland-2026/images/gdansk/food/brovarnia-gdansk.jpg",
           "imageUrl": "/wayfinder/Poland-2026/images/gdansk/food/brovarnia-gdansk.jpg",
-          "websiteUrl": "https://brovarnia.pl"
+          "websiteUrl": "https://brovarnia.pl",
+          "hours": "Thu 13:00-22:00, Fri-Sat 13:00-23:00, Sun 13:00-21:30",
+          "tripStatus": "open",
+          "tripStatusLabel": "Open all 4 days (Dec 10-13)",
+          "tripNotes": "Weekend reservations by phone only."
         },
         {
           "id": "wisniewski-gdansk",
@@ -4288,7 +5062,10 @@ export const polandJourney = {
       "officialName": "Dworzec PKP Kraków Główny",
       "city": "Kraków",
       "address": "Plac Jana Nowaka-Jeziorańskiego 3, 31-154 Kraków",
-      "coordinates": { "lat": 50.0664, "lng": 19.9482 },
+      "coordinates": {
+        "lat": 50.0664,
+        "lng": 19.9482
+      },
       "mapsUrl": "https://www.google.com/maps/search/?api=1&query=Krakow+Glowny+Train+Station",
       "badge": "Origin Hub",
       "platforms": "5 covered island platforms (Peron 1-5), 10 tracks",
@@ -4313,7 +5090,10 @@ export const polandJourney = {
       "officialName": "Dworzec PKP Wrocław Główny",
       "city": "Wrocław",
       "address": "ul. Marszałka Józefa Piłsudskiego 105, 50-085 Wrocław",
-      "coordinates": { "lat": 51.0989, "lng": 17.0366 },
+      "coordinates": {
+        "lat": 51.0989,
+        "lng": 17.0366
+      },
       "mapsUrl": "https://www.google.com/maps/search/?api=1&query=Wroclaw+Glowny+Train+Station",
       "badge": "Stop 02",
       "platforms": "6 platforms (Peron 1-6) beneath massive historic 1857 neo-Gothic train hall",
@@ -4338,7 +5118,10 @@ export const polandJourney = {
       "officialName": "Dworzec PKP Poznań Główny",
       "city": "Poznań",
       "address": "ul. Dworcowa 2 / Most Dworcowy, 61-801 Poznań",
-      "coordinates": { "lat": 52.4026, "lng": 16.9126 },
+      "coordinates": {
+        "lat": 52.4026,
+        "lng": 16.9126
+      },
       "mapsUrl": "https://www.google.com/maps/search/?api=1&query=Poznan+Glowny+Train+Station",
       "badge": "Stop 03",
       "platforms": "6 platforms divided across elevated modern concourse and western tunnel",
@@ -4363,7 +5146,10 @@ export const polandJourney = {
       "officialName": "Dworzec PKP Toruń Główny",
       "city": "Toruń",
       "address": "ul. Kujawska 1, 87-100 Toruń",
-      "coordinates": { "lat": 52.9995, "lng": 18.6186 },
+      "coordinates": {
+        "lat": 52.9995,
+        "lng": 18.6186
+      },
       "mapsUrl": "https://www.google.com/maps/search/?api=1&query=Torun+Glowny+Train+Station",
       "badge": "Stop 04 (Day Stop)",
       "platforms": "4 platforms connected by subterranean pedestrian tunnel with elevators",
@@ -4388,7 +5174,10 @@ export const polandJourney = {
       "officialName": "Dworzec PKP Gdańsk Główny",
       "city": "Gdańsk",
       "address": "ul. Podwale Grodzkie 2, 80-895 Gdańsk",
-      "coordinates": { "lat": 54.3562, "lng": 18.6444 },
+      "coordinates": {
+        "lat": 54.3562,
+        "lng": 18.6444
+      },
       "mapsUrl": "https://www.google.com/maps/search/?api=1&query=Gdansk+Glowny+Train+Station",
       "badge": "Coastal Finale",
       "platforms": "5 platforms (Peron 1-2 for regional SKM commuter trains, Peron 3-5 for PKP Intercity)",
@@ -4413,7 +5202,10 @@ export const polandJourney = {
       "officialName": "Stacja Kolejowa Kraków Lotnisko / Airport",
       "city": "Kraków",
       "address": "ul. Medweckiego 1, 32-083 Balice",
-      "coordinates": { "lat": 50.0722, "lng": 19.7997 },
+      "coordinates": {
+        "lat": 50.0722,
+        "lng": 19.7997
+      },
       "mapsUrl": "https://www.google.com/maps/search/?api=1&query=Krakow+Airport+Train+Station",
       "badge": "Airport Link (Inbound)",
       "flightDetails": "Direct SKA1 rail link connects KRK Airport Terminal 1 to Kraków Główny central station every 30 minutes.",
@@ -4439,7 +5231,10 @@ export const polandJourney = {
       "officialName": "Stacja PKM Gdańsk Port Lotniczy",
       "city": "Gdańsk",
       "address": "ul. Juliusza Słowackiego 200, 80-298 Gdańsk",
-      "coordinates": { "lat": 54.3822, "lng": 18.4681 },
+      "coordinates": {
+        "lat": 54.3822,
+        "lng": 18.4681
+      },
       "mapsUrl": "https://www.google.com/maps/search/?api=1&query=Gdansk+Airport+Train+Station",
       "badge": "Airport Link (Outbound)",
       "platforms": "Elevated PKM (Pomeranian Metropolitan Railway) platform right beside Terminal T2",
@@ -4692,7 +5487,12 @@ export const polandJourney = {
       "cityName": "Kraków",
       "theme": "Arrival & Old Town Illuminations",
       "base": "Recommended Base: Old Town or Kazimierz",
-      "highlights": ["Target Flight Arrival (KRK)", "SKA1 Direct Airport Train", "Rynek Główny Christmas Market", "Mulled Wine & Oscypek"],
+      "highlights": [
+        "Target Flight Arrival (KRK)",
+        "SKA1 Direct Airport Train",
+        "Rynek Główny Christmas Market",
+        "Mulled Wine & Oscypek"
+      ],
       "schedule": [
         {
           "time": "13:30",
@@ -4744,7 +5544,12 @@ export const polandJourney = {
       "cityName": "Kraków",
       "theme": "Royal Wawel & Medieval Kraków",
       "base": "Recommended Base: Old Town or Kazimierz",
-      "highlights": ["Wawel Royal Castle", "St. Mary's Basilica", "Cloth Hall & Rynek Underground", "Mały Rynek Craft Market"],
+      "highlights": [
+        "Wawel Royal Castle",
+        "St. Mary's Basilica",
+        "Cloth Hall & Rynek Underground",
+        "Mały Rynek Craft Market"
+      ],
       "schedule": [
         {
           "time": "09:30",
@@ -4796,7 +5601,12 @@ export const polandJourney = {
       "cityName": "Kraków",
       "theme": "Underground Wonders & Bohemian Kazimierz",
       "base": "Recommended Base: Old Town or Kazimierz",
-      "highlights": ["Optional Wieliczka Salt Mine Tour", "Historic Jewish Quarter Kazimierz", "Plac Wolnica Market", "Plac Nowy Zapiekanki"],
+      "highlights": [
+        "Optional Wieliczka Salt Mine Tour",
+        "Historic Jewish Quarter Kazimierz",
+        "Plac Wolnica Market",
+        "Plac Nowy Zapiekanki"
+      ],
       "schedule": [
         {
           "time": "09:45",
@@ -4840,7 +5650,12 @@ export const polandJourney = {
       "cityName": "Wrocław",
       "theme": "Scenic Rail to Lower Silesia & Fairytale Market",
       "base": "Recommended Base: Market Square or Cathedral Island",
-      "highlights": ["PKP Intercity 1st Class Train", "Settle into Wrocław Base", "Wrocław Market Square", "Dwarf Hunting Trail"],
+      "highlights": [
+        "PKP Intercity 1st Class Train",
+        "Settle into Wrocław Base",
+        "Wrocław Market Square",
+        "Dwarf Hunting Trail"
+      ],
       "schedule": [
         {
           "time": "10:30",
@@ -4892,7 +5707,12 @@ export const polandJourney = {
       "cityName": "Wrocław",
       "theme": "Cathedral Island, Dwarfs & Gaslit Twilight",
       "base": "Recommended Base: Market Square or Cathedral Island",
-      "highlights": ["Ostrów Tumski Cathedral", "Centennial Hall UNESCO Dome", "Panorama Racławicka", "Gas Lantern Lighter Walk"],
+      "highlights": [
+        "Ostrów Tumski Cathedral",
+        "Centennial Hall UNESCO Dome",
+        "Panorama Racławicka",
+        "Gas Lantern Lighter Walk"
+      ],
       "schedule": [
         {
           "time": "09:30",
@@ -4944,7 +5764,12 @@ export const polandJourney = {
       "cityName": "Poznań",
       "theme": "North to Greater Poland & Betlejem Poznańskie",
       "base": "Recommended Base: Stare Miasto / Plac Wolności",
-      "highlights": ["PKP Direct IC Train", "Town Hall Mechanical Goats", "St. Martin's Croissant Museum", "Betlejem Poznańskie Market"],
+      "highlights": [
+        "PKP Direct IC Train",
+        "Town Hall Mechanical Goats",
+        "St. Martin's Croissant Museum",
+        "Betlejem Poznańskie Market"
+      ],
       "schedule": [
         {
           "time": "09:45",
@@ -5001,11 +5826,19 @@ export const polandJourney = {
       "date": "2026-12-10",
       "displayDate": "Thursday, Dec 10, 2026",
       "cityId": "torun",
-      "cityIds": ["torun", "gdansk"],
+      "cityIds": [
+        "torun",
+        "gdansk"
+      ],
       "cityName": "Toruń & Gdańsk",
       "theme": "Medieval Gingerbread Stop & Baltic Coastal Transfer",
       "base": "Day Stop in Toruń; Overnight in Gdańsk",
-      "highlights": ["Poznań Check-out", "Toruń UNESCO Old Town", "Toruń to Gdańsk Rail", "Gdańsk Check-in"],
+      "highlights": [
+        "Poznań Check-out",
+        "Toruń UNESCO Old Town",
+        "Toruń to Gdańsk Rail",
+        "Gdańsk Check-in"
+      ],
       "schedule": [
         {
           "time": "07:45",
@@ -5081,7 +5914,12 @@ export const polandJourney = {
       "cityName": "Gdańsk",
       "theme": "Hanseatic Grandeur & Amber Coastline",
       "base": "Recommended Base: Waterfront / Granary Island (Gdańsk)",
-      "highlights": ["Royal Way & Long Market", "St. Mary's Church Tower", "Mariacka Amber Street", "Targ Węglowy Market"],
+      "highlights": [
+        "Royal Way & Long Market",
+        "St. Mary's Church Tower",
+        "Mariacka Amber Street",
+        "Targ Węglowy Market"
+      ],
       "schedule": [
         {
           "time": "09:30",
@@ -5133,7 +5971,11 @@ export const polandJourney = {
       "cityName": "Gdańsk",
       "theme": "Baltic Coast Excursion & Market Finale",
       "base": "Recommended Base: Waterfront / Granary Island (Gdańsk)",
-      "highlights": ["Optional Sopot & Baltic Coast", "Gdańsk Waterfront", "Targ Węglowy Market Finale"],
+      "highlights": [
+        "Optional Sopot & Baltic Coast",
+        "Gdańsk Waterfront",
+        "Targ Węglowy Market Finale"
+      ],
       "schedule": [
         {
           "time": "09:30",
@@ -5177,7 +6019,12 @@ export const polandJourney = {
       "cityName": "Gdańsk",
       "theme": "Baltic Farewell & Return Flight",
       "base": "Departure Day (Gdańsk Airport GDN)",
-      "highlights": ["Early GDN Airport Transfer", "Morning Departure", "European Hub Transit", "Transatlantic Return"],
+      "highlights": [
+        "Early GDN Airport Transfer",
+        "Morning Departure",
+        "European Hub Transit",
+        "Transatlantic Return"
+      ],
       "schedule": [
         {
           "time": "04:30",
@@ -5215,4 +6062,3 @@ export const polandJourney = {
     }
   ]
 };
-

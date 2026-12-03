@@ -512,3 +512,16 @@ CREATE TABLE IF NOT EXISTS wayfinder_bookmarks (
 );
 
 CREATE INDEX IF NOT EXISTS idx_wf_bookmarks_user_journey ON wayfinder_bookmarks(user_id, journey_id);
+
+-- ============================================================
+-- TIMELINE ORDERS - Per-day custom ordering of unified items
+-- ============================================================
+CREATE TABLE IF NOT EXISTS wayfinder_timeline_orders (
+  journey_id  TEXT NOT NULL,
+  day_number  INTEGER NOT NULL,
+  order_keys  TEXT NOT NULL,
+  updated_by  TEXT,
+  updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (journey_id, day_number),
+  FOREIGN KEY (journey_id) REFERENCES wayfinder_journeys(id) ON DELETE CASCADE
+);

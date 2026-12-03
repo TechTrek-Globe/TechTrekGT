@@ -1,6 +1,7 @@
 import React from 'react';
-import { Utensils, Wine, MapPin, CheckCircle2, Plus, ExternalLink, Navigation, Compass } from 'lucide-react';
+import { Utensils, Wine, MapPin, CheckCircle2, Plus, ExternalLink, Navigation, Compass, Clock, AlertTriangle } from 'lucide-react';
 import { DrillDownFilters } from './DrillDownFilters';
+import { getTripStatusMeta } from '../../utils/tripStatusBadge';
 
 export function CityFoodTab({ 
   city, 
@@ -146,6 +147,7 @@ export function CityFoodTab({
               const mapSearchQuery = encodeURIComponent(`${item.name}, ${city.name}, Poland`);
               const directionsUrl = `https://www.google.com/maps/dir/?api=1&destination=${mapSearchQuery}`;
               const mapSearchUrl = `https://www.google.com/maps/search/?api=1&query=${mapSearchQuery}`;
+              const statusMeta = getTripStatusMeta(item);
 
               return (
                 <article
@@ -198,6 +200,30 @@ export function CityFoodTab({
                       <p className="text-xs text-slate-300 leading-relaxed font-medium">
                         {item.description}
                       </p>
+
+                      {(statusMeta || item.hours) && (
+                        <div className="space-y-1.5">
+                          {statusMeta && (
+                            <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${statusMeta.badgeClass}`}>
+                              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusMeta.dotClass}`} />
+                              <span>{statusMeta.label}</span>
+                            </div>
+                          )}
+                          {item.hours && (
+                            <div className="p-2 rounded-xl bg-slate-950/75 border border-white/5 flex items-start space-x-2 text-[11px] text-slate-300">
+                              <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                              <span className="leading-snug">{item.hours}</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {item.tripNotes && (
+                        <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-start space-x-2 text-[11px] text-amber-200">
+                          <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                          <span className="leading-snug font-medium">{item.tripNotes}</span>
+                        </div>
+                      )}
 
                       {/* Signature Dishes / Drink / Coffee Box */}
                       <div className={`p-3 rounded-2xl border text-xs space-y-1 ${

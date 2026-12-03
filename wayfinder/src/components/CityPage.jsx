@@ -462,6 +462,7 @@ export function CityPage({ cityId, subPage = 'overview' }) {
               else if (activeSubPage === 'restaurants' && (c.restaurantsDetailed?.length || c.cafesDetailed?.length || c.drinksDetailed?.length)) {
                 targetPath = `${targetBase}/restaurants`;
               } else if (activeSubPage === 'hotels' && c.nights > 0) targetPath = `${targetBase}/hotels`;
+              else if (activeSubPage === 'lgbtq' && c.lgbtq) targetPath = `${targetBase}/lgbtq`;
 
               const shortDates = isAuthenticated ? formatCompactStopDates(c.itineraryDates) : '';
               return (

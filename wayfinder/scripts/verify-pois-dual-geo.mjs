@@ -181,6 +181,15 @@ function collectCityPois(city) {
       category: 'food',
       items: city.cafesDetailed || city[`${city.id}CafesDetailed`] || [],
     },
+    ...(city.lgbtq ? [
+      { key: 'lgbtq.barsAndClubs', category: 'lgbtq', items: city.lgbtq.barsAndClubs || [] },
+      { key: 'lgbtq.cafesAndDining', category: 'lgbtq', items: city.lgbtq.cafesAndDining || [] },
+      {
+        key: 'lgbtq.communityAndCulture',
+        category: 'lgbtq',
+        items: (city.lgbtq.communityAndCulture || []).filter((i) => i.address || typeof i.lat === 'number'),
+      },
+    ] : []),
   ];
   return { center, collections };
 }

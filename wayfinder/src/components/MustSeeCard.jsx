@@ -1,10 +1,11 @@
 import React, { useState } from 'react';
-import { MapPin, Navigation, Compass, Plus, Check, CalendarX, ExternalLink } from 'lucide-react';
+import { MapPin, Navigation, Compass, Plus, Check, CalendarX, ExternalLink, AlertTriangle } from 'lucide-react';
 import { cityImages, marketImages, getAttractionImage } from '../utils/cityImages';
 import { useAuth } from '../context/AuthContext';
 import { FormatText } from './Formatters';
 import { UrgentBookingAlert } from './UrgentBookingAlert';
 import { WinterExclusive } from './WinterExclusive';
+import { getTripStatusMeta } from '../utils/tripStatusBadge';
 
 /**
  * Extracts a concise vital stats list for the quick stats row.
@@ -181,6 +182,7 @@ export function MustSeeCard(props) {
   };
 
   const currentImgSrc = getAttractionImage(cardImage, cardTitle, cityName);
+  const statusMeta = getTripStatusMeta(sight);
 
   return (
     <article
@@ -246,6 +248,20 @@ export function MustSeeCard(props) {
           <p className="text-xs text-slate-300 leading-relaxed font-medium line-clamp-3">
             {cardDescription}
           </p>
+
+          {statusMeta && (
+            <div className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg border text-[10px] font-bold w-fit ${statusMeta.badgeClass}`}>
+              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusMeta.dotClass}`} />
+              <span>{statusMeta.label}</span>
+            </div>
+          )}
+
+          {sight?.tripNotes && (
+            <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-start space-x-1.5 text-[11px] text-amber-200">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+              <span className="leading-snug font-medium">{sight.tripNotes}</span>
+            </div>
+          )}
 
           {/* Urgent booking/capacity warning banner */}
           {cardUrgentAlert && <UrgentBookingAlert message={cardUrgentAlert} />}

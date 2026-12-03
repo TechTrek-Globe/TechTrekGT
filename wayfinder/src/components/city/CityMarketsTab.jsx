@@ -1,7 +1,8 @@
 import React from 'react';
-import { Sparkles, Video, ExternalLink, ShoppingBag, MapPin, Clock, Plus, CheckCircle2, Navigation, Compass, Utensils, Gift, Award, Lightbulb } from 'lucide-react';
+import { Sparkles, Video, ExternalLink, ShoppingBag, MapPin, Clock, Plus, CheckCircle2, Navigation, Compass, Utensils, Gift, Award, Lightbulb, AlertTriangle } from 'lucide-react';
 import { QuickReferenceBar } from './QuickReferenceBar';
 import { marketImages } from '../../utils/cityImages';
+import { getTripStatusMeta } from '../../utils/tripStatusBadge';
 
 export function CityMarketsTab({ 
   city, 
@@ -161,6 +162,7 @@ export function CityMarketsTab({
             const directionsUrl = `https://www.google.com/maps/dir/?api=1&destination=${mapSearchQuery}`;
             const mapSearchUrl = `https://www.google.com/maps/search/?api=1&query=${mapSearchQuery}`;
             const isSaved = savedItems.has(market.id);
+            const statusMeta = getTripStatusMeta(market);
 
             return (
               <article
@@ -222,10 +224,22 @@ export function CityMarketsTab({
                     </div>
 
                     {/* Operating Hours Bar */}
+                    {statusMeta && (
+                      <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] font-bold ${statusMeta.badgeClass}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${statusMeta.dotClass}`} />
+                        <span>{statusMeta.label}</span>
+                      </div>
+                    )}
                     {market.hours && (
-                      <div className="p-2.5 rounded-xl bg-slate-950/80 border border-white/5 flex items-center space-x-2 text-xs">
-                        <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                        <span className="text-slate-300 font-medium truncate">{market.hours}</span>
+                      <div className="p-2.5 rounded-xl bg-slate-950/80 border border-white/5 flex items-start space-x-2 text-xs">
+                        <Clock className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                        <span className="text-slate-300 font-medium leading-snug">{market.hours}</span>
+                      </div>
+                    )}
+                    {market.tripNotes && (
+                      <div className="p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-start space-x-2 text-xs text-amber-200">
+                        <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                        <span className="font-medium leading-snug">{market.tripNotes}</span>
                       </div>
                     )}
 
@@ -338,6 +352,7 @@ export function CityMarketsTab({
         const directionsUrl = `https://www.google.com/maps/dir/?api=1&destination=${mapSearchQuery}`;
         const mapSearchUrl = `https://www.google.com/maps/search/?api=1&query=${mapSearchQuery}`;
         const isSaved = savedItems.has(currentMarket.id);
+        const statusMeta = getTripStatusMeta(currentMarket);
 
         return (
           <div id={currentMarket.id} className="glass-panel rounded-3xl border border-amber-500/30 overflow-hidden shadow-2xl bg-amber-500/5 space-y-6 animate-fade-in scroll-mt-36">
@@ -371,6 +386,23 @@ export function CityMarketsTab({
             )}
 
             <div className="p-6 sm:p-8 space-y-6">
+              {(statusMeta || currentMarket.tripNotes) && (
+                <div className="flex flex-wrap items-center gap-3">
+                  {statusMeta && (
+                    <span className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-lg border text-xs font-bold ${statusMeta.badgeClass}`}>
+                      <span className={`w-2 h-2 rounded-full shrink-0 ${statusMeta.dotClass}`} />
+                      <span>{statusMeta.label}</span>
+                    </span>
+                  )}
+                  {currentMarket.tripNotes && (
+                    <div className="flex-1 min-w-[220px] p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 flex items-start space-x-2 text-xs text-amber-200">
+                      <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+                      <span className="font-medium leading-snug">{currentMarket.tripNotes}</span>
+                    </div>
+                  )}
+                </div>
+              )}
+
               {/* Hours & Address quick bar */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {currentMarket.hours && (

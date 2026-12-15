@@ -53,7 +53,7 @@ export function detectFileType(fileName, sheetNames = [], sampleHeaders = []) {
     return 'emory_parc';
   }
 
-  const knownSheets = ['budget', 'dashboard', 'main', 'loan', 'amortization', 'account', 'checking', 'savings', 'ledger'];
+  const knownSheets = ['budget', 'dashboard', 'main', 'loan', 'mortgage', 'amortization', 'account', 'checking', 'savings', 'ledger'];
   const hasKnownSheet = sheetNames.some(s =>
     knownSheets.some(k => s.toLowerCase().includes(k))
   );

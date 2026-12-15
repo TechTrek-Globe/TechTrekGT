@@ -429,6 +429,12 @@ export function LedgerDataProvider({ children }) {
         serverVersion: result.serverVersion,
         localTimestamp
       });
+    } else if (result.suspicious) {
+      logSync('CLOUD_BACKUP_SUSPICIOUS', 'Cloud backup rejected by server <10% shrink guard', {
+        ledgerId: targetLid,
+        auto: Boolean(options.auto),
+        error: result.error
+      }, 'warn');
     }
     return result;
   }, [setLastCloudSyncTime, currentUserId, activeLedgerId, ledgerRole, ledgerPermissions, computePayloadFingerprint]);
@@ -913,6 +919,10 @@ export function LedgerDataProvider({ children }) {
             shouldFlushPending = false;
             await pushCloudBackup(syncPasscode, { baseVersion: Math.max(savedCloudVersion, cloudTime), auto: true });
           }
+        } else if (res.status === 404 && dbLoadError) {
+          // Brand-new authenticated user with no cloud backup yet: unblock starter workspace
+          if (metadata.setDbLoadError) metadata.setDbLoadError(null);
+          if (metadata.setIsDbLoaded) metadata.setIsDbLoaded(true);
         }
       } catch (err) {
         logSync('AUTO_SYNC_CHECK_ERROR', `Initial auto cloud sync check failed: ${err?.message || err}`, { error: String(err) }, 'warn');
@@ -974,6 +984,32 @@ export function LedgerDataProvider({ children }) {
 
     return () => clearTimeout(timer);
   }, [budgetForUI, isDbLoaded, isAutoCloudBackupEnabled, isAuthenticated, syncPasscode, pushCloudBackup, currentUserId, activeLedgerId, syncConflict]);
+
+  // Flush pending structural auto-backup on tab hide or unload
+  useEffect(() => {
+    if (!isAuthenticated || isAutoCloudBackupEnabled === false) return;
+    const flushAutoBackupOnLeave = () => {
+      if (!autoPushPendingRef.current || !budgetRef.current) return;
+      if (syncConflict || reconcileInFlightRef.current || autoConflictPendingRef.current) return;
+      const targetLid = activeLedgerId || currentUserId || getCurrentUserId();
+      savePendingSync(budgetRef.current, targetLid);
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+        autoPushPendingRef.current = false;
+        pushCloudBackup(syncPasscode, { auto: true }).catch(() => {});
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushAutoBackupOnLeave();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('beforeunload', flushAutoBackupOnLeave);
+    window.addEventListener('pagehide', flushAutoBackupOnLeave);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('beforeunload', flushAutoBackupOnLeave);
+      window.removeEventListener('pagehide', flushAutoBackupOnLeave);
+    };
+  }, [isAuthenticated, isAutoCloudBackupEnabled, activeLedgerId, currentUserId, syncConflict, syncPasscode, pushCloudBackup]);
 
   // Load 100% Fake Demo Preset Data
   const loadDemoPreset = useCallback(() => {
@@ -1353,15 +1389,17 @@ export function LedgerDataProvider({ children }) {
     setDailyMatrix({ ...dailyMatrixRef.current });
     setMatrixVersion(v => v + 1);
 
-    // Delta sync (FIX-31): Enqueue granular cell upsert
-    enqueueDelta({
-      op: 'upsert_matrix_cell',
-      ledgerId: activeLedgerId || currentUserId,
-      key,
-      numValue: isTextField ? null : (cleanValue === '' ? null : cleanValue),
-      strValue: isTextField ? cleanValue : null
-    });
-  }, [ledgerRole, ledgerPermissions, activeLedgerId, currentUserId]);
+    // Delta sync (FIX-31): Enqueue granular cell upsert (authenticated only)
+    if (isAuthenticated) {
+      enqueueDelta({
+        op: 'upsert_matrix_cell',
+        ledgerId: activeLedgerId || currentUserId,
+        key,
+        numValue: isTextField ? null : (cleanValue === '' ? null : cleanValue),
+        strValue: isTextField ? cleanValue : null
+      });
+    }
+  }, [ledgerRole, ledgerPermissions, activeLedgerId, currentUserId, isAuthenticated]);
 
   const updateDailyMatrixCells = useCallback((updates) => {
     if (ledgerRole === 'viewer' || !ledgerPermissions.edit) {
@@ -1384,22 +1422,24 @@ export function LedgerDataProvider({ children }) {
       setDailyMatrix({ ...dailyMatrixRef.current });
       setMatrixVersion(v => v + 1);
 
-      // Delta sync (FIX-31): Enqueue granular batch cell upserts
-      const lid = activeLedgerId || currentUserId;
-      for (const [k, v] of Object.entries(updates)) {
-        const isText = k.endsWith('_desc');
-        const numVal = isText ? null : (typeof v === 'number' && Number.isFinite(v) ? v : (v === '' || v == null ? null : Number(v)));
-        const strVal = isText ? (v || '') : null;
-        enqueueDelta({
-          op: 'upsert_matrix_cell',
-          ledgerId: lid,
-          key: k,
-          numValue: numVal,
-          strValue: strVal
-        });
+      // Delta sync (FIX-31): Enqueue granular batch cell upserts (authenticated only)
+      if (isAuthenticated) {
+        const lid = activeLedgerId || currentUserId;
+        for (const [k, v] of Object.entries(updates)) {
+          const isText = k.endsWith('_desc');
+          const numVal = isText ? null : (typeof v === 'number' && Number.isFinite(v) ? v : (v === '' || v == null ? null : Number(v)));
+          const strVal = isText ? (v || '') : null;
+          enqueueDelta({
+            op: 'upsert_matrix_cell',
+            ledgerId: lid,
+            key: k,
+            numValue: numVal,
+            strValue: strVal
+          });
+        }
       }
     }
-  }, [ledgerRole, ledgerPermissions, activeLedgerId, currentUserId]);
+  }, [ledgerRole, ledgerPermissions, activeLedgerId, currentUserId, isAuthenticated]);
 
   const moveDailyMatrixCell = useCallback((accountId, sourceMonthKey, sourceDay, targetMonthKey, targetDay, field, value, extraData = {}, targetField) => {
     if (ledgerRole === 'viewer' || !ledgerPermissions.edit) {
@@ -1467,42 +1507,44 @@ export function LedgerDataProvider({ children }) {
         setDailyMatrix({ ...dailyMatrixRef.current });
         setMatrixVersion(v => v + 1);
 
-        // Delta sync (FIX-31): Enqueue relocated cell updates
-        const lid = activeLedgerId || currentUserId;
-        enqueueDelta({
-          op: 'upsert_matrix_cell',
-          ledgerId: lid,
-          key: sourceKey,
-          numValue: 0,
-          strValue: null
-        });
-        enqueueDelta({
-          op: 'upsert_matrix_cell',
-          ledgerId: lid,
-          key: targetKey,
-          numValue: cleanValue,
-          strValue: null
-        });
-        if (sourceDescKey) {
+        // Delta sync (FIX-31): Enqueue relocated cell updates (authenticated only)
+        if (isAuthenticated) {
+          const lid = activeLedgerId || currentUserId;
           enqueueDelta({
             op: 'upsert_matrix_cell',
             ledgerId: lid,
-            key: sourceDescKey,
-            numValue: null,
-            strValue: ''
+            key: sourceKey,
+            numValue: 0,
+            strValue: null
           });
-        }
-        if (targetDescKey) {
-          const sourceDescVal = field === 'other_amount'
-            ? (extraData.otherDesc ?? (dailyMatrixRef.current[sourceDescKey] || ''))
-            : (extraData.otherCreditDesc ?? (dailyMatrixRef.current[sourceDescKey] || ''));
           enqueueDelta({
             op: 'upsert_matrix_cell',
             ledgerId: lid,
-            key: targetDescKey,
-            numValue: null,
-            strValue: sourceDescVal
+            key: targetKey,
+            numValue: cleanValue,
+            strValue: null
           });
+          if (sourceDescKey) {
+            enqueueDelta({
+              op: 'upsert_matrix_cell',
+              ledgerId: lid,
+              key: sourceDescKey,
+              numValue: null,
+              strValue: ''
+            });
+          }
+          if (targetDescKey) {
+            const sourceDescVal = field === 'other_amount'
+              ? (extraData.otherDesc ?? (dailyMatrixRef.current[sourceDescKey] || ''))
+              : (extraData.otherCreditDesc ?? (dailyMatrixRef.current[sourceDescKey] || ''));
+            enqueueDelta({
+              op: 'upsert_matrix_cell',
+              ledgerId: lid,
+              key: targetDescKey,
+              numValue: null,
+              strValue: sourceDescVal
+            });
+          }
         }
       }
     } catch (err) {
@@ -1516,7 +1558,7 @@ export function LedgerDataProvider({ children }) {
       console.error('Failed to move matrix cell, rolled back state:', err);
       throw err;
     }
-  }, [ledgerRole, ledgerPermissions, activeLedgerId, currentUserId]);
+  }, [ledgerRole, ledgerPermissions, activeLedgerId, currentUserId, isAuthenticated]);
 
   // Calculates true running balance from start date to target date using matrix simulation rules
   const getCalculatedBalanceAsOf = useCallback((accountId, targetDateObj) => {

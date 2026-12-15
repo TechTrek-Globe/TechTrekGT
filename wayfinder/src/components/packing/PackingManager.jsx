@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useSettings } from '../../context/SettingsContext';
-import { getApiUrl } from '../../utils/api';
+import { getApiUrl, apiFetch } from '../../utils/api';
 import { resilientFetch } from '../../utils/mutationQueue';
 import { formatWeight } from '../Formatters';
 
@@ -78,12 +78,23 @@ export function PackingManager({ agendaRole = null }) {
         flushPendingPuts(true);
       }
     };
+    const handleBeforeUnload = () => {
+      flushPendingPuts(true);
+    };
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('beforeunload', handleBeforeUnload);
+      window.addEventListener('pagehide', handleBeforeUnload);
     }
     return () => {
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('beforeunload', handleBeforeUnload);
+        window.removeEventListener('pagehide', handleBeforeUnload);
       }
       flushPendingPuts(true);
     };
@@ -119,9 +130,7 @@ export function PackingManager({ agendaRole = null }) {
 
     if (isAuthenticated) {
       try {
-        const res = await fetch(getApiUrl('/api/wayfinder/packing?journey_id=poland-christmas-2026'), {
-          credentials: 'include'
-        });
+        const res = await apiFetch('/api/wayfinder/packing?journey_id=poland-christmas-2026');
         if (res.ok) {
           const data = await res.json();
           setItems(data.items || []);
@@ -202,16 +211,7 @@ export function PackingManager({ agendaRole = null }) {
         setIsSaving(false);
       }
     } else {
-      // Load sample preset locally
-      setIsSaving(true);
-      try {
-        // Fetch preset from API endpoint directly (it doesn't mutate D1 if unauthenticated, or we load client preset)
-        const res = await fetch(getApiUrl('/api/wayfinder/packing?journey_id=poland-christmas-2026'));
-        // If not authenticated, we can trigger auth or seed local storage
-        setIsAuthModalOpen(true);
-      } finally {
-        setIsSaving(false);
-      }
+      setIsAuthModalOpen(true);
     }
   };
 

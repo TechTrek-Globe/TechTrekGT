@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { runBudgetMigrations } from '../src/migrations/budgetMigrations.js';
+import { runBudgetMigrations, CURRENT_BUDGET_SCHEMA_VERSION } from '../src/migrations/budgetMigrations.js';
 import { getLedgerRunningBalanceAsOfDate } from '../src/utils/spreadsheet.js';
 
 test('FIX-23: Migration V8 purges stale future importedLedgerRows and reconciles HOA account to $1,739.00 with zero diff', () => {
@@ -47,7 +47,7 @@ test('FIX-23: Migration V8 purges stale future importedLedgerRows and reconciles
 
   const { budget: migrated, wasMigrated } = runBudgetMigrations(budget);
   assert.equal(wasMigrated, true);
-  assert.equal(migrated.schemaVersion, 8);
+  assert.equal(migrated.schemaVersion, CURRENT_BUDGET_SCHEMA_VERSION);
 
   const hoa = migrated.accounts.find(a => a.id === 'acc-hoa');
   assert.ok(hoa);

@@ -6,7 +6,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useSettings } from '../../context/SettingsContext';
-import { getApiUrl } from '../../utils/api';
+import { getApiUrl, apiFetch } from '../../utils/api';
 import { resilientFetch } from '../../utils/mutationQueue';
 import { 
   convertCurrency, formatCurrency, splitEqually, calculateSettleUp, DEFAULT_EXCHANGE_RATES,
@@ -255,8 +255,8 @@ export function ExpenseLedger({ journeyId = 'poland-christmas-2026', agendaRole 
     try {
       const encodedId = encodeURIComponent(journeyId);
       const [res, membersRes] = await Promise.all([
-        fetch(getApiUrl(`/api/wayfinder/expenses?journey_id=${encodedId}`), { credentials: 'include' }),
-        fetch(getApiUrl(`/api/wayfinder/agendas/${encodedId}/members`), { credentials: 'include' }).catch(() => null),
+        apiFetch(`/api/wayfinder/expenses?journey_id=${encodedId}`),
+        apiFetch(`/api/wayfinder/agendas/${encodedId}/members`).catch(() => null),
       ]);
       if (membersRes?.ok) {
         const memData = await membersRes.json().catch(() => ({}));

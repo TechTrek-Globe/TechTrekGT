@@ -30,7 +30,7 @@ import { ColumnHeaderHoverTooltip } from './ColumnHeaderHoverTooltip';
 
 import { fmtMoney, fmtNum, round2 } from '../utils/formatters';
 import { isBillDueInMonth, isPersonDepositDay, effectiveDueDay, getPersonDepositAmountForAccount, getPersonExtraSavingsDepositAmountForAccount } from '../utils/paydayUtils';
-import { allocateEarnerCredit } from '../utils/ledgerEngine';
+import { allocateEarnerCredit, computeEffectiveLockBoundary } from '../utils/ledgerEngine';
 import { logTransaction, logMatrix, logLedger } from '../utils/logger';
 
 import {
@@ -841,7 +841,7 @@ function DailySpreadsheetMatrix() {
   // Relevant active earners/creditors assigned to this account
   const accountPeople = useMemo(() => {
     if (selectedAccountId === 'all') return people;
-    if (selectedAccount?.enabledEarners && Array.isArray(selectedAccount.enabledEarners)) {
+    if (selectedAccount?.enabledEarners && Array.isArray(selectedAccount.enabledEarners) && selectedAccount.enabledEarners.length > 0) {
       return people.filter(p => selectedAccount.enabledEarners.includes(p.id));
     }
     return people;
@@ -849,12 +849,13 @@ function DailySpreadsheetMatrix() {
 
   const handleToggleEarner = (personId) => {
     if (!selectedAccount) return;
-    const currentEnabled = selectedAccount.enabledEarners && Array.isArray(selectedAccount.enabledEarners)
+    const currentEnabled = (selectedAccount.enabledEarners && Array.isArray(selectedAccount.enabledEarners) && selectedAccount.enabledEarners.length > 0)
       ? selectedAccount.enabledEarners
       : people.map(p => p.id);
 
     let updated;
     if (currentEnabled.includes(personId)) {
+      if (currentEnabled.length <= 1) return;
       updated = currentEnabled.filter(id => id !== personId);
     } else {
       updated = [...currentEnabled, personId];
@@ -993,25 +994,23 @@ function DailySpreadsheetMatrix() {
     const rows = [];
     if (monthList.length === 0) return rows;
 
-    const accTxns = (transactions || []).filter(t => t.accountId === selectedAccountId && t.date);
-    const maxTxnDate = accTxns.length > 0 ? accTxns.map(t => t.date).sort().pop() : null;
+    const matrixObj = getDailyMatrix();
+    const todayStr = `${todayObj.getFullYear()}-${String(todayObj.getMonth() + 1).padStart(2, '0')}-${String(todayObj.getDate()).padStart(2, '0')}`;
 
     // Rule A: single-account import mode only - 'all' view always projects
-    const isImportMode = selectedAccountId !== 'all'
-      && (selectedAccount?.ledgerMode === 'import' || (selectedAccount?.importedLedgerRows && Object.keys(selectedAccount.importedLedgerRows).length > 0) || accTxns.length > 0);
-
-    const importedRows = isImportMode
-      ? (selectedAccount?.importedLedgerRows || {})
-      : {};
-
-    const importedDatesList = Object.keys(importedRows);
-    const maxImportDateStr = importedDatesList.length > 0 ? importedDatesList.reduce((a,b) => a > b ? a : b) : null;
-    const maxDataDate = [maxImportDateStr, maxTxnDate].filter(Boolean).sort().pop() || null;
+    const lockBoundary = (selectedAccountId !== 'all' && selectedAccount)
+      ? computeEffectiveLockBoundary({
+          account: selectedAccount,
+          transactions,
+          dailyMatrix: matrixObj,
+          todayStr
+        })
+      : { isImportMode: false, effectiveLockEnd: null };
+    const { isImportMode, effectiveLockEnd } = lockBoundary;
 
     let runningRegBeg = initialRegBeg;
     let runningExtraBeg = initialExtraBeg;
 
-    const matrixObj = getDailyMatrix();
     const earnerPlanCache = new Map();
     accountPeople.forEach(p => {
       const planDep = round2(getPersonDepositAmountForAccount(p, selectedAccountId, budget));
@@ -1035,12 +1034,9 @@ function DailySpreadsheetMatrix() {
         const isToday = todayObj.getFullYear() === year && todayObj.getMonth() === month && todayObj.getDate() === day;
 
         const isoDate = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-        // P6: clamp lock boundary to today so future dates project normally.
-        // Historical dates (isoDate <= todayStr) keep the import lock.
-        // Stored credit cells on future dates still win via allocateEarnerCredit.
-        const todayStr = `${todayObj.getFullYear()}-${String(todayObj.getMonth() + 1).padStart(2, '0')}-${String(todayObj.getDate()).padStart(2, '0')}`;
-        const effectiveLockEnd = maxDataDate && maxDataDate < todayStr ? maxDataDate : todayStr;
-        const isLockedDay = Boolean(isImportMode && maxDataDate && isoDate <= effectiveLockEnd);
+        // Shared lock boundary anchored to authentic historical bank activity.
+        // Stored credit cells on unlocked dates still win via allocateEarnerCredit.
+        const isLockedDay = Boolean(isImportMode && effectiveLockEnd && isoDate <= effectiveLockEnd);
 
         // 1. Credits (Deposits) for enabled account earners
         const personCredits = {};
@@ -1672,10 +1668,14 @@ function DailySpreadsheetMatrix() {
                 <div className="space-y-1 max-h-48 overflow-y-auto">
                   {people.map(p => {
                     const isChecked = accountPeople.some(ap => ap.id === p.id);
+                    const isLastChecked = isChecked && accountPeople.length <= 1;
                     return (
                       <label
                         key={p.id}
-                        className={`flex items-center justify-between p-1.5 rounded-lg cursor-pointer transition-colors ${
+                        title={isLastChecked ? 'At least one earner must remain enabled' : undefined}
+                        className={`flex items-center justify-between p-1.5 rounded-lg transition-colors ${
+                          isLastChecked ? 'cursor-not-allowed opacity-80' : 'cursor-pointer'
+                        } ${
                           isChecked ? 'bg-slate-800/80 text-slate-100' : 'text-slate-400 hover:bg-slate-800/40'
                         }`}
                       >
@@ -1684,8 +1684,8 @@ function DailySpreadsheetMatrix() {
                             type="checkbox"
                             checked={isChecked}
                             onChange={() => handleToggleEarner(p.id)}
-                            disabled={selectedAccountId === 'all'}
-                            className="rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-0 focus:outline-none cursor-pointer"
+                            disabled={selectedAccountId === 'all' || isLastChecked}
+                            className="rounded border-slate-700 bg-slate-950 text-emerald-500 focus:ring-0 focus:outline-none cursor-pointer disabled:cursor-not-allowed"
                           />
                           <span className="font-medium text-xs">{p.name}</span>
                         </div>

@@ -52,6 +52,15 @@ export const DEFAULT_SALES_COLUMNS = [
 
 const STORAGE_KEY = 'outpost_user_settings_v1';
 
+function getScopedStorageKey() {
+  try {
+    const uid = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('outpost_current_user_id') : '';
+    return uid ? `${STORAGE_KEY}:${uid}` : STORAGE_KEY;
+  } catch {
+    return STORAGE_KEY;
+  }
+}
+
 export function getDefaultSalesWidths() {
   const widths = {};
   DEFAULT_SALES_COLUMNS.forEach(col => { widths[col.key] = col.defaultWidth; });
@@ -60,7 +69,7 @@ export function getDefaultSalesWidths() {
 
 export function getStoredUserSettings() {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
+    const raw = localStorage.getItem(getScopedStorageKey()) || localStorage.getItem(STORAGE_KEY);
     if (!raw) return getDefaultUserSettings();
     const parsed = JSON.parse(raw);
     return {
@@ -110,7 +119,7 @@ export function saveUserSettings(settings) {
       salesColumnWidths: settings.salesColumnWidths || current.salesColumnWidths,
       categoryOrder: settings.categoryOrder || current.categoryOrder
     };
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(updated));
+    localStorage.setItem(getScopedStorageKey(), JSON.stringify(updated));
 
     // Dispatch custom event so open views react instantly
     window.dispatchEvent(new CustomEvent('outpost-settings-updated', { detail: updated }));

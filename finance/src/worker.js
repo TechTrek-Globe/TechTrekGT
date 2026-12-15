@@ -562,6 +562,30 @@ export function validateBudgetPayload(payload) {
   return validateBudgetPayloadDetailed(payload).valid;
 }
 
+export function isAllowedSchemaMigrationShrink(storedBudget, incomingBudget) {
+  if (!storedBudget || typeof storedBudget !== 'object' || !incomingBudget || typeof incomingBudget !== 'object') {
+    return false;
+  }
+  const storedVer = Number(storedBudget.schemaVersion || 0);
+  const incomingVer = Number(incomingBudget.schemaVersion || 0);
+  if (!Number.isFinite(storedVer) || !Number.isFinite(incomingVer) || incomingVer <= storedVer) {
+    return false;
+  }
+  const storedAccounts = Array.isArray(storedBudget.accounts) ? storedBudget.accounts.length : 0;
+  const incomingAccounts = Array.isArray(incomingBudget.accounts) ? incomingBudget.accounts.length : 0;
+  const storedBills = Array.isArray(storedBudget.bills) ? storedBudget.bills.length : 0;
+  const incomingBills = Array.isArray(incomingBudget.bills) ? incomingBudget.bills.length : 0;
+  const storedPeople = Array.isArray(storedBudget.people) ? storedBudget.people.length : 0;
+  const incomingPeople = Array.isArray(incomingBudget.people) ? incomingBudget.people.length : 0;
+  const storedTxns = Array.isArray(storedBudget.transactions) ? storedBudget.transactions.length : 0;
+  const incomingTxns = Array.isArray(incomingBudget.transactions) ? incomingBudget.transactions.length : 0;
+
+  return incomingAccounts >= storedAccounts
+    && incomingBills >= storedBills
+    && incomingPeople >= storedPeople
+    && incomingTxns >= storedTxns;
+}
+
 async function handleSyncBackup(context) {
   const { request, env } = context;
   let versionId = null;
@@ -656,12 +680,33 @@ async function handleSyncBackup(context) {
       const incomingSize = dataByteLength;
       const storedSize = Number(row.data_byte_length);
       if (incomingSize < storedSize * 0.1) {
-        emitMetric('sync.backup.suspicious', context.requestId);
-        return json({
-          code: ERROR_CODES.SYNC_SUSPICIOUS,
-          suspicious: true,
-          error: 'Incoming backup is suspiciously smaller than stored backup.'
-        }, 409);
+        let allowSchemaShrink = false;
+        try {
+          const dataRow = await env.DB.prepare(
+            'SELECT data FROM user_backups WHERE id = ?'
+          ).bind(targetLedgerId).first();
+          const structured = await readStructuredBudget(env.DB, targetLedgerId, dataRow?.data);
+          let storedRaw = structured.ok ? structured.budget : null;
+          if (!storedRaw && dataRow?.data) {
+            storedRaw = JSON.parse(dataRow.data);
+          }
+          const storedBudget = storedRaw && storedRaw.budget !== undefined ? storedRaw.budget : storedRaw;
+          const incomingBudget = payload && payload.budget !== undefined ? payload.budget : payload;
+          allowSchemaShrink = isAllowedSchemaMigrationShrink(storedBudget, incomingBudget);
+        } catch {
+          allowSchemaShrink = false;
+        }
+
+        if (allowSchemaShrink) {
+          emitMetric('sync.backup.schema_shrink_allowed', context.requestId);
+        } else {
+          emitMetric('sync.backup.suspicious', context.requestId);
+          return json({
+            code: ERROR_CODES.SYNC_SUSPICIOUS,
+            suspicious: true,
+            error: 'Incoming backup is suspiciously smaller than stored backup.'
+          }, 409);
+        }
       }
     }
 

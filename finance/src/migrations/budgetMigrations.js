@@ -6,8 +6,9 @@
 import { round2 } from '../utils/formatters.js';
 import { processSpreadsheetImport, getLedgerRunningBalanceAsOfDate } from '../utils/spreadsheet.js';
 import { findMatchingBill } from '../utils/spreadsheetParser.js';
+import { computeEffectiveLockBoundary } from '../utils/ledgerEngine.js';
 
-export const CURRENT_BUDGET_SCHEMA_VERSION = 8;
+export const CURRENT_BUDGET_SCHEMA_VERSION = 9;
 
 /**
  * Returns proposed legacy bill corrections for owner approval without mutating real data.
@@ -549,6 +550,31 @@ export function runBudgetMigrations(budget, options = {}) {
 
     migrated.schemaVersion = 8;
     wasMigrated = true;
+    currentVersion = 8;
+  }
+
+  // Migration V8 -> V9: Generic stale projected importedLedgerRows purge across all accounts
+  // Unlocks accounts (such as Mortgage) whose multi-year workbook rows extended past real bank history
+  // and crossed todayStr without mutating genuine historical bank statement accounts.
+  if (currentVersion < 9) {
+    const {
+      budget: purgedBudget,
+      modifiedCount: staleAccountsPurged,
+      removedRowCount
+    } = purgeStaleProjectedStatementRows(migrated, options);
+
+    if (staleAccountsPurged > 0) {
+      migrated = purgedBudget;
+    }
+
+    migrationDetails.v9 = {
+      staleAccountsPurged,
+      removedRowCount
+    };
+
+    migrated.schemaVersion = 9;
+    wasMigrated = true;
+    currentVersion = 9;
   }
 
   return { budget: migrated, wasMigrated, details: migrationDetails };
@@ -1003,6 +1029,79 @@ export function healHoaBankStatementAndPurgeStaleRows(budget, options = {}) {
       dailyMatrix
     },
     modifiedCount
+  };
+}
+
+/**
+ * Migration V9: Purges only stale future importedLedgerRows (> todayStr, and todayStr if
+ * part of a future-dated workbook with no bank transaction posted today) across all accounts.
+ * Past historical rows (< todayStr) and account ledgerMode are never erased or unlocked.
+ *
+ * @param {Object} budget
+ * @param {Object} [options]
+ * @returns {{ budget: Object, modifiedCount: number, removedRowCount: number }}
+ */
+export function purgeStaleProjectedStatementRows(budget, options = {}) {
+  if (!budget || typeof budget !== 'object') {
+    return { budget, modifiedCount: 0, removedRowCount: 0 };
+  }
+
+  const accounts = Array.isArray(budget.accounts) ? budget.accounts : [];
+  const transactions = Array.isArray(budget.transactions) ? budget.transactions : [];
+  let modifiedCount = 0;
+  let removedRowCount = 0;
+
+  const updatedAccounts = accounts.map(acc => {
+    if (!acc || !acc.importedLedgerRows || typeof acc.importedLedgerRows !== 'object') {
+      return acc;
+    }
+    const existingKeys = Object.keys(acc.importedLedgerRows);
+    if (existingKeys.length === 0) return acc;
+
+    const boundary = computeEffectiveLockBoundary({
+      account: acc,
+      transactions,
+      todayStr: options?.todayStr
+    });
+
+    if (!boundary.hasFutureImportRows) {
+      return acc;
+    }
+
+    const keepMaxDate = boundary.effectiveLockEnd || boundary.yesterdayStr;
+    const cleanedRows = {};
+    let accountRemoved = 0;
+    for (const [dKey, rowVal] of Object.entries(acc.importedLedgerRows)) {
+      const isValidIso = /^\d{4}-\d{2}-\d{2}$/.test(dKey);
+      if (isValidIso && dKey <= keepMaxDate) {
+        cleanedRows[dKey] = rowVal;
+      } else {
+        accountRemoved++;
+      }
+    }
+
+    if (accountRemoved === 0) return acc;
+
+    modifiedCount++;
+    removedRowCount += accountRemoved;
+
+    return {
+      ...acc,
+      importedLedgerRows: cleanedRows
+    };
+  });
+
+  if (modifiedCount === 0) {
+    return { budget, modifiedCount: 0, removedRowCount: 0 };
+  }
+
+  return {
+    budget: {
+      ...budget,
+      accounts: updatedAccounts
+    },
+    modifiedCount,
+    removedRowCount
   };
 }
 

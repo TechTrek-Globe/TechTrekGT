@@ -185,6 +185,7 @@ export function EditItemModal({
   // rejected partial update was invisible. These are surfaced in the header.
   const [autoSaveError, setAutoSaveError] = useState('');
   const autoSaveTimerRef = useRef(null);
+  const pendingAutoSaveRef = useRef(null);
 
   const autoSaveField = useCallback(async (fieldName, value) => {
     if (!item?.id) return;
@@ -211,6 +212,31 @@ export function EditItemModal({
     }
   }, [item, onUpdated]);
 
+  const flushPendingAutoSave = useCallback(() => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    const pending = pendingAutoSaveRef.current;
+    if (pending) {
+      pendingAutoSaveRef.current = null;
+      void autoSaveField(pending.fieldName, pending.value);
+    }
+  }, [autoSaveField]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flushPendingAutoSave();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('beforeunload', flushPendingAutoSave);
+    return () => {
+      flushPendingAutoSave();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('beforeunload', flushPendingAutoSave);
+    };
+  }, [flushPendingAutoSave]);
+
   const updateField = (key, value, immediate = false) => {
     setForm(prev => ({ ...prev, [key]: value }));
 
@@ -220,9 +246,12 @@ export function EditItemModal({
     if (key === 'est_shipping_cost' || key === 'target_margin_pct') {
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
       if (immediate) {
+        pendingAutoSaveRef.current = null;
         autoSaveField(key, value);
       } else {
+        pendingAutoSaveRef.current = { fieldName: key, value };
         autoSaveTimerRef.current = setTimeout(() => {
+          pendingAutoSaveRef.current = null;
           autoSaveField(key, value);
         }, 500);
       }

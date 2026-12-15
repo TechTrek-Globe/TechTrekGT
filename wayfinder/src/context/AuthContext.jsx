@@ -13,10 +13,18 @@ export function AuthProvider({ children }) {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
+  const [isRememberMe, setIsRememberMe] = useState(() => {
+    try {
+      return sessionStorage.getItem('wayfinder_remember_me') !== 'false';
+    } catch (_) {
+      return true;
+    }
+  });
 
-  // Inactivity timeout handler
+  // Inactivity timeout handler (honours rememberMe / SSO cookie sessions)
   useEffect(() => {
     if (!isAuthenticated) return;
+    if (isRememberMe) return;
 
     const INACTIVITY_TIMEOUT = 15 * 60 * 1000; // 15 minutes
     let timer;
@@ -43,6 +51,26 @@ export function AuthProvider({ children }) {
         window.removeEventListener(event, resetTimer);
       });
     };
+  }, [isAuthenticated, isRememberMe]);
+
+  // Proactive session refresh on tab re-focus and every 90 minutes
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const REFRESH_INTERVAL_MS = 90 * 60 * 1000;
+    const refreshSession = async () => {
+      try {
+        await fetch(getApiUrl('/api/auth/me'), { credentials: 'include' });
+      } catch (_) {}
+    };
+    const intervalId = setInterval(refreshSession, REFRESH_INTERVAL_MS);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') refreshSession();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [isAuthenticated]);
 
   const login = async (email, password, rememberMe = false) => {
@@ -63,6 +91,10 @@ export function AuthProvider({ children }) {
         throw error;
       }
 
+      try {
+        sessionStorage.setItem('wayfinder_remember_me', String(rememberMe));
+      } catch (_) {}
+      setIsRememberMe(Boolean(rememberMe));
       setIsAuthenticated(true);
       setUser(data.user);
       setIsAuthModalOpen(false);
@@ -90,6 +122,10 @@ export function AuthProvider({ children }) {
         return data;
       }
 
+      try {
+        sessionStorage.setItem('wayfinder_remember_me', String(rememberMe));
+      } catch (_) {}
+      setIsRememberMe(Boolean(rememberMe));
       setIsAuthenticated(true);
       setUser(data.user);
       setIsAuthModalOpen(false);
@@ -176,6 +212,8 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(async () => {
     sessionStorage.removeItem('wayfinder_last_activity');
+    try { sessionStorage.removeItem('wayfinder_remember_me'); } catch (_) {}
+    setIsRememberMe(true);
     setIsAuthenticated(false);
     setUser(null);
     await clearLocalDataOnLogout();

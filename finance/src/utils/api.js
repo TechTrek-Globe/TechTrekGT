@@ -1,6 +1,7 @@
 import { logSync } from './logger.js';
 import { ERROR_CODES } from './errorCodes.js';
 import { getCurrentUserId } from './indexedDB.js';
+import { CURRENT_BUDGET_SCHEMA_VERSION } from '../migrations/budgetMigrations.js';
 
 /**
  * Resolves an API endpoint path relative to the current subpath context.
@@ -265,7 +266,7 @@ export async function pushCloudBackupOptimistic(passcode, budgetData, options = 
     }
   }
   if (!uploadPayload.schemaVersion) {
-    uploadPayload.schemaVersion = budgetData?.schemaVersion || 8;
+    uploadPayload.schemaVersion = budgetData?.schemaVersion || CURRENT_BUDGET_SCHEMA_VERSION;
   }
 
   // FIX-05: Preserve _desc string annotations; strip null, undefined, NaN, non-finite numbers,
@@ -424,12 +425,7 @@ export async function flushPendingCloudSync(passcode, userId = null) {
     const vKey = effectiveUserId ? `tt_budget_cloud_version:${effectiveUserId}` : 'tt_budget_cloud_version';
     const savedVerStr = typeof localStorage !== 'undefined' ? localStorage.getItem(vKey) : null;
     const parsedVer = savedVerStr ? parseInt(savedVerStr, 10) : 0;
-    if (!parsedVer) {
-      clearPendingSync(effectiveUserId);
-      logSync('FLUSH_SKIPPED_NO_BASE_VERSION', 'Dropped pending sync queue item without a valid baseVersion to prevent blind force overwrite');
-      return false;
-    }
-    const bodyObj = { budget: pending.payload, auto: true, baseVersion: parsedVer };
+    const bodyObj = { budget: pending.payload, auto: true, baseVersion: Number.isFinite(parsedVer) ? parsedVer : 0 };
 
     const res = await apiFetch('/api/sync/backup', {
       method: 'POST',

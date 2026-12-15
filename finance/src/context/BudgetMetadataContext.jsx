@@ -379,23 +379,23 @@ export function BudgetMetadataProvider({ children }) {
     initLocalStorageOrIndexedDB();
   }, [isAuthLoading, isAuthenticated, user?.id, setSaveError]);
 
-  // Auto Cloud Backup State & Control (Tier C6: explicit user consent, default false when unset)
+  // Auto Cloud Backup State & Control (default true for authenticated seamless sync)
   const [isAutoCloudBackupEnabled, setIsAutoCloudBackupEnabled] = useState(() => {
     try {
       const stored = localStorage.getItem('cf_auto_backup_enabled');
-      return stored === null ? false : stored === 'true';
+      return stored === null ? true : stored === 'true';
     } catch {
-      return false;
+      return true;
     }
   });
 
-  // Sync on Load State & Control (Tier C6: explicit user consent, default false when unset)
+  // Sync on Load State & Control (default true for authenticated multi-device sync)
   const [isSyncOnLoadEnabled, setIsSyncOnLoadEnabled] = useState(() => {
     try {
       const stored = localStorage.getItem('cf_sync_on_load_enabled');
-      return stored === null ? false : stored === 'true';
+      return stored === null ? true : stored === 'true';
     } catch {
-      return false;
+      return true;
     }
   });
 

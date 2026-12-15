@@ -943,6 +943,15 @@ Wayfinder dynamically adapts lodging base guidance depending on whether traveler
   - Venues closed during stay windows (`Sikalafą` and `Cactus Club` in Wrocław on Mon-Wed Dec 7-9) render prominent rose `CLOSED` badges and dimmed card borders; partial-day venues (`Jadłodajnia U Stasi`, `DutchPoint Kraków`, `Club Papuga`, `Club Cabaret`, `Slay Space`, `Surowiec`, `Beyond Music Club`, `Równe Miejsce`, `Pub Mentzen Toruń`) render amber `Partial` status indicators and stay-specific watchouts.
   - Updated `CityPage.jsx` quick city-switcher to preserve `/lgbtq` across all 5 cities.
 
+## 47. Cookie Session Continuity, Unified 401 Handling & Packing Unload Flush
+
+- **SSO Cookie Continuity & Proactive Refresh (`src/context/AuthContext.jsx`)**:
+  - Honors `wayfinder_remember_me !== 'false'` for SSO cookie sessions so users arriving from other TechTrekGT apps are not logged out after 15 minutes of inactivity, and refreshes `/api/auth/me` every 90 minutes and on `visibilitychange` (`visible`).
+- **Unified `apiFetch` 401 Expiry Detection (`WayfinderContext.jsx`, `PackingManager.jsx`, `ExpenseLedger.jsx`)**:
+  - Routes authenticated GET requests through `apiFetch` (`src/utils/api.js`) so HTTP 401/403 responses on reads consistently emit `wayfinder:auth-expired` and clear stale caches.
+- **Packing Unload Flush (`PackingManager.jsx`)**:
+  - Binds `beforeunload` and `pagehide` alongside `visibilitychange` (`hidden`) to `flushPendingPuts(true)` and removes the stray unauthenticated preset `fetch` call.
+
 
 
 

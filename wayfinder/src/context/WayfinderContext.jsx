@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, useRef } from 'react';
-import { getApiUrl } from '../utils/api';
+import { getApiUrl, apiFetch } from '../utils/api';
 import { resilientFetch } from '../utils/mutationQueue';
 import { saveUserCache, getUserCache } from '../utils/documentStorage';
 import { getCustomTimelineOrder, saveCustomTimelineOrder, clearCustomTimelineOrder } from '../utils/itineraryTimeline';
@@ -51,8 +51,7 @@ export function WayfinderProvider({ children }) {
     }
     const signal = beginSignal('access');
     try {
-      const res = await fetch(getApiUrl(`/api/wayfinder/agendas/${AGENDA_ACCESS_REF}/access`), {
-        credentials: 'include',
+      const res = await apiFetch(`/api/wayfinder/agendas/${AGENDA_ACCESS_REF}/access`, {
         signal,
       });
       const data = await res.json().catch(() => ({}));
@@ -77,8 +76,7 @@ export function WayfinderProvider({ children }) {
     if (!isAuthenticated) return;
     const signal = beginSignal('itinerary');
     try {
-      const res = await fetch(getApiUrl(`/api/wayfinder/itinerary?journey_id=${journeyId}`), {
-        credentials: 'include',
+      const res = await apiFetch(`/api/wayfinder/itinerary?journey_id=${journeyId}`, {
         signal,
       });
       if (res.ok) {
@@ -116,8 +114,7 @@ export function WayfinderProvider({ children }) {
     if (!isAuthenticated) return;
     const signal = beginSignal('accommodations');
     try {
-      const res = await fetch(getApiUrl(`/api/wayfinder/accommodations?journey_id=${journeyId}`), {
-        credentials: 'include',
+      const res = await apiFetch(`/api/wayfinder/accommodations?journey_id=${journeyId}`, {
         signal,
       });
       if (res.ok) {
@@ -143,8 +140,7 @@ export function WayfinderProvider({ children }) {
     if (!isAuthenticated) return;
     const signal = beginSignal('documents');
     try {
-      const res = await fetch(getApiUrl(`/api/wayfinder/documents?journey_id=${journeyId}`), {
-        credentials: 'include',
+      const res = await apiFetch(`/api/wayfinder/documents?journey_id=${journeyId}`, {
         signal,
       });
       if (res.ok) {
@@ -170,8 +166,7 @@ export function WayfinderProvider({ children }) {
     if (!isAuthenticated) return;
     const signal = beginSignal('jobs');
     try {
-      const res = await fetch(getApiUrl('/api/wayfinder/import-jobs'), {
-        credentials: 'include',
+      const res = await apiFetch('/api/wayfinder/import-jobs', {
         signal,
       });
       if (res.ok) {
@@ -197,8 +192,7 @@ export function WayfinderProvider({ children }) {
     if (!isAuthenticated) return;
     const signal = beginSignal('bookmarks');
     try {
-      const res = await fetch(getApiUrl(`/api/wayfinder/bookmarks?journey_id=${encodeURIComponent(journeyId)}`), {
-        credentials: 'include',
+      const res = await apiFetch(`/api/wayfinder/bookmarks?journey_id=${encodeURIComponent(journeyId)}`, {
         signal,
       });
       if (res.ok) {

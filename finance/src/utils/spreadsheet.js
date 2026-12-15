@@ -568,17 +568,30 @@ export function processSpreadsheetImport({
         }
       } else {
         // Debit / Expense: resolve bill
+        const accountBills = nextBills.filter(b => !b.isArchived && (!b.accountId || b.accountId === accountId));
         let resolvedBillId = txn.billId;
-        let matchStrategy = resolvedBillId ? 'explicit_bill_id' : null;
+        let matchStrategy = resolvedBillId ? (txn.autoMatchedBill ? 'parser_auto_bill_id' : 'explicit_bill_id') : null;
 
         // If explicitly set as isOther, do NOT match to any bill
         if (txn.isOther) {
           resolvedBillId = null;
+          matchStrategy = null;
+        }
+
+        // If a parser-auto-matched billId belongs to a different account, prefer an account-local bill first
+        if (resolvedBillId && txn.autoMatchedBill) {
+          const preBill = nextBills.find(b => b.id === resolvedBillId);
+          if (preBill?.accountId && preBill.accountId !== accountId) {
+            const localMatch = findMatchingBill(txn.description, txn.notes, accountBills);
+            if (localMatch) {
+              resolvedBillId = localMatch.id;
+              matchStrategy = `findMatchingBill (${localMatch.name})`;
+            }
+          }
         }
 
         // Tier 1: Match using unified findMatchingBill (exact name, exact alias, alias substring, name substring, keyword)
         if (!resolvedBillId && !txn.isOther) {
-          const accountBills = nextBills.filter(b => !b.isArchived && (!b.accountId || b.accountId === accountId));
           const matched = findMatchingBill(txn.description, txn.notes, accountBills) ||
                           findMatchingBill(txn.description, txn.notes, nextBills.filter(b => !b.isArchived));
           if (matched) {
@@ -599,6 +612,18 @@ export function processSpreadsheetImport({
               resolvedBillId = matchedByAmount.id;
               matchStrategy = `heuristic_amount ($${actualAmount} -> ${matchedByAmount.name})`;
             }
+          }
+        }
+
+        // Guard single-account imports against silently routing auto-matched debits into another account's dailyMatrix
+        if (resolvedBillId && data.targetAccountId && matchStrategy !== 'explicit_bill_id') {
+          const candidateBill = nextBills.find(b => b.id === resolvedBillId);
+          if (candidateBill?.accountId && candidateBill.accountId !== accountId) {
+            importWarnings.push({
+              kind: 'cross_account',
+              message: `${normDate}: debit $${actualAmount.toFixed(2)} "${txn.description || ''}" matched bill "${candidateBill.name}" on another account; recorded as Other on this account instead of misrouting.`
+            });
+            resolvedBillId = null;
           }
         }
 

@@ -77,7 +77,7 @@ export function MainBudgetView({ onNavigateView }) {
         if (accountBills.length === 0 && selectedAccountId === 'all') return null;
         const accountTotal = accountBills.reduce((/** @type {number} */ sum, /** @type {any} */ b) => sum + getBillMonthlyCost(b), 0);
 
-        const accountPeople = (account.enabledEarners && Array.isArray(account.enabledEarners))
+        const accountPeople = (account.enabledEarners && Array.isArray(account.enabledEarners) && account.enabledEarners.length > 0)
           ? budget.people.filter((/** @type {any} */ p) => account.enabledEarners.includes(p.id))
           : budget.people;
 

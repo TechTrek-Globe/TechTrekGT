@@ -737,6 +737,12 @@ Governs the state invariants, atomic transaction guarantees, and edge lifecycle 
   - Excluded / closed venues (`LaF`, `Oberża Pod Dzwonkiem`, `Bruderschaft` / `Bruderszaft`, `HAH Gdańsk`) and hijacked/stale domains (`barstagiewna.pl`, `"Art Cafe"` in Toruń, `Chmielna 101` address) are omitted from active POI records (`Bar Mleczny Stągiewna` stores `websiteUrl: ""`).
   - `torun.lgbtq` is populated (`Projekt Nano`, `Centrum Równik`) and `CityPage.jsx` preserves `/lgbtq` across all 5 route cities.
 
+### 16.27 Cookie Session Continuity & Unified 401/Unload Handling
+
+- `AuthContext.jsx` tracks `wayfinder_remember_me` in `sessionStorage` (`!== 'false'` bypasses the 15-minute idle logout for SSO cookie logins) and polls `/api/auth/me` every 90 minutes and on `visibilitychange` (`visible`).
+- `WayfinderContext.jsx`, `PackingManager.jsx`, and `ExpenseLedger.jsx` use `apiFetch` (`src/utils/api.js`) for authenticated GETs so HTTP 401s dispatch `wayfinder:auth-expired`.
+- `PackingManager.jsx` flushes `pendingPutPayloadsRef` on `visibilitychange` (`hidden`), `beforeunload`, `pagehide`, and unmount using `keepalive: true`.
+
 
 
 

@@ -291,8 +291,8 @@ export function parseSpreadsheet(fileData, fileName = '', existingBills = []) {
         }
       }
 
-      // --- SECTION D: Scan Checking & Savings Daily Matrix Sheets for Transactions ---
-      const isDailyMatrixSheet = lowerSheet.includes('checking') || lowerSheet.includes('savings') || lowerSheet.includes('ledger') || lowerSheet.includes('matrix') ||
+      // --- SECTION D: Scan Checking, Savings & Mortgage Daily Matrix Sheets for Transactions ---
+      const isDailyMatrixSheet = lowerSheet.includes('checking') || lowerSheet.includes('savings') || lowerSheet.includes('mortgage') || lowerSheet.includes('ledger') || lowerSheet.includes('matrix') ||
         (workbook.SheetNames.length === 1 && rows.some(r => r && r.some(c => {
           const s = String(c || '').toLowerCase();
           return s.includes('beg balance') || s.includes('ending balance') || s.includes('credit');
@@ -917,12 +917,19 @@ export function parseSingleSheet({
 
       if (amount === 0 && (!description || description === 'Transaction')) continue;
 
-      // 5. Match bill if debit
+      // 5. Match bill if debit (prefer bills scoped to targetAccountId first)
       let billId = null;
+      let autoMatchedBill = false;
       if (amount < 0) {
-        const matchedBill = findMatchingBill(description, notes, existingBills);
+        const unarchivedBills = existingBills.filter(b => !b.isArchived);
+        const scopedBills = targetAccountId
+          ? unarchivedBills.filter(b => !b.accountId || b.accountId === targetAccountId)
+          : unarchivedBills;
+        const matchedBill = findMatchingBill(description, notes, scopedBills)
+          || (!targetAccountId ? findMatchingBill(description, notes, unarchivedBills) : null);
         if (matchedBill) {
           billId = matchedBill.id;
+          autoMatchedBill = true;
         }
       }
 
@@ -992,6 +999,7 @@ export function parseSingleSheet({
         balance: parsedBalance !== undefined ? parsedBalance : undefined,
         accountId: targetAccountId,
         billId,
+        ...(autoMatchedBill ? { autoMatchedBill: true } : {}),
         personId,
         category,
         isOther: !billId && !personId,
@@ -1132,10 +1140,15 @@ export function parseSingleSheet({
         // For Other col: preserve the sign directly. For named bill/credit cols: force sign from category.
         const txnAmount = isOtherCol ? num : (isCredit ? Math.abs(num) : -Math.abs(num));
 
-        // Match bill
+        // Match bill (prefer bills scoped to targetAccountId first)
         let billId = null;
         if (!isCredit && !isOtherCol) {
-          const matchedBill = findMatchingBill(h, null, existingBills);
+          const unarchivedBills = existingBills.filter(b => !b.isArchived);
+          const scopedBills = targetAccountId
+            ? unarchivedBills.filter(b => !b.accountId || b.accountId === targetAccountId)
+            : unarchivedBills;
+          const matchedBill = findMatchingBill(h, null, scopedBills)
+            || (!targetAccountId ? findMatchingBill(h, null, unarchivedBills) : null);
           if (matchedBill) {
             billId = matchedBill.id;
           } else if (!RESERVED_COLS.has(lowerH)) {

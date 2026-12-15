@@ -13,9 +13,9 @@ export function AuthProvider({ children }) {
   const [isLoading, setIsLoading] = useState(true);
   const [isRememberMe, setIsRememberMe] = useState(() => {
     try {
-      return sessionStorage.getItem('outpost_remember_me') === 'true';
+      return sessionStorage.getItem('outpost_remember_me') !== 'false';
     } catch (_) {
-      return false;
+      return true;
     }
   });
 
@@ -30,6 +30,7 @@ export function AuthProvider({ children }) {
         if (res.ok) {
           const data = await res.json().catch(() => ({}));
           if (isMounted && data.user) {
+            try { sessionStorage.setItem('outpost_current_user_id', data.user.id || ''); } catch (_) {}
             setUser(data.user);
             setIsAuthenticated(true);
           }
@@ -53,6 +54,7 @@ export function AuthProvider({ children }) {
       try {
         sessionStorage.removeItem('outpost_last_activity');
         sessionStorage.removeItem('outpost_remember_me');
+        sessionStorage.removeItem('outpost_current_user_id');
       } catch (_) {}
       setIsRememberMe(false);
       setIsAuthenticated(false);
@@ -105,6 +107,26 @@ export function AuthProvider({ children }) {
     };
   }, [isAuthenticated, isRememberMe]);
 
+  // Proactive session refresh on tab re-focus and every 90 minutes
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const REFRESH_INTERVAL_MS = 90 * 60 * 1000;
+    const refreshSession = async () => {
+      try {
+        await fetch(getApiUrl('/api/auth/me'), { credentials: 'include' });
+      } catch (_) {}
+    };
+    const intervalId = setInterval(refreshSession, REFRESH_INTERVAL_MS);
+    const handleVisibility = () => {
+      if (document.visibilityState === 'visible') refreshSession();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [isAuthenticated]);
+
   /**
    * @param {string} email
    * @param {string} password
@@ -132,6 +154,7 @@ export function AuthProvider({ children }) {
 
     try {
       sessionStorage.setItem('outpost_remember_me', String(rememberMe));
+      sessionStorage.setItem('outpost_current_user_id', data.user?.id || '');
     } catch (_) {}
     setIsRememberMe(Boolean(rememberMe));
     setIsAuthenticated(true);
@@ -257,6 +280,7 @@ export function AuthProvider({ children }) {
     try {
       sessionStorage.removeItem('outpost_last_activity');
       sessionStorage.removeItem('outpost_remember_me');
+      sessionStorage.removeItem('outpost_current_user_id');
     } catch (_) {}
     setIsRememberMe(false);
     setIsAuthenticated(false);

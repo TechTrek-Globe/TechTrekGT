@@ -16,6 +16,87 @@ export const LEDGER_SOURCE = {
   MOVED: 'moved'
 };
 
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function formatLocalTodayIso() {
+  const today = new Date();
+  return `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+}
+
+function formatPreviousDayIso(isoDateStr) {
+  const [y, m, d] = isoDateStr.split('-').map(Number);
+  const prev = new Date(y, m - 1, d - 1);
+  return `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}-${String(prev.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * Computes the effective historical lock boundary for an account across all ledger engines.
+ * Keeps all past dates (< todayStr) locked on imported accounts so scheduled projections never
+ * inject duplicates into history, while unlocking todayStr onward (unless a real bank transaction
+ * already posted on todayStr) so bills and earner credits project cleanly going forward.
+ */
+export function computeEffectiveLockBoundary({
+  account,
+  transactions = [],
+  todayStr
+} = {}) {
+  const resolvedTodayStr = (typeof todayStr === 'string' && ISO_DATE_RE.test(todayStr))
+    ? todayStr
+    : formatLocalTodayIso();
+  const yesterdayStr = formatPreviousDayIso(resolvedTodayStr);
+
+  if (!account || !account.id) {
+    return {
+      isImportMode: false,
+      effectiveLockEnd: null,
+      maxDataDate: null,
+      maxHistoricalTxnDate: null,
+      hasStaleRows: false,
+      hasFutureImportRows: false,
+      todayStr: resolvedTodayStr,
+      yesterdayStr
+    };
+  }
+
+  const accTxns = (transactions || []).filter(
+    t => t && t.accountId === account.id && typeof t.date === 'string' && ISO_DATE_RE.test(t.date) && t.date <= resolvedTodayStr
+  );
+  const maxHistoricalTxnDate = accTxns.length > 0
+    ? accTxns.reduce((max, t) => (t.date > max ? t.date : max), accTxns[0].date)
+    : null;
+
+  const rawImportedRows = (account.importedLedgerRows && typeof account.importedLedgerRows === 'object')
+    ? account.importedLedgerRows
+    : {};
+  const importedDates = Object.keys(rawImportedRows)
+    .filter(d => ISO_DATE_RE.test(d))
+    .sort();
+
+  const isImportMode = account.ledgerMode === 'import' || importedDates.length > 0 || accTxns.length > 0;
+  const hasFutureImportRows = importedDates.some(d => d > resolvedTodayStr);
+  const hasTodayTxn = Boolean(maxHistoricalTxnDate && maxHistoricalTxnDate >= resolvedTodayStr);
+  const hasStaleTodayImportRow = !hasTodayTxn && importedDates.includes(resolvedTodayStr) && hasFutureImportRows;
+  const hasStaleRows = hasFutureImportRows || hasStaleTodayImportRow;
+
+  let effectiveLockEnd = null;
+  if (isImportMode) {
+    // Lock strictly through yesterdayStr so past dates never receive duplicate projections,
+    // while todayStr and future dates project forward cleanly (unless a real bank txn posted today).
+    effectiveLockEnd = hasTodayTxn ? resolvedTodayStr : yesterdayStr;
+  }
+
+  return {
+    isImportMode,
+    effectiveLockEnd,
+    maxDataDate: effectiveLockEnd,
+    maxHistoricalTxnDate,
+    hasStaleRows,
+    hasFutureImportRows,
+    todayStr: resolvedTodayStr,
+    yesterdayStr
+  };
+}
+
 export function allocateEarnerCredit(person, accountId, year, month, day, budget, dailyMatrix = {}, options = {}) {
   if (!person) return { earnerDeposit: 0, earnerExtra: 0, earnerReg: 0, source: LEDGER_SOURCE.PROJECTED };
 
@@ -31,7 +112,7 @@ export function allocateEarnerCredit(person, accountId, year, month, day, budget
     delete subOptions.planExtra;
 
     budget.accounts.forEach(acc => {
-      const isEnabled = !acc.enabledEarners || (Array.isArray(acc.enabledEarners) && acc.enabledEarners.includes(person.id));
+      const isEnabled = !acc.enabledEarners || !Array.isArray(acc.enabledEarners) || acc.enabledEarners.length === 0 || acc.enabledEarners.includes(person.id);
       if (!isEnabled) return;
       const subAlloc = allocateEarnerCredit(person, acc.id, year, month, day, budget, dailyMatrix, subOptions);
       totalDeposit = round2(totalDeposit + subAlloc.earnerDeposit);
@@ -150,7 +231,7 @@ export function listFutureCreditOverrideDiagnostics(budget, dailyMatrix = {}) {
   const results = [];
 
   accounts.forEach(acc => {
-    const accPeople = (acc.enabledEarners && Array.isArray(acc.enabledEarners))
+    const accPeople = (acc.enabledEarners && Array.isArray(acc.enabledEarners) && acc.enabledEarners.length > 0)
       ? people.filter(p => acc.enabledEarners.includes(p.id))
       : people;
 
@@ -278,21 +359,17 @@ export function calculateRunningBalanceAsOf({
   }
 
   const allPeople = metadataState.people || [];
-  const people = (targetAcc.enabledEarners && Array.isArray(targetAcc.enabledEarners))
+  const people = (targetAcc.enabledEarners && Array.isArray(targetAcc.enabledEarners) && targetAcc.enabledEarners.length > 0)
     ? allPeople.filter(p => targetAcc.enabledEarners.includes(p.id))
     : allPeople;
   const bills = (metadataState.bills || []).filter(b => b.accountId === targetAccountId);
 
-  const accTxns = (transactions || []).filter(t => t.accountId === targetAccountId && t.date);
-  const maxTxnDate = accTxns.length > 0 ? accTxns.map(t => t.date).sort().pop() : null;
-  const isImportMode = targetAcc.ledgerMode === 'import' || (targetAcc.importedLedgerRows && Object.keys(targetAcc.importedLedgerRows).length > 0) || accTxns.length > 0;
-  const importedRows = isImportMode ? (targetAcc.importedLedgerRows || {}) : {};
-  const importedDatesList = Object.keys(importedRows);
-  const maxImportDateStr = importedDatesList.length > 0 ? importedDatesList.reduce((a, b) => a > b ? a : b) : null;
-  const maxDataDate = [maxImportDateStr, maxTxnDate].filter(Boolean).sort().pop() || null;
-  const today = new Date();
-  const todayStr = customTodayStr || `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
-  const effectiveLockEnd = maxDataDate && maxDataDate < todayStr ? maxDataDate : todayStr;
+  const { isImportMode, effectiveLockEnd } = computeEffectiveLockBoundary({
+    account: targetAcc,
+    transactions,
+    dailyMatrix,
+    todayStr: customTodayStr
+  });
 
   const earnerPlanCache = new Map();
   people.forEach(p => {
@@ -321,7 +398,7 @@ export function calculateRunningBalanceAsOf({
     const d = cur.getDate();
     const mKey = `${y}-${String(m + 1).padStart(2, '0')}`;
     const isoDate = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
-    const isLockedDay = Boolean(isImportMode && maxDataDate && isoDate <= effectiveLockEnd);
+    const isLockedDay = Boolean(isImportMode && effectiveLockEnd && isoDate <= effectiveLockEnd);
 
     let dayCredits = 0;
     let dayExtraCredits = 0;

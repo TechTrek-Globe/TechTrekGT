@@ -975,5 +975,14 @@ Restructured Outpost's Item Detail schema, intake/edit modals, grid/card display
    - `EditModalHeader.jsx`, `PricingCard.jsx`, `InventoryDataGrid.jsx`, and `InventoryGridRow.jsx` surface `prep_status`, `framing_status`, `item_condition`, `color`, `auth_type`, `storage_location`, and `source_vendor` (optional default-hidden inline-editable table columns).
    - Wired `color`, `item_condition`, `condition_notes`, `auth_type`, `framing_status`, `ink_color`, `signature_location`, `dimensions`, and trading card fields into `ebayTemplate.js`, `platformListingRules.js`, `ebaySearch.js`, `ListingCopyModal.jsx`, `functions/api/ai/generate-ebay-details.js`, `functions/api/ebay/create-listing.js`, and `functions/api/ebay/tokenHelper.js` (eBay `ConditionID` and `ItemSpecifics` XML including `Color`).
 
+## Cookie Session Continuity & Auto-Save Flush Hardening
+
+- **SSO Cookie Session Continuity (`src/context/AuthContext.jsx`)**:
+  - Defaults `isRememberMe` to `true` unless `sessionStorage.outpost_remember_me === 'false'`, preventing premature 15-minute idle logouts when arriving via a 30-day SSO cookie from Landing Hub or Finance OS.
+  - Adds proactive `/api/auth/me` session refresh every 90 minutes and on `visibilitychange` (`visible`), and stores `outpost_current_user_id` in `sessionStorage` for user-scoped UI settings.
+- **EditItemModal Auto-Save Flush & User-Scoped Settings (`EditItemModal.jsx`, `userSettings.js`)**:
+  - `EditItemModal.jsx` tracks `pendingAutoSaveRef` and flushes debounced `est_shipping_cost` and `target_margin_pct` updates on modal unmount, `visibilitychange` (`hidden`), and `beforeunload`.
+  - `src/utils/userSettings.js` scopes `outpost_user_settings_v1` by `outpost_current_user_id` with fallback to the legacy un-scoped key.
+
 
 

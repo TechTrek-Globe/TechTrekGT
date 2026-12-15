@@ -16,7 +16,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 import { round2, parseMoney } from '../src/utils/formatters.js';
-import { allocateEarnerCredit, hasImportedCreditInPayPeriod, LEDGER_SOURCE } from '../src/utils/ledgerEngine.js';
+import { allocateEarnerCredit, hasImportedCreditInPayPeriod, computeEffectiveLockBoundary, LEDGER_SOURCE } from '../src/utils/ledgerEngine.js';
 import { getLedgerRunningBalanceAsOfDate } from '../src/utils/spreadsheet.js';
 import {
   getPersonDepositAmountForAccount,
@@ -33,13 +33,13 @@ const fixture = JSON.parse(
 // Helper function to simulate matrixData generation exactly as LedgerView.jsx does
 function computeLedgerViewRows(account, budget, startDateStr, endDateStr, todayStr = '2026-10-05') {
   const dailyMatrix = budget.dailyMatrix || {};
-  const isImportMode = account.ledgerMode === 'import' || (account.importedLedgerRows && Object.keys(account.importedLedgerRows).length > 0);
-  const importedRows = isImportMode ? (account.importedLedgerRows || {}) : {};
-  const importedDatesList = Object.keys(importedRows);
-  const maxImportDateStr = importedDatesList.length > 0 ? importedDatesList.reduce((a, b) => a > b ? a : b) : null;
   const showExtraColumns = account.enableExtraSavings !== false;
-
-  const effectiveLockEnd = maxImportDateStr && maxImportDateStr < todayStr ? maxImportDateStr : todayStr;
+  const { isImportMode, effectiveLockEnd } = computeEffectiveLockBoundary({
+    account,
+    transactions: budget.transactions || [],
+    dailyMatrix,
+    todayStr
+  });
 
   const [sY, sM, sD] = startDateStr.split('-').map(Number);
   const [eY, eM, eD] = endDateStr.split('-').map(Number);
@@ -68,7 +68,7 @@ function computeLedgerViewRows(account, budget, startDateStr, endDateStr, todayS
     const day = cur.getDate();
     const monthKey = `${year}-${String(month + 1).padStart(2, '0')}`;
     const isoDate = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    const isLockedDay = Boolean(isImportMode && maxImportDateStr && isoDate <= effectiveLockEnd);
+    const isLockedDay = Boolean(isImportMode && effectiveLockEnd && isoDate <= effectiveLockEnd);
 
     // 1. Credits
     let totalRegCredits = 0;
@@ -143,13 +143,13 @@ function computeLedgerViewRows(account, budget, startDateStr, endDateStr, todayS
 // Helper to simulate LedgerDataContext.jsx getCalculatedBalanceAsOf
 function computeCalculatedBalanceAsOf(account, budget, targetDateObj, todayStr = '2026-10-05') {
   const dailyMatrix = budget.dailyMatrix || {};
-  const isImportMode = account.ledgerMode === 'import' || (account.importedLedgerRows && Object.keys(account.importedLedgerRows).length > 0);
-  const importedRows = isImportMode ? (account.importedLedgerRows || {}) : {};
-  const importedDatesList = Object.keys(importedRows);
-  const maxImportDateStr = importedDatesList.length > 0 ? importedDatesList.reduce((a, b) => a > b ? a : b) : null;
   const showExtra = account.enableExtraSavings !== false;
-
-  const effectiveLockEnd = maxImportDateStr && maxImportDateStr < todayStr ? maxImportDateStr : todayStr;
+  const { isImportMode, effectiveLockEnd } = computeEffectiveLockBoundary({
+    account,
+    transactions: budget.transactions || [],
+    dailyMatrix,
+    todayStr
+  });
 
   const startDateStr = account.balanceAsOfDate || account.startDate || '2026-01-01';
   const [sy, sm, sd] = startDateStr.split('-').map(Number);
@@ -193,7 +193,7 @@ function computeCalculatedBalanceAsOf(account, budget, targetDateObj, todayStr =
     const day = cur.getDate();
     const monthKey = `${year}-${String(month + 1).padStart(2, '0')}`;
     const isoDate = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
-    const isLockedDay = Boolean(isImportMode && maxImportDateStr && isoDate <= effectiveLockEnd);
+    const isLockedDay = Boolean(isImportMode && effectiveLockEnd && isoDate <= effectiveLockEnd);
 
     // 1. Credits
     let dayCredits = 0;
@@ -257,16 +257,19 @@ describe('FIX-09: One consistent credit rule across all three engines', () => {
   const alice = fixture.people.find(p => p.id === 'person-alice');
   const bob = fixture.people.find(p => p.id === 'person-bob');
 
-  it('lock end = min(last imported date, today)', () => {
-    // In mortgageAcc, last imported date in importedLedgerRows is 2027-06-06
-    // When today is 2026-10-05, lock end must be 2026-10-05 (min of 2027-06-06 and 2026-10-05)
-    const importedDates = Object.keys(mortgageAcc.importedLedgerRows);
-    const maxImportDate = importedDates.reduce((a, b) => a > b ? a : b);
-    assert.equal(maxImportDate, '2027-06-06');
-
+  it('lock end keeps past dates strictly before today locked while unlocking today forward', () => {
+    // In mortgageAcc, importedLedgerRows contains stale future 2027-06-06 and max historical transaction is 2026-09-30.
+    // On todayStr = 2026-10-05, past dates (<= 2026-10-04) stay locked so no duplicates enter history,
+    // while 2026-10-05 onward unlocks for forward projections.
     const todayStr = '2026-10-05';
-    const effectiveLockEnd = maxImportDate && maxImportDate < todayStr ? maxImportDate : todayStr;
-    assert.equal(effectiveLockEnd, '2026-10-05');
+    const boundary = computeEffectiveLockBoundary({
+      account: mortgageAcc,
+      transactions: fixture.transactions || [],
+      dailyMatrix: fixture.dailyMatrix || {},
+      todayStr
+    });
+    assert.equal(boundary.hasFutureImportRows, true);
+    assert.equal(boundary.effectiveLockEnd, '2026-10-04');
   });
 
   it('on locked (past imported) dates, show only stored or imported credits, never projected credits', () => {

@@ -32,11 +32,13 @@ function App() {
     }
   }, [canonicalRedirect]);
 
-  // Scroll restoration: scroll to top on route change (unless city route or scroll target is present)
+  // Scroll restoration: scroll to top on route change (unless city route, scroll target, or itinerary route which aligns itself)
   useEffect(() => {
+    const pathOnly = currentPath.split('?')[0].split('#')[0].toLowerCase().replace(/\/+$/, '');
     const isCityRoute = currentPath.includes('/cities/');
     const isScrollTarget = currentPath.includes('scroll=') || currentPath.includes('#');
-    if (!isCityRoute && !isScrollTarget) {
+    const isItineraryRoute = pathOnly.endsWith('/private') || pathOnly.endsWith('/itinerary') || pathOnly.endsWith('/timeline');
+    if (!isCityRoute && !isScrollTarget && !isItineraryRoute) {
       window.scrollTo(0, 0);
     }
   }, [currentPath]);

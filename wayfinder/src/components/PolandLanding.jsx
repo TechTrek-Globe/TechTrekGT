@@ -22,7 +22,8 @@ import {
   isFlightScheduleItem,
   getTravelDomIdForScheduleItem,
   getTravelDocForScheduleItem,
-  hasConfirmedHotelForDay
+  hasConfirmedHotelForDay,
+  resolveActiveStopForDate
 } from '../utils/itineraryTimeline';
 import { FormatTime, FormatText } from './Formatters';
 
@@ -738,7 +739,7 @@ export function PolandLanding() {
       const el = document.getElementById('journey-sequence');
       const targetY = el ? Math.max(0, el.getBoundingClientRect().top + window.pageYOffset - 80) : 440;
       window.scrollTo({ top: targetY, behavior: 'instant' });
-    } else if (!path.includes('/cities/')) {
+    } else if (!path.includes('/cities/') && !path.includes('/private') && !path.includes('/itinerary') && !path.includes('/timeline')) {
       window.scrollTo({ top: 0, behavior: 'instant' });
     }
     window.history.pushState({}, '', path);
@@ -771,12 +772,20 @@ export function PolandLanding() {
   const [isCalendarModalOpen, setIsCalendarModalOpen] = useState(false);
   const [highlightedTravelId, setHighlightedTravelId] = useState(null);
   const [viewerDoc, setViewerDoc] = useState(null);
-  const [expandedStops, setExpandedStops] = useState({
-    krakow: true,
-    wroclaw: true,
-    poznan: true,
-    torun: true,
-    gdansk: true
+  const stopDateState = React.useMemo(
+    () => resolveActiveStopForDate(polandJourney.route || [], polandJourney.itinerary || []),
+    []
+  );
+  const [expandedStops, setExpandedStops] = useState(() => {
+    const initial = {};
+    for (const stop of polandJourney.route || []) {
+      if (stopDateState.status === 'active' || stopDateState.status === 'completed') {
+        initial[stop.id] = !stopDateState.pastStopIds.has(stop.id) || stop.id === stopDateState.activeStopId;
+      } else {
+        initial[stop.id] = true;
+      }
+    }
+    return initial;
   });
 
   const mapTrainSegments = [
@@ -1219,6 +1228,12 @@ export function PolandLanding() {
                       pushRoute(null, `/wayfinder/poland-christmas-2026/private${cityQuery}`);
                     } else {
                       setViewMode('schedule');
+                      if (selectedStopFilter === 'all' && stopDateState.status !== 'upcoming' && stopDateState.activeStopId) {
+                        setTimeout(() => {
+                          const stopEl = document.getElementById(`stop-${stopDateState.activeStopId}`);
+                          if (stopEl) stopEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        }, 100);
+                      }
                     }
                   }}
                   className={`px-2.5 py-1.5 rounded-lg text-xs font-bold flex items-center space-x-1.5 transition-colors ${

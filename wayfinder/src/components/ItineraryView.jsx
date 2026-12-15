@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useDeferredValue } from 'react';
+import React, { useState, useEffect, useRef, useMemo, useDeferredValue } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useWayfinder } from '../context/WayfinderContext';
 import { polandJourney } from '../data/poland-2026';
@@ -20,9 +20,39 @@ import {
   isFlightScheduleItem,
   getTravelDomIdForScheduleItem,
   getTravelDocForScheduleItem,
-  hasConfirmedHotelForDay
+  hasConfirmedHotelForDay,
+  resolveActiveTripDay
 } from '../utils/itineraryTimeline';
 import { FormatTime } from './Formatters';
+
+const ITINERARY_LAST_DAY_KEY = 'wf_itinerary_last_day';
+
+function readSavedItineraryDay(publicDays) {
+  if (typeof window === 'undefined') return null;
+  try {
+    const raw = window.sessionStorage.getItem(ITINERARY_LAST_DAY_KEY);
+    if (!raw) return null;
+    const num = parseInt(raw, 10);
+    if (!Number.isFinite(num)) return null;
+    return (publicDays || []).some((d) => d.day === num) ? num : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeSavedItineraryDay(dayNumber) {
+  if (typeof window === 'undefined' || dayNumber == null) return;
+  try {
+    window.sessionStorage.setItem(ITINERARY_LAST_DAY_KEY, String(dayNumber));
+  } catch (_) {}
+}
+
+function clearSavedItineraryDay() {
+  if (typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.removeItem(ITINERARY_LAST_DAY_KEY);
+  } catch (_) {}
+}
 
 export function ItineraryView() {
   const { isAuthenticated, setIsAuthModalOpen } = useAuth();
@@ -115,7 +145,10 @@ export function ItineraryView() {
   const deferredSearchQuery = useDeferredValue(searchQuery);
   const [selectedType, setSelectedType] = useState('all');
   const searchInputRef = useRef(null);
-  const didInitialDayScrollRef = useRef(false);
+  const lastScrolledUrlDayRef = useRef(null);
+  const userInteractedRef = useRef(false);
+  const initialAutoTargetRef = useRef(null);
+  const [scrollTrigger, setScrollTrigger] = useState(0);
 
   useEffect(() => {
     const handleSlashShortcut = (e) => {
@@ -138,6 +171,8 @@ export function ItineraryView() {
   const programmaticScrollRef = useRef(null);
   const pendingScrollDayRef = useRef(null);
   const publicDays = polandJourney.itinerary || [];
+  const tripDateState = useMemo(() => resolveActiveTripDay(publicDays), [publicDays]);
+  const pastDaySet = useMemo(() => new Set(tripDateState.pastDayNumbers || []), [tripDateState.pastDayNumbers]);
 
   const findFirstDayForCity = (cityId) => {
     if (!cityId || cityId === 'all') return null;
@@ -149,53 +184,97 @@ export function ItineraryView() {
     ) || null;
   };
 
-  const scrollToDayElement = (dayNumber) => {
+  const scrollToDayElement = (dayNumber, behavior = 'smooth') => {
     const el = document.getElementById(`day-${dayNumber}`);
     if (!el) return false;
     const headerOffset = window.innerWidth >= 768 ? 228 : 132;
     const targetTop = Math.max(0, el.getBoundingClientRect().top + window.scrollY - headerOffset);
-    window.scrollTo({ top: targetTop, behavior: 'smooth' });
+    window.scrollTo({ top: targetTop, behavior });
     return true;
   };
 
-  const handleCityPillClick = (cityId) => {
-    const targetDay = findFirstDayForCity(cityId);
+  const jumpToDayInTimeline = (dayNumber, { behavior = 'smooth', autoRealign = false } = {}) => {
+    if (dayNumber == null) return;
     setSelectedDay('all');
+    setScrollSpyDay(dayNumber);
+    writeSavedItineraryDay(dayNumber);
+    programmaticScrollRef.current = { targetDay: dayNumber, expiresAt: Date.now() + 1200 };
+    if (autoRealign) {
+      initialAutoTargetRef.current = { dayNumber, expiresAt: Date.now() + 1800 };
+    } else {
+      initialAutoTargetRef.current = null;
+    }
+    if (selectedDay !== 'all' || !scrollToDayElement(dayNumber, behavior)) {
+      pendingScrollDayRef.current = { dayNumber, behavior };
+      setScrollTrigger((n) => n + 1);
+    }
+  };
+
+  const handleCityPillClick = (cityId) => {
+    userInteractedRef.current = true;
+    const targetDay = findFirstDayForCity(cityId);
     if (typeof window !== 'undefined' && window.location.search) {
       window.history.replaceState({}, '', window.location.pathname);
     }
-    if (!targetDay) return;
-
-    setScrollSpyDay(targetDay.day);
-    programmaticScrollRef.current = { targetDay: targetDay.day, expiresAt: Date.now() + 1100 };
-    if (selectedDay !== 'all' || !scrollToDayElement(targetDay.day)) {
-      pendingScrollDayRef.current = targetDay.day;
+    if (!targetDay) {
+      setSelectedDay('all');
+      return;
     }
+    jumpToDayInTimeline(targetDay.day, { behavior: 'smooth', autoRealign: false });
   };
 
   useEffect(() => {
     let scrollTimer = null;
+    let isFirstSync = true;
     const handleUrlChange = () => {
       const params = new URLSearchParams(window.location.search);
       const dayParam = params.get('day');
       const cityParam = params.get('city');
-      setSelectedDay(dayParam || 'all');
       if (dayParam) {
-        if (!didInitialDayScrollRef.current) {
-          didInitialDayScrollRef.current = true;
+        setSelectedDay(dayParam);
+        const dayNum = parseInt(dayParam, 10);
+        if (Number.isFinite(dayNum)) writeSavedItineraryDay(dayNum);
+        if (lastScrolledUrlDayRef.current !== dayParam) {
+          lastScrolledUrlDayRef.current = dayParam;
+          initialAutoTargetRef.current = null;
           clearTimeout(scrollTimer);
           scrollTimer = setTimeout(() => {
-            scrollToDayElement(dayParam);
-          }, 150);
+            scrollToDayElement(dayParam, 'smooth');
+          }, 120);
         }
       } else if (cityParam && cityParam !== 'all') {
+        lastScrolledUrlDayRef.current = null;
+        setSelectedDay('all');
         const targetDay = findFirstDayForCity(cityParam);
         if (targetDay) {
           setScrollSpyDay(targetDay.day);
-          programmaticScrollRef.current = { targetDay: targetDay.day, expiresAt: Date.now() + 1100 };
-          pendingScrollDayRef.current = targetDay.day;
+          writeSavedItineraryDay(targetDay.day);
+          programmaticScrollRef.current = { targetDay: targetDay.day, expiresAt: Date.now() + 1200 };
+          initialAutoTargetRef.current = { dayNumber: targetDay.day, expiresAt: Date.now() + 1800 };
+          pendingScrollDayRef.current = { dayNumber: targetDay.day, behavior: 'smooth' };
+          setScrollTrigger((n) => n + 1);
+        }
+      } else {
+        lastScrolledUrlDayRef.current = null;
+        setSelectedDay('all');
+        if (isFirstSync) {
+          const savedDay = readSavedItineraryDay(publicDays);
+          const autoTargetDay = savedDay != null
+            ? savedDay
+            : ((tripDateState.status === 'active' || tripDateState.status === 'completed') ? tripDateState.targetDay : null);
+
+          if (autoTargetDay != null && autoTargetDay > 1) {
+            setScrollSpyDay(autoTargetDay);
+            programmaticScrollRef.current = { targetDay: autoTargetDay, expiresAt: Date.now() + 1200 };
+            initialAutoTargetRef.current = { dayNumber: autoTargetDay, expiresAt: Date.now() + 1800 };
+            pendingScrollDayRef.current = { dayNumber: autoTargetDay, behavior: 'instant' };
+            setScrollTrigger((n) => n + 1);
+          } else {
+            window.scrollTo({ top: 0, behavior: 'instant' });
+          }
         }
       }
+      isFirstSync = false;
     };
 
     handleUrlChange();
@@ -208,13 +287,29 @@ export function ItineraryView() {
 
   useEffect(() => {
     if (pendingScrollDayRef.current == null || selectedDay !== 'all') return;
-    const targetDay = pendingScrollDayRef.current;
+    const { dayNumber, behavior } = pendingScrollDayRef.current;
     pendingScrollDayRef.current = null;
     const rafId = window.requestAnimationFrame(() => {
-      scrollToDayElement(targetDay);
+      scrollToDayElement(dayNumber, behavior || 'smooth');
     });
     return () => window.cancelAnimationFrame(rafId);
-  }, [selectedDay]);
+  }, [selectedDay, scrollTrigger]);
+
+  // Re-align initial auto-scroll target once async D1 bookings/accommodations hydrate before user scrolls
+  useEffect(() => {
+    const target = initialAutoTargetRef.current;
+    if (!target || userInteractedRef.current || selectedDay !== 'all') return;
+    if (Date.now() >= target.expiresAt) {
+      initialAutoTargetRef.current = null;
+      return;
+    }
+    const rafId = window.requestAnimationFrame(() => {
+      if (!userInteractedRef.current) {
+        scrollToDayElement(target.dayNumber, 'instant');
+      }
+    });
+    return () => window.cancelAnimationFrame(rafId);
+  }, [privateItems.length, accommodations.length, selectedDay]);
 
   useEffect(() => {
     if (selectedDay !== 'all') {
@@ -284,7 +379,9 @@ export function ItineraryView() {
     };
 
     const cancelProgrammaticScroll = () => {
+      userInteractedRef.current = true;
       programmaticScrollRef.current = null;
+      initialAutoTargetRef.current = null;
     };
 
     updateScrollSpy();
@@ -324,6 +421,7 @@ export function ItineraryView() {
       scrollPillIntoBar(cityBarRef.current, `[data-city-pill="${highlightedCityId}"]`);
     }
     if (highlightedDay != null) {
+      writeSavedItineraryDay(highlightedDay);
       scrollPillIntoBar(dayBarRef.current, `[data-day-pill="${highlightedDay}"]`);
     }
   }, [highlightedCityId, highlightedDay]);
@@ -582,7 +680,10 @@ export function ItineraryView() {
         <div ref={cityBarRef} className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0 scrollbar-none">
           <button
             onClick={() => {
+              userInteractedRef.current = true;
               programmaticScrollRef.current = null;
+              initialAutoTargetRef.current = null;
+              clearSavedItineraryDay();
               setSelectedDay('all');
               if (typeof window !== 'undefined' && window.location.search) {
                 window.history.replaceState({}, '', window.location.pathname);
@@ -622,7 +723,10 @@ export function ItineraryView() {
           <span className="text-[10px] uppercase font-black tracking-wider text-slate-400 mr-1 shrink-0">Day:</span>
           <button
             onClick={() => {
+              userInteractedRef.current = true;
               programmaticScrollRef.current = null;
+              initialAutoTargetRef.current = null;
+              clearSavedItineraryDay();
               if (typeof window !== 'undefined' && window.location.search) {
                 window.history.replaceState({}, '', window.location.pathname);
               }
@@ -642,21 +746,50 @@ export function ItineraryView() {
           >
             All
           </button>
+          {(tripDateState.status === 'active' || tripDateState.status === 'completed') && tripDateState.targetDay != null && (
+            <button
+              type="button"
+              onClick={() => {
+                userInteractedRef.current = true;
+                if (typeof window !== 'undefined' && window.location.search) {
+                  window.history.replaceState({}, '', window.location.pathname);
+                }
+                jumpToDayInTimeline(tripDateState.targetDay, { behavior: 'smooth', autoRealign: false });
+              }}
+              className="px-2.5 py-1 rounded-lg text-xs font-bold shrink-0 transition-colors bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 hover:bg-emerald-500/30 hover:text-white"
+              title={tripDateState.status === 'active' ? `Jump to today's itinerary (Day ${tripDateState.targetDay})` : `Jump to final trip day (Day ${tripDateState.targetDay})`}
+            >
+              {tripDateState.status === 'active' ? `Today (D${tripDateState.targetDay})` : `Latest (D${tripDateState.targetDay})`}
+            </button>
+          )}
           {publicDays.map((d) => {
             const isDayHighlighted = highlightedDay === d.day;
+            const isTodayPill = tripDateState.todayDay === d.day;
+            const isPastPill = pastDaySet.has(d.day);
             return (
               <button
                 key={d.day}
                 data-day-pill={d.day}
-                onClick={() => setSelectedDay(d.day.toString())}
-                className={`px-2.5 py-1 rounded-lg text-xs font-bold shrink-0 transition-colors ${
+                onClick={() => {
+                  userInteractedRef.current = true;
+                  initialAutoTargetRef.current = null;
+                  writeSavedItineraryDay(d.day);
+                  setSelectedDay(d.day.toString());
+                }}
+                className={`px-2.5 py-1 rounded-lg text-xs font-bold shrink-0 transition-colors flex items-center gap-1 ${
                   isDayHighlighted
                     ? 'bg-wf-blue text-white shadow-sm shadow-sky-500/30'
-                    : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                    : isTodayPill
+                      ? 'bg-emerald-500/15 text-emerald-300 border border-emerald-400/50 hover:bg-emerald-500/25'
+                      : isPastPill
+                        ? 'bg-white/5 text-slate-400 hover:bg-white/10 hover:text-slate-200'
+                        : 'bg-white/5 text-slate-300 hover:bg-white/10'
                 }`}
-                title={`${d.displayDate} - ${d.cityName}`}
+                title={`${d.displayDate} - ${d.cityName}${isTodayPill ? ' (Today)' : isPastPill ? ' (Past)' : ''}`}
               >
-                D{d.day} <span className="text-[10px] opacity-70 font-normal">({d.cityName.slice(0, 4)})</span>
+                {isTodayPill && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />}
+                <span>D{d.day}</span>
+                <span className="text-[10px] opacity-70 font-normal">({d.cityName.slice(0, 4)})</span>
               </button>
             );
           })}
@@ -758,18 +891,30 @@ export function ItineraryView() {
         ) : (
           visibleDayEntries.map(({ dayItem, dayTimelineItems, indexedItems }) => {
             const hasHotelBooked = isAuthenticated && hasConfirmedHotelForDay(dayItem, accommodations, privateItems, polandJourney?.cities || []);
+            const isTodayDay = tripDateState.todayDay === dayItem.day;
+            const isPastDay = pastDaySet.has(dayItem.day);
 
             return (
             <div key={dayItem.day} id={`day-${dayItem.day}`} className="relative scroll-mt-32 md:scroll-mt-[228px]">
               {/* Day Header */}
-              <div className="relative z-10 bg-slate-950/95 py-3 border-b border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-lg mb-6 rounded-t-2xl px-2">
+              <div className={`relative z-10 bg-slate-950/95 py-3 border-b ${isTodayDay ? 'border-emerald-400/60' : 'border-amber-500/30'} flex flex-col sm:flex-row sm:items-center justify-between gap-2 shadow-lg mb-6 rounded-t-2xl px-2`}>
                 <div className="flex items-center space-x-3">
-                  <span className="px-2.5 py-1 rounded-xl bg-amber-500 text-slate-950 font-black text-xs sm:text-sm tracking-tight shadow-md">
-                    Day 0{dayItem.day}
+                  <span className={`px-2.5 py-1 rounded-xl font-black text-xs sm:text-sm tracking-tight shadow-md ${isTodayDay ? 'bg-emerald-400 text-slate-950' : isPastDay ? 'bg-slate-700 text-slate-200' : 'bg-amber-500 text-slate-950'}`}>
+                    Day {dayItem.day < 10 ? `0${dayItem.day}` : dayItem.day}
                   </span>
                   <div>
-                    <h2 className="text-lg sm:text-xl font-black text-white leading-snug">
-                      {dayItem.displayDate}
+                    <h2 className="text-lg sm:text-xl font-black text-white leading-snug flex flex-wrap items-center gap-2">
+                      <span>{dayItem.displayDate}</span>
+                      {isTodayDay && (
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-300 text-[10px] font-black uppercase tracking-wider">
+                          Today
+                        </span>
+                      )}
+                      {!isTodayDay && isPastDay && (
+                        <span className="px-2 py-0.5 rounded-full bg-white/5 border border-white/10 text-slate-400 text-[10px] font-bold uppercase tracking-wider">
+                          Past
+                        </span>
+                      )}
                     </h2>
                     <p className="text-xs text-amber-300 font-bold flex items-center space-x-1.5">
                       <span>{dayItem.cityName}</span>

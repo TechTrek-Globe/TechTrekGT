@@ -894,3 +894,127 @@ export function getItemDestination(itemData, dayCityId) {
 
   return null;
 }
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+/**
+ * Formats a Date into YYYY-MM-DD in the trip's destination timezone (Europe/Warsaw by default),
+ * avoiding UTC rollover bugs for US travelers before departure or local Poland midnight.
+ */
+export function getTripTodayIso(now = new Date(), timeZone = 'Europe/Warsaw') {
+  const dateObj = now instanceof Date ? now : new Date(now);
+  const safeDate = Number.isNaN(dateObj.getTime()) ? new Date() : dateObj;
+  try {
+    const formatted = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(safeDate);
+    if (ISO_DATE_RE.test(formatted)) {
+      return formatted;
+    }
+  } catch (_) {
+    // Fallback to browser local date below
+  }
+  const y = safeDate.getFullYear();
+  const m = String(safeDate.getMonth() + 1).padStart(2, '0');
+  const d = String(safeDate.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+/**
+ * Resolves the active/relevant itinerary day for the current trip date.
+ * - Pre-trip (todayIso < firstDate): status = 'upcoming', targetDay = first day
+ * - Active trip (firstDate <= todayIso <= lastDate): status = 'active', targetDay = matching day (or latest <= todayIso)
+ * - Post-trip (todayIso > lastDate): status = 'completed', targetDay = last day
+ */
+export function resolveActiveTripDay(publicDays = [], now = new Date(), timeZone = 'Europe/Warsaw') {
+  const todayIso = getTripTodayIso(now, timeZone);
+  const validDays = (Array.isArray(publicDays) ? publicDays : [])
+    .filter((d) => d && typeof d.date === 'string' && ISO_DATE_RE.test(d.date))
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  if (validDays.length === 0) {
+    return {
+      status: 'upcoming',
+      targetDay: null,
+      todayDay: null,
+      todayIso,
+      pastDayNumbers: [],
+      firstDate: null,
+      lastDate: null
+    };
+  }
+
+  const firstDay = validDays[0];
+  const lastDay = validDays[validDays.length - 1];
+  const pastDayNumbers = validDays.filter((d) => d.date < todayIso).map((d) => d.day);
+
+  if (todayIso < firstDay.date) {
+    return {
+      status: 'upcoming',
+      targetDay: firstDay.day,
+      todayDay: null,
+      todayIso,
+      pastDayNumbers,
+      firstDate: firstDay.date,
+      lastDate: lastDay.date
+    };
+  }
+
+  if (todayIso > lastDay.date) {
+    return {
+      status: 'completed',
+      targetDay: lastDay.day,
+      todayDay: null,
+      todayIso,
+      pastDayNumbers,
+      firstDate: firstDay.date,
+      lastDate: lastDay.date
+    };
+  }
+
+  const exactMatch = validDays.find((d) => d.date === todayIso) || null;
+  const fallbackMatch = [...validDays].reverse().find((d) => d.date <= todayIso) || firstDay;
+  const target = exactMatch || fallbackMatch;
+
+  return {
+    status: 'active',
+    targetDay: target.day,
+    todayDay: exactMatch ? exactMatch.day : null,
+    todayIso,
+    pastDayNumbers,
+    firstDate: firstDay.date,
+    lastDate: lastDay.date
+  };
+}
+
+/**
+ * Resolves which stops in polandJourney.route are already in the past and which stop
+ * corresponds to the active (or latest) trip day.
+ */
+export function resolveActiveStopForDate(route = [], publicDays = [], now = new Date(), timeZone = 'Europe/Warsaw') {
+  const tripState = resolveActiveTripDay(publicDays, now, timeZone);
+  const targetDayObj = tripState.targetDay != null
+    ? (publicDays || []).find((d) => d && d.day === tripState.targetDay) || null
+    : null;
+  const activeStopId = targetDayObj?.cityId || (route[0]?.id ?? null);
+
+  const pastStopIds = new Set();
+  for (const stop of route || []) {
+    if (!stop || !stop.id) continue;
+    const stopDays = (publicDays || []).filter(
+      (d) => d && (d.cityId === stop.id || d.cityIds?.includes(stop.id) || (stop.id === 'torun' && d.cityName?.includes('Toruń')))
+    );
+    if (stopDays.length > 0 && stopDays.every((d) => typeof d.date === 'string' && d.date < tripState.todayIso)) {
+      pastStopIds.add(stop.id);
+    }
+  }
+
+  return {
+    ...tripState,
+    activeStopId,
+    pastStopIds
+  };
+}

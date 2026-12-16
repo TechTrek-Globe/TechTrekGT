@@ -152,17 +152,19 @@ export async function onRequestPut(context) {
     await upsertSale(env, payload.userId, record);
 
     try {
-      // Update item actual_sell_price & date_sold
+      // Update item actual_sell_price, date_sold, platform & days_on_market
       await env.DB.prepare(`
         UPDATE auction_items SET
           actual_sell_price = ?,
           date_sold = ?,
+          platform = ?,
           days_on_market = ?,
           updated_at = datetime('now')
         WHERE id = ? AND user_id = ?
       `).bind(
         record.gross_sale_price,
         record.sale_date,
+        record.platform,
         record.days_to_sell ?? null,
         existing.item_id,
         payload.userId

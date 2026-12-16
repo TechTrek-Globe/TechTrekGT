@@ -385,7 +385,9 @@ export async function parseAuctionWorkbook(buffer, onProgress = null) {
       const trueCost = parseCleanNumber(rawTrueCost, unitPrice);
 
       const invBaseTotal = parseCleanNumber(getRowValue(row, invHeaderMap, ['invoicebasetotal', 'basetotal']), 0);
-      const invDiscount = parseCleanNumber(getRowValue(row, invHeaderMap, ['invoicetotaldiscount', 'discount', 'discounts']), 0);
+      const rawInvDiscount = parseCleanNumber(getRowValue(row, invHeaderMap, ['invoicetotaldiscount', 'discount', 'discounts']), 0);
+      const rawInvAdj = parseCleanNumber(getRowValue(row, invHeaderMap, ['adjustmenttotal', 'adjustments']), 0);
+      const invDiscount = rawInvDiscount !== 0 ? Math.abs(rawInvDiscount) : (rawInvAdj < 0 ? Math.abs(rawInvAdj) : 0);
       const invShipping = parseCleanNumber(getRowValue(row, invHeaderMap, ['invoicetotalshipping', 'shipping', 'shippinghandling']), 0);
       const invTax = parseCleanNumber(getRowValue(row, invHeaderMap, ['invoicetotaltax', 'tax', 'salestax']), 0);
 
@@ -481,7 +483,7 @@ export async function parseAuctionWorkbook(buffer, onProgress = null) {
         item.prorated_tax = round2(item.proration_weight * inv.tax);
       }
       if (item.true_total_cost === item.unit_price && (inv.discount > 0 || inv.shipping > 0 || inv.tax > 0)) {
-        item.true_total_cost = round2(item.unit_price - item.prorated_discount + item.prorated_shipping + item.prorated_tax);
+        item.true_total_cost = Math.max(0, round2(item.unit_price - item.prorated_discount + item.prorated_shipping + item.prorated_tax));
       }
     }
     // Compute pricing floors if not present
@@ -587,7 +589,7 @@ export async function parseAuctionWorkbook(buffer, onProgress = null) {
       itemCount: items.length,
       salesCount: sales.length,
       compsCount: comps.length,
-      totalCapital: items.reduce((sum, it) => sum + (it.true_total_cost || it.unit_price), 0)
+      totalCapital: round2(items.reduce((sum, it) => sum + (it.true_total_cost ?? it.unit_price), 0))
     }
   };
 }

@@ -984,5 +984,35 @@ Restructured Outpost's Item Detail schema, intake/edit modals, grid/card display
   - `EditItemModal.jsx` tracks `pendingAutoSaveRef` and flushes debounced `est_shipping_cost` and `target_margin_pct` updates on modal unmount, `visibilitychange` (`hidden`), and `beforeunload`.
   - `src/utils/userSettings.js` scopes `outpost_user_settings_v1` by `outpost_current_user_id` with fallback to the legacy un-scoped key.
 
+## Pristine Auction Invoice Discount Adjustments & Idempotent Batch Proration [ACTION ID: IMP-003]
+
+Fixed end-to-end parsing, proration, persistence, and preview display for Pristine Auction invoices containing negative promo/referral adjustments and `Adjustment Total` lines (e.g., Invoice `#4824988`: Final Price `$18.46`, Shipping & Processing `$4.11`, Tax `$1.80`, `"Armyatc22 Fan" -$20.00`, `Adjustment Total -$20.00`, `Grand Total $4.37`):
+
+1. **Signed Currency & Adjustment Table Parsing (`src/utils/pdfInvoiceParser.js`)**:
+   - Exported `extractSignedCurrency(line)` to parse `-$20.00`, `$-20.00`, `($20.00)`, `(20.00)`, `-20.00`, and `$20.00` without losing negative signs.
+   - Guarded section header transitions so lines containing currency amounts (e.g. `Adjustments Total -$20.00`) are never skipped.
+   - Captures named negative adjustment rows inside `ADJUSTMENTS` (such as `"Armyatc22 Fan" -$20.00`) alongside `Adjustment Total`, reconciling row totals against `Adjustment Total` without double-counting and distinguishing `Grand Total` from `Auctions Won Total` / `Adjustment Total`.
+   - Applies Hamilton largest-remainder cent distribution via `reprorateBatch` (re-exported from `src/utils/formulaPreview.js`), clamping item `true_total_cost` at `>= $0.00` for fully promo-covered invoices.
+2. **Batch Import Proration Persistence & Re-Import Guard (`functions/api/import/batch.js`)**:
+   - Replaced hardcoded `1, 0, 0, 0` proration column writes on `INSERT INTO auction_items` with actual `proration_weight`, `prorated_discount`, `prorated_shipping`, and `prorated_tax` values, with server-side `reprorateBatch` reconciliation when an invoice has adjustments and incoming items omit proration.
+   - Preserves `$0.00` `true_total_cost` instead of falling back to `item_base_total`.
+   - Deduplicates non-generic `invoice_ref` append re-imports in place (updating invoice totals and matched item cost basis/proration while preserving existing `sku`, `status`, `current_list_price`, and `ebay_listing_id`), with pre-update row snapshots restored by `cleanupBatch` on mid-batch failure (AUDIT-001).
+3. **Spreadsheet Normalization & Import UI Preview (`spreadsheetParser.js`, `SpreadsheetImporterModal.jsx`, `ViewInvoiceModal.jsx`)**:
+   - Normalizes negative spreadsheet discount/adjustment values via `Math.abs(...)` and preserves `$0.00` landed costs via nullish coalescing (`??`).
+   - Adds a dark-mode responsive Invoice Financial Breakdown strip (Base Total, Adjustments / Disc, Shipping, Tax & Fees, Net Landed) to the `SpreadsheetImporterModal` review step and clamps `ViewInvoiceModal` net landed total at `$0.00`.
+4. **Universal Item Title & Field Editing (`EditModalHeader.jsx`, `InventoryGridRow.jsx`, `functions/api/items/[id].js`, `EditTabDetails.jsx`)**:
+   - Made the item Title directly editable in `EditModalHeader.jsx` (accessible from every modal tab, including `Listing & Financials`) and added inline Title editing via the pencil trigger in `InventoryGridRow.jsx`.
+   - Fixed `PUT /api/items/:id` field merging to check `!== undefined` instead of `??` / `!= null`, allowing users to update or clear any nullable item field (`category`, `sport_genre`, `athlete_person`, `authenticator`, `cert_number`, `notes`, `best_listing_window`, `current_list_price`, `actual_sell_price`, `ebay_promoted_rate`, `date_listed`, `date_sold`).
+   - Fixed `EditTabDetails.jsx` Net Proration sign formatting for negative net proration (discount > shipping + tax).
+5. **Dynamic Platform-Aware Sale Fee & Shipping Defaults (`src/utils/platformSaleDefaults.js`, `LogSaleModal.jsx`, `EditItemModal.jsx`)**:
+   - Added `resolvePlatformSaleDefaults` and `isLocalPickupPlatform` resolving exact `fee_pct`, `flat_fee`, and local vs shipped defaults across all user-configured platforms and `DEFAULT_PLATFORMS` (`eBay`, `eBay (Promoted 2%/5%)`, `Facebook Marketplace (Local)`, `Facebook Marketplace (Shipped)`, `OfferUp`, `Mercari`, `Whatnot (Live)`, `COMC`, `PWCC`, `Craigslist`, `Other`).
+   - Switching Selling Platform in `LogSaleModal.jsx` immediately updates `platformFeePct`, `platformFlatFee`, `buyerShippingPaid`, `actualShippingCost`, `paymentProcessingAmt`, `promotedListingFee`, and auto-recalculates `netEarnings` (zeroing shipping and all fees for local pickup channels like `Facebook Marketplace (Local)` and `Craigslist`, and restoring item shipping for shipped channels). Displays a live fee/shipping summary pill on the breakdown toggle, locks shipping inputs at `$0.00` for local pickup platforms, preserves `0%` fee rates when editing existing sales, and prevents async eBay auto-fill (`handleAutoFillFromEbay`) from re-triggering on `Gross Sale` edits or overwriting local pickup `$0.00` shipping/fees.
+   - Aligned `EditItemModal.jsx` `handlePlatformChange` with `resolvePlatformSaleDefaults` so switching to a local platform also zeros shipping and ad boost rates.
+6. **Instant Inline Platform Selection & Sold Item Detail Editing (`InlineSelectCell.jsx`, `InventoryGridRow.jsx`, `SalesLogView.jsx`, `functions/api/items/[id].js`, `functions/api/sales/[id].js`)**:
+   - `InlineSelectCell.jsx` applies optimistic state (`optimisticValue`) and fires `onUpdated` immediately on selection, preventing selected platforms/categories/statuses from reverting when moving to the next cell before the `PUT` completes. `InventoryGridRow.jsx` passes `resolvePlatformSaleDefaults` via `buildPatch` when changing `platform` inline.
+   - `SalesLogView.jsx` makes the `Platform` badge in the Sales Log table directly editable inline via `handleInlinePlatformChange`, recalculating fees, shipping, net proceeds, and summary KPIs immediately.
+   - `PUT /api/items/:id` preserves existing `auction_sales` payouts, shipping, fees, and `ebay_order_id` when editing metadata on an already-`Sold` item, while `PUT /api/sales/:id` syncs `platform` changes back onto `auction_items`.
+
+
 
 

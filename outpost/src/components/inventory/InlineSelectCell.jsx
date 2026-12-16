@@ -11,30 +11,40 @@ export function InlineSelectCell({
   emptyLabel = '-- None --',
   placeholder = '--',
   className = '',
+  buildPatch,
   onUpdated
 }) {
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [optimisticValue, setOptimisticValue] = useState(undefined);
+
+  const displayedValue = optimisticValue !== undefined ? optimisticValue : value;
 
   const choose = async (val) => {
     const finalVal = val === '' ? null : val;
-    if (finalVal === value) {
+    if (finalVal === displayedValue) {
       setEditing(false);
       return;
     }
+    const basePatch = buildPatch ? buildPatch(finalVal) : { [field]: finalVal };
+    setOptimisticValue(finalVal);
+    setEditing(false);
+    if (onUpdated) onUpdated(itemId, basePatch);
     setSaving(true);
     try {
-      const res = await updateItem(itemId, { [field]: finalVal });
-      const patch = { [field]: finalVal };
-      if (res?.min_sell_price !== undefined) patch.min_sell_price = res.min_sell_price;
-      if (res?.suggested_list_price !== undefined) patch.suggested_list_price = res.suggested_list_price;
-      if (res?.days_on_market !== undefined) patch.days_on_market = res.days_on_market;
-      if (onUpdated) onUpdated(itemId, patch);
+      const res = await updateItem(itemId, basePatch);
+      const serverPatch = { ...basePatch };
+      if (res?.min_sell_price !== undefined) serverPatch.min_sell_price = res.min_sell_price;
+      if (res?.suggested_list_price !== undefined) serverPatch.suggested_list_price = res.suggested_list_price;
+      if (res?.days_on_market !== undefined) serverPatch.days_on_market = res.days_on_market;
+      if (onUpdated) onUpdated(itemId, serverPatch);
     } catch (e) {
       console.error('Error updating select field:', e);
+      setOptimisticValue(undefined);
+      if (onUpdated) onUpdated(itemId, { [field]: value });
     } finally {
       setSaving(false);
-      setEditing(false);
+      setOptimisticValue(undefined);
     }
   };
 
@@ -45,7 +55,7 @@ export function InlineSelectCell({
         <select
           autoFocus
           className="w-full bg-slate-900 border border-amber-500 rounded px-1.5 py-0.5 text-xs text-white outline-none"
-          value={value || ''}
+          value={displayedValue || ''}
           onChange={e => choose(e.target.value)}
           onBlur={() => setEditing(false)}
         >
@@ -67,10 +77,12 @@ export function InlineSelectCell({
       className={`group cursor-pointer flex items-center justify-between gap-1 hover:bg-slate-800/80 rounded px-1 -mx-1 py-0.5 transition-colors ${className}`}
       title="Click to edit"
     >
-      <span className={`truncate text-xs ${value ? 'text-slate-200' : 'text-slate-500'}`}>
-        {value || placeholder}
+      <span className={`truncate text-xs ${displayedValue ? 'text-slate-200' : 'text-slate-500'}`}>
+        {displayedValue || placeholder}
       </span>
-      <Pencil className="w-2.5 h-2.5 text-slate-500 group-hover:text-amber-400 transition-colors opacity-70 lg:opacity-0 lg:group-hover:opacity-100 flex-shrink-0" />
+      {saving
+        ? <Loader2 className="w-2.5 h-2.5 animate-spin text-amber-400 flex-shrink-0" />
+        : <Pencil className="w-2.5 h-2.5 text-slate-500 group-hover:text-amber-400 transition-colors opacity-70 lg:opacity-0 lg:group-hover:opacity-100 flex-shrink-0" />}
     </div>
   );
 }

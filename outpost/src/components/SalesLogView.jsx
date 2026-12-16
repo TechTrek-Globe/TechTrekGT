@@ -15,6 +15,7 @@ import { ItemImageHoverTooltip } from './inventory/ItemImageHoverTooltip';
 import { SoldEbayVineMatcherModal } from './inventory/SoldEbayVineMatcherModal';
 import { InlineEditableCell } from './ui/InlineEditableCell';
 import { ConfirmModal } from './ui/ConfirmModal';
+import { resolvePlatformSaleDefaults } from '../utils/platformSaleDefaults';
 
 export function SalesLogView() {
   const {
@@ -92,6 +93,7 @@ export function SalesLogView() {
   const [imageHoverTarget, setImageHoverTarget] = useState(null);
   const [savingCellMap, setSavingCellMap] = useState({});
   const [editingCell, setEditingCell] = useState(null);
+  const [editingPlatformSaleId, setEditingPlatformSaleId] = useState(null);
 
   const handleItemNameMouseEnter = (sale, e) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -252,6 +254,77 @@ export function SalesLogView() {
       });
     }
   }, [sales, summary, updateItemLocal]);
+
+  const handleInlinePlatformChange = useCallback(async (sale, newPlatform) => {
+    setEditingPlatformSaleId(null);
+    if (!sale || !newPlatform || newPlatform === sale.platform) return;
+
+    const resolved = resolvePlatformSaleDefaults(newPlatform, platforms, {
+      est_shipping_cost: sale.actual_shipping_cost || 0,
+      buyer_shipping_cost: sale.buyer_shipping_paid || 0
+    });
+    const buyerShip = Number(resolved.buyerShippingPaid) || 0;
+    const actualShip = Number(resolved.actualShippingCost) || 0;
+    const feePct = resolved.feePctFraction;
+    const flatFee = Number(resolved.platformFlatFee) || 0;
+    const procAmt = resolved.isLocal ? 0 : (sale.payment_processing_amt || 0);
+    const adFee = resolved.isLocal ? 0 : (sale.promoted_listing_fee || 0);
+
+    const patch = {
+      platform: newPlatform,
+      platform_fee_pct: feePct,
+      platform_flat_fee: flatFee,
+      buyer_shipping_paid: buyerShip,
+      actual_shipping_cost: actualShip,
+      payment_processing_amt: procAmt,
+      promoted_listing_fee: adFee
+    };
+
+    const metrics = computeSaleMetrics({
+      ...sale,
+      ...patch,
+      net_proceeds: undefined
+    });
+    const finalSale = { ...sale, ...patch, ...metrics };
+
+    const netProceedsDiff = (finalSale.net_proceeds || 0) - (sale.net_proceeds || 0);
+    const netProfitDiff = (finalSale.net_profit || 0) - (sale.net_profit || 0);
+    const prevSales = [...sales];
+    const prevSummary = { ...summary };
+
+    setSales(prev => prev.map(s => s.id === sale.id ? finalSale : s));
+    setSummary(prev => {
+      const nextNetProceeds = (prev.total_net_proceeds || 0) + netProceedsDiff;
+      const nextProfit = (prev.total_net_profit || 0) + netProfitDiff;
+      const totalCost = prev.total_cost || 0;
+      return {
+        ...prev,
+        total_net_proceeds: nextNetProceeds,
+        total_net_profit: nextProfit,
+        blended_roi: totalCost > 0 ? (nextProfit / totalCost) : 0
+      };
+    });
+
+    const cellKey = `${sale.id}-platform`;
+    setSavingCellMap(prev => ({ ...prev, [cellKey]: true }));
+    try {
+      await updateSale(sale.id, { ...patch, net_proceeds: finalSale.net_proceeds });
+      if (sale.item_id && updateItemLocal) {
+        updateItemLocal(sale.item_id, { platform: newPlatform });
+      }
+    } catch (err) {
+      console.error('Failed to update sale platform:', err);
+      setSales(prevSales);
+      setSummary(prevSummary);
+      setError(`Failed to update Platform: ${err.message || 'Server error'}`);
+    } finally {
+      setSavingCellMap(prev => {
+        const next = { ...prev };
+        delete next[cellKey];
+        return next;
+      });
+    }
+  }, [platforms, sales, summary, updateItemLocal]);
 
   const handleEditSale = (sale) => {
     setSaleToEdit(sale);
@@ -650,9 +723,35 @@ export function SalesLogView() {
                         }}
                         className="py-1 px-2 whitespace-nowrap overflow-hidden text-left"
                       >
-                        <span className="inline-flex items-center px-1.5 py-0.2 rounded text-[9.5px] font-bold text-amber-400 bg-amber-500/10 border border-amber-500/20 truncate max-w-full">
-                          {sale.platform || 'Direct'}
-                        </span>
+                        {editingPlatformSaleId === sale.id ? (
+                          <select
+                            autoFocus
+                            value={sale.platform || ''}
+                            onChange={e => handleInlinePlatformChange(sale, e.target.value)}
+                            onBlur={() => setEditingPlatformSaleId(null)}
+                            aria-label={`Selling platform for ${sale.item_name}`}
+                            className="w-full bg-slate-900 border border-amber-500 rounded px-1.5 py-0.5 text-[11px] text-white outline-none"
+                          >
+                            {!platforms.some(p => p.name === sale.platform) && sale.platform && (
+                              <option value={sale.platform}>{sale.platform}</option>
+                            )}
+                            {platforms.map(p => (
+                              <option key={p.id || p.name} value={p.name}>{p.name}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setEditingPlatformSaleId(sale.id)}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9.5px] font-bold text-amber-400 bg-amber-500/10 border border-amber-500/20 hover:border-amber-400/60 truncate max-w-full cursor-pointer transition-colors"
+                            title="Click to change selling platform"
+                          >
+                            <span className="truncate">{sale.platform || 'Direct'}</span>
+                            {savingCellMap[`${sale.id}-platform`] && (
+                              <Loader2 className="w-2.5 h-2.5 animate-spin text-amber-300 flex-shrink-0" />
+                            )}
+                          </button>
+                        )}
                         {sale.buyer_handle && (
                           <p className="text-[9.5px] text-slate-400 font-mono mt-0.5 truncate" title={`@${sale.buyer_handle}`}>
                             @{sale.buyer_handle}

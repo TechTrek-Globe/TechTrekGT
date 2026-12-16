@@ -20,6 +20,7 @@ import { EditTabComps } from './edit/EditTabComps';
 import { EditTabPerformance } from './edit/EditTabPerformance';
 import { EditTabVineScout } from './edit/EditTabVineScout';
 import { ConfirmModal } from './ui/ConfirmModal';
+import { resolvePlatformSaleDefaults } from '../utils/platformSaleDefaults';
 
 const PLATFORM_FEE_PRESETS = {
   // T-10 item 3: the eBay preset uses the shared default rather than an inline
@@ -551,17 +552,18 @@ export function EditItemModal({
   };
 
   const handlePlatformChange = (p) => {
-    const preset = PLATFORM_FEE_PRESETS[p];
-    if (preset) {
-      setForm(prev => ({
-        ...prev,
-        platform: p,
-        platform_fee_pct: String(preset.fee_pct),
-        platform_flat_fee: Number(preset.flat_fee).toFixed(2)
-      }));
-    } else {
-      setForm(prev => ({ ...prev, platform: p }));
-    }
+    const resolved = resolvePlatformSaleDefaults(p, [], item);
+    setForm(prev => ({
+      ...prev,
+      platform: p,
+      platform_fee_pct: resolved.platformFeePct,
+      platform_flat_fee: resolved.platformFlatFee,
+      ...(resolved.isLocal ? {
+        est_shipping_cost: '0.00',
+        buyer_shipping_cost: '0.00',
+        ebay_promoted_rate: ''
+      } : {})
+    }));
   };
 
   const handleSyncWithEbay = async (targetListingId = null, targetPromotedRate = null) => {
@@ -1092,6 +1094,7 @@ export function EditItemModal({
           autoSaving={autoSaving}
           autoSavedTime={autoSavedTime}
           autoSaveError={autoSaveError}
+          updateField={updateField}
           onClose={handleClose}
         />
 

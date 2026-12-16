@@ -1,5 +1,5 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
-import { computeSaleMetrics, computePricingFloors, round2 } from '../../utils/auction.js';
+import { computeSaleMetrics, computePricingFloors, reprorateBatch, round2 } from '../../utils/auction.js';
 import { normalizeSaleInput, upsertSale } from '../../utils/sales.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
@@ -77,6 +77,20 @@ function validatePayload(body) {
   return errors;
 }
 
+const GENERIC_INVOICE_REFS = new Set(['', 'default', 'imported']);
+
+function extractLotMarker(notes) {
+  if (!notes || typeof notes !== 'string') return null;
+  const m = notes.match(/Lot\s*#\s*([A-Za-z0-9-]+)/i);
+  return m ? m[1].toLowerCase() : null;
+}
+
+function finiteOrNull(val) {
+  if (val === undefined || val === null || val === '') return null;
+  const n = Number(val);
+  return Number.isFinite(n) ? n : null;
+}
+
 export async function onRequestPost(context) {
   const { request, env } = context;
   return withAuth(async () => {
@@ -124,34 +138,211 @@ export async function onRequestPost(context) {
 
     const statements=[];
     const invoiceMap=new Map();
+    const invoiceMetaById=new Map();
     const itemMap=new Map();
     let invoiceCostSum = 0;
     let itemCostSum = 0;
 
+    // Look up existing non-generic invoices for append re-import deduplication
+    const existingInvoiceByRef = new Map();
+    const existingItemsByInvoiceId = new Map();
+    const preExistingInvoiceSnapshots = [];
+    const preExistingItemSnapshots = [];
+
+    if (strategy === 'append' && invoices.length > 0) {
+      const candidateRefs = [...new Set(
+        invoices
+          .filter(inv => !inv.id)
+          .map(inv => String(inv.invoice_ref || '').trim())
+          .filter(ref => !GENERIC_INVOICE_REFS.has(ref.toLowerCase()))
+      )];
+      if (candidateRefs.length > 0) {
+        const placeholders = candidateRefs.map(() => '?').join(', ');
+        const existingInvSql =
+          'SELECT id, user_id, invoice_ref, description, base_total, discount, shipping, tax, date_acquired, import_batch_id ' +
+          'FROM auction_invoices WHERE user_id = ? AND invoice_ref IN (' + placeholders + ') ORDER BY created_at ASC';
+        const existingInvRows = await env.DB.prepare(existingInvSql).bind(userId, ...candidateRefs).all();
+        for (const row of (existingInvRows.results || [])) {
+          if (!existingInvoiceByRef.has(row.invoice_ref)) {
+            existingInvoiceByRef.set(row.invoice_ref, row);
+            preExistingInvoiceSnapshots.push(row);
+          }
+        }
+        const matchedInvIds = preExistingInvoiceSnapshots.map(r => r.id);
+        if (matchedInvIds.length > 0) {
+          const itemPlaceholders = matchedInvIds.map(() => '?').join(', ');
+          const existingItemsSql =
+            'SELECT id, invoice_id, item_name, unit_price, item_base_total, proration_weight, ' +
+            'prorated_discount, prorated_shipping, prorated_tax, true_total_cost, ' +
+            'min_sell_price, suggested_list_price, platform_fee_pct, platform_flat_fee, ' +
+            'est_shipping_cost, boost_pct, target_margin_pct, status, sku, notes, import_batch_id ' +
+            'FROM auction_items WHERE user_id = ? AND invoice_id IN (' + itemPlaceholders + ') ORDER BY created_at ASC';
+          const existingItemRows = await env.DB.prepare(existingItemsSql).bind(userId, ...matchedInvIds).all();
+          for (const row of (existingItemRows.results || [])) {
+            if (!existingItemsByInvoiceId.has(row.invoice_id)) {
+              existingItemsByInvoiceId.set(row.invoice_id, []);
+            }
+            existingItemsByInvoiceId.get(row.invoice_id).push(row);
+          }
+        }
+      }
+    }
+
     for(const inv of invoices){
-      const invId=inv.id||'inv-'+crypto.randomUUID();
       const ref=String(inv.invoice_ref||'Default').trim();
+      const existingInv = (strategy === 'append' && !inv.id && existingInvoiceByRef.has(ref))
+        ? existingInvoiceByRef.get(ref)
+        : null;
+      const invId = inv.id || existingInv?.id || ('inv-' + crypto.randomUUID());
       invoiceMap.set(ref,invId);
-      const baseTotal = Number(inv.base_total) || 0;
-      const discount = Number(inv.discount) || 0;
-      const shipping = Number(inv.shipping) || 0;
-      const tax = Number(inv.tax) || 0;
-      invoiceCostSum += (baseTotal - discount + shipping + tax);
+      const baseTotal = round2(Number(inv.base_total) || 0);
+      const discount = round2(Math.abs(Number(inv.discount) || 0));
+      const shipping = round2(Number(inv.shipping) || 0);
+      const tax = round2(Number(inv.tax) || 0);
+      invoiceMetaById.set(invId, { base_total: baseTotal, discount, shipping, tax });
+      invoiceCostSum += Math.max(0, round2(baseTotal - discount + shipping + tax));
       statements.push(env.DB.prepare(`INSERT INTO auction_invoices (id,user_id,invoice_ref,description,base_total,discount,shipping,tax,date_acquired,created_at,import_batch_id) VALUES (?,?,?,?,?,?,?,?,?,datetime('now'),?) ON CONFLICT(id) DO UPDATE SET invoice_ref=excluded.invoice_ref,description=excluded.description,base_total=excluded.base_total,discount=excluded.discount,shipping=excluded.shipping,tax=excluded.tax,date_acquired=excluded.date_acquired,import_batch_id=excluded.import_batch_id`).bind(invId,userId,ref,inv.description||null,baseTotal,discount,shipping,tax,inv.date_acquired||null,importBatchId));
     }
 
+    // Resolve target invoice IDs and reconcile item proration against parent invoice totals
+    const resolvedInvIds = new Array(items.length);
+    const itemsByInvId = new Map();
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      let invId = it.invoice_id;
+      const invRef = it.invoice_ref ? String(it.invoice_ref).trim() : null;
+      if (!invId && invRef && invoiceMap.has(invRef)) invId = invoiceMap.get(invRef);
+      if (!invId) {
+        invId = 'inv-' + crypto.randomUUID();
+        invoiceMap.set(invRef || 'Imported', invId);
+        statements.push(env.DB.prepare(`INSERT INTO auction_invoices (id,user_id,invoice_ref,description,base_total,date_acquired,import_batch_id) VALUES (?,?,?,'Imported batch',?,?,?)`).bind(invId, userId, invRef || 'Imported', Number(it.unit_price) || 0, it.date_acquired || null, importBatchId));
+      }
+      resolvedInvIds[i] = invId;
+      if (!itemsByInvId.has(invId)) itemsByInvId.set(invId, []);
+      itemsByInvId.get(invId).push(i);
+    }
+
+    const reconciledProrationByIdx = new Map();
+    for (const [invId, idxs] of itemsByInvId.entries()) {
+      const invMeta = invoiceMetaById.get(invId);
+      if (!invMeta) continue;
+      const hasInvoiceAdj = invMeta.discount > 0 || invMeta.shipping > 0 || invMeta.tax > 0;
+      const anyMissingProration = idxs.some(idx => {
+        const it = items[idx];
+        return finiteOrNull(it.prorated_discount) === null &&
+          finiteOrNull(it.prorated_shipping) === null &&
+          finiteOrNull(it.prorated_tax) === null;
+      });
+      const allZeroProration = idxs.every(idx => {
+        const it = items[idx];
+        return (Number(it.prorated_discount) || 0) === 0 &&
+          (Number(it.prorated_shipping) || 0) === 0 &&
+          (Number(it.prorated_tax) || 0) === 0;
+      });
+      if (hasInvoiceAdj && (anyMissingProration || allZeroProration)) {
+        const groupInputs = idxs.map(idx => ({ unit_price: Number(items[idx].unit_price) || 0 }));
+        const baseSum = round2(groupInputs.reduce((s, r) => s + r.unit_price, 0));
+        const effectiveInv = {
+          ...invMeta,
+          base_total: invMeta.base_total > 0 ? invMeta.base_total : baseSum
+        };
+        const prorated = reprorateBatch(groupInputs, effectiveInv);
+        idxs.forEach((idx, pos) => reconciledProrationByIdx.set(idx, prorated[pos]));
+      }
+    }
+
+    const consumedExistingItemIds = new Set();
+
     for(let i=0;i<items.length;i++){
-      const it=items[i];const itemId=it.id||'item-'+crypto.randomUUID();
+      const it=items[i];
+      const invId = resolvedInvIds[i];
+      const up = round2(Number(it.unit_price) || 0);
+      const btParsed = finiteOrNull(it.item_base_total);
+      const bt = btParsed !== null ? round2(btParsed) : up;
+
+      const reconciled = reconciledProrationByIdx.get(i);
+      const prorationWeight = reconciled
+        ? reconciled.proration_weight
+        : (finiteOrNull(it.proration_weight) ?? (itemsByInvId.get(invId)?.length ? 1 / itemsByInvId.get(invId).length : 1));
+      const proratedDiscount = reconciled
+        ? reconciled.prorated_discount
+        : round2(Math.abs(finiteOrNull(it.prorated_discount) ?? 0));
+      const proratedShipping = reconciled
+        ? reconciled.prorated_shipping
+        : round2(finiteOrNull(it.prorated_shipping) ?? 0);
+      const proratedTax = reconciled
+        ? reconciled.prorated_tax
+        : round2(finiteOrNull(it.prorated_tax) ?? 0);
+
+      const tcParsed = finiteOrNull(it.true_total_cost);
+      const tc = reconciled
+        ? Math.max(0, reconciled.true_total_cost)
+        : Math.max(0, round2(tcParsed !== null ? tcParsed : (up - proratedDiscount + proratedShipping + proratedTax)));
+      itemCostSum += tc;
+
+      // Match existing item on append re-import of an existing invoice to prevent duplicate items
+      let matchedExisting = null;
+      if (strategy === 'append' && existingItemsByInvoiceId.has(invId)) {
+        const candidates = existingItemsByInvoiceId.get(invId).filter(ex => !consumedExistingItemIds.has(ex.id));
+        const incomingLot = extractLotMarker(it.notes);
+        if (incomingLot) {
+          matchedExisting = candidates.find(ex => extractLotMarker(ex.notes) === incomingLot) || null;
+        }
+        if (!matchedExisting) {
+          const normName = String(it.item_name || it.title || '').trim().toLowerCase();
+          matchedExisting = candidates.find(ex =>
+            String(ex.item_name || '').trim().toLowerCase() === normName &&
+            Math.abs(Number(ex.unit_price || 0) - up) < 0.01
+          ) || null;
+        }
+        if (!matchedExisting && candidates.length === 1 && (itemsByInvId.get(invId)?.length || 0) === 1) {
+          matchedExisting = candidates[0];
+        }
+      }
+
+      if (matchedExisting) {
+        consumedExistingItemIds.add(matchedExisting.id);
+        preExistingItemSnapshots.push(matchedExisting);
+        const itemId = matchedExisting.id;
+        if (it.item_name) itemMap.set(it.item_name, itemId);
+        itemMap.set(itemId, itemId);
+
+        const exFeePct = Number.isFinite(Number(matchedExisting.platform_fee_pct)) ? Number(matchedExisting.platform_fee_pct) : DEFAULT_PLATFORM_FEE_PCT;
+        const exFlatFee = Number.isFinite(Number(matchedExisting.platform_flat_fee)) ? Number(matchedExisting.platform_flat_fee) : DEFAULT_PLATFORM_FLAT_FEE;
+        const exEstShip = Number.isFinite(Number(matchedExisting.est_shipping_cost)) ? Number(matchedExisting.est_shipping_cost) : DEFAULT_EST_SHIPPING_COST;
+        const exBoost = Number(matchedExisting.boost_pct) || 0;
+        const exTargetMargin = Number.isFinite(Number(matchedExisting.target_margin_pct)) ? Number(matchedExisting.target_margin_pct) : DEFAULT_TARGET_MARGIN_PCT;
+        const floors = computePricingFloors({
+          true_total_cost: tc,
+          est_shipping_cost: exEstShip,
+          platform_flat_fee: exFlatFee,
+          platform_fee_pct: exFeePct,
+          boost_pct: exBoost,
+          target_margin_pct: exTargetMargin
+        });
+        const newMinSell = floors.min_sell_price || 0;
+        const newSugList = floors.suggested_list_price || 0;
+
+        statements.push(env.DB.prepare(
+          `UPDATE auction_items
+           SET unit_price = ?, item_base_total = ?, proration_weight = ?,
+               prorated_discount = ?, prorated_shipping = ?, prorated_tax = ?,
+               true_total_cost = ?, min_sell_price = ?, suggested_list_price = ?,
+               updated_at = datetime('now'), import_batch_id = ?
+           WHERE id = ? AND user_id = ?`
+        ).bind(
+          up, bt, prorationWeight,
+          proratedDiscount, proratedShipping, proratedTax,
+          tc, newMinSell, newSugList,
+          importBatchId, itemId, userId
+        ));
+        continue;
+      }
+
+      const itemId=it.id||'item-'+crypto.randomUUID();
       const itemSku=skuMap.get(i)||null;
       if(it.item_name)itemMap.set(it.item_name,itemId);
       itemMap.set(itemId,itemId);
-      let invId=it.invoice_id;const invRef=it.invoice_ref?String(it.invoice_ref).trim():null;
-      if(!invId&&invRef&&invoiceMap.has(invRef))invId=invoiceMap.get(invRef);
-      if(!invId){invId='inv-'+crypto.randomUUID();invoiceMap.set(invRef||'Imported',invId);
-        statements.push(env.DB.prepare(`INSERT INTO auction_invoices (id,user_id,invoice_ref,description,base_total,date_acquired,import_batch_id) VALUES (?,?,?,'Imported batch',?,?,?)`).bind(invId,userId,invRef||'Imported',Number(it.unit_price)||0,it.date_acquired||null,importBatchId));
-      }
-      const up=Number(it.unit_price)||0;const bt=Number(it.item_base_total||up);const tc=Number(it.true_total_cost||bt);
-      itemCostSum += tc;
       const feePct = Number.isFinite(Number(it.platform_fee_pct)) ? Number(it.platform_fee_pct) : DEFAULT_PLATFORM_FEE_PCT;
       const flatFee = Number.isFinite(Number(it.platform_flat_fee)) ? Number(it.platform_flat_fee) : DEFAULT_PLATFORM_FLAT_FEE;
       const estShip = Number.isFinite(Number(it.est_shipping_cost)) ? Number(it.est_shipping_cost) : DEFAULT_EST_SHIPPING_COST;
@@ -159,7 +350,7 @@ export async function onRequestPost(context) {
       const targetMargin = Number.isFinite(Number(it.target_margin_pct)) ? Number(it.target_margin_pct) : DEFAULT_TARGET_MARGIN_PCT;
       let minSell = Number(it.min_sell_price) || 0;
       let sugList = Number(it.suggested_list_price) || 0;
-      if (minSell === 0) {
+      if (minSell === 0 || reconciled) {
         const floors = computePricingFloors({
           true_total_cost: tc,
           est_shipping_cost: estShip,
@@ -171,7 +362,7 @@ export async function onRequestPost(context) {
         minSell = floors.min_sell_price || 0;
         sugList = floors.suggested_list_price || 0;
       }
-      statements.push(env.DB.prepare(`INSERT INTO auction_items (id,user_id,invoice_id,item_name,category,sport_genre,athlete_person,authenticator,cert_number,unit_price,item_base_total,proration_weight,prorated_discount,prorated_shipping,prorated_tax,true_total_cost,status,platform,platform_fee_pct,platform_flat_fee,est_shipping_cost,boost_pct,min_sell_price,suggested_list_price,current_list_price,actual_sell_price,target_margin_pct,date_acquired,notes,sku,quantity,item_subtype,item_condition,condition_notes,auth_type,prep_status,framing_status,source_vendor,storage_location,created_at,updated_at,import_batch_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'),?) ON CONFLICT(id) DO UPDATE SET item_name=excluded.item_name,unit_price=excluded.unit_price,true_total_cost=excluded.true_total_cost,status=excluded.status,updated_at=datetime('now'),import_batch_id=excluded.import_batch_id`).bind(itemId,userId,invId,it.item_name||it.title||'Unknown',it.category||'Memorabilia',it.sport_genre||null,it.athlete_person||null,it.authenticator||null,it.cert_number||null,up,bt,1,0,0,0,tc,it.status||'Available',it.platform||'eBay',feePct,flatFee,estShip,boost,minSell,sugList,it.current_list_price!==undefined?Number(it.current_list_price):null,it.actual_sell_price!==undefined?Number(it.actual_sell_price):null,targetMargin,it.date_acquired||null,it.notes||null,itemSku,Number(it.quantity)||1,it.item_subtype||null,it.item_condition||it.condition||null,it.condition_notes||null,it.auth_type||null,it.prep_status||'Ready',it.framing_status||null,it.source_vendor||null,it.storage_location||null,importBatchId));
+      statements.push(env.DB.prepare(`INSERT INTO auction_items (id,user_id,invoice_id,item_name,category,sport_genre,athlete_person,authenticator,cert_number,unit_price,item_base_total,proration_weight,prorated_discount,prorated_shipping,prorated_tax,true_total_cost,status,platform,platform_fee_pct,platform_flat_fee,est_shipping_cost,boost_pct,min_sell_price,suggested_list_price,current_list_price,actual_sell_price,target_margin_pct,date_acquired,notes,sku,quantity,item_subtype,item_condition,condition_notes,auth_type,prep_status,framing_status,source_vendor,storage_location,created_at,updated_at,import_batch_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'),?) ON CONFLICT(id) DO UPDATE SET item_name=excluded.item_name,unit_price=excluded.unit_price,item_base_total=excluded.item_base_total,proration_weight=excluded.proration_weight,prorated_discount=excluded.prorated_discount,prorated_shipping=excluded.prorated_shipping,prorated_tax=excluded.prorated_tax,true_total_cost=excluded.true_total_cost,min_sell_price=excluded.min_sell_price,suggested_list_price=excluded.suggested_list_price,status=excluded.status,updated_at=datetime('now'),import_batch_id=excluded.import_batch_id`).bind(itemId,userId,invId,it.item_name||it.title||'Unknown',it.category||'Memorabilia',it.sport_genre||null,it.athlete_person||null,it.authenticator||null,it.cert_number||null,up,bt,prorationWeight,proratedDiscount,proratedShipping,proratedTax,tc,it.status||'Available',it.platform||'eBay',feePct,flatFee,estShip,boost,minSell,sugList,it.current_list_price!==undefined&&it.current_list_price!==null?Number(it.current_list_price):null,it.actual_sell_price!==undefined&&it.actual_sell_price!==null?Number(it.actual_sell_price):null,targetMargin,it.date_acquired||null,it.notes||null,itemSku,Number(it.quantity)||1,it.item_subtype||null,it.item_condition||it.condition||null,it.condition_notes||null,it.auth_type||null,it.prep_status||'Ready',it.framing_status||null,it.source_vendor||null,it.storage_location||null,importBatchId));
     }
 
     for(const sale of sales){
@@ -231,19 +422,24 @@ export async function onRequestPost(context) {
       );
     }
 
+    const rollbackSnapshots = {
+      invoices: preExistingInvoiceSnapshots,
+      items: preExistingItemSnapshots
+    };
+
     try{for(let i=0;i<statements.length;i+=CHUNK_SIZE)await env.DB.batch(statements.slice(i,i+CHUNK_SIZE));}
-    catch(e){console.error('[batch] insert error:', e); await cleanupBatch(env.DB,importBatchId,userId);return err('Batch insert failed. No existing data was modified.',500);}
+    catch(e){console.error('[batch] insert error:', e); await cleanupBatch(env.DB,importBatchId,userId,rollbackSnapshots);return err('Batch insert failed. No existing data was modified.',500);}
 
     try{
       const c=await env.DB.prepare('SELECT (SELECT COUNT(*) FROM auction_invoices WHERE import_batch_id=?) AS ic,(SELECT COUNT(*) FROM auction_items WHERE import_batch_id=?) AS itc,(SELECT COUNT(*) FROM auction_sales WHERE import_batch_id=?) AS sc,(SELECT COUNT(*) FROM auction_comps WHERE import_batch_id=?) AS cc').bind(importBatchId,importBatchId,importBatchId,importBatchId).first();
       if(Number(c?.ic||0)<invoices.length||Number(c?.itc||0)<items.length||Number(c?.sc||0)<sales.length||Number(c?.cc||0)<comps.length){
-        await cleanupBatch(env.DB,importBatchId,userId);return err('Verification failed: incomplete insert. No existing data modified.',500);
+        await cleanupBatch(env.DB,importBatchId,userId,rollbackSnapshots);return err('Verification failed: incomplete insert. No existing data modified.',500);
       }
-    }catch(e){console.error('[batch] verification error:', e); await cleanupBatch(env.DB,importBatchId,userId);return err('Verification failed: incomplete insert. No existing data modified.',500);}
+    }catch(e){console.error('[batch] verification error:', e); await cleanupBatch(env.DB,importBatchId,userId,rollbackSnapshots);return err('Verification failed: incomplete insert. No existing data modified.',500);}
 
     if(strategy==='replace'){
       try{await env.DB.batch([env.DB.prepare('DELETE FROM auction_sales WHERE user_id=? AND (import_batch_id IS NULL OR import_batch_id!=?)').bind(userId,importBatchId),env.DB.prepare('DELETE FROM auction_comps WHERE user_id=? AND (import_batch_id IS NULL OR import_batch_id!=?)').bind(userId,importBatchId),env.DB.prepare('DELETE FROM auction_items WHERE user_id=? AND (import_batch_id IS NULL OR import_batch_id!=?)').bind(userId,importBatchId),env.DB.prepare('DELETE FROM auction_invoices WHERE user_id=? AND (import_batch_id IS NULL OR import_batch_id!=?)').bind(userId,importBatchId)]);}
-      catch(e){console.error('[batch] post-insert delete failed:', e); await cleanupBatch(env.DB,importBatchId,userId); return err('Batch replace failed during old records purge. Database rolled back.', 500);}
+      catch(e){console.error('[batch] post-insert delete failed:', e); await cleanupBatch(env.DB,importBatchId,userId,rollbackSnapshots); return err('Batch replace failed during old records purge. Database rolled back.', 500);}
     }
 
     return ok({
@@ -255,16 +451,51 @@ export async function onRequestPost(context) {
   });
 }
 
-async function cleanupBatch(db,batchId,userId){
+async function cleanupBatch(db,batchId,userId,rollbackSnapshots=null){
   try{
-    const stmts = [
+    const stmts = [];
+    // Restore any pre-existing items/invoices updated in place before purging newly created batch rows
+    for (const exItem of (rollbackSnapshots?.items || [])) {
+      stmts.push(
+        db.prepare(
+          `UPDATE auction_items
+           SET unit_price = ?, item_base_total = ?, proration_weight = ?,
+               prorated_discount = ?, prorated_shipping = ?, prorated_tax = ?,
+               true_total_cost = ?, min_sell_price = ?, suggested_list_price = ?,
+               import_batch_id = ?, updated_at = datetime('now')
+           WHERE id = ? AND user_id = ?`
+        ).bind(
+          exItem.unit_price, exItem.item_base_total, exItem.proration_weight,
+          exItem.prorated_discount, exItem.prorated_shipping, exItem.prorated_tax,
+          exItem.true_total_cost, exItem.min_sell_price, exItem.suggested_list_price,
+          exItem.import_batch_id ?? null, exItem.id, userId
+        )
+      );
+    }
+    for (const exInv of (rollbackSnapshots?.invoices || [])) {
+      stmts.push(
+        db.prepare(
+          `UPDATE auction_invoices
+           SET invoice_ref = ?, description = ?, base_total = ?,
+               discount = ?, shipping = ?, tax = ?,
+               date_acquired = ?, import_batch_id = ?
+           WHERE id = ? AND user_id = ?`
+        ).bind(
+          exInv.invoice_ref, exInv.description ?? null, exInv.base_total,
+          exInv.discount, exInv.shipping, exInv.tax,
+          exInv.date_acquired ?? null, exInv.import_batch_id ?? null,
+          exInv.id, userId
+        )
+      );
+    }
+    stmts.push(
       db.prepare('DELETE FROM auction_comps WHERE import_batch_id=?').bind(batchId),
       db.prepare('DELETE FROM auction_sales WHERE import_batch_id=?').bind(batchId),
       db.prepare('DELETE FROM auction_items WHERE import_batch_id=?').bind(batchId),
       db.prepare('DELETE FROM auction_invoices WHERE import_batch_id=?').bind(batchId),
       db.prepare('DELETE FROM import_batch_file_chunks WHERE batch_id=?').bind(batchId),
       db.prepare('DELETE FROM import_batches WHERE id=?').bind(batchId)
-    ];
+    );
     if (userId) {
       stmts.push(
         db.prepare("UPDATE auction_items SET status='Available', date_sold=NULL, actual_sell_price=NULL, updated_at=datetime('now') WHERE user_id=? AND status='Sold' AND id NOT IN (SELECT item_id FROM auction_sales WHERE user_id=? AND item_id IS NOT NULL)").bind(userId, userId)

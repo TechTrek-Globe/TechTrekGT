@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   X, DollarSign, Calendar, Tag, Truck, Percent, CreditCard,
   TrendingUp, Loader2, AlertCircle, CheckCircle2, Search, Package, Zap
@@ -6,6 +6,7 @@ import {
 import { createSale, updateSale, getItems, syncEbayItem } from '../utils/auctionApi';
 import { computeSaleMetrics, daysBetween, fmtCurrency, fmtPct } from '../utils/formulaPreview';
 import { DEFAULT_PLATFORM_FEE_PCT, DEFAULT_PLATFORM_FLAT_FEE } from '../../functions/utils/constants.js';
+import { resolvePlatformSaleDefaults, isLocalPickupPlatform } from '../utils/platformSaleDefaults';
 
 /**
  * @param {{
@@ -49,6 +50,18 @@ export function LogSaleModal({ open, isOpen, saleToEdit, preselectedItem, item, 
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+
+  const grossSalePriceRef = useRef(grossSalePrice);
+  grossSalePriceRef.current = grossSalePrice;
+  const platformRef = useRef(platform);
+  platformRef.current = platform;
+  const platformsRef = useRef(platforms);
+  platformsRef.current = platforms;
+
+  const isLocalPlatform = useMemo(() => {
+    const platRecord = (platforms || []).find(p => p.name === platform);
+    return isLocalPickupPlatform(platform, platRecord);
+  }, [platform, platforms]);
 
   // Default platform fallback
   const defaultPlatform = useMemo(() => {
@@ -99,14 +112,29 @@ export function LogSaleModal({ open, isOpen, saleToEdit, preselectedItem, item, 
         });
       } else if (res?.item) {
         const it = res.item;
+        const activePlat = platformRef.current;
+        const activePlatRecord = (platformsRef.current || []).find(p => p.name === activePlat);
+        const activeIsLocal = isLocalPickupPlatform(activePlat, activePlatRecord);
+
         const defaultGross = it.current_list_price || it.suggested_list_price || '';
-        if (defaultGross && !grossSalePrice) {
-          setGrossSalePrice(Number(defaultGross).toFixed(2));
+        const nextGross = (!grossSalePriceRef.current && defaultGross) ? Number(defaultGross).toFixed(2) : grossSalePriceRef.current;
+        if (defaultGross && !grossSalePriceRef.current) {
+          setGrossSalePrice(nextGross);
         }
-        if (it.buyer_shipping_cost != null) setBuyerShippingPaid(String(Number(it.buyer_shipping_cost).toFixed(2)));
-        if (it.est_shipping_cost != null) setActualShippingCost(String(Number(it.est_shipping_cost).toFixed(2)));
-        if (it.platform_fee_pct != null) setPlatformFeePct(String(parseFloat((it.platform_fee_pct * 100).toFixed(2))));
-        if (it.platform_flat_fee != null) setPlatformFlatFee(String(Number(it.platform_flat_fee).toFixed(2)));
+
+        if (!activeIsLocal) {
+          const nextBuyerShip = it.buyer_shipping_cost != null ? String(Number(it.buyer_shipping_cost).toFixed(2)) : '0.00';
+          const nextActualShip = it.est_shipping_cost != null ? String(Number(it.est_shipping_cost).toFixed(2)) : '0.00';
+          const nextFeePct = it.platform_fee_pct != null ? String(parseFloat((it.platform_fee_pct * 100).toFixed(2))) : String(DEFAULT_PLATFORM_FEE_PCT * 100);
+          const nextFlatFee = it.platform_flat_fee != null ? String(Number(it.platform_flat_fee).toFixed(2)) : DEFAULT_PLATFORM_FLAT_FEE.toFixed(2);
+          setBuyerShippingPaid(nextBuyerShip);
+          setActualShippingCost(nextActualShip);
+          setPlatformFeePct(nextFeePct);
+          setPlatformFlatFee(nextFlatFee);
+          if (nextGross) {
+            setNetEarnings(calculateAutoNetEarnings(nextGross, nextBuyerShip, nextActualShip, nextFeePct, nextFlatFee, '0', '0'));
+          }
+        }
         
         setAutoFillNotice({
           type: 'info',
@@ -121,7 +149,7 @@ export function LogSaleModal({ open, isOpen, saleToEdit, preselectedItem, item, 
     } finally {
       setSyncingEbay(false);
     }
-  }, [selectedItem, targetItem, grossSalePrice]);
+  }, []);
 
   // Load available items if creating a new sale without a pre-selected item
   useEffect(() => {
@@ -146,7 +174,7 @@ export function LogSaleModal({ open, isOpen, saleToEdit, preselectedItem, item, 
       setIsManualNetEarnings(saleToEdit.net_proceeds != null);
       setBuyerShippingPaid(String(saleToEdit.buyer_shipping_paid != null ? Number(saleToEdit.buyer_shipping_paid).toFixed(2) : '0.00'));
       setActualShippingCost(String(saleToEdit.actual_shipping_cost != null ? Number(saleToEdit.actual_shipping_cost).toFixed(2) : '0.00'));
-      setPlatformFeePct(String(parseFloat(((saleToEdit.platform_fee_pct || DEFAULT_PLATFORM_FEE_PCT) * 100).toFixed(2))));
+      setPlatformFeePct(String(parseFloat(((saleToEdit.platform_fee_pct != null ? saleToEdit.platform_fee_pct : DEFAULT_PLATFORM_FEE_PCT) * 100).toFixed(2))));
       setPlatformFlatFee(String(saleToEdit.platform_flat_fee != null ? Number(saleToEdit.platform_flat_fee).toFixed(2) : DEFAULT_PLATFORM_FLAT_FEE.toFixed(2)));
       setPaymentProcessingAmt(String(saleToEdit.payment_processing_amt != null ? Number(saleToEdit.payment_processing_amt).toFixed(2) : '0.00'));
       setPromotedListingFee(String(saleToEdit.promoted_listing_fee != null ? Number(saleToEdit.promoted_listing_fee).toFixed(2) : '0.00'));
@@ -180,42 +208,55 @@ export function LogSaleModal({ open, isOpen, saleToEdit, preselectedItem, item, 
   }, [isModalOpen, isEdit, saleToEdit, targetItem, defaultPlatform, handleAutoFillFromEbay]);
 
   const applyItemPlatformDefaults = (item, platName) => {
+    const resolved = resolvePlatformSaleDefaults(platName, platforms, item);
     setPlatform(platName);
-    const plat = (platforms || []).find(p => p.name === platName) || defaultPlatform;
-    let feePct = String(DEFAULT_PLATFORM_FEE_PCT * 100);
-    let flatFee = DEFAULT_PLATFORM_FLAT_FEE.toFixed(2);
-    let estShip = '0';
-    if (plat) {
-      feePct = String(parseFloat((plat.fee_pct * 100).toFixed(4)));
-      flatFee = plat.flat_fee.toString();
-      setPlatformFeePct(feePct);
-      setPlatformFlatFee(flatFee);
-    }
-    if (item && item.est_shipping_cost) {
-      estShip = String(item.est_shipping_cost);
-      setActualShippingCost(estShip);
-    }
+    setPlatformFeePct(resolved.platformFeePct);
+    setPlatformFlatFee(resolved.platformFlatFee);
+    setBuyerShippingPaid(resolved.buyerShippingPaid);
+    setActualShippingCost(resolved.actualShippingCost);
+    setPaymentProcessingAmt(resolved.paymentProcessingAmt);
+    setPromotedListingFee(resolved.promotedListingFee);
+
+    const effectiveGross = grossSalePrice || (item?.current_list_price ? String(Number(item.current_list_price).toFixed(2)) : '');
     if (item && item.current_list_price && !grossSalePrice) {
-      setGrossSalePrice(String(Number(item.current_list_price).toFixed(2)));
+      setGrossSalePrice(effectiveGross);
     }
-    if (!isManualNetEarnings && (grossSalePrice || item?.current_list_price)) {
-      const net = calculateAutoNetEarnings(grossSalePrice || item?.current_list_price, buyerShippingPaid, estShip, feePct, flatFee, paymentProcessingAmt, promotedListingFee);
+    if (!isManualNetEarnings && effectiveGross) {
+      const net = calculateAutoNetEarnings(
+        effectiveGross,
+        resolved.buyerShippingPaid,
+        resolved.actualShippingCost,
+        resolved.platformFeePct,
+        resolved.platformFlatFee,
+        resolved.paymentProcessingAmt,
+        resolved.promotedListingFee
+      );
       setNetEarnings(net);
     }
   };
 
   const handlePlatformChange = (newPlat) => {
+    const activeItem = selectedItem || targetItem;
+    const resolved = resolvePlatformSaleDefaults(newPlat, platforms, activeItem);
     setPlatform(newPlat);
-    const plat = (platforms || []).find(p => p.name === newPlat);
-    if (plat) {
-      const feePct = String(parseFloat((plat.fee_pct * 100).toFixed(4)));
-      const flatFee = plat.flat_fee.toString();
-      setPlatformFeePct(feePct);
-      setPlatformFlatFee(flatFee);
-      if (!isManualNetEarnings && grossSalePrice) {
-        const net = calculateAutoNetEarnings(grossSalePrice, buyerShippingPaid, actualShippingCost, feePct, flatFee, paymentProcessingAmt, promotedListingFee);
-        setNetEarnings(net);
-      }
+    setPlatformFeePct(resolved.platformFeePct);
+    setPlatformFlatFee(resolved.platformFlatFee);
+    setBuyerShippingPaid(resolved.buyerShippingPaid);
+    setActualShippingCost(resolved.actualShippingCost);
+    setPaymentProcessingAmt(resolved.paymentProcessingAmt);
+    setPromotedListingFee(resolved.promotedListingFee);
+    setIsManualNetEarnings(false);
+    if (grossSalePrice) {
+      const net = calculateAutoNetEarnings(
+        grossSalePrice,
+        resolved.buyerShippingPaid,
+        resolved.actualShippingCost,
+        resolved.platformFeePct,
+        resolved.platformFlatFee,
+        resolved.paymentProcessingAmt,
+        resolved.promotedListingFee
+      );
+      setNetEarnings(net);
     }
   };
 
@@ -286,9 +327,11 @@ export function LogSaleModal({ open, isOpen, saleToEdit, preselectedItem, item, 
       return;
     }
 
+    const effBuyerShip = isLocalPlatform ? '0.00' : buyerShippingPaid;
+    const effActualShip = isLocalPlatform ? '0.00' : actualShippingCost;
     const net = isManualNetEarnings
       ? parseFloat(netEarnings)
-      : parseFloat(calculateAutoNetEarnings(grossSalePrice, buyerShippingPaid, actualShippingCost, platformFeePct, platformFlatFee, paymentProcessingAmt, promotedListingFee));
+      : parseFloat(calculateAutoNetEarnings(grossSalePrice, effBuyerShip, effActualShip, platformFeePct, platformFlatFee, paymentProcessingAmt, promotedListingFee));
 
     if (isNaN(net)) {
       setError('Please provide a valid net earnings amount.');
@@ -312,8 +355,8 @@ export function LogSaleModal({ open, isOpen, saleToEdit, preselectedItem, item, 
         gross_sale_price: gross,
         net_proceeds: net,
         net_earnings: net,
-        buyer_shipping_paid: parseFloat(buyerShippingPaid) || 0,
-        actual_shipping_cost: parseFloat(actualShippingCost) || 0,
+        buyer_shipping_paid: isLocalPlatform ? 0 : (parseFloat(buyerShippingPaid) || 0),
+        actual_shipping_cost: isLocalPlatform ? 0 : (parseFloat(actualShippingCost) || 0),
         platform_fee_pct: (parseFloat(platformFeePct) || 0) / 100,
         platform_flat_fee: parseFloat(platformFlatFee) || 0,
         payment_processing_amt: parseFloat(paymentProcessingAmt) || 0,
@@ -572,21 +615,32 @@ export function LogSaleModal({ open, isOpen, saleToEdit, preselectedItem, item, 
             <button
               type="button"
               onClick={() => setShowDetailedFees(v => !v)}
-              className="w-full flex items-center justify-between px-3.5 py-2 text-xs font-semibold text-slate-400 hover:text-slate-200 transition-colors"
+              className="w-full flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 text-xs font-semibold text-slate-400 hover:text-slate-200 transition-colors"
             >
-              <span>Optional: Detailed Fee & Shipping Breakdown</span>
+              <span className="flex items-center gap-2 flex-wrap">
+                <span>Optional: Detailed Fee &amp; Shipping Breakdown</span>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-900 border border-slate-700/80 text-slate-300">
+                  {parseFloat(platformFeePct || 0)}% + ${Number(platformFlatFee || 0).toFixed(2)}
+                  {isLocalPickupPlatform(platform, (platforms || []).find(p => p.name === platform))
+                    ? ' | Local ($0 ship)'
+                    : ` | Ship $${Number(actualShippingCost || 0).toFixed(2)}`}
+                </span>
+              </span>
               <span className="text-[11px] text-amber-400">{showDetailedFees ? 'Hide ▲' : 'Show ▼'}</span>
             </button>
             {showDetailedFees && (
               <div className="p-3 border-t border-slate-800/60 grid grid-cols-2 sm:grid-cols-3 gap-2.5 bg-slate-950/40">
                 <div>
-                  <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">Buyer Shipping ($)</label>
+                  <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                    Buyer Shipping ($) {isLocalPlatform && <span className="text-emerald-400">(Local $0)</span>}
+                  </label>
                   <input
                     type="number"
                     step="0.01"
                     min="0"
-                    className="w-full bg-slate-900 border border-slate-700/80 rounded px-2 py-1 text-xs text-slate-200"
-                    value={buyerShippingPaid}
+                    disabled={isLocalPlatform}
+                    className={`w-full bg-slate-900 border border-slate-700/80 rounded px-2 py-1 text-xs ${isLocalPlatform ? 'text-slate-500 opacity-60 cursor-not-allowed' : 'text-slate-200'}`}
+                    value={isLocalPlatform ? '0.00' : buyerShippingPaid}
                     onChange={e => {
                       setBuyerShippingPaid(e.target.value);
                       if (!isManualNetEarnings) {
@@ -597,13 +651,16 @@ export function LogSaleModal({ open, isOpen, saleToEdit, preselectedItem, item, 
                 </div>
 
                 <div>
-                  <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">Actual Ship Cost ($)</label>
+                  <label className="block text-[10px] font-semibold text-slate-400 mb-0.5">
+                    Actual Ship Cost ($) {isLocalPlatform && <span className="text-emerald-400">(Local $0)</span>}
+                  </label>
                   <input
                     type="number"
                     step="0.01"
                     min="0"
-                    className="w-full bg-slate-900 border border-slate-700/80 rounded px-2 py-1 text-xs text-slate-200"
-                    value={actualShippingCost}
+                    disabled={isLocalPlatform}
+                    className={`w-full bg-slate-900 border border-slate-700/80 rounded px-2 py-1 text-xs ${isLocalPlatform ? 'text-slate-500 opacity-60 cursor-not-allowed' : 'text-slate-200'}`}
+                    value={isLocalPlatform ? '0.00' : actualShippingCost}
                     onChange={e => {
                       setActualShippingCost(e.target.value);
                       if (!isManualNetEarnings) {

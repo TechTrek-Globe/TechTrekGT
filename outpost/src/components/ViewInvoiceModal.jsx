@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, Receipt, ExternalLink, Calendar, DollarSign, Package, Loader2, AlertCircle, FileText, Eye, Download } from 'lucide-react';
 import { getInvoice, getImportBatchFileUrl } from '../utils/auctionApi';
-import { fmtCurrency } from '../utils/formulaPreview';
+import { fmtCurrency, round2 } from '../utils/formulaPreview';
 import { cleanItemDescription, cleanAthleteName } from '../utils/spreadsheetParser';
 import { SourceFilePreviewModal } from './ImportHistoryModal';
 
@@ -56,7 +56,7 @@ export function ViewInvoiceModal({ isOpen, onClose, invoiceRef, invoiceId }) {
   const discount = Number(invoice?.discount || 0);
   const shipping = Number(invoice?.shipping || 0);
   const tax = Number(invoice?.tax || 0);
-  const netLandedCost = baseTotal - discount + shipping + tax;
+  const netLandedCost = Math.max(0, round2(baseTotal - discount + shipping + tax));
 
   const isPristine = invoice?.description?.toLowerCase().includes('pristine') ||
     (invoice?.invoice_ref && /^\d{6,8}$/.test(String(invoice.invoice_ref).trim()));

@@ -12,6 +12,7 @@ export {
   round2,
   round2Nullable,
   computeItemProration,
+  reprorateBatch,
   computePricingFloors,
   computeSaleMetrics,
   daysBetween

@@ -1405,7 +1405,9 @@ export function EditTabDetails({ form, updateField, allCategories = [], item, on
           </div>
           <div className="bg-slate-950/70 p-2 rounded-lg border border-slate-800/80">
             <span className="text-[10px] text-slate-400 block">Net Proration</span>
-            <span className="text-xs font-bold text-amber-300">+{fmtCurrency(proratedNet)}</span>
+            <span className={`text-xs font-bold ${proratedNet < 0 ? 'text-emerald-400' : 'text-amber-300'}`}>
+              {proratedNet < 0 ? `-${fmtCurrency(Math.abs(proratedNet))}` : `+${fmtCurrency(proratedNet)}`}
+            </span>
           </div>
         </div>
       </div>

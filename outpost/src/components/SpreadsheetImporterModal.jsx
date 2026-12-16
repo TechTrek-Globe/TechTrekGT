@@ -363,6 +363,41 @@ export function SpreadsheetImporterModal({ isOpen, onClose, onImportSuccess }) {
                 </div>
               </div>
 
+              {/* Invoice Financial Breakdown Strip */}
+              {parsedData.invoices?.length > 0 && (() => {
+                const invBase = parsedData.invoices.reduce((s, inv) => s + (Number(inv.base_total) || 0), 0);
+                const invDiscount = parsedData.invoices.reduce((s, inv) => s + (Number(inv.discount) || 0), 0);
+                const invShipping = parsedData.invoices.reduce((s, inv) => s + (Number(inv.shipping) || 0), 0);
+                const invTax = parsedData.invoices.reduce((s, inv) => s + (Number(inv.tax) || 0), 0);
+                const invNet = Math.max(0, Math.round((invBase - invDiscount + invShipping + invTax) * 100) / 100);
+                return (
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 p-3 bg-slate-950/60 border border-slate-800 rounded-xl text-xs">
+                    <div>
+                      <p className="text-[10px] text-slate-500 uppercase font-semibold">Base Total</p>
+                      <p className="font-mono font-bold text-slate-200 mt-0.5">${invBase.toFixed(2)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-500 uppercase font-semibold">Adjustments / Disc</p>
+                      <p className={`font-mono font-bold mt-0.5 ${invDiscount > 0 ? 'text-emerald-400' : 'text-slate-400'}`}>
+                        {invDiscount > 0 ? `-$${invDiscount.toFixed(2)}` : '$0.00'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-500 uppercase font-semibold">Shipping</p>
+                      <p className="font-mono font-bold text-slate-300 mt-0.5">+${invShipping.toFixed(2)}</p>
+                    </div>
+                    <div>
+                      <p className="text-[10px] text-slate-500 uppercase font-semibold">Tax &amp; Fees</p>
+                      <p className="font-mono font-bold text-slate-300 mt-0.5">+${invTax.toFixed(2)}</p>
+                    </div>
+                    <div className="col-span-2 sm:col-span-1">
+                      <p className="text-[10px] text-amber-400/90 uppercase font-bold">Net Landed</p>
+                      <p className="font-mono font-bold text-amber-300 mt-0.5">${invNet.toFixed(2)}</p>
+                    </div>
+                  </div>
+                );
+              })()}
+
               {/* Items Preview Table */}
               <div>
                 <p className="text-xs font-semibold text-slate-400 mb-2">Item Sample Preview (First 5 Items)</p>
@@ -391,7 +426,7 @@ export function SpreadsheetImporterModal({ isOpen, onClose, onImportSuccess }) {
                           </td>
                           <td className="px-3 py-2 text-slate-400">{it.category}</td>
                           <td className="px-3 py-2 text-right font-mono text-amber-400">
-                            ${(it.true_total_cost || it.unit_price).toFixed(2)}
+                            ${(it.true_total_cost ?? it.unit_price).toFixed(2)}
                           </td>
                         </tr>
                       ))}

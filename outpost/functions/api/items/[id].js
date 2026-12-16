@@ -241,35 +241,39 @@ export async function onRequestPut(context) {
       normalizedStatus = 'Listed';
     }
 
-    // Merge only provided fields
+    // Merge only provided fields (use !== undefined so explicit clears/nulls persist)
     const updated = {
-      item_name:          body.item_name         ?? item.item_name,
-      category:           body.category          ?? item.category,
-      sport_genre:        body.sport_genre        ?? item.sport_genre,
-      athlete_person:     body.athlete_person     ?? item.athlete_person,
-      authenticator:      body.authenticator      ?? item.authenticator,
-      cert_number:        body.cert_number        ?? item.cert_number,
-      unit_price:         body.unit_price != null ? round2Nullable(body.unit_price) : round2Nullable(item.unit_price),
-      true_total_cost:    body.true_total_cost != null ? round2Nullable(body.true_total_cost) : (body.unit_price != null ? round2Nullable(parseFloat(body.unit_price) - (item.prorated_discount || 0) + (item.prorated_shipping || 0) + (item.prorated_tax || 0)) : round2Nullable(item.true_total_cost)),
+      item_name:          (body.item_name !== undefined && String(body.item_name).trim()) ? String(body.item_name).trim() : item.item_name,
+      category:           body.category          !== undefined ? (body.category || null) : item.category,
+      sport_genre:        body.sport_genre        !== undefined ? (body.sport_genre || null) : item.sport_genre,
+      athlete_person:     body.athlete_person     !== undefined ? (body.athlete_person || null) : item.athlete_person,
+      authenticator:      body.authenticator      !== undefined ? (body.authenticator || null) : item.authenticator,
+      cert_number:        body.cert_number        !== undefined ? (body.cert_number || null) : item.cert_number,
+      unit_price:         body.unit_price !== undefined ? round2Nullable(body.unit_price) : round2Nullable(item.unit_price),
+      true_total_cost:    body.true_total_cost !== undefined && body.true_total_cost !== null && body.true_total_cost !== ''
+        ? round2Nullable(body.true_total_cost)
+        : (body.unit_price !== undefined && body.unit_price !== null && body.unit_price !== ''
+          ? Math.max(0, round2Nullable(parseFloat(body.unit_price) - (item.prorated_discount || 0) + (item.prorated_shipping || 0) + (item.prorated_tax || 0)) ?? 0)
+          : round2Nullable(item.true_total_cost)),
       status:             normalizedStatus,
-      platform:           body.platform           ?? (body.ebay_listing_id && (item.status === 'Available' || item.status === 'Draft') ? 'eBay' : item.platform),
-      platform_fee_pct:   body.platform_fee_pct   ?? item.platform_fee_pct,
-      platform_flat_fee:  body.platform_flat_fee  ?? item.platform_flat_fee,
-      est_shipping_cost:  body.est_shipping_cost != null ? round2Nullable(body.est_shipping_cost) : round2Nullable(item.est_shipping_cost),
-      boost_pct:          body.boost_pct          ?? item.boost_pct,
-      target_margin_pct:  body.target_margin_pct  ?? item.target_margin_pct,
-      current_list_price: body.current_list_price != null ? round2Nullable(body.current_list_price) : round2Nullable(item.current_list_price),
-      actual_sell_price:  body.actual_sell_price  != null ? round2Nullable(body.actual_sell_price) : round2Nullable(item.actual_sell_price),
-      date_acquired:      body.date_acquired      !== undefined ? body.date_acquired : item.date_acquired,
-      date_listed:        body.date_listed        ?? (normalizedStatus === 'Listed' && !item.date_listed ? new Date().toISOString().split('T')[0] : item.date_listed),
-      date_sold:          body.date_sold          ?? item.date_sold,
-      notes:              body.notes              ?? item.notes,
-      best_listing_window: body.best_listing_window ?? item.best_listing_window,
+      platform:           body.platform           !== undefined ? (body.platform || null) : (body.ebay_listing_id && (item.status === 'Available' || item.status === 'Draft') ? 'eBay' : item.platform),
+      platform_fee_pct:   body.platform_fee_pct   !== undefined && body.platform_fee_pct !== null ? body.platform_fee_pct : item.platform_fee_pct,
+      platform_flat_fee:  body.platform_flat_fee  !== undefined && body.platform_flat_fee !== null ? body.platform_flat_fee : item.platform_flat_fee,
+      est_shipping_cost:  body.est_shipping_cost  !== undefined ? round2Nullable(body.est_shipping_cost) : round2Nullable(item.est_shipping_cost),
+      boost_pct:          body.boost_pct          !== undefined && body.boost_pct !== null ? body.boost_pct : item.boost_pct,
+      target_margin_pct:  body.target_margin_pct  !== undefined && body.target_margin_pct !== null ? body.target_margin_pct : item.target_margin_pct,
+      current_list_price: body.current_list_price !== undefined ? round2Nullable(body.current_list_price) : round2Nullable(item.current_list_price),
+      actual_sell_price:  body.actual_sell_price  !== undefined ? round2Nullable(body.actual_sell_price) : round2Nullable(item.actual_sell_price),
+      date_acquired:      body.date_acquired      !== undefined ? (body.date_acquired || null) : item.date_acquired,
+      date_listed:        body.date_listed        !== undefined ? (body.date_listed || null) : (normalizedStatus === 'Listed' && !item.date_listed ? new Date().toISOString().split('T')[0] : item.date_listed),
+      date_sold:          body.date_sold          !== undefined ? (body.date_sold || null) : item.date_sold,
+      notes:              body.notes              !== undefined ? (body.notes || null) : item.notes,
+      best_listing_window: body.best_listing_window !== undefined ? (body.best_listing_window || null) : item.best_listing_window,
       // Phase 3: eBay cross-listing fields
       ebay_listing_id:            body.ebay_listing_id            !== undefined ? (body.ebay_listing_id || null) : item.ebay_listing_id,
       cert_verification_url:      body.cert_verification_url      !== undefined ? (body.cert_verification_url || null) : item.cert_verification_url,
       other_platform_listing_ids: body.other_platform_listing_ids !== undefined ? (body.other_platform_listing_ids || null) : item.other_platform_listing_ids,
-      ebay_promoted_rate:         body.ebay_promoted_rate         != null ? parseFloat(body.ebay_promoted_rate) : item.ebay_promoted_rate,
+      ebay_promoted_rate:         body.ebay_promoted_rate         !== undefined ? (body.ebay_promoted_rate != null && body.ebay_promoted_rate !== '' ? parseFloat(body.ebay_promoted_rate) : null) : item.ebay_promoted_rate,
       // Phase 4: Inventory & Pricing Rebuild fields
       sku:                        body.sku                        !== undefined ? (body.sku || null) : item.sku,
       listing_format:             body.listing_format             !== undefined ? (body.listing_format || null) : item.listing_format,
@@ -624,25 +628,49 @@ export async function onRequestPut(context) {
 
     try {
       if (isSold) {
-        const saleDate = updated.date_sold || new Date().toISOString().split('T')[0];
-        const grossPrice = Number(updated.actual_sell_price) || 0;
-        const platformName = updated.platform || item.platform || 'eBay';
-        const shippingCost = Number(updated.est_shipping_cost ?? item.est_shipping_cost ?? 0);
-        const feePct = Number(updated.platform_fee_pct ?? item.platform_fee_pct ?? DEFAULT_PLATFORM_FEE_PCT);
-        const flatFee = Number(updated.platform_flat_fee ?? item.platform_flat_fee ?? DEFAULT_PLATFORM_FLAT_FEE);
+        const existingSale = wasSold
+          ? await env.DB.prepare('SELECT * FROM auction_sales WHERE item_id = ? AND user_id = ? LIMIT 1').bind(id, payload.userId).first()
+          : null;
 
-        await markItemSold(env, payload.userId, { ...item, ...updated, id }, {
-          sale_date: saleDate,
-          platform: platformName,
-          gross_sale_price: grossPrice,
-          actual_shipping_cost: shippingCost,
-          platform_fee_pct: feePct,
-          platform_flat_fee: flatFee,
-          true_total_cost: updated.true_total_cost || item.true_total_cost || 0,
-          // T-11 item 8: null (invalid date ordering) is passed through rather
-          // than coerced to 0.
-          days_to_sell: days_on_market ?? null
-        });
+        if (existingSale) {
+          // Preserve reconciled sale payouts, shipping, fees, and order ID when editing item metadata
+          await markItemSold(env, payload.userId, { ...item, ...updated, id }, {
+            sale_date: body.date_sold !== undefined ? (updated.date_sold || existingSale.sale_date) : existingSale.sale_date,
+            platform: body.platform !== undefined ? (updated.platform || existingSale.platform) : existingSale.platform,
+            buyer_handle: existingSale.buyer_handle,
+            gross_sale_price: body.actual_sell_price !== undefined ? (Number(updated.actual_sell_price) || 0) : existingSale.gross_sale_price,
+            buyer_shipping_paid: existingSale.buyer_shipping_paid,
+            actual_shipping_cost: existingSale.actual_shipping_cost,
+            platform_fee_pct: existingSale.platform_fee_pct,
+            platform_flat_fee: existingSale.platform_flat_fee,
+            payment_processing_amt: existingSale.payment_processing_amt,
+            promoted_listing_fee: existingSale.promoted_listing_fee,
+            net_proceeds: existingSale.net_proceeds,
+            ebay_order_id: existingSale.ebay_order_id,
+            true_total_cost: updated.true_total_cost != null ? updated.true_total_cost : (item.true_total_cost || 0),
+            days_to_sell: days_on_market ?? existingSale.days_to_sell ?? null
+          });
+        } else {
+          const saleDate = updated.date_sold || new Date().toISOString().split('T')[0];
+          const grossPrice = Number(updated.actual_sell_price) || 0;
+          const platformName = updated.platform || item.platform || 'eBay';
+          const shippingCost = Number(updated.est_shipping_cost ?? item.est_shipping_cost ?? 0);
+          const feePct = Number(updated.platform_fee_pct ?? item.platform_fee_pct ?? DEFAULT_PLATFORM_FEE_PCT);
+          const flatFee = Number(updated.platform_flat_fee ?? item.platform_flat_fee ?? DEFAULT_PLATFORM_FLAT_FEE);
+
+          await markItemSold(env, payload.userId, { ...item, ...updated, id }, {
+            sale_date: saleDate,
+            platform: platformName,
+            gross_sale_price: grossPrice,
+            actual_shipping_cost: shippingCost,
+            platform_fee_pct: feePct,
+            platform_flat_fee: flatFee,
+            true_total_cost: updated.true_total_cost != null ? updated.true_total_cost : (item.true_total_cost || 0),
+            // T-11 item 8: null (invalid date ordering) is passed through rather
+            // than coerced to 0.
+            days_to_sell: days_on_market ?? null
+          });
+        }
       } else if (wasSold && !isSold) {
         // Reverted away from Sold - remove corresponding sale record to keep Sold Tracker clean
         const deleteReconStmt = env.DB.prepare(

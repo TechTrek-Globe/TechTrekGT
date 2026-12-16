@@ -1,5 +1,5 @@
 import { parseCleanNumber, formatExcelDate, extractMetadataFromTitle, cleanItemName } from './spreadsheetParser.js';
-import { computePricingFloors, round2 } from './formulaPreview.js';
+import { computePricingFloors, reprorateBatch, round2 } from './formulaPreview.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
@@ -73,6 +73,35 @@ export async function extractTextFromPdfBuffer(buffer) {
   }
 
   return allLines.join('\n');
+}
+
+/**
+ * Extract the rightmost signed currency token from a line of PDF text.
+ * Supports -$20.00, $-20.00, -$ 20.00, ($20.00), (20.00), -20.00, $20.00, and 20.00.
+ *
+ * @param {string} line
+ * @returns {{ raw: string, value: number, abs: number, isNegative: boolean } | null}
+ */
+export function extractSignedCurrency(line) {
+  if (!line || typeof line !== 'string') return null;
+  const regex = /(?:-\$\s*|\$-\s*|\(\s*\$?\s*|\$\s*|-(?=\d))([0-9,]+\.\d{2})\)?|(?<![0-9.])([0-9,]+\.\d{2})/g;
+  let match;
+  let lastMatch = null;
+  while ((match = regex.exec(line)) !== null) {
+    lastMatch = match;
+  }
+  if (!lastMatch) return null;
+  const raw = lastMatch[0].trim();
+  const digits = (lastMatch[1] || lastMatch[2] || '').replace(/,/g, '');
+  const numeric = parseFloat(digits);
+  if (!Number.isFinite(numeric)) return null;
+  const isNegative = raw.startsWith('-') || raw.includes('-$') || raw.includes('$-') || (raw.startsWith('(') && raw.endsWith(')'));
+  return {
+    raw,
+    value: isNegative ? -numeric : numeric,
+    abs: numeric,
+    isNegative
+  };
 }
 
 /**
@@ -150,32 +179,41 @@ export function parsePristineAuctionInvoiceText(rawText, fallbackDate = null) {
   // 2. State-machine & line scanning to parse "AUCTIONS WON" and "ADJUSTMENTS"
   const rawWonItems = [];
   const adjustments = {
-    discount: 0,
+    rowDiscounts: 0,
+    otherFees: 0,
     shipping: 0,
     tax: 0,
     buyersPremium: 0,
-    total: 0
+    adjustmentTotal: 0,
+    hasAdjustmentTotal: false,
+    grandTotal: 0,
+    hasGrandTotal: false,
+    subtotal: 0,
+    entries: []
   };
 
   let inAuctionsWonSection = false;
   let inAdjustmentsSection = false;
+  let sawAdjustmentsSection = false;
 
-  const SUMMARY_KEYWORDS = /subtotal|total\s*due|amount\s*paid|grand\s*total|invoice\s*total|balance/i;
-  const ADJUSTMENT_KEYWORDS = /shipping|freight|handling|s&h|sales\s*tax|tax|discount|promo|credit|coupon|buyer'?s?\s*premium|bp/i;
+  const SUMMARY_KEYWORDS = /sub\s*total|total\s*due|amount\s*paid|grand\s*total|invoice\s*total|balance\s*due|adjustment(?:s)?\s*total|total\s*adjustment(?:s)?|auctions?\s*won\s*total/i;
+  const ADJUSTMENT_KEYWORDS = /shipping|freight|handling|s&h|sales\s*tax|tax|discount|promo|credit|coupon|voucher|rebate|buyer'?s?\s*premium|\bbp\b/i;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     const lower = line.toLowerCase();
+    const amountInfo = extractSignedCurrency(line);
 
-    // Section transitions
-    if (/auctions\s*won|won\s*items|items\s*won|items\s*purchased|winning\s*bids/i.test(line)) {
+    // Section transitions: only skip pure header lines (lines without a currency amount)
+    if (/auctions\s*won|won\s*items|items\s*won|items\s*purchased|winning\s*bids/i.test(line) && !amountInfo) {
       inAuctionsWonSection = true;
       inAdjustmentsSection = false;
       continue;
     }
 
-    if (/adjustments|invoice\s*breakdown|charges\s*&\s*credits|payment\s*summary|order\s*summary/i.test(line)) {
+    if (/adjustments|invoice\s*breakdown|charges\s*&\s*credits|payment\s*summary|order\s*summary/i.test(line) && !amountInfo) {
       inAdjustmentsSection = true;
+      sawAdjustmentsSection = true;
       inAuctionsWonSection = false;
       continue;
     }
@@ -187,10 +225,7 @@ export function parsePristineAuctionInvoiceText(rawText, fallbackDate = null) {
     // --- AUCTIONS WON PARSING ---
     if (inAuctionsWonSection) {
       // Check if we hit the adjustments or totals section
-      if (ADJUSTMENT_KEYWORDS.test(line) && /\$?[0-9,]+\.\d{2}/.test(line)) {
-        inAuctionsWonSection = false;
-        inAdjustmentsSection = true;
-      } else if (SUMMARY_KEYWORDS.test(line) && /\$?[0-9,]+\.\d{2}/.test(line)) {
+      if ((ADJUSTMENT_KEYWORDS.test(line) || SUMMARY_KEYWORDS.test(line)) && amountInfo) {
         inAuctionsWonSection = false;
         inAdjustmentsSection = true;
       }
@@ -249,20 +284,37 @@ export function parsePristineAuctionInvoiceText(rawText, fallbackDate = null) {
     }
 
     // --- ADJUSTMENTS & SUMMARY PARSING ---
-    if (inAdjustmentsSection || ADJUSTMENT_KEYWORDS.test(line) || SUMMARY_KEYWORDS.test(line)) {
-      const amountMatch = line.match(/\(?\$?([0-9,]+\.\d{2})\)?/);
-      if (amountMatch) {
-        const val = parseCleanNumber(amountMatch[0], 0);
-        if (/shipping|freight|delivery|handling|s&h/i.test(lower)) {
-          adjustments.shipping = Math.abs(val);
-        } else if (/sales\s*tax|tax/i.test(lower) && !/tax\s*id|exempt/i.test(lower)) {
-          adjustments.tax = Math.abs(val);
-        } else if (/discount|promo|credit|coupon|voucher|rebate/i.test(lower)) {
-          adjustments.discount = Math.abs(val);
-        } else if (/buyer'?s?\s*premium|bp/i.test(lower)) {
-          adjustments.buyersPremium = Math.abs(val);
-        } else if (/total|amount\s*paid|grand\s*total/i.test(lower)) {
-          adjustments.total = Math.abs(val);
+    if (!inAuctionsWonSection && (inAdjustmentsSection || ADJUSTMENT_KEYWORDS.test(line) || SUMMARY_KEYWORDS.test(line) || /adjustment/i.test(line))) {
+      if (amountInfo) {
+        if (/adjustment(?:s)?\s*total|total\s*adjustment(?:s)?/i.test(lower)) {
+          adjustments.adjustmentTotal = amountInfo.value;
+          adjustments.hasAdjustmentTotal = true;
+          sawAdjustmentsSection = true;
+        } else if (/shipping|freight|delivery|handling|s&h/i.test(lower)) {
+          adjustments.shipping = round2(adjustments.shipping + amountInfo.abs);
+        } else if (/sales\s*tax|\btax\b/i.test(lower) && !/tax\s*id|exempt/i.test(lower)) {
+          adjustments.tax = round2(adjustments.tax + amountInfo.abs);
+        } else if (/buyer'?s?\s*premium|\bbp\b/i.test(lower)) {
+          adjustments.buyersPremium = round2(adjustments.buyersPremium + amountInfo.abs);
+        } else if (/grand\s*total|invoice\s*total|total\s*due|amount\s*paid|balance\s*due/i.test(lower)) {
+          adjustments.grandTotal = amountInfo.value;
+          adjustments.hasGrandTotal = true;
+        } else if (/sub\s*total|auctions?\s*won\s*total|items?\s*total|lot\s*total/i.test(lower)) {
+          adjustments.subtotal = amountInfo.abs;
+        } else if (/discount|promo|credit|coupon|voucher|rebate|referral|reward/i.test(lower)) {
+          adjustments.rowDiscounts = round2(adjustments.rowDiscounts + amountInfo.abs);
+          adjustments.entries.push({ label: line, amount: -amountInfo.abs });
+        } else if (inAdjustmentsSection && amountInfo.isNegative) {
+          // Unrecognized negative adjustment row inside ADJUSTMENTS (e.g. "Armyatc22 Fan -$20.00")
+          adjustments.rowDiscounts = round2(adjustments.rowDiscounts + amountInfo.abs);
+          adjustments.entries.push({ label: line, amount: amountInfo.value });
+        } else if (/^total\b/i.test(lower) && !adjustments.hasGrandTotal) {
+          adjustments.grandTotal = amountInfo.value;
+          adjustments.hasGrandTotal = true;
+        } else if (inAdjustmentsSection && amountInfo.value > 0 && !/total|paid|payment|visa|mastercard|amex|discover|card/i.test(lower)) {
+          // Unrecognized positive adjustment fee inside ADJUSTMENTS
+          adjustments.otherFees = round2(adjustments.otherFees + amountInfo.abs);
+          adjustments.entries.push({ label: line, amount: amountInfo.abs });
         }
       }
     }
@@ -306,32 +358,54 @@ export function parsePristineAuctionInvoiceText(rawText, fallbackDate = null) {
     throw new Error('No items could be extracted from "AUCTIONS WON" section in PDF text.');
   }
 
-  // 3. Build Invoices & Items Structure with full proration
-  const baseTotal = rawWonItems.reduce((sum, it) => sum + it.finalPrice, 0);
+  // 3. Reconcile Adjustments & Build Invoices/Items Structure with Hamilton cent proration
+  let effectiveDiscount = adjustments.rowDiscounts;
+  let effectiveOtherFees = adjustments.otherFees;
 
-  const totalTaxAndFees = round2((adjustments.tax || 0) + (adjustments.buyersPremium || 0));
+  if (adjustments.hasAdjustmentTotal) {
+    const netRowAdj = round2(adjustments.otherFees - adjustments.rowDiscounts);
+    if (adjustments.adjustmentTotal < 0) {
+      if (adjustments.rowDiscounts === 0 || Math.abs(netRowAdj - adjustments.adjustmentTotal) > 0.02) {
+        effectiveDiscount = round2(Math.abs(adjustments.adjustmentTotal));
+        effectiveOtherFees = 0;
+      }
+    } else if (adjustments.adjustmentTotal > 0 && adjustments.otherFees === 0 && adjustments.rowDiscounts === 0) {
+      effectiveOtherFees = round2(adjustments.adjustmentTotal);
+    }
+  }
+
+  const baseTotal = round2(rawWonItems.reduce((sum, it) => sum + it.finalPrice, 0));
+  const totalTaxAndFees = round2((adjustments.tax || 0) + (adjustments.buyersPremium || 0) + (effectiveOtherFees || 0));
+
+  if (effectiveDiscount === 0 && adjustments.hasGrandTotal && sawAdjustmentsSection) {
+    const expectedWithoutDiscount = round2(baseTotal + adjustments.shipping + totalTaxAndFees);
+    const diff = round2(expectedWithoutDiscount - adjustments.grandTotal);
+    if (diff > 0.01) {
+      effectiveDiscount = diff;
+    }
+  }
 
   const invoice = {
     invoice_ref: invoiceRef,
     description: `Pristine Auction - Invoice #${invoiceRef}`,
     base_total: baseTotal,
-    discount: adjustments.discount,
-    shipping: adjustments.shipping,
+    discount: round2(effectiveDiscount),
+    shipping: round2(adjustments.shipping),
     tax: totalTaxAndFees,
     date_acquired: dateAcquired,
     item_count: rawWonItems.length
   };
 
-  const items = rawWonItems.map((won) => {
+  const proratedRows = reprorateBatch(
+    rawWonItems.map((won, idx) => ({ _idx: idx, unit_price: won.finalPrice })),
+    invoice
+  );
+
+  const items = rawWonItems.map((won, idx) => {
     const inferred = extractMetadataFromTitle(won.title);
     const unitPrice = won.finalPrice;
-
-    // Proration weights
-    const weight = baseTotal > 0 ? unitPrice / baseTotal : (rawWonItems.length > 0 ? 1 / rawWonItems.length : 0);
-    const proratedDiscount = round2(weight * invoice.discount);
-    const proratedShipping = round2(weight * invoice.shipping);
-    const proratedTax = round2(weight * invoice.tax);
-    const trueTotalCost = round2(unitPrice - proratedDiscount + proratedShipping + proratedTax);
+    const pr = proratedRows[idx];
+    const trueTotalCost = Math.max(0, pr.true_total_cost);
 
     const defaultPlatform = { fee_pct: DEFAULT_PLATFORM_FEE_PCT, flat_fee: DEFAULT_PLATFORM_FLAT_FEE, est_shipping: DEFAULT_EST_SHIPPING_COST };
     const floors = computePricingFloors({
@@ -340,7 +414,7 @@ export function parsePristineAuctionInvoiceText(rawText, fallbackDate = null) {
       platform_fee_pct: defaultPlatform.fee_pct,
       platform_flat_fee: defaultPlatform.flat_fee,
       boost_pct: 0,
-    target_margin_pct: DEFAULT_TARGET_MARGIN_PCT
+      target_margin_pct: DEFAULT_TARGET_MARGIN_PCT
     });
 
     const notesParts = [];
@@ -357,10 +431,10 @@ export function parsePristineAuctionInvoiceText(rawText, fallbackDate = null) {
       cert_number: inferred.cert_number || '',
       unit_price: unitPrice,
       item_base_total: unitPrice,
-      proration_weight: weight,
-      prorated_discount: proratedDiscount,
-      prorated_shipping: proratedShipping,
-      prorated_tax: proratedTax,
+      proration_weight: pr.proration_weight,
+      prorated_discount: pr.prorated_discount,
+      prorated_shipping: pr.prorated_shipping,
+      prorated_tax: pr.prorated_tax,
       true_total_cost: trueTotalCost,
       status: 'Available',
       platform: 'eBay',
@@ -392,7 +466,7 @@ export function parsePristineAuctionInvoiceText(rawText, fallbackDate = null) {
       itemCount: items.length,
       salesCount: 0,
       compsCount: 0,
-      totalCapital: items.reduce((sum, it) => sum + it.true_total_cost, 0)
+      totalCapital: round2(items.reduce((sum, it) => sum + (it.true_total_cost ?? it.unit_price), 0))
     }
   };
 }

@@ -3,12 +3,14 @@ import { Copy, DollarSign, Trash2, Pencil, Loader2, Edit3, ShoppingBag, RefreshC
 import { InlineEditCell } from './InlineEditCell';
 import { InlineStatusSelect } from './InlineStatusSelect';
 import { InlineSelectCell } from './InlineSelectCell';
+import { updateItem } from '../../utils/auctionApi';
 import { extractSafeAttributes, resolveItemImage, PREVIEW_CACHE } from './ItemImageHoverTooltip';
 import { cleanItemDescription, cleanAthleteName } from '../../utils/spreadsheetParser';
 import { LISTING_FORMATS } from '../../utils/constants';
 import { fmtCurrency } from '../../utils/formulaPreview';
 import { getCertVerificationUrl } from '../../utils/certLookup';
 import { ITEM_CONDITIONS, PREP_STATUSES, FRAMING_STATUSES, SOURCE_VENDORS } from '../../utils/itemCategories';
+import { resolvePlatformSaleDefaults } from '../../utils/platformSaleDefaults';
 import { daysBetween } from '../../../functions/utils/auction.js';
 
 function ItemThumbnailCell({ item, onShowTooltip, onHideTooltip, onClick }) {
@@ -69,6 +71,27 @@ export function InventoryGridRow({
   const [updating, setUpdating] = useState(false);
   const [editingCert, setEditingCert] = useState(false);
   const [editingInvoiceRef, setEditingInvoiceRef] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
+  const [savingTitle, setSavingTitle] = useState(false);
+
+  const commitInlineTitle = async () => {
+    const trimmed = titleDraft.trim();
+    if (!trimmed || trimmed === item.item_name) {
+      setEditingTitle(false);
+      return;
+    }
+    setSavingTitle(true);
+    try {
+      await updateItem(item.id, { item_name: trimmed });
+      if (onUpdateItem) onUpdateItem(item.id, { item_name: trimmed });
+    } catch (err) {
+      console.error('Failed to update item title:', err);
+    } finally {
+      setSavingTitle(false);
+      setEditingTitle(false);
+    }
+  };
 
   const isEven = index % 2 === 0;
   const rowBg = isEven ? 'bg-[#0b101d]' : 'bg-[#141d30]';
@@ -225,22 +248,54 @@ export function InventoryGridRow({
             left: `${actionsWidth + (isImageVisible ? imageWidth : 0)}px`
           }}
           className={`px-3 py-1.5 border-r border-slate-800/60 transition-colors overflow-hidden text-xs lg:sticky z-10 ${stickyBg} group-hover:bg-[#1a263d] shadow-r cursor-pointer`}
-          onClick={() => onOpenEditModal && onOpenEditModal(item)}
-          title="Click to view & edit full item details"
+          onClick={() => { if (!editingTitle && onOpenEditModal) onOpenEditModal(item); }}
+          title={editingTitle ? undefined : 'Click to view & edit full item details'}
         >
-          <div className="group/name flex items-center justify-between gap-1.5 hover:bg-slate-800/60 rounded px-1 -mx-1 py-0.5 transition-colors">
-            <div className="flex items-center gap-1.5 truncate">
-              {isVineItem && (
-                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-teal-500/20 text-teal-300 border border-teal-500/40 flex-shrink-0 tracking-wide" title="Imported from VScout">
-                  VScout
-                </span>
-              )}
-              <span className="text-slate-200 font-medium group-hover/name:text-amber-400 group-hover/name:underline transition-colors truncate text-xs">
-                {cleanItemDescription(item.item_name, item.athlete_person, item.authenticator)}
-              </span>
+          {editingTitle ? (
+            <div className="flex items-center gap-1" onClick={e => e.stopPropagation()}>
+              <input
+                type="text"
+                autoFocus
+                value={titleDraft}
+                disabled={savingTitle}
+                onChange={e => setTitleDraft(e.target.value)}
+                onBlur={commitInlineTitle}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') { e.preventDefault(); commitInlineTitle(); }
+                  else if (e.key === 'Escape') { e.preventDefault(); setEditingTitle(false); }
+                }}
+                aria-label="Edit item title inline"
+                className="w-full bg-slate-900 border border-amber-500 rounded px-1.5 py-0.5 text-xs text-white outline-none"
+              />
+              {savingTitle && <Loader2 className="w-3 h-3 animate-spin text-amber-400 flex-shrink-0" />}
             </div>
-            <Pencil className="w-2.5 h-2.5 text-slate-500 group-hover/name:text-amber-400 transition-colors opacity-70 lg:opacity-0 lg:group-hover/name:opacity-100 flex-shrink-0" />
-          </div>
+          ) : (
+            <div className="group/name flex items-center justify-between gap-1.5 hover:bg-slate-800/60 rounded px-1 -mx-1 py-0.5 transition-colors">
+              <div className="flex items-center gap-1.5 truncate">
+                {isVineItem && (
+                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-teal-500/20 text-teal-300 border border-teal-500/40 flex-shrink-0 tracking-wide" title="Imported from VScout">
+                    VScout
+                  </span>
+                )}
+                <span className="text-slate-200 font-medium group-hover/name:text-amber-400 group-hover/name:underline transition-colors truncate text-xs">
+                  {cleanItemDescription(item.item_name, item.athlete_person, item.authenticator)}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={e => {
+                  e.stopPropagation();
+                  setTitleDraft(item.item_name || '');
+                  setEditingTitle(true);
+                }}
+                title="Edit title inline"
+                aria-label="Edit title inline"
+                className="p-0.5 rounded hover:bg-amber-500/20 text-slate-500 hover:text-amber-400 transition-colors opacity-70 lg:opacity-0 lg:group-hover/name:opacity-100 flex-shrink-0 cursor-pointer"
+              >
+                <Pencil className="w-2.5 h-2.5" />
+              </button>
+            </div>
+          )}
           {item.athlete_person && (
             <p className="text-slate-400 text-[10px] pointer-events-none truncate leading-none mt-0.5 font-medium">{cleanAthleteName(item.athlete_person)}</p>
           )}
@@ -729,6 +784,20 @@ export function InventoryGridRow({
             itemId={item.id}
             field="platform"
             options={platformOptions}
+            buildPatch={(newPlat) => {
+              if (!newPlat) return { platform: null };
+              const resolved = resolvePlatformSaleDefaults(newPlat, [], item);
+              return {
+                platform: newPlat,
+                platform_fee_pct: resolved.feePctFraction,
+                platform_flat_fee: Number(resolved.platformFlatFee),
+                ...(resolved.isLocal ? {
+                  est_shipping_cost: 0,
+                  buyer_shipping_cost: 0,
+                  ebay_promoted_rate: null
+                } : {})
+              };
+            }}
             onUpdated={onUpdateItem}
           />
         </td>

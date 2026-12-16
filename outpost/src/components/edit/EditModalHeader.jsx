@@ -1,5 +1,5 @@
 import React from 'react';
-import { Package, X, ShieldCheck, Tag, ExternalLink, Check, Loader2, AlertTriangle } from 'lucide-react';
+import { Package, X, ShieldCheck, Tag, ExternalLink, Check, Loader2, AlertTriangle, Pencil } from 'lucide-react';
 import { STATUS_META } from '../../utils/constants';
 
 function normalizeHttps(url) {
@@ -11,11 +11,33 @@ function normalizeHttps(url) {
   return trimmed;
 }
 
-export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime, autoSaveError, onClose }) {
+export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime, autoSaveError, updateField, onClose }) {
   const [imgError, setImgError] = React.useState(false);
+  const [editingTitle, setEditingTitle] = React.useState(false);
+  const [titleDraft, setTitleDraft] = React.useState('');
+  const titleInputRef = React.useRef(null);
   const statusMeta = STATUS_META[form.status] || STATUS_META['Available'];
   const title = form.item_name || item?.item_name || 'Untitled Inventory Item';
   const isRecentlySaved = autoSavedTime && (Date.now() - autoSavedTime < 4000);
+
+  const startTitleEdit = () => {
+    if (!updateField) return;
+    setTitleDraft(form.item_name || item?.item_name || '');
+    setEditingTitle(true);
+    setTimeout(() => titleInputRef.current?.focus(), 0);
+  };
+
+  const commitTitleEdit = () => {
+    const trimmed = titleDraft.trim();
+    if (trimmed && updateField) {
+      updateField('item_name', trimmed);
+    }
+    setEditingTitle(false);
+  };
+
+  const cancelTitleEdit = () => {
+    setEditingTitle(false);
+  };
 
   // Extract primary image URL safely from item or form
   let rawImg = item?.image_url || null;
@@ -42,11 +64,49 @@ export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime
             <Package className="w-5 h-5 text-amber-400/80" />
           )}
         </div>
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
-            <h2 className="text-base font-bold text-white leading-tight truncate max-w-md sm:max-w-lg" title={title}>
-              {title}
-            </h2>
+            {editingTitle ? (
+              <div className="flex items-center gap-1.5 flex-1 min-w-[200px] max-w-xl">
+                <input
+                  ref={titleInputRef}
+                  type="text"
+                  value={titleDraft}
+                  onChange={e => setTitleDraft(e.target.value)}
+                  onBlur={commitTitleEdit}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') { e.preventDefault(); commitTitleEdit(); }
+                    else if (e.key === 'Escape') { e.preventDefault(); cancelTitleEdit(); }
+                  }}
+                  aria-label="Edit item title"
+                  className="w-full px-2.5 py-1 rounded-lg bg-slate-900 border border-amber-500/60 text-sm sm:text-base font-bold text-white focus:outline-none focus:ring-2 focus:ring-amber-500/40"
+                />
+                <button
+                  type="button"
+                  onMouseDown={e => e.preventDefault()}
+                  onClick={commitTitleEdit}
+                  className="p-1.5 rounded-lg bg-amber-500/20 text-amber-300 hover:bg-amber-500/30 border border-amber-500/40 cursor-pointer flex-shrink-0"
+                  title="Apply title"
+                  aria-label="Apply title"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={startTitleEdit}
+                className="group/title flex items-center gap-1.5 min-w-0 max-w-md sm:max-w-lg text-left rounded-md px-1 -mx-1 py-0.5 hover:bg-slate-800/70 transition-colors cursor-pointer"
+                title={updateField ? `${title} (Click to edit title)` : title}
+              >
+                <h2 className="text-base font-bold text-white leading-tight truncate group-hover/title:text-amber-300 transition-colors">
+                  {title}
+                </h2>
+                {updateField && (
+                  <Pencil className="w-3.5 h-3.5 text-slate-400 group-hover/title:text-amber-400 flex-shrink-0 transition-colors" />
+                )}
+              </button>
+            )}
             {autoSaving ? (
               <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-500/10 text-amber-300 border border-amber-500/30 animate-pulse">
                 <Loader2 className="w-2.5 h-2.5 animate-spin" />

@@ -3,30 +3,12 @@ import { ArrowUpDown } from 'lucide-react';
 import { InventoryGridRow } from './InventoryGridRow';
 import { ItemImageHoverTooltip } from './ItemImageHoverTooltip';
 import { InventoryPricingTooltip } from './InventoryPricingTooltip';
+import { DEFAULT_COLUMNS as USER_DEFAULT_COLUMNS } from '../../utils/userSettings';
+import { computeListingReadiness } from '../../utils/listingReadiness';
 
-export const DEFAULT_COLUMNS = [
-  { key: 'actions', label: 'Actions', minWidth: 195 },
-  { key: 'image', label: '', minWidth: 44 },
-  { key: 'item_name', label: 'Item / Description', minWidth: 160 },
-  { key: 'status', label: 'Status', minWidth: 100 },
-  { key: 'current_list_price', label: 'List Price', minWidth: 95 },
-  { key: 'landed_floor', label: 'Landed & Floor', minWidth: 130 },
-  { key: 'suggested_list_price', label: 'Suggested', minWidth: 95 },
-  { key: 'listing_format', label: 'Format', minWidth: 90 },
-  { key: 'athlete_person', label: 'Athlete / Signer', minWidth: 110 },
-  { key: 'category', label: 'Category', minWidth: 100 },
-  { key: 'authenticator', label: 'Authenticator', minWidth: 100 },
-  { key: 'cert_number', label: 'Cert #', minWidth: 90 },
-  { key: 'color', label: 'Color', minWidth: 85 },
-  { key: 'item_condition', label: 'Condition', minWidth: 95 },
-  { key: 'prep_status', label: 'Prep Status', minWidth: 105 },
-  { key: 'framing_status', label: 'Framing / Case', minWidth: 105 },
-  { key: 'storage_location', label: 'Storage Bin', minWidth: 90 },
-  { key: 'source_vendor', label: 'Source Vendor', minWidth: 105 },
-  { key: 'platform', label: 'Platform', minWidth: 90 },
-  { key: 'quantity', label: 'Qty', minWidth: 60 },
-  { key: 'invoice_ref', label: 'Invoice Ref', minWidth: 80 }
-];
+export const DEFAULT_COLUMNS = USER_DEFAULT_COLUMNS.map((col) =>
+  col.key === 'image' ? { ...col, ...{ key: 'image', label: '', minWidth: 44 } } : col
+);
 
 export function InventoryDataGrid({
   items = [],
@@ -49,6 +31,7 @@ export function InventoryDataGrid({
   onUpdateItemSync,
   onVerifyCert,
   onPromptCertVerify,
+  onActionError,
   userSettings,
   setUserSettings
 }) {
@@ -194,6 +177,7 @@ export function InventoryDataGrid({
                   onUpdateItemSync={onUpdateItemSync}
                   onVerifyCert={onVerifyCert}
                   onPromptCertVerify={onPromptCertVerify}
+                  onActionError={onActionError}
                   onShowTooltip={showTooltip}
                   onHideTooltip={hideTooltip}
                 />
@@ -237,10 +221,62 @@ export function InventoryDataGrid({
         />
       )}
 
-      {/* Unified Pricing Tooltip (List Price + Landed & Floor) */}
-      {hoverTooltip && (hoverTooltip.type === 'list' || hoverTooltip.type === 'landed_floor' || hoverTooltip.type === 'pricing_details') && (
+      {/* Unified Pricing Tooltip (List Price + Landed & Floor + Suggested) */}
+      {hoverTooltip && (hoverTooltip.type === 'list' || hoverTooltip.type === 'landed_floor' || hoverTooltip.type === 'pricing_details' || hoverTooltip.type === 'suggested') && (
         <InventoryPricingTooltip item={hoverTooltip.item} rect={hoverTooltip.rect} />
       )}
+
+      {/* Listing Readiness Breakdown Tooltip */}
+      {hoverTooltip && hoverTooltip.type === 'readiness' && (() => {
+        const readiness = computeListingReadiness(hoverTooltip.item);
+        const rect = hoverTooltip.rect;
+        const flipUp = typeof window !== 'undefined' && rect.bottom + 220 > window.innerHeight;
+        const left = typeof window !== 'undefined'
+          ? Math.min(Math.max(12, rect.left), window.innerWidth - 268)
+          : rect.left;
+        const top = flipUp ? Math.max(12, rect.top - 8) : rect.bottom + 6;
+        return (
+          <div
+            style={{
+              position: 'fixed',
+              left: `${left}px`,
+              top: `${top}px`,
+              transform: flipUp ? 'translateY(-100%)' : 'none',
+              zIndex: 9999
+            }}
+            className="w-64 p-3 rounded-xl bg-slate-950/95 border border-slate-700/80 shadow-2xl backdrop-blur-md pointer-events-none text-xs"
+          >
+            <div className="flex items-center justify-between border-b border-slate-800 pb-1.5 mb-2">
+              <span className="font-bold text-slate-200 uppercase tracking-wider text-[10px]">
+                Listing Readiness
+              </span>
+              <span className={`font-mono font-black text-[11px] ${
+                readiness.level === 'ready'
+                  ? 'text-emerald-400'
+                  : readiness.level === 'blocked'
+                  ? 'text-rose-400'
+                  : 'text-amber-400'
+              }`}>
+                {readiness.score}/{readiness.maxScore}
+              </span>
+            </div>
+            <div className="space-y-1">
+              {readiness.missing.map(msg => (
+                <div key={msg} className="flex items-center gap-1.5 text-[11px] text-amber-300">
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400 flex-shrink-0" />
+                  <span>{msg}</span>
+                </div>
+              ))}
+              {readiness.passed.map(msg => (
+                <div key={msg} className="flex items-center gap-1.5 text-[11px] text-emerald-400/90">
+                  <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 flex-shrink-0" />
+                  <span>{msg}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

@@ -16,7 +16,11 @@ import {
   CornerDownLeft,
   X,
   ExternalLink,
-  Box
+  Box,
+  Plus,
+  UploadCloud,
+  DollarSign,
+  TrendingDown
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useInventory } from '../../context/InventoryContext';
@@ -189,6 +193,71 @@ export function CommandPalette({
         }
       },
       {
+        id: 'action-new-invoice',
+        type: 'action',
+        category: 'Quick Create',
+        title: '+ New Purchase Invoice',
+        subtitle: 'Log auction lot or bulk inventory acquisition',
+        icon: Plus,
+        keywords: 'add new purchase invoice lot intake auction memorabilia',
+        action: () => {
+          if (onNavigate) onNavigate('inventory');
+          inventoryContext?.setPendingCommandAction?.({ type: 'open_add_invoice' });
+        }
+      },
+      {
+        id: 'action-new-amazon',
+        type: 'action',
+        category: 'Quick Create',
+        title: '+ Add Amazon / Vine Item',
+        subtitle: 'Quick intake for retail arbitrage or $0 ETV Vine items',
+        icon: Plus,
+        keywords: 'add amazon vine etv retail intake asin',
+        action: () => {
+          if (onNavigate) onNavigate('inventory');
+          inventoryContext?.setPendingCommandAction?.({ type: 'open_amazon_modal' });
+        }
+      },
+      {
+        id: 'action-import-spreadsheet',
+        type: 'action',
+        category: 'Quick Create',
+        title: 'Import PDF / Workbook',
+        subtitle: 'Batch import Pristine, Goldin, or Excel spreadsheets',
+        icon: UploadCloud,
+        keywords: 'import pdf excel csv spreadsheet batch workbook upload',
+        action: () => {
+          if (onNavigate) onNavigate('inventory');
+          inventoryContext?.setPendingCommandAction?.({ type: 'open_importer' });
+        }
+      },
+      {
+        id: 'action-log-sale',
+        type: 'action',
+        category: 'Quick Create',
+        title: '+ Log Sale',
+        subtitle: 'Record a completed sale, fees, and shipping cost',
+        icon: DollarSign,
+        keywords: 'log sale sold record profit payout order',
+        action: () => {
+          if (onNavigate) onNavigate('sales');
+          inventoryContext?.setPendingCommandAction?.({ type: 'open_log_sale' });
+        }
+      },
+      {
+        id: 'action-reprice-engine',
+        type: 'action',
+        category: 'Actions',
+        title: 'Launch Reprice Engine',
+        subtitle: 'Review aging inventory markdowns and floor prices',
+        icon: TrendingDown,
+        keywords: 'reprice markdown decay aging price engine ebay',
+        action: () => {
+          if (onNavigate) onNavigate('inventory');
+          inventoryContext?.setPendingCommandAction?.({ type: 'open_reprice_engine' });
+        }
+      },
+      {
         id: 'action-logout',
         type: 'action',
         category: 'Account',
@@ -310,7 +379,9 @@ export function CommandPalette({
       icon: Box,
       action: () => {
         if (onNavigate) onNavigate('inventory');
-        if (inventoryContext?.setSearch) {
+        if (inventoryContext?.setPendingCommandAction) {
+          inventoryContext.setPendingCommandAction({ type: 'open_edit_item', item });
+        } else if (inventoryContext?.setSearch) {
           inventoryContext.setSearch(item.sku || item.item_name || '');
         }
       }

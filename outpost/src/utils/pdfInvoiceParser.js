@@ -1,5 +1,6 @@
 import { parseCleanNumber, formatExcelDate, extractMetadataFromTitle, cleanItemName } from './spreadsheetParser.js';
 import { computePricingFloors, reprorateBatch, round2 } from './formulaPreview.js';
+import { isAuthenticUsedMemorabilia } from './itemCategories.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
@@ -388,6 +389,7 @@ export function parsePristineAuctionInvoiceText(rawText, fallbackDate = null) {
   const invoice = {
     invoice_ref: invoiceRef,
     description: `Pristine Auction - Invoice #${invoiceRef}`,
+    source_vendor: 'Pristine Auction',
     base_total: baseTotal,
     discount: round2(effectiveDiscount),
     shipping: round2(adjustments.shipping),
@@ -419,6 +421,10 @@ export function parsePristineAuctionInvoiceText(rawText, fallbackDate = null) {
 
     const notesParts = [];
     if (won.lotNum) notesParts.push(`Lot #${won.lotNum}`);
+    const joinedNotes = notesParts.join(' · ');
+    const defaultCondition = isAuthenticUsedMemorabilia({ item_name: won.title, notes: joinedNotes })
+      ? 'Authentic Used / Game-Used'
+      : 'Like New';
 
     return {
       id: `item-${crypto.randomUUID()}`,
@@ -429,6 +435,8 @@ export function parsePristineAuctionInvoiceText(rawText, fallbackDate = null) {
       athlete_person: inferred.athlete_person || '',
       authenticator: inferred.authenticator || '',
       cert_number: inferred.cert_number || '',
+      source_vendor: 'Pristine Auction',
+      item_condition: defaultCondition,
       unit_price: unitPrice,
       item_base_total: unitPrice,
       proration_weight: pr.proration_weight,

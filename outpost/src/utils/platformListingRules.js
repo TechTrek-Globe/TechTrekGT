@@ -6,6 +6,7 @@
 
 import { getCertVerificationUrl } from './certLookup.js';
 import { generateEbayListingHtml, wrapEbayFullTemplate, stripInternalTrackingNotes, escapeHtml, sanitizeListingHtml } from './ebayTemplate.js';
+import { resolveDefaultItemCondition } from './itemCategories.js';
 
 export const SUPPORTED_PLATFORMS = Object.freeze([
   'ebay',
@@ -1365,29 +1366,38 @@ export function buildPlatformTags(platform, itemData = {}, options = {}) {
 export function resolvePlatformCondition(platform, rawCondition) {
   const normPlatform = String(platform || 'ebay').toLowerCase().trim();
   const c = String(rawCondition || 'Brand New').toLowerCase();
+  const isAuthenticUsed = /\b(?:authentic\s+used|game[- ]used|game[- ]worn|stage[- ]played|stage[- ]used|tour[- ]used|actual[- ]played)\b/i.test(c) || c.trim() === 'used';
+
+  if (isAuthenticUsed) {
+    if (normPlatform === 'reverb') return 'Good';
+    if (normPlatform === 'whatnot') return 'Good';
+    if (normPlatform === 'mercari') return 'Good';
+    if (normPlatform === 'facebook') return 'Used - Good';
+    return rawCondition || 'Authentic Used / Game-Used';
+  }
 
   if (normPlatform === 'reverb') {
-    if (c.includes('brand new') || c.includes('new')) return 'Brand New';
+    if (c.includes('like new') || c.includes('excellent')) return 'Excellent';
     if (c.includes('mint')) return 'Mint';
-    if (c.includes('excellent') || c.includes('like new')) return 'Excellent';
+    if (c.includes('brand new') || c.includes('new')) return 'Brand New';
     if (c.includes('very good')) return 'Very Good';
     return 'Good';
   }
   if (normPlatform === 'whatnot') {
-    if (c.includes('new') || c.includes('mint')) return 'Near Mint or Better';
+    if (c.includes('like new') || c.includes('new') || c.includes('mint')) return 'Near Mint or Better';
     if (c.includes('excellent')) return 'Excellent';
     if (c.includes('very good')) return 'Very Good';
     return 'Good';
   }
   if (normPlatform === 'mercari') {
-    if (c.includes('brand new') || c === 'new') return 'New';
     if (c.includes('like new') || c.includes('mint') || c.includes('excellent')) return 'Like new';
+    if (c.includes('brand new') || c === 'new') return 'New';
     if (c.includes('fair')) return 'Fair';
     return 'Good';
   }
   if (normPlatform === 'facebook') {
-    if (c.includes('brand new') || c === 'new') return 'New';
     if (c.includes('like new') || c.includes('mint') || c.includes('excellent')) return 'Used - Like New';
+    if (c.includes('brand new') || c === 'new') return 'New';
     if (c.includes('fair')) return 'Used - Fair';
     return 'Used - Good';
   }
@@ -1445,7 +1455,7 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
     const reverbCategory = /\b(guitar)\b/i.test(`${title} ${options.productType || ''}`) && !flags.isPickguardSignedGuitar
       ? 'Acoustic Guitars > Dreadnought'
       : 'Accessories > Memorabilia & Collectibles > Autographs';
-    const condition = resolvePlatformCondition('reverb', options.condition || itemData.item_condition || itemData.condition);
+    const condition = resolvePlatformCondition('reverb', options.condition || itemData.item_condition || itemData.condition || resolveDefaultItemCondition(itemData));
     const finish = String(options.finish || itemData.instrument_finish || itemData.finish || 'Natural / Gloss').trim();
 
     const pickguardDisclosure = flags.isPickguardSignedGuitar
@@ -1501,7 +1511,7 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
   }
 
   if (normPlatform === 'whatnot') {
-    const condition = resolvePlatformCondition('whatnot', options.condition || itemData.item_condition || itemData.condition);
+    const condition = resolvePlatformCondition('whatnot', options.condition || itemData.item_condition || itemData.condition || resolveDefaultItemCondition(itemData));
     const isMusic = /\b(guitar|music|cd|vinyl|drum|band)\b/i.test(`${sportOrGenre} ${title}`);
     const whatnotCategory = isMusic
       ? 'Music & Entertainment > Autographs'
@@ -1541,7 +1551,7 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
   }
 
   if (normPlatform === 'mercari') {
-    const condition = resolvePlatformCondition('mercari', options.condition || itemData.item_condition || itemData.condition);
+    const condition = resolvePlatformCondition('mercari', options.condition || itemData.item_condition || itemData.condition || resolveDefaultItemCondition(itemData));
     const hashtags = buildPlatformTags('mercari', itemData, options);
     const hashtagLine = hashtags.join(' ');
     const authName = authEval.authenticator || 'JSA/Beckett/PSA/SWAU';
@@ -1595,7 +1605,7 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
   }
 
   if (normPlatform === 'facebook') {
-    const condition = resolvePlatformCondition('facebook', options.condition || itemData.item_condition || itemData.condition);
+    const condition = resolvePlatformCondition('facebook', options.condition || itemData.item_condition || itemData.condition || resolveDefaultItemCondition(itemData));
     const relistTitle = buildFacebookRelistTitle(itemData, options);
     const productTags = buildPlatformTags('facebook', itemData, options);
     const isSports = /\b(football|baseball|basketball|hockey|golf|soccer|tennis|boxing|mma|ufc|wrestling|racing|sports)\b/i.test(`${sportOrGenre} ${title}`);
@@ -1711,7 +1721,7 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
     ? 'Unbranded'
     : (resolvedBrand || 'Unbranded');
   const resolvedModel = String(options.model || itemData.model || '').trim();
-  const resolvedCondition = options.condition || itemData.condition || 'Brand New / Excellent';
+  const resolvedCondition = options.condition || itemData.item_condition || itemData.condition || resolveDefaultItemCondition(itemData) || 'Brand New / Excellent';
 
   const insertHtml = generateEbayListingHtml({
     ...itemData,

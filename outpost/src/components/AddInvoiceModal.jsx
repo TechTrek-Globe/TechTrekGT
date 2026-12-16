@@ -11,21 +11,33 @@ import {
 } from '../../functions/utils/constants.js';
 import { computeItemProration, computePricingFloors } from '../utils/formulaPreview';
 import { CatalogSearchDropdown } from './inventory/CatalogSearchDropdown';
-import { ALL_ITEM_CATEGORIES, ITEM_CONDITIONS, PREP_STATUSES, SOURCE_VENDORS } from '../utils/itemCategories';
+import {
+  ALL_ITEM_CATEGORIES,
+  ITEM_CONDITIONS,
+  PREP_STATUSES,
+  SOURCE_VENDORS,
+  isMemorabiliaCategory,
+  isPristineAuctionItem,
+  resolveDefaultItemCondition
+} from '../utils/itemCategories';
 import { AUTHENTICATORS as CANONICAL_AUTHENTICATORS } from '../utils/certLookup';
+import { getCategoryShippingDefault } from '../utils/listingReadiness';
 
 const CATEGORIES = ALL_ITEM_CATEGORIES;
-const AUTHENTICATORS = [...CANONICAL_AUTHENTICATORS.map(a => a.id), 'Unlabeled'];
+const AUTHENTICATORS = ['', ...CANONICAL_AUTHENTICATORS.map(a => a.id)];
 const STATUSES = ['Available', 'Listed', 'Kept for Self', 'Returned'];
 
 const emptyItem = () => ({
   _key: crypto.randomUUID(),
   item_name: '', category: 'Jersey', sport_genre: '', athlete_person: '',
   authenticator: 'JSA', cert_number: '', unit_price: '',
-  item_condition: '', prep_status: 'Ready',
-  platform: 'eBay', boost_pct: 0, est_shipping_cost: 6.5,
+  item_condition: '', prep_status: 'Ready', storage_location: '', image_url: '',
+  platform: 'eBay', boost_pct: 0, est_shipping_cost: 7.5,
   target_margin_pct: DEFAULT_TARGET_MARGIN_PCT, status: 'Available',
   notes: '', best_listing_window: '',
+  _shippingTouched: false,
+  _conditionTouched: false,
+  _forceMemorabilia: false,
   // preview-only (computed client-side)
   _preview: null
 });
@@ -90,9 +102,75 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
     }));
   }, [discount, shipping, tax, platforms, items.map(i => `${i._key}:${i.unit_price}:${i.platform}:${i.est_shipping_cost}:${i.boost_pct}:${i.target_margin_pct}`).join('|')]);
 
-  const addItem = () => setItems(prev => [...prev, { ...emptyItem(), platform: defaultPlatform.name }]);
+  // Auto-populate Pristine Auction default condition ("Like New", or "Authentic Used / Game-Used" if detected) on untouched rows
+  useEffect(() => {
+    const invCtx = { source_vendor: sourceVendor, invoice_ref: invoiceRef, description };
+    if (!isPristineAuctionItem({}, invCtx)) return;
+    setItems(prev => prev.map(it => {
+      if (it._conditionTouched) return it;
+      const resolved = resolveDefaultItemCondition({ ...it, item_condition: '' }, invCtx);
+      if (!resolved || it.item_condition === resolved) return it;
+      return { ...it, item_condition: resolved };
+    }));
+  }, [sourceVendor, invoiceRef, description]);
+
+  const addItem = () => {
+    const invCtx = { source_vendor: sourceVendor, invoice_ref: invoiceRef, description };
+    const defaultCond = isPristineAuctionItem({}, invCtx) ? 'Like New' : '';
+    setItems(prev => [...prev, { ...emptyItem(), platform: defaultPlatform.name, item_condition: defaultCond }]);
+  };
   const removeItem = (key) => setItems(prev => prev.filter(i => i._key !== key));
-  const updateItem = (key, field, val) => setItems(prev => prev.map(i => i._key === key ? { ...i, [field]: val } : i));
+  const updateItem = (key, field, val) => setItems(prev => prev.map(i => {
+    if (i._key !== key) return i;
+    if (field === 'est_shipping_cost') {
+      return { ...i, est_shipping_cost: val, _shippingTouched: true };
+    }
+    if (field === 'item_condition') {
+      return { ...i, item_condition: val, _conditionTouched: true };
+    }
+    if (field === 'item_name' && !i._conditionTouched) {
+      const invCtx = { source_vendor: sourceVendor, invoice_ref: invoiceRef, description };
+      if (isPristineAuctionItem({}, invCtx)) {
+        const autoCond = resolveDefaultItemCondition({ ...i, item_name: val, item_condition: '' }, invCtx);
+        return { ...i, item_name: val, item_condition: autoCond || i.item_condition };
+      }
+    }
+    return { ...i, [field]: val };
+  }));
+
+  const handleCategoryChange = (key, newCat) => {
+    setItems(prev => prev.map(i => {
+      if (i._key !== key) return i;
+      const isMem = isMemorabiliaCategory(newCat, i.item_name) || i._forceMemorabilia;
+      const nextShip = i._shippingTouched ? i.est_shipping_cost : getCategoryShippingDefault(newCat);
+      let nextAuth = i.authenticator;
+      if (!isMem && !i.athlete_person && !i.cert_number && i.authenticator === 'JSA') {
+        nextAuth = '';
+      } else if (isMem && !i.authenticator) {
+        nextAuth = 'JSA';
+      }
+      return {
+        ...i,
+        category: newCat,
+        est_shipping_cost: nextShip,
+        authenticator: nextAuth
+      };
+    }));
+  };
+
+  const toggleItemMemorabilia = (key) => {
+    setItems(prev => prev.map(i => {
+      if (i._key !== key) return i;
+      const nextForce = !i._forceMemorabilia;
+      let nextAuth = i.authenticator;
+      if (!nextForce && !isMemorabiliaCategory(i.category, i.item_name) && !i.athlete_person && !i.cert_number && i.authenticator === 'JSA') {
+        nextAuth = '';
+      } else if (nextForce && !i.authenticator) {
+        nextAuth = 'JSA';
+      }
+      return { ...i, _forceMemorabilia: nextForce, authenticator: nextAuth };
+    }));
+  };
 
   const handleSelectProduct = (key, product) => {
     setItems(prev => prev.map(i => {
@@ -105,10 +183,13 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
         updated.category = product.category;
       }
       
-      // Auto-populate notes with ePID and image URL for persistence
+      // Auto-populate notes and image_url with ePID and image URL for persistence
       const notesFragments = [];
       if (product.epid) notesFragments.push(`ePID: ${product.epid}`);
-      if (product.image) notesFragments.push(`Image: ${product.image}`);
+      if (product.image) {
+        notesFragments.push(`Image: ${product.image}`);
+        updated.image_url = product.image;
+      }
       if (notesFragments.length > 0) {
         updated.notes = [i.notes, ...notesFragments].filter(Boolean).join(' | ');
       }
@@ -151,6 +232,8 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
             cert_number:       it.cert_number || undefined,
             item_condition:    it.item_condition || undefined,
             prep_status:       it.prep_status || 'Ready',
+            storage_location:  it.storage_location?.trim() || undefined,
+            image_url:         it.image_url?.trim() || undefined,
             source_vendor:     sourceVendor || undefined,
             unit_price:        parseFloat(it.unit_price),
             platform:          it.platform,
@@ -284,10 +367,27 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
         {step === 2 && (
           <div className="p-6">
             <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-1">
-              {items.map((it, idx) => (
+              {items.map((it, idx) => {
+                const showMemFields = isMemorabiliaCategory(it.category, it.item_name) || it._forceMemorabilia || Boolean(it.athlete_person || it.cert_number);
+                return (
                 <div key={it._key} className="glass-card-light rounded-xl p-4 relative hover-border-amber">
-                  <div className="flex items-center justify-between mb-3">
-                    <span className="text-xs font-black text-amber-400/70">Item {idx + 1}</span>
+                  <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-black text-amber-400/70">Item {idx + 1}</span>
+                      {!isMemorabiliaCategory(it.category, it.item_name) && (
+                        <button
+                          type="button"
+                          onClick={() => toggleItemMemorabilia(it._key)}
+                          className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition-colors cursor-pointer ${
+                            it._forceMemorabilia
+                              ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                              : 'bg-slate-900/70 text-slate-400 border-slate-700 hover:text-amber-300'
+                          }`}
+                        >
+                          {it._forceMemorabilia ? 'Memorabilia / COA On' : 'Signed / COA?'}
+                        </button>
+                      )}
+                    </div>
                     <div className="flex items-center gap-2">
                       {it._preview && (
                         <span className="text-xs text-slate-400">
@@ -326,15 +426,8 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
 
                     {/* Category */}
                     <div className="col-span-12 sm:col-span-4">
-                      <select id={`item-cat-${idx}`} className="input-field text-sm" value={it.category} onChange={e => updateItem(it._key, 'category', e.target.value)}>
+                      <select id={`item-cat-${idx}`} className="input-field text-sm" value={it.category} onChange={e => handleCategoryChange(it._key, e.target.value)}>
                         {CATEGORIES.map(c => <option key={c}>{c}</option>)}
-                      </select>
-                    </div>
-
-                    {/* Authenticator */}
-                    <div className="col-span-12 sm:col-span-4">
-                      <select id={`item-auth-${idx}`} className="input-field text-sm" value={it.authenticator} onChange={e => updateItem(it._key, 'authenticator', e.target.value)}>
-                        {AUTHENTICATORS.map(a => <option key={a}>{a}</option>)}
                       </select>
                     </div>
 
@@ -353,15 +446,52 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
                       </div>
                     </div>
 
-                    {/* Athlete */}
-                    <div className="col-span-12 sm:col-span-6">
-                      <input id={`item-athlete-${idx}`} type="text" className="input-field text-sm" placeholder="Athlete / Person" value={it.athlete_person} onChange={e => updateItem(it._key, 'athlete_person', e.target.value)} />
+                    {/* Storage Bin */}
+                    <div className="col-span-12 sm:col-span-4">
+                      <input
+                        id={`item-bin-${idx}`}
+                        type="text"
+                        className="input-field text-sm font-mono"
+                        placeholder="Storage Bin (e.g. Bin A3)"
+                        value={it.storage_location}
+                        onChange={e => updateItem(it._key, 'storage_location', e.target.value)}
+                      />
                     </div>
 
-                    {/* Sport/Genre */}
-                    <div className="col-span-12 sm:col-span-6">
-                      <input id={`item-sport-${idx}`} type="text" className="input-field text-sm" placeholder="Sport / Genre (e.g. Basketball, Movie)" value={it.sport_genre} onChange={e => updateItem(it._key, 'sport_genre', e.target.value)} />
-                    </div>
+                    {showMemFields && (
+                      <>
+                        {/* Authenticator */}
+                        <div className="col-span-12 sm:col-span-6">
+                          <select id={`item-auth-${idx}`} className="input-field text-sm" value={it.authenticator} onChange={e => updateItem(it._key, 'authenticator', e.target.value)}>
+                            {AUTHENTICATORS.map(a => (
+                              <option key={a || 'raw'} value={a}>{a || '-- Raw / Unauthenticated --'}</option>
+                            ))}
+                          </select>
+                        </div>
+
+                        {/* Cert # */}
+                        <div className="col-span-12 sm:col-span-6">
+                          <input
+                            id={`item-cert-${idx}`}
+                            type="text"
+                            className="input-field text-sm font-mono"
+                            placeholder="COA / Cert # (e.g. WIT384919)"
+                            value={it.cert_number}
+                            onChange={e => updateItem(it._key, 'cert_number', e.target.value)}
+                          />
+                        </div>
+
+                        {/* Athlete */}
+                        <div className="col-span-12 sm:col-span-6">
+                          <input id={`item-athlete-${idx}`} type="text" className="input-field text-sm" placeholder="Athlete / Person" value={it.athlete_person} onChange={e => updateItem(it._key, 'athlete_person', e.target.value)} />
+                        </div>
+
+                        {/* Sport/Genre */}
+                        <div className="col-span-12 sm:col-span-6">
+                          <input id={`item-sport-${idx}`} type="text" className="input-field text-sm" placeholder="Sport / Genre (e.g. Basketball, Movie)" value={it.sport_genre} onChange={e => updateItem(it._key, 'sport_genre', e.target.value)} />
+                        </div>
+                      </>
+                    )}
 
                     {/* Platform */}
                     <div className="col-span-12 sm:col-span-4">
@@ -394,11 +524,26 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
                     </div>
 
                     {/* Condition */}
-                    <div className="col-span-12 sm:col-span-4">
+                    <div className="col-span-12 sm:col-span-4 space-y-1">
                       <select id={`item-cond-${idx}`} className="input-field text-sm" value={it.item_condition} onChange={e => updateItem(it._key, 'item_condition', e.target.value)}>
                         <option value="">Condition (optional)</option>
                         {ITEM_CONDITIONS.map(c => <option key={c} value={c}>{c}</option>)}
                       </select>
+                      {showMemFields && (
+                        <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-400 cursor-pointer select-none pl-0.5">
+                          <input
+                            type="checkbox"
+                            checked={it.item_condition === 'Authentic Used / Game-Used'}
+                            onChange={() => updateItem(
+                              it._key,
+                              'item_condition',
+                              it.item_condition === 'Authentic Used / Game-Used' ? 'Like New' : 'Authentic Used / Game-Used'
+                            )}
+                            className="rounded border-slate-700 bg-slate-900 text-amber-400 focus:ring-amber-500"
+                          />
+                          <span>Authentic Used (game/stage used)</span>
+                        </label>
+                      )}
                     </div>
 
                     {/* Prep Status */}
@@ -414,7 +559,8 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
                     </div>
                   </div>
                 </div>
-              ))}
+                );
+              })}
             </div>
 
             {/* Add item + submit */}

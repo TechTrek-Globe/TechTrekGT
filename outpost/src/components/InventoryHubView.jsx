@@ -1,10 +1,11 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { Package, AlertCircle, CheckCircle2, Loader2, UploadCloud, Tag, RefreshCw, TableProperties, LayoutGrid, Shield, ShieldCheck, X } from 'lucide-react';
 import { useInventory } from '../context/InventoryContext';
 import { deleteItem, syncEbayItem, getItem, updateItem } from '../utils/auctionApi';
 import { cleanEbaySearchQuery } from '../utils/ebaySearch';
 import { fmtCurrency, formatPercent } from '../utils/formulaPreview';
 import { computeFeeBreakdown } from '../utils/feeEngine';
+import { matchesDataHealthFilter } from '../utils/listingReadiness';
 
 // Sub-components
 import { InventoryCommandBar } from './inventory/InventoryCommandBar';
@@ -38,10 +39,14 @@ export function InventoryHubView({ onNavigate }) {
     statusFilter, setStatusFilter,
     categoryFilter, setCategoryFilter,
     listingFormatFilter, setListingFormatFilter,
+    prepStatusFilter, setPrepStatusFilter,
+    sourceTypeFilter, setSourceTypeFilter,
+    dataHealthFilter, setDataHealthFilter,
     sortConfig, handleSort,
     sortPreset, applySortPreset,
     loading, error,
     setPendingSaleItem,
+    pendingCommandAction, setPendingCommandAction,
     userSettings, setUserSettings,
     portfolioKpis,
     fetchItems, refreshAll,
@@ -100,9 +105,30 @@ export function InventoryHubView({ onNavigate }) {
   const [delistDismissed, setDelistDismissed] = useState(false);
   const [viewingInvoice, setViewingInvoice] = useState(null); // { invoiceRef, invoiceId }
 
+  useEffect(() => {
+    if (!pendingCommandAction) return;
+    if (pendingCommandAction.type === 'open_add_invoice') {
+      setModalOpen(true);
+      setPendingCommandAction(null);
+    } else if (pendingCommandAction.type === 'open_amazon_modal') {
+      setAmazonModalOpen(true);
+      setPendingCommandAction(null);
+    } else if (pendingCommandAction.type === 'open_importer') {
+      setImporterOpen(true);
+      setPendingCommandAction(null);
+    } else if (pendingCommandAction.type === 'open_reprice_engine') {
+      setAgingModalOpen(true);
+      setPendingCommandAction(null);
+    } else if (pendingCommandAction.type === 'open_edit_item' && pendingCommandAction.item) {
+      setEditModalTab('financial');
+      setEditModalItem(pendingCommandAction.item);
+      setPendingCommandAction(null);
+    }
+  }, [pendingCommandAction, setPendingCommandAction]);
+
   const displayItems = useMemo(() =>
-    sortedItems.filter(it => it.status !== 'Sold'),
-    [sortedItems]
+    sortedItems.filter(it => it.status !== 'Sold' && matchesDataHealthFilter(it, dataHealthFilter)),
+    [sortedItems, dataHealthFilter]
   );
 
   // Header totals & summary calculations
@@ -322,6 +348,12 @@ export function InventoryHubView({ onNavigate }) {
         categoryOptions={categoryOptions}
         listingFormatFilter={listingFormatFilter}
         setListingFormatFilter={setListingFormatFilter}
+        prepStatusFilter={prepStatusFilter}
+        setPrepStatusFilter={setPrepStatusFilter}
+        sourceTypeFilter={sourceTypeFilter}
+        setSourceTypeFilter={setSourceTypeFilter}
+        dataHealthFilter={dataHealthFilter}
+        setDataHealthFilter={setDataHealthFilter}
         sortPreset={sortPreset}
         applySortPreset={applySortPreset}
         statusFilter={statusFilter}
@@ -330,6 +362,8 @@ export function InventoryHubView({ onNavigate }) {
         totalCount={pagination.total}
         showMetrics={showMetrics}
         setShowMetrics={setShowMetrics}
+        userSettings={userSettings}
+        setUserSettings={setUserSettings}
         loading={loading}
         onRefresh={refreshAll}
         onOpenAddInvoice={() => setModalOpen(true)}
@@ -373,9 +407,21 @@ export function InventoryHubView({ onNavigate }) {
       )}
 
       {(error || actionError) && (
-        <div className="p-2 bg-red-950/40 border border-red-500/30 rounded-xl text-red-400 text-xs flex items-center gap-2 flex-shrink-0">
-          <AlertCircle className="w-4 h-4 flex-shrink-0" />
-          <span>{actionError || error}</span>
+        <div className="p-2 bg-red-950/40 border border-red-500/30 rounded-xl text-red-400 text-xs flex items-center justify-between gap-2 flex-shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 flex-shrink-0" />
+            <span>{actionError || error}</span>
+          </div>
+          {actionError && (
+            <button
+              type="button"
+              onClick={() => setActionError('')}
+              className="p-1 text-red-300 hover:text-white rounded cursor-pointer flex-shrink-0"
+              aria-label="Dismiss error"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
         </div>
       )}
 
@@ -408,6 +454,7 @@ export function InventoryHubView({ onNavigate }) {
             onUpdateItemSync={handleUpdateItemSync}
             onVerifyCert={handleToggleCertVerified}
             onPromptCertVerify={(item, url) => setPendingCertPrompt({ item, url })}
+            onActionError={setActionError}
             userSettings={userSettings}
             setUserSettings={setUserSettings}
           />

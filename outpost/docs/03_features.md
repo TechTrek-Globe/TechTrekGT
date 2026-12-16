@@ -1016,3 +1016,32 @@ Fixed end-to-end parsing, proration, persistence, and preview display for Pristi
 
 
 
+## Phase 1 High-Impact Workflow & UX Quick Wins [ACTION ID: UX-001 / INV-007]
+
+Implemented schema-neutral UX, data quality, intake fidelity, and navigation upgrades across Outpost:
+
+1. **Deterministic Listing Readiness Score & Grid Persistence (`src/utils/listingReadiness.js`, `InventoryGridRow.jsx`, `InventoryDataGrid.jsx`, `EditModalHeader.jsx`)**:
+   - Added `computeListingReadiness(item)` scoring 6 deterministic pre-listing gates (`photo`, `cost`, `shipping`, `condition`, `cert`, `floor`, including Amazon Vine `$0` ETV cost exemptions and local-pickup shipping exemptions) and `matchesDataHealthFilter(item, healthFilter)`.
+   - Added color-coded Readiness pills (`Ready 6/6`, `Prep X/6`, `Block X/6`) with hover/focus check-breakdown tooltips in `InventoryGridRow.jsx` and `EditModalHeader.jsx`.
+   - Wired grid row `reprice_locked` toggle (`handleToggleRepriceLock`) directly to `PUT /api/items/:id` with optimistic rollback and non-blocking error banner escalation on failure; upgraded `commitInlineTitle` to revert optimistic titles cleanly on error.
+   - Unified inline COA authenticator options around `AUTHENTICATORS` from `src/utils/certLookup.js` and connected the grid `suggested` pricing tooltip to `InventoryPricingTooltip`.
+2. **Single-Source Columns, Unified Categories & Command Bar Controls (`userSettings.js`, `InventoryDataGrid.jsx`, `InventoryCommandBar.jsx`, `InventoryContext.jsx`, `InventoryHubView.jsx`, `functions/api/items/enriched.js`)**:
+   - Consolidated duplicate column arrays to export single-source `DEFAULT_COLUMNS` and `COLUMN_PRESETS` (`compact_pricing`, `memorabilia_coa`, `prep_warehouse`, `all_columns`) alongside deduplicated `DEFAULT_CATEGORIES` in `src/utils/userSettings.js`.
+   - Mounted an in-bar `Columns` popover (1-click presets and individual column toggles) plus `Prep Status` (`prep_status`), `Source` (`Paid` / `Amazon Vine` via parameterized `source_type` SQL filtering in `GET /api/items/enriched`), and `Data Health` (`ready`, `missing_photo`, `missing_cert`, `zero_shipping`, `below_floor`) filters + `Reset` action in `InventoryCommandBar.jsx`.
+3. **Intake Modal & Backend Fidelity (`AddInvoiceModal.jsx`, `AmazonItemModal.jsx`, `functions/api/invoices/index.js`, `functions/api/import/batch.js`, `SpreadsheetImporterModal.jsx`)**:
+   - Added `cert_number`, `storage_location`, optional `image_url`, smart `Signed / COA?` category toggling (clearing default `'JSA'` when switching to non-memorabilia retail categories), and automatic category shipping defaults via `getCategoryShippingDefault(category, framingStatus)` (preserving manual edits) to `AddInvoiceModal.jsx`.
+   - Switched `AmazonItemModal.jsx` to `ALL_ITEM_CATEGORIES` and added Amazon Vine (`isVineItem`, `$0 / ETV / Tax Cost`, `"Use as Cost"` helper), `item_condition`, `brand`, `model`, `storage_location`, and smart shipping defaults passed to `createInvoice()`.
+   - Updated `POST /api/invoices` to validate `etv`, `tax_cost`, and `attributes` against `CLIENT_SETTABLE_ATTR_KEYS` (rejecting negative money or disallowed attribute keys with HTTP `400`), persist `asin`, `order_id`, `image_url`, `is_vinescout`, `etv`, `tax_cost`, `storage_location`, and `attributes`, dual-write primary photos into `auction_item_images` (`sort_order = 0`, `is_primary = 1`) when `image_url` is provided, and roll back `auction_item_images`, `auction_items`, and `auction_invoices` atomically in the `catch` block (`AUDIT-001`) using strictly parameterized `?` bindings.
+   - Updated `POST /api/import/batch` to enforce `etv`/`tax_cost`/`attributes` allowlist checks, normalize missing or `'Memorabilia'` fallback categories to `'Other Memorabilia'`, and persist `asin`, `order_id`, `image_url`, `is_vinescout`, `etv`, `tax_cost`, and `attributes` on insert and upsert. Replaced raw `fetch()` in `SpreadsheetImporterModal.jsx` with `apiFetch()`.
+4. **Navigation, Command Palette, Dashboard Intake Feed & Contrast Fixes (`AppLayout.jsx`, `CommandPalette.jsx`, `DashboardView.jsx`, `SalesLogView.jsx`)**:
+   - Wired the mobile header `Sync` button in `AppLayout.jsx` to `handleSyncEbay({ manual: true })` with spinner state and dismissible alert banners.
+   - Added 5 Quick Create / action shortcuts (`+ New Purchase Invoice`, `+ Add Amazon / Vine Item`, `Import PDF / Workbook`, `+ Log Sale`, `Launch Reprice Engine`) and direct `EditItemModal` routing on SKU search hits in `CommandPalette.jsx` via `pendingCommandAction` in `InventoryContext`.
+   - Replaced Section 6 static shortcuts in `DashboardView.jsx` with the live `Latest Inventory Intake` feed (`data.recent_acquisitions`) showing status, category/invoice ref, cost basis, break-even floor, and click-to-open navigation.
+   - Upgraded `SalesLogView.jsx` KPI card labels from `text-[7.5px]` / `text-slate-400` to accessible `text-[10px] sm:text-[11px] text-slate-300`.
+
+## Pristine Auction Default Condition & Authentic Used Handling [ACTION ID: COND-001]
+
+1. **Condition helpers (`src/utils/itemCategories.js`)**: `ITEM_CONDITIONS` now includes `Like New` and `Authentic Used / Game-Used`. New exports `isAuthenticUsedMemorabilia`, `isPristineAuctionItem`, and `resolveDefaultItemCondition`. Pristine Auction signed items default to `Like New` unless game-used, stage-played, or worn signals exist (negations such as "never used" or "non-stage-played" are ignored). Explicit user conditions are never overwritten. Amazon and Vine items are excluded.
+2. **Intake**: `pdfInvoiceParser.js` and `spreadsheetParser.js` set `source_vendor` and `item_condition`. `POST /api/invoices` and `POST /api/import/batch` fill missing values server-side. `AddInvoiceModal.jsx` auto-fills untouched rows for Pristine invoices and offers an "Authentic Used" checkbox. `EditTabDetails.jsx` and `ListingCopyModal.jsx` offer the same override.
+3. **Listing output**: `resolvePlatformCondition` maps `Like New` and `Authentic Used` correctly for Reverb, Whatnot, Mercari, and Facebook. `ebayTemplate.js` writes tailored condition copy. `create-listing.js` no longer injects a "brand new in unopened box" banner for non-new items. `resolveEbayConditionId` returns `3000` for Authentic Used and `2750` for Like New.
+4. **Backfill**: `migrations/0015_pristine_default_condition_backfill.sql` is a data-only update (no schema change) applied to local and remote `outpost-db`.

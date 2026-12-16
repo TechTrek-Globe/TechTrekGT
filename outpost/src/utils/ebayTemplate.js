@@ -3,6 +3,7 @@
  * Generates an advanced dark-theme, modular card layout compatible with
  * eBay Sell Inventory API and Outpost inventory schema.
  */
+import { resolveDefaultItemCondition, isAuthenticUsedMemorabilia } from './itemCategories.js';
 
 /**
  * Strips internal warehouse, auction lot, invoice, and tracking metadata
@@ -349,15 +350,27 @@ export const generateEbayListingHtml = (item = {}) => {
   const rawDescription = (item.description || item.notes || item.additional_description || parsedAttrs.description || '').trim();
   const description = stripInternalTrackingNotes(rawDescription);
 
-  const condition = (item.item_condition || item.condition || parsedAttrs.condition || '').trim();
+  const condition = (item.item_condition || item.condition || parsedAttrs.condition || resolveDefaultItemCondition(item) || '').trim();
   const conditionHeader = (item.conditionHeader || parsedAttrs.condition_header || '').trim();
   const conditionSubheader = (item.conditionSubheader || item.condition_notes || parsedAttrs.condition_subheader || '').trim();
+  const isAuthUsedCond = isAuthenticUsedMemorabilia({ ...item, item_condition: condition });
+  const isAutographedSignal = Boolean(
+    (item.authentication && typeof item.authentication === 'object') ||
+    item.athlete || item.athlete_person || item.signer || parsedAttrs.athlete_person ||
+    (item.authenticator || parsedAttrs.authenticator) ||
+    item.inscription || parsedAttrs.inscription ||
+    /\b(signed|autograph|autographed)\b/i.test(title)
+  );
   const rawConditionDetails = (
     item.conditionDetails ||
     item.condition_details ||
     item.condition_notes ||
     (conditionHeader && conditionSubheader ? `${conditionHeader}: ${conditionSubheader}` : '') ||
-    (condition ? `${condition}. Please review all photos carefully for the exact condition, quality, and details.` : '') ||
+    (isAuthUsedCond
+      ? 'Authentic Used / Game-Used. Genuine used or played collectible exhibiting authentic wear; please review all photos carefully for exact condition and autograph details.'
+      : (isAutographedSignal && /^like new$/i.test(condition)
+          ? 'Like New. Hand-signed collectible in clean display condition; please review all photos carefully for exact signature placement and item details.'
+          : (condition ? `${condition}. Please review all photos carefully for the exact condition, quality, and details.` : ''))) ||
     parsedAttrs.conditionDetails ||
     'Please review all photos carefully for the exact condition, quality, and details.'
   ).trim();

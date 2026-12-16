@@ -10,12 +10,10 @@ import {
   DEFAULT_TARGET_MARGIN_PCT
 } from '../../functions/utils/constants.js';
 import { parseAmazonProductContent } from '../utils/amazonParser';
+import { ALL_ITEM_CATEGORIES, ITEM_CONDITIONS } from '../utils/itemCategories';
+import { getCategoryShippingDefault } from '../utils/listingReadiness';
 
-const CATEGORIES = [
-  'Electronics', 'Toys & Games', 'Books', 'Home & Kitchen', 'Sports', 'Health',
-  'Clothing', 'Tools', 'Office', 'Pet Supplies', 'Beauty', 'Automotive',
-  'Jersey', 'Card', 'Photo', 'Other'
-];
+const CATEGORIES = ALL_ITEM_CATEGORIES;
 
 /**
  * Extracts Order ID or ASIN from an input string or Amazon URL.
@@ -58,6 +56,15 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
   const [unitPrice, setUnitPrice]     = useState('');
   const [notes, setNotes]             = useState('');
   const [imageUrl, setImageUrl]       = useState('');
+  const [isVineItem, setIsVineItem]   = useState(false);
+  const [etv, setEtv]                 = useState('');
+  const [taxCost, setTaxCost]         = useState('');
+  const [itemCondition, setItemCondition] = useState('New / Unopened');
+  const [brand, setBrand]             = useState('');
+  const [model, setModel]             = useState('');
+  const [storageLocation, setStorageLocation] = useState('');
+  const [estShippingCost, setEstShippingCost] = useState('9.50');
+  const [shippingTouched, setShippingTouched] = useState(false);
   
   const [fetching, setFetching]       = useState(false);
   const [submitting, setSubmitting]   = useState(false);
@@ -81,6 +88,9 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
   const reset = () => {
     setAsinInput(''); setAsin(''); setOrderId(''); setItemName('');
     setCategory('Electronics'); setUnitPrice(''); setNotes(''); setImageUrl('');
+    setIsVineItem(false); setEtv(''); setTaxCost('');
+    setItemCondition('New / Unopened'); setBrand(''); setModel('');
+    setStorageLocation(''); setEstShippingCost('9.50'); setShippingTouched(false);
     setFetching(false); setError(''); setFetchMsg(''); setSuccess(false);
     setShowSmartPaste(false); setSmartPasteText('');
   };
@@ -102,8 +112,11 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
     if (parsed.title) { setItemName(parsed.title); populatedCount++; }
     if (parsed.price) { setUnitPrice(String(parsed.price)); populatedCount++; }
     if (parsed.image) { setImageUrl(parsed.image); populatedCount++; }
-    if (parsed.brand && !notes.includes(parsed.brand)) {
-      setNotes(prev => prev ? `Brand: ${parsed.brand} | ${prev}` : `Brand: ${parsed.brand}`);
+    if (parsed.brand) {
+      setBrand(prev => prev || parsed.brand);
+      if (!notes.includes(parsed.brand)) {
+        setNotes(prev => prev ? `Brand: ${parsed.brand} | ${prev}` : `Brand: ${parsed.brand}`);
+      }
       populatedCount++;
     }
 
@@ -196,9 +209,33 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
       if (imageUrl) noteParts.push(`Image: ${imageUrl}`);
       if (notes.trim()) noteParts.push(notes.trim());
 
+      const parsedEtv = etv !== '' ? parseFloat(etv) : null;
+      const parsedTaxCost = taxCost !== '' ? parseFloat(taxCost) : null;
+      if (isVineItem && parsedEtv != null && (isNaN(parsedEtv) || parsedEtv < 0)) {
+        setError('Enter a valid non-negative ETV.');
+        return;
+      }
+      if (isVineItem && parsedTaxCost != null && (isNaN(parsedTaxCost) || parsedTaxCost < 0)) {
+        setError('Enter a valid non-negative Vine Tax Cost.');
+        return;
+      }
+
+      const structuredAttrs = {};
+      if (asin) structuredAttrs.asin = asin;
+      if (orderId) structuredAttrs.order_id = orderId;
+      if (imageUrl) structuredAttrs.image_url = imageUrl;
+      if (brand.trim()) structuredAttrs.brand = brand.trim();
+      if (model.trim()) structuredAttrs.model = model.trim();
+      if (isVineItem) {
+        structuredAttrs.is_vinescout = true;
+        if (parsedEtv != null) structuredAttrs.etv = parsedEtv;
+        if (parsedTaxCost != null) structuredAttrs.tax_cost = parsedTaxCost;
+      }
+
       await createInvoice({
         invoice_ref: invoiceRef,
         description: orderId ? `Amazon Order ${orderId}` : `Amazon import - ASIN ${asin}`,
+        source_vendor: isVineItem ? 'Amazon Vine' : 'Amazon',
         date_acquired: today,
         discount: 0,
         shipping: 0,
@@ -209,11 +246,23 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
           athlete_person: '',
           authenticator: '',
           cert_number: '',
+          item_condition: itemCondition || undefined,
+          storage_location: storageLocation.trim() || undefined,
+          source_vendor: isVineItem ? 'Amazon Vine' : 'Amazon',
+          asin: asin || undefined,
+          order_id: orderId || undefined,
+          image_url: imageUrl || undefined,
+          is_vinescout: isVineItem,
+          etv: isVineItem && parsedEtv != null ? parsedEtv : undefined,
+          tax_cost: isVineItem && parsedTaxCost != null ? parsedTaxCost : undefined,
+          brand: brand.trim() || undefined,
+          model: model.trim() || undefined,
+          attributes: Object.keys(structuredAttrs).length > 0 ? structuredAttrs : undefined,
           unit_price: price,
           platform: defaultPlatform.name,
           platform_fee_pct: defaultPlatform.fee_pct || 0,
           platform_flat_fee: defaultPlatform.flat_fee || 0,
-          est_shipping_cost: 0,
+          est_shipping_cost: parseFloat(estShippingCost) || 0,
           boost_pct: 0,
           target_margin_pct: DEFAULT_TARGET_MARGIN_PCT,
           status: 'Available',
@@ -401,7 +450,7 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
           </div>
 
           {/* Category + Purchase Price */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-[11px] font-semibold text-slate-400 mb-1.5 uppercase tracking-wide">
                 Category
@@ -409,7 +458,13 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
               <select
                 className="input-field text-sm"
                 value={category}
-                onChange={e => setCategory(e.target.value)}
+                onChange={e => {
+                  const nextCat = e.target.value;
+                  setCategory(nextCat);
+                  if (!shippingTouched) {
+                    setEstShippingCost(getCategoryShippingDefault(nextCat).toFixed(2));
+                  }
+                }}
               >
                 {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
               </select>
@@ -432,6 +487,142 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
                 />
               </div>
             </div>
+          </div>
+
+          {/* Condition, Est. Shipping, Storage Bin */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-400 mb-1.5 uppercase tracking-wide">
+                Condition
+              </label>
+              <select
+                className="input-field text-sm"
+                value={itemCondition}
+                onChange={e => setItemCondition(e.target.value)}
+              >
+                <option value="">-- Optional --</option>
+                {ITEM_CONDITIONS.map(c => <option key={c} value={c}>{c}</option>)}
+              </select>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-400 mb-1.5 uppercase tracking-wide">
+                Est. Outbound Ship ($)
+              </label>
+              <div className="relative">
+                <DollarSign className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500 pointer-events-none" />
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  className="input-field pl-8 text-sm font-mono"
+                  value={estShippingCost}
+                  onChange={e => {
+                    setShippingTouched(true);
+                    setEstShippingCost(e.target.value);
+                  }}
+                />
+              </div>
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-400 mb-1.5 uppercase tracking-wide">
+                Storage Bin
+              </label>
+              <input
+                type="text"
+                className="input-field text-sm font-mono"
+                placeholder="e.g. Shelf B2"
+                value={storageLocation}
+                onChange={e => setStorageLocation(e.target.value)}
+              />
+            </div>
+          </div>
+
+          {/* Brand & Model */}
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-400 mb-1.5 uppercase tracking-wide">
+                Brand <span className="text-slate-600 font-normal normal-case">(optional)</span>
+              </label>
+              <input
+                type="text"
+                className="input-field text-sm"
+                placeholder="e.g. Sony, Anker"
+                value={brand}
+                onChange={e => setBrand(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block text-[11px] font-semibold text-slate-400 mb-1.5 uppercase tracking-wide">
+                Model / Part # <span className="text-slate-600 font-normal normal-case">(optional)</span>
+              </label>
+              <input
+                type="text"
+                className="input-field text-sm font-mono"
+                placeholder="e.g. WH-1000XM5"
+                value={model}
+                onChange={e => setModel(e.target.value)}
+              />
+            </div>
+          </div>
+
+          {/* Amazon Vine ($0 / ETV / Tax Cost) Toggle */}
+          <div className="p-3 rounded-xl bg-teal-950/25 border border-teal-500/25 space-y-2.5">
+            <label className="flex items-center justify-between cursor-pointer">
+              <div>
+                <span className="text-xs font-bold text-teal-300 block">Amazon Vine Item ($0 / ETV Tax Basis)</span>
+                <span className="text-[11px] text-slate-400">Tracks Vine ETV &amp; estimated tax cost separately from paid inventory</span>
+              </div>
+              <input
+                type="checkbox"
+                checked={isVineItem}
+                onChange={e => {
+                  const checked = e.target.checked;
+                  setIsVineItem(checked);
+                  if (checked && unitPrice === '') setUnitPrice('0.00');
+                }}
+                className="rounded border-slate-700 bg-slate-950 text-teal-400 focus:ring-teal-500 h-4 w-4"
+              />
+            </label>
+
+            {isVineItem && (
+              <div className="grid grid-cols-2 gap-3 pt-1">
+                <div>
+                  <label className="block text-[10px] font-semibold text-slate-400 uppercase mb-1">Vine ETV ($)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className="input-field text-xs font-mono"
+                    placeholder="0.00"
+                    value={etv}
+                    onChange={e => setEtv(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="text-[10px] font-semibold text-slate-400 uppercase">Vine Tax Cost ($)</label>
+                    {taxCost && Number(taxCost) > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setUnitPrice(Number(taxCost).toFixed(2))}
+                        className="text-[10px] font-semibold text-amber-400 hover:underline cursor-pointer"
+                      >
+                        Use as Cost
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    className="input-field text-xs font-mono"
+                    placeholder="0.00"
+                    value={taxCost}
+                    onChange={e => setTaxCost(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Notes */}

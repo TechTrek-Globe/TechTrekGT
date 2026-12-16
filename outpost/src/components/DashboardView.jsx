@@ -116,6 +116,7 @@ export function DashboardView({ onNavigate }) {
   const platformStats = data?.platforms || [];
   const monthlyTrend = data?.monthly_trend || [];
   const recentSales = data?.recent_sales || [];
+  const recentAcquisitions = data?.recent_acquisitions || [];
 
   const activeCount = (inv.available_items || 0) + (inv.listed_items || 0);
   const listingCoveragePct = activeCount > 0 ? (inv.listed_items || 0) / activeCount : 0;
@@ -757,73 +758,91 @@ export function DashboardView({ onNavigate }) {
           )}
         </div>
 
-        {/* Quick Nav & Help Strip */}
-        <div className="glass-card rounded-2xl p-5 border border-slate-800 h-96 flex flex-col justify-between">
-          <div>
-            <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2 mb-3">
+        {/* Live Latest Inventory Intake Feed */}
+        <div className="glass-card rounded-2xl p-5 border border-slate-800 h-96 flex flex-col">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-amber-400" />
-              Resale Command Shortcuts
+              Latest Inventory Intake
             </h3>
-            <p className="text-xs text-slate-400 mb-4">
-              Direct access to essential operational workflows and tools:
-            </p>
-
-            <div className="space-y-2.5">
-              <button
-                onClick={() => setRepriceModalOpen(true)}
-                className="w-full p-2.5 rounded-xl bg-slate-900/80 hover:bg-slate-900 border border-slate-800 hover:border-amber-500/40 text-left transition-all flex items-center justify-between group"
-              >
-                <div>
-                  <span className="text-xs font-bold text-amber-300 block group-hover:text-amber-200">
-                    Repricing &amp; Markdown Engine
-                  </span>
-                  <span className="text-[10px] text-slate-500">
-                    {agingSummary.aging_candidates_count} items eligible for decay review
-                  </span>
-                </div>
-                <ArrowRight className="w-4 h-4 text-slate-600 group-hover:text-amber-400 transition-colors" />
-              </button>
-
-              <button
-                onClick={() => {
-                  if (setStatusFilter) setStatusFilter('Available');
-                  if (onNavigate) onNavigate('inventory');
-                }}
-                className="w-full p-2.5 rounded-xl bg-slate-900/80 hover:bg-slate-900 border border-slate-800 hover:border-blue-500/40 text-left transition-all flex items-center justify-between group"
-              >
-                <div>
-                  <span className="text-xs font-bold text-blue-300 block group-hover:text-blue-200">
-                    Intake &amp; Unlisted Queue
-                  </span>
-                  <span className="text-[10px] text-slate-500">
-                    {inv.available_items} items awaiting listing ({fmtCurrency(inv.available_capital)})
-                  </span>
-                </div>
-                <ArrowRight className="w-4 h-4 text-slate-600 group-hover:text-blue-400 transition-colors" />
-              </button>
-
-              <button
-                onClick={() => {
-                  if (onNavigate) onNavigate('settings');
-                }}
-                className="w-full p-2.5 rounded-xl bg-slate-900/80 hover:bg-slate-900 border border-slate-800 hover:border-purple-500/40 text-left transition-all flex items-center justify-between group"
-              >
-                <div>
-                  <span className="text-xs font-bold text-purple-300 block group-hover:text-purple-200">
-                    Platform Commissions &amp; Settings
-                  </span>
-                  <span className="text-[10px] text-slate-500">
-                    Manage fee structures, eBay sync &amp; columns
-                  </span>
-                </div>
-                <ArrowRight className="w-4 h-4 text-slate-600 group-hover:text-purple-400 transition-colors" />
-              </button>
-            </div>
+            <button
+              onClick={() => {
+                if (setStatusFilter) setStatusFilter('all');
+                if (onNavigate) onNavigate('inventory');
+              }}
+              className="text-[11px] font-semibold text-amber-400 hover:text-amber-300 flex items-center gap-1"
+            >
+              View All <ArrowRight className="w-3 h-3" />
+            </button>
           </div>
 
-          <div className="pt-3 border-t border-slate-800/80 text-[10.5px] text-slate-500 flex items-center justify-between">
-            <span>TechTrek Outpost v1.0</span>
-            <span className="text-slate-400 font-mono">Press / to search anytime</span>
+          {recentAcquisitions.length === 0 ? (
+            <div className="flex-1 flex flex-col items-center justify-center text-slate-500 text-xs text-center gap-2">
+              <Package className="w-6 h-6 text-slate-600" />
+              <p>No inventory intake recorded yet.</p>
+              <button
+                onClick={() => onNavigate && onNavigate('inventory')}
+                className="px-3 py-1.5 rounded-lg bg-amber-500/15 text-amber-300 border border-amber-500/30 font-semibold hover:bg-amber-500/25 transition-colors"
+              >
+                Open Inventory Hub
+              </button>
+            </div>
+          ) : (
+            <div className="flex-1 overflow-y-auto space-y-2 pr-1">
+              {recentAcquisitions.slice(0, 6).map((acq) => {
+                const statusBadge =
+                  acq.status === 'Sold'
+                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                    : acq.status === 'Listed'
+                    ? 'bg-blue-500/15 text-blue-300 border-blue-500/30'
+                    : 'bg-amber-500/15 text-amber-300 border-amber-500/30';
+                return (
+                  <button
+                    key={acq.id}
+                    onClick={() => {
+                      if (setStatusFilter) setStatusFilter('all');
+                      if (setSearch) setSearch(acq.item_name || '');
+                      if (onNavigate) onNavigate('inventory');
+                    }}
+                    className="w-full p-2.5 rounded-xl bg-slate-900/70 hover:bg-slate-900 border border-slate-800/80 hover:border-amber-500/30 text-left transition-all flex items-center justify-between gap-2.5 group"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-1.5 mb-0.5">
+                        <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border ${statusBadge}`}>
+                          {acq.status || 'Available'}
+                        </span>
+                        <span className="text-[10px] text-slate-400 truncate">
+                          {acq.category || 'Uncategorized'}
+                          {acq.invoice_ref ? ` | ${acq.invoice_ref}` : ''}
+                        </span>
+                      </div>
+                      <p className="text-xs font-semibold text-slate-200 group-hover:text-amber-200 truncate">
+                        {acq.item_name}
+                      </p>
+                    </div>
+                    <div className="text-right flex-shrink-0">
+                      <p className="text-xs font-mono font-bold text-slate-200">
+                        {fmtCurrency(acq.true_total_cost ?? acq.unit_price ?? 0)}
+                      </p>
+                      <p className="text-[10px] font-mono text-emerald-400">
+                        Floor {fmtCurrency(acq.min_sell_price ?? acq.suggested_list_price ?? 0)}
+                      </p>
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          <div className="pt-2.5 mt-2 border-t border-slate-800/80 text-[10.5px] text-slate-400 flex items-center justify-between">
+            <button
+              onClick={() => setRepriceModalOpen(true)}
+              className="text-amber-400 hover:text-amber-300 font-semibold flex items-center gap-1"
+            >
+              <TrendingDown className="w-3 h-3" />
+              Reprice ({agingSummary.aging_candidates_count})
+            </button>
+            <span className="text-slate-400 font-mono">Press / to search</span>
           </div>
         </div>
       </div>

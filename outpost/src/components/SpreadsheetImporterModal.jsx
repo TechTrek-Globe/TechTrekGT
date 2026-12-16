@@ -3,7 +3,7 @@ import {
   Upload, FileSpreadsheet, FileText, CheckCircle2, AlertCircle,
   X, Loader2, ArrowRight, Database, RefreshCw, Layers, Check, History
 } from 'lucide-react';
-import { getApiUrl } from '../utils/api';
+import { apiFetch } from '../utils/auctionApi';
 import { ImportHistoryPanel } from './ImportHistoryModal';
 
 const MAX_ARCHIVE_FILE_BYTES = 10 * 1024 * 1024;
@@ -133,10 +133,9 @@ export function SpreadsheetImporterModal({ isOpen, onClose, onImportSuccess }) {
     setIsSubmitting(true);
     setError('');
     try {
-      const res = await fetch(getApiUrl('/api/import/batch'), {
+      const data = await apiFetch('/api/import/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
         body: JSON.stringify({
           strategy,
           confirmReplace: strategy === 'replace',
@@ -148,24 +147,18 @@ export function SpreadsheetImporterModal({ isOpen, onClose, onImportSuccess }) {
         })
       });
 
-      const data = await res.json();
-      if (!res.ok || !data.success) {
-        // Parse structured validation errors (from batch.js server-side validation)
-        let errMsg = data.error || 'Import failed';
-        try {
-          const parsed = JSON.parse(typeof errMsg === 'string' ? errMsg : '{}');
-          if (parsed.errors && Array.isArray(parsed.errors)) {
-            errMsg = parsed.errors.join('\n');
-          }
-        } catch (_) {}
-        throw new Error(errMsg);
-      }
-
       setSuccessResult(data.imported);
       setHistoryRefreshSignal(n => n + 1);
       onImportSuccess?.();
     } catch (err) {
-      setError(err.message || 'Import failed. Please try again.');
+      let errMsg = err?.message || 'Import failed. Please try again.';
+      try {
+        const parsed = JSON.parse(typeof errMsg === 'string' ? errMsg : '{}');
+        if (parsed.errors && Array.isArray(parsed.errors)) {
+          errMsg = parsed.errors.join('\n');
+        }
+      } catch (_) {}
+      setError(errMsg);
     } finally {
       setIsSubmitting(false);
     }

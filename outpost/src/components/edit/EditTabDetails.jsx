@@ -1218,9 +1218,25 @@ export function EditTabDetails({ form, updateField, allCategories = [], item, on
 
         <div className={`grid grid-cols-1 sm:grid-cols-2 ${showFrameDims ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-3`}>
           <div>
-            <label className="block text-xs font-bold text-slate-300 mb-1.5">
-              Item Condition
-            </label>
+            <div className="flex items-center justify-between gap-2 mb-1.5">
+              <label className="block text-xs font-bold text-slate-300">
+                Item Condition
+              </label>
+              {showMemorabiliaSections && (
+                <label className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={form.item_condition === 'Authentic Used / Game-Used'}
+                    onChange={() => updateField(
+                      'item_condition',
+                      form.item_condition === 'Authentic Used / Game-Used' ? 'Like New' : 'Authentic Used / Game-Used'
+                    )}
+                    className="rounded border-slate-700 bg-slate-950 text-amber-400 focus:ring-amber-500"
+                  />
+                  <span>Authentic Used (Game / Stage)</span>
+                </label>
+              )}
+            </div>
             <select
               value={form.item_condition || ''}
               onChange={e => updateField('item_condition', e.target.value)}

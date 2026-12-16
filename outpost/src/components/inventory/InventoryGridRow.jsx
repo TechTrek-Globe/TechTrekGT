@@ -8,9 +8,10 @@ import { extractSafeAttributes, resolveItemImage, PREVIEW_CACHE } from './ItemIm
 import { cleanItemDescription, cleanAthleteName } from '../../utils/spreadsheetParser';
 import { LISTING_FORMATS } from '../../utils/constants';
 import { fmtCurrency } from '../../utils/formulaPreview';
-import { getCertVerificationUrl } from '../../utils/certLookup';
+import { AUTHENTICATORS, getCertVerificationUrl } from '../../utils/certLookup';
 import { ITEM_CONDITIONS, PREP_STATUSES, FRAMING_STATUSES, SOURCE_VENDORS } from '../../utils/itemCategories';
 import { resolvePlatformSaleDefaults } from '../../utils/platformSaleDefaults';
+import { computeListingReadiness } from '../../utils/listingReadiness';
 import { daysBetween } from '../../../functions/utils/auction.js';
 
 function ItemThumbnailCell({ item, onShowTooltip, onHideTooltip, onClick }) {
@@ -65,6 +66,7 @@ export function InventoryGridRow({
   onUpdateItemSync,
   onVerifyCert,
   onPromptCertVerify,
+  onActionError,
   onShowTooltip,
   onHideTooltip
 }) {
@@ -74,22 +76,47 @@ export function InventoryGridRow({
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [savingTitle, setSavingTitle] = useState(false);
+  const [togglingLock, setTogglingLock] = useState(false);
 
   const commitInlineTitle = async () => {
     const trimmed = titleDraft.trim();
-    if (!trimmed || trimmed === item.item_name) {
+    const prevTitle = item.item_name || '';
+    if (!trimmed || trimmed === prevTitle) {
       setEditingTitle(false);
       return;
     }
     setSavingTitle(true);
+    if (onUpdateItem) onUpdateItem(item.id, { item_name: trimmed });
     try {
       await updateItem(item.id, { item_name: trimmed });
-      if (onUpdateItem) onUpdateItem(item.id, { item_name: trimmed });
     } catch (err) {
-      console.error('Failed to update item title:', err);
+      if (onUpdateItem) onUpdateItem(item.id, { item_name: prevTitle });
+      setTitleDraft(prevTitle);
+      if (onActionError) {
+        onActionError(`Failed to update title: ${err?.message || 'Server error'}`);
+      }
     } finally {
       setSavingTitle(false);
       setEditingTitle(false);
+    }
+  };
+
+  const handleToggleRepriceLock = async (e) => {
+    e.stopPropagation();
+    if (togglingLock) return;
+    const prevLocked = item.reprice_locked ? 1 : 0;
+    const nextLocked = prevLocked ? 0 : 1;
+    setTogglingLock(true);
+    if (onUpdateItem) onUpdateItem(item.id, { reprice_locked: nextLocked });
+    try {
+      await updateItem(item.id, { reprice_locked: nextLocked });
+    } catch (err) {
+      if (onUpdateItem) onUpdateItem(item.id, { reprice_locked: prevLocked });
+      if (onActionError) {
+        onActionError(`Failed to update price lock: ${err?.message || 'Server error'}`);
+      }
+    } finally {
+      setTogglingLock(false);
     }
   };
 
@@ -329,6 +356,26 @@ export function InventoryGridRow({
               </span>
             </div>
           )}
+          {!['Sold', 'Kept for Self', 'Returned'].includes(item.status) && (() => {
+            const readiness = computeListingReadiness(item);
+            return (
+              <div className="mt-1">
+                <span
+                  onMouseEnter={(e) => onShowTooltip && onShowTooltip('readiness', item, e)}
+                  onMouseLeave={onHideTooltip}
+                  className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-mono font-bold border cursor-help ${
+                    readiness.level === 'ready'
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : readiness.level === 'blocked'
+                      ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                      : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                  }`}
+                >
+                  {readiness.level === 'ready' ? 'Ready' : readiness.level === 'blocked' ? 'Block' : 'Prep'} {readiness.score}/{readiness.maxScore}
+                </span>
+              </div>
+            );
+          })()}
           {isListed && daysListed > 0 && (
             <div className="flex items-center gap-1 mt-1">
               <span
@@ -347,20 +394,16 @@ export function InventoryGridRow({
               </span>
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  if (onUpdateItem) {
-                    onUpdateItem(item.id, { reprice_locked: item.reprice_locked ? 0 : 1 });
-                  }
-                }}
-                className={`p-0.5 rounded transition-colors ${
+                disabled={togglingLock}
+                onClick={handleToggleRepriceLock}
+                className={`p-0.5 rounded transition-colors cursor-pointer disabled:opacity-50 ${
                   item.reprice_locked
                     ? 'text-amber-400 hover:text-amber-300 bg-amber-500/10'
                     : 'text-slate-600 hover:text-slate-400'
                 }`}
                 title={item.reprice_locked ? 'Price locked against automated markdowns (click to unlock)' : 'Click to lock price against repricing'}
               >
-                {item.reprice_locked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />}
+                {togglingLock ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : (item.reprice_locked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />)}
               </button>
             </div>
           )}
@@ -538,7 +581,7 @@ export function InventoryGridRow({
             value={item.authenticator ? item.authenticator.replace(/#.*$/, '').trim() : ''}
             itemId={item.id}
             field="authenticator"
-            options={['Beckett', 'JSA', 'PSA', 'ACOA', 'Upper Deck', 'Fanatics', 'Tristar', 'Steiner', 'Schwartz', 'Other']}
+            options={AUTHENTICATORS.map(a => a.id)}
             onUpdated={onUpdateItem}
           />
         </td>

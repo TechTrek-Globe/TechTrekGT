@@ -3,9 +3,10 @@ import {
   LayoutDashboard, Package, ShoppingCart,
   Settings, LogOut, ChevronRight, ArrowRightLeft,
   FileSpreadsheet, PanelLeftClose, PanelLeftOpen, Globe, ShieldCheck,
-  Search, Command
+  Search, Command, RefreshCw, AlertCircle, CheckCircle2, X
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useInventory } from '../context/InventoryContext';
 import { useCommandPalette } from '../context/CommandPaletteContext';
 import { CommandPalette } from './ui/CommandPalette';
 import { FinanceSyncModal } from './FinanceSyncModal';
@@ -25,7 +26,48 @@ const NAV_ITEMS = [
  */
 export function AppLayout({ activeView, onNavigate, children }) {
   const { user, logout } = useAuth();
+  let inventoryCtx = null;
+  try {
+    inventoryCtx = useInventory();
+  } catch {
+    inventoryCtx = null;
+  }
   const [financeSyncOpen, setFinanceSyncOpen] = useState(false);
+  const [localMobileSyncing, setLocalMobileSyncing] = useState(false);
+  const [mobileSyncBanner, setMobileSyncBanner] = useState(null);
+
+  const isMobileSyncing = Boolean(inventoryCtx?.ebaySyncing || localMobileSyncing);
+
+  const handleMobileEbaySync = async () => {
+    if (!inventoryCtx?.handleSyncEbay) {
+      setFinanceSyncOpen(true);
+      return;
+    }
+    setLocalMobileSyncing(true);
+    setMobileSyncBanner(null);
+    try {
+      const res = await inventoryCtx.handleSyncEbay({ manual: true });
+      if (res?.success === false) {
+        setMobileSyncBanner({
+          type: 'error',
+          message: res.error || 'eBay sync failed. Please try again.'
+        });
+      } else {
+        const syncedCount = res?.synced ?? res?.updated ?? 0;
+        setMobileSyncBanner({
+          type: 'success',
+          message: syncedCount > 0 ? `Synced ${syncedCount} eBay listings.` : 'eBay inventory sync complete.'
+        });
+      }
+    } catch (err) {
+      setMobileSyncBanner({
+        type: 'error',
+        message: err?.message || 'eBay sync failed.'
+      });
+    } finally {
+      setLocalMobileSyncing(false);
+    }
+  };
   
   const adminEmail = import.meta.env.VITE_ADMIN_EMAIL || 'jgk1865@gmail.com';
   const isAdmin = user?.role === 'admin' || Boolean(user?.is_admin) || (adminEmail && user?.email?.toLowerCase() === adminEmail.toLowerCase());
@@ -334,12 +376,13 @@ export function AppLayout({ activeView, onNavigate, children }) {
             </button>
 
             <button
-              onClick={() => setFinanceSyncOpen(true)}
-              title="Sync eBay Transactions"
-              className="min-h-[40px] px-2.5 py-2 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-xs font-bold flex items-center gap-1"
+              onClick={handleMobileEbaySync}
+              disabled={isMobileSyncing}
+              title="Sync eBay Listings"
+              className="min-h-[40px] px-2.5 py-2 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-xs font-bold flex items-center gap-1 disabled:opacity-60"
             >
-              <ArrowRightLeft className="w-3.5 h-3.5" />
-              <span>Sync</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${isMobileSyncing ? 'animate-spin' : ''}`} />
+              <span>{isMobileSyncing ? 'Syncing' : 'Sync'}</span>
             </button>
 
             <button
@@ -375,6 +418,34 @@ export function AppLayout({ activeView, onNavigate, children }) {
             </button>
           ))}
         </nav>
+
+        {mobileSyncBanner && (
+          <div
+            role="alert"
+            className={`mx-2 mt-2 px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+              mobileSyncBanner.type === 'error'
+                ? 'bg-red-500/10 border-red-500/30 text-red-300'
+                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300'
+            }`}
+          >
+            <div className="flex items-center gap-2 min-w-0">
+              {mobileSyncBanner.type === 'error' ? (
+                <AlertCircle className="w-4 h-4 text-red-400 flex-shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
+              )}
+              <span className="truncate">{mobileSyncBanner.message}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileSyncBanner(null)}
+              className="text-slate-400 hover:text-slate-200 flex-shrink-0"
+              aria-label="Dismiss sync notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Page content */}
         <main className="flex-1 flex flex-col min-h-0 overflow-hidden p-2 lg:p-3 pb-safe px-safe bg-grid-pattern">

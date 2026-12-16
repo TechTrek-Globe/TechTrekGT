@@ -1162,14 +1162,28 @@ function normalizeTradingTitle(rawTitle) {
 /**
  * Resolves numeric eBay ConditionID from explicit ID or human-readable condition text.
  */
-function resolveEbayConditionId(explicitId, conditionText) {
+export function resolveEbayConditionId(explicitId, conditionText) {
   if (explicitId) return String(explicitId);
   const c = String(conditionText || '').toLowerCase();
-  if (c.includes('brand new') || c === 'new' || c.includes('unopened') || c.includes('in box')) {
-    return '1000';
+  if (
+    c.includes('authentic used') ||
+    c.includes('game-used') ||
+    c.includes('game used') ||
+    c.includes('game-worn') ||
+    c.includes('game worn') ||
+    c.includes('stage-played') ||
+    c.includes('stage played') ||
+    c.includes('stage-used') ||
+    c.includes('actual played') ||
+    c === 'used'
+  ) {
+    return '3000';
   }
   if (c.includes('like new') || c.includes('near mint') || c.includes('mint')) {
     return '2750';
+  }
+  if (c.includes('brand new') || c === 'new' || c.includes('unopened') || c.includes('in box')) {
+    return '1000';
   }
   if (c.includes('open box')) return '1500';
   if (c.includes('very good')) return '4000';

@@ -1,4 +1,4 @@
-import { MEMORABILIA_CATEGORIES } from './itemCategories.js';
+import { MEMORABILIA_CATEGORIES, GENERAL_CATEGORIES } from './itemCategories.js';
 
 /**
  * User Settings Management for TechTrek Outpost
@@ -30,10 +30,33 @@ export const DEFAULT_COLUMNS = [
   { key: 'invoice_ref',          label: 'Invoice Ref',      defaultVisible: false, minWidth: 80,  defaultWidth: 100 },
 ];
 
-export const DEFAULT_CATEGORIES = [
+export const DEFAULT_CATEGORIES = Array.from(new Set([
   ...MEMORABILIA_CATEGORIES,
-  'Other'
-];
+  ...GENERAL_CATEGORIES
+]));
+
+export const COLUMN_PRESETS = Object.freeze([
+  {
+    id: 'compact_pricing',
+    label: 'Compact Pricing',
+    columns: ['actions', 'image', 'item_name', 'status', 'current_list_price', 'landed_floor']
+  },
+  {
+    id: 'memorabilia_coa',
+    label: 'Memorabilia & COA',
+    columns: ['actions', 'image', 'item_name', 'status', 'current_list_price', 'landed_floor', 'athlete_person', 'category', 'authenticator', 'cert_number', 'item_condition']
+  },
+  {
+    id: 'prep_warehouse',
+    label: 'Prep & Warehouse',
+    columns: ['actions', 'image', 'item_name', 'status', 'prep_status', 'framing_status', 'storage_location', 'source_vendor', 'current_list_price', 'landed_floor']
+  },
+  {
+    id: 'all_columns',
+    label: 'All Columns',
+    columns: DEFAULT_COLUMNS.map(c => c.key)
+  }
+]);
 
 export const DEFAULT_SALES_COLUMNS = [
   { key: 'sale_date',        label: 'Sale Date',            defaultVisible: true, minWidth: 75,  defaultWidth: 85,  align: 'left' },

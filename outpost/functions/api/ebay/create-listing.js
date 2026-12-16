@@ -3,6 +3,7 @@ import { getEbayUserToken, createEbayListing, reviseEbayListing } from './tokenH
 import { generateAiListingDetails } from '../ai/generate-ebay-details.js';
 import { generateEbayListingHtml } from '../../../src/utils/ebayTemplate.js';
 import { generateEbayCopy } from '../../../src/utils/listingCopyGenerator.js';
+import { resolveDefaultItemCondition } from '../../../src/utils/itemCategories.js';
 
 /**
  * POST /api/ebay/create-listing
@@ -77,11 +78,12 @@ export async function onRequestPost(context) {
     // 6. Resolve HTML Description & Title
     let descriptionHtml = String(body.description_html || '').trim();
     const useAi = body.use_ai !== false;
+    const effectiveCondition = item.item_condition || item.condition || attrs.condition || resolveDefaultItemCondition(item) || '';
 
     // If description not provided, generate via Gemini AI + HTML template
     if (!descriptionHtml) {
       let aiMiddleSection = '';
-      const effectiveCondition = item.item_condition || item.condition || attrs.condition || '';
+      const isStrictBrandNew = /^(?:new|brand new|new \/ unopened)$/i.test(effectiveCondition.trim());
       if (useAi) {
         try {
           const aiRes = await generateAiListingDetails(env, {
@@ -91,7 +93,7 @@ export async function onRequestPost(context) {
             itemSubtype: item.item_subtype || '',
             color: attrs.color || attrs.colorway || '',
             condition: effectiveCondition,
-            conditionHeader: effectiveCondition.toLowerCase().includes('new') ? 'BRAND NEW IN ORIGINAL UNOPENED BOX' : '',
+            conditionHeader: isStrictBrandNew ? 'BRAND NEW IN ORIGINAL UNOPENED BOX' : '',
             conditionSubheader: item.condition_notes || attrs.condition_subheader || '',
             authType: item.auth_type || '',
             framingStatus: item.framing_status || '',
@@ -151,7 +153,7 @@ export async function onRequestPost(context) {
       descriptionHtml,
       price: listingPrice,
       sku: item.sku,
-      condition: item.item_condition || item.condition || attrs.condition,
+      condition: effectiveCondition || undefined,
       category: item.category,
       categoryId: body.category_id || item.category_id || attrs.category_id,
       imageUrl: item.image_url || attrs.ebay_image_url || attrs.image_url,

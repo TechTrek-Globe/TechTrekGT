@@ -2,6 +2,8 @@ import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { computeItemProration, computePricingFloors, validateNonNegativeMoney, validatePercentage, round2 } from '../../utils/auction.js';
 import { generateSku, generateUniqueSku } from '../utils/sku.js';
 import { CHUNK_SIZE, DEFAULT_TARGET_MARGIN_PCT, normalizeItemStatus } from '../../utils/constants.js';
+import { CLIENT_SETTABLE_ATTR_KEYS } from '../items/[id].js';
+import { isPristineAuctionItem, resolveDefaultItemCondition } from '../../../src/utils/itemCategories.js';
 
 // ============================================================
 // GET /api/invoices  - list all invoices for authenticated user
@@ -75,6 +77,29 @@ export async function onRequestPost(context) {
         }
         if (it.target_margin_pct !== undefined) {
           it.target_margin_pct = validatePercentage(it.target_margin_pct, `items[${i}].target_margin_pct`);
+        }
+        if (it.etv !== undefined && it.etv !== null && it.etv !== '') {
+          it.etv = validateNonNegativeMoney(it.etv, `items[${i}].etv`);
+        }
+        if (it.tax_cost !== undefined && it.tax_cost !== null && it.tax_cost !== '') {
+          it.tax_cost = validateNonNegativeMoney(it.tax_cost, `items[${i}].tax_cost`);
+        }
+        if (it.attributes !== undefined && it.attributes !== null) {
+          if (typeof it.attributes !== 'object' || Array.isArray(it.attributes)) {
+            return err('Invalid attributes object', 400);
+          }
+          const disallowedKeys = Object.keys(it.attributes).filter(
+            key => !CLIENT_SETTABLE_ATTR_KEYS.includes(key)
+          );
+          if (disallowedKeys.length > 0) {
+            return err(`Disallowed attribute key(s): ${disallowedKeys.join(', ')}`, 400);
+          }
+          if (it.attributes.etv !== undefined && it.attributes.etv !== null && it.attributes.etv !== '') {
+            validateNonNegativeMoney(it.attributes.etv, `items[${i}].attributes.etv`);
+          }
+          if (it.attributes.tax_cost !== undefined && it.attributes.tax_cost !== null && it.attributes.tax_cost !== '') {
+            validateNonNegativeMoney(it.attributes.tax_cost, `items[${i}].attributes.tax_cost`);
+          }
         }
       }
     } catch (e) {
@@ -159,6 +184,46 @@ export async function onRequestPost(context) {
         seenSkus.add(itemSku);
       }
 
+      const rawAttrObj = (it.attributes && typeof it.attributes === 'object' && !Array.isArray(it.attributes))
+        ? { ...it.attributes }
+        : {};
+      for (const attrKey of CLIENT_SETTABLE_ATTR_KEYS) {
+        if (it[attrKey] !== undefined && it[attrKey] !== null && it[attrKey] !== '') {
+          rawAttrObj[attrKey] = it[attrKey];
+        }
+      }
+      const asinVal = rawAttrObj.asin ? String(rawAttrObj.asin).trim().toUpperCase() : null;
+      const orderIdVal = rawAttrObj.order_id ? String(rawAttrObj.order_id).trim() : null;
+      const imageUrlVal = it.image_url ? String(it.image_url).trim() : (rawAttrObj.image_url ? String(rawAttrObj.image_url).trim() : null);
+      const isVineVal = (it.is_vinescout || rawAttrObj.is_vinescout) ? 1 : 0;
+      const etvVal = (it.etv != null && it.etv !== '')
+        ? Number(it.etv)
+        : (rawAttrObj.etv != null && rawAttrObj.etv !== '' ? Number(rawAttrObj.etv) : null);
+      const taxCostVal = (it.tax_cost != null && it.tax_cost !== '')
+        ? Number(it.tax_cost)
+        : (rawAttrObj.tax_cost != null && rawAttrObj.tax_cost !== '' ? Number(rawAttrObj.tax_cost) : null);
+
+      if (asinVal) rawAttrObj.asin = asinVal;
+      if (orderIdVal) rawAttrObj.order_id = orderIdVal;
+      if (imageUrlVal) rawAttrObj.image_url = imageUrlVal;
+      if (isVineVal) {
+        rawAttrObj.is_vinescout = true;
+        rawAttrObj.source = 'amazon_vinescout';
+      }
+      if (etvVal != null) rawAttrObj.etv = etvVal;
+      if (taxCostVal != null) rawAttrObj.tax_cost = taxCostVal;
+      const attributesJson = Object.keys(rawAttrObj).length > 0 ? JSON.stringify(rawAttrObj) : null;
+
+      const effectiveVendor = it.source_vendor || body.source_vendor || (
+        isPristineAuctionItem(it, { invoice_ref, description, source_vendor: body.source_vendor })
+          ? 'Pristine Auction'
+          : null
+      );
+      const effectiveCondition = it.item_condition || it.condition || resolveDefaultItemCondition(
+        { ...it, source_vendor: effectiveVendor, is_vinescout: isVineVal, attributes: rawAttrObj },
+        { invoice_ref, description, source_vendor: effectiveVendor }
+      ) || null;
+
       insertStatements.push(
         env.DB.prepare(`
           INSERT INTO auction_items (
@@ -170,7 +235,8 @@ export async function onRequestPost(context) {
             current_list_price, target_margin_pct,
             date_acquired, date_listed, notes, best_listing_window, sku,
             item_subtype, item_condition, condition_notes, auth_type,
-            prep_status, framing_status, source_vendor, storage_location
+            prep_status, framing_status, source_vendor, storage_location,
+            asin, order_id, image_url, is_vinescout, etv, tax_cost, attributes
           ) VALUES (
             ?,?,?,?,?,?,?,
             ?,?,?,?,
@@ -180,7 +246,8 @@ export async function onRequestPost(context) {
             ?,?,
             ?,?,?,?,?,
             ?,?,?,?,
-            ?,?,?,?
+            ?,?,?,?,
+            ?,?,?,?,?,?,?
           )
         `).bind(
           itemId, payload.userId, invoiceId,
@@ -198,15 +265,32 @@ export async function onRequestPost(context) {
           it.notes || null, it.best_listing_window || null,
           itemSku,
           it.item_subtype || null,
-          it.item_condition || it.condition || null,
+          effectiveCondition,
           it.condition_notes || null,
           it.auth_type || null,
           it.prep_status || 'Ready',
           it.framing_status || null,
-          it.source_vendor || body.source_vendor || null,
-          it.storage_location || null
+          effectiveVendor,
+          it.storage_location || null,
+          asinVal,
+          orderIdVal,
+          imageUrlVal,
+          isVineVal,
+          etvVal,
+          taxCostVal,
+          attributesJson
         )
       );
+
+      if (imageUrlVal) {
+        insertStatements.push(
+          env.DB.prepare(
+            `INSERT INTO auction_item_images (item_id, user_id, sort_order, image_url, is_primary)
+             VALUES (?, ?, 0, ?, 1)
+             ON CONFLICT(item_id, sort_order) DO UPDATE SET image_url = excluded.image_url, is_primary = 1`
+          ).bind(itemId, payload.userId, imageUrlVal)
+        );
+      }
 
       insertedItems.push({
         id: itemId,
@@ -229,8 +313,22 @@ export async function onRequestPost(context) {
       }
     } catch (insertErr) {
       console.error('[invoices] Failed to insert invoice items, cleaning up invoice:', insertErr);
-      await env.DB.prepare('DELETE FROM auction_items WHERE invoice_id = ? AND user_id = ?').bind(invoiceId, payload.userId).run().catch(() => {});
-      await env.DB.prepare('DELETE FROM auction_invoices WHERE id = ? AND user_id = ?').bind(invoiceId, payload.userId).run().catch(() => {});
+      const rollbackStmts = [
+        env.DB.prepare('DELETE FROM auction_item_images WHERE user_id = ? AND item_id IN (SELECT id FROM auction_items WHERE invoice_id = ? AND user_id = ?)').bind(payload.userId, invoiceId, payload.userId),
+        env.DB.prepare('DELETE FROM auction_items WHERE invoice_id = ? AND user_id = ?').bind(invoiceId, payload.userId),
+        env.DB.prepare('DELETE FROM auction_invoices WHERE id = ? AND user_id = ?').bind(invoiceId, payload.userId)
+      ];
+      if (typeof env.DB.batch === 'function') {
+        await env.DB.batch(rollbackStmts).catch(async () => {
+          for (const stmt of rollbackStmts) {
+            await stmt.run().catch(() => {});
+          }
+        });
+      } else {
+        for (const stmt of rollbackStmts) {
+          await stmt.run().catch(() => {});
+        }
+      }
       return err('Failed to create invoice items. Invoice creation rolled back.', 500);
     }
 

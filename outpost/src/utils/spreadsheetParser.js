@@ -1,4 +1,5 @@
 import { round2, computePricingFloors } from './formulaPreview.js';
+import { isPristineAuctionItem, resolveDefaultItemCondition } from './itemCategories.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
@@ -303,6 +304,8 @@ const DATE_SOLD_ALIASES = ['datesold', 'solddate'];
 const STATUS_ALIASES = ['status', 'itemstatus', 'listingstatus', 'state'];
 const PLATFORM_ALIASES = ['platform', 'site', 'marketplace', 'channel'];
 const NOTES_ALIASES = ['notes', 'note', 'comments', 'comment', 'descriptionnotes'];
+const CONDITION_ALIASES = ['itemcondition', 'condition', 'cond'];
+const SOURCE_VENDOR_ALIASES = ['sourcevendor', 'vendor', 'auctionhouse', 'source'];
 
 /**
  * Parse an Excel or CSV file buffer and extract Auction entities
@@ -426,6 +429,15 @@ export async function parseAuctionWorkbook(buffer, onProgress = null) {
       const rawStatus = getRowValue(row, invHeaderMap, STATUS_ALIASES);
       const rawPlatform = getRowValue(row, invHeaderMap, PLATFORM_ALIASES);
       const rawNotes = getRowValue(row, invHeaderMap, NOTES_ALIASES);
+      const rawCondition = String(getRowValue(row, invHeaderMap, CONDITION_ALIASES) || '').trim();
+      const rawVendor = String(getRowValue(row, invHeaderMap, SOURCE_VENDOR_ALIASES) || '').trim();
+      const invMeta = invoiceMap.get(invoiceRef) || { invoice_ref: invoiceRef, description: `Batch ${invoiceRef}` };
+      const resolvedVendor = rawVendor || (isPristineAuctionItem({}, invMeta) ? 'Pristine Auction' : '');
+      const resolvedCondition = rawCondition || resolveDefaultItemCondition({
+        item_name: itemName,
+        notes: String(rawNotes || '').trim(),
+        source_vendor: resolvedVendor
+      }, invMeta);
 
       const item = {
         id: `item-${crypto.randomUUID()}`,
@@ -436,6 +448,8 @@ export async function parseAuctionWorkbook(buffer, onProgress = null) {
         athlete_person: String(rawAthlete || inferred.athlete_person || '').trim(),
         authenticator: String(rawAuth || inferred.authenticator || '').trim(),
         cert_number: String(rawCert || inferred.cert_number || '').trim(),
+        source_vendor: resolvedVendor,
+        item_condition: resolvedCondition,
         unit_price: unitPrice,
         item_base_total: parseCleanNumber(getRowValue(row, invHeaderMap, ['itembasetotal']), unitPrice) || unitPrice,
         proration_weight: parseCleanNumber(getRowValue(row, invHeaderMap, ['prorationweight']), 0),

@@ -20,7 +20,8 @@ import { resolvePlatformSaleDefaults } from '../utils/platformSaleDefaults';
 export function SalesLogView() {
   const {
     items, categoryOptions, platformOptions, updateItemLocal,
-    pendingSaleItem, setPendingSaleItem, ebaySyncing, handleSyncEbay,
+    pendingSaleItem, setPendingSaleItem, pendingCommandAction, setPendingCommandAction,
+    ebaySyncing, handleSyncEbay,
     userSettings, setUserSettings
   } = useInventory();
   const searchInputRef = useRef(null);
@@ -182,6 +183,14 @@ export function SalesLogView() {
       setModalOpen(true);
     }
   }, [pendingSaleItem]);
+
+  useEffect(() => {
+    if (pendingCommandAction?.type === 'open_log_sale') {
+      setPendingCommandAction(null);
+      setSaleToEdit(null);
+      setModalOpen(true);
+    }
+  }, [pendingCommandAction, setPendingCommandAction]);
 
   const handleOpenNewSale = () => {
     setPendingSaleItem(null);
@@ -537,7 +546,7 @@ export function SalesLogView() {
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-1 flex-shrink-0">
           <div className="glass-card rounded-lg px-2 py-1 border border-slate-800 flex items-center justify-between">
             <div>
-              <p className="text-[7.5px] uppercase tracking-wider text-slate-400 font-semibold">Total Net Profit</p>
+              <p className="text-[10px] sm:text-[11px] uppercase tracking-wider text-slate-300 font-semibold">Total Net Profit</p>
               <p className={`text-xs sm:text-sm font-black font-mono ${summary.total_net_profit >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
                 {fmtCurrency(summary.total_net_profit)}
               </p>
@@ -549,7 +558,7 @@ export function SalesLogView() {
 
           <div className="glass-card rounded-lg px-2 py-1 border border-slate-800 flex items-center justify-between">
             <div>
-              <p className="text-[7.5px] uppercase tracking-wider text-slate-400 font-semibold">Gross Sales Volume</p>
+              <p className="text-[10px] sm:text-[11px] uppercase tracking-wider text-slate-300 font-semibold">Gross Sales Volume</p>
               <p className="text-xs sm:text-sm font-black font-mono text-amber-400">
                 {fmtCurrency(summary.total_gross)}
               </p>
@@ -561,7 +570,7 @@ export function SalesLogView() {
 
           <div className="glass-card rounded-lg px-2 py-1 border border-slate-800 flex items-center justify-between">
             <div>
-              <p className="text-[7.5px] uppercase tracking-wider text-slate-400 font-semibold">Net Proceeds</p>
+              <p className="text-[10px] sm:text-[11px] uppercase tracking-wider text-slate-300 font-semibold">Net Proceeds</p>
               <p className="text-xs sm:text-sm font-black font-mono text-blue-400">
                 {fmtCurrency(summary.total_net_proceeds)}
               </p>
@@ -573,7 +582,7 @@ export function SalesLogView() {
 
           <div className="glass-card rounded-lg px-2 py-1 border border-slate-800 flex items-center justify-between">
             <div>
-              <p className="text-[7.5px] uppercase tracking-wider text-slate-400 font-semibold">Overall ROI</p>
+              <p className="text-[10px] sm:text-[11px] uppercase tracking-wider text-slate-300 font-semibold">Overall ROI</p>
               <p className={`text-xs sm:text-sm font-black font-mono ${summary.blended_roi >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
                 {fmtPct(summary.blended_roi)}
               </p>
@@ -585,9 +594,9 @@ export function SalesLogView() {
 
           <div className="glass-card rounded-lg px-2 py-1 border border-slate-800 flex items-center justify-between col-span-2 sm:col-span-1">
             <div>
-              <p className="text-[7.5px] uppercase tracking-wider text-slate-400 font-semibold">Avg Days to Sell</p>
+              <p className="text-[10px] sm:text-[11px] uppercase tracking-wider text-slate-300 font-semibold">Avg Days to Sell</p>
               <p className="text-xs sm:text-sm font-black font-mono text-cyan-400">
-                {summary.avg_days_to_sell} <span className="text-[9px] font-normal text-slate-400">days</span>
+                {summary.avg_days_to_sell} <span className="text-[10px] font-normal text-slate-300">days</span>
               </p>
             </div>
             <div className="w-4 h-4 rounded bg-cyan-500/10 flex items-center justify-center text-cyan-400">

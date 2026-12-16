@@ -24,6 +24,9 @@ export function InventoryProvider({ children }) {
   const [categoryFilter, setCategoryFilter] = useState('All');
   const [listingFormatFilter, setListingFormatFilter] = useState('All');
   const [listingStatusFilter, setListingStatusFilter] = useState('All');
+  const [prepStatusFilter, setPrepStatusFilter] = useState('All');
+  const [sourceTypeFilter, setSourceTypeFilter] = useState('All');
+  const [dataHealthFilter, setDataHealthFilter] = useState('All');
 
   // --- Sort & Sort Presets ---
   // sortPreset: 'default' | 'margin-desc' | 'margin-asc' | 'price-desc' | 'price-asc' | 'date-newest' | 'date-oldest' | 'custom'
@@ -34,6 +37,7 @@ export function InventoryProvider({ children }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [pendingSaleItem, setPendingSaleItem] = useState(null);
+  const [pendingCommandAction, setPendingCommandAction] = useState(null);
   const [serverStatusCounts, setServerStatusCounts] = useState({});
   const [portfolioKpis, setPortfolioKpis] = useState(null);
 
@@ -192,6 +196,8 @@ export function InventoryProvider({ children }) {
       if (categoryFilter && categoryFilter !== 'All') params.category = categoryFilter;
       if (listingFormatFilter && listingFormatFilter !== 'All') params.listing_format = listingFormatFilter;
       if (listingStatusFilter && listingStatusFilter !== 'All') params.listing_status = listingStatusFilter;
+      if (prepStatusFilter && prepStatusFilter !== 'All') params.prep_status = prepStatusFilter;
+      if (sourceTypeFilter && sourceTypeFilter !== 'All') params.source_type = sourceTypeFilter;
 
       // Server sort mapping
       if (sortConfig.key) {
@@ -219,7 +225,7 @@ export function InventoryProvider({ children }) {
         setLoading(false);
       }
     }
-  }, [debouncedSearch, statusFilter, categoryFilter, listingFormatFilter, listingStatusFilter, sortConfig]);
+  }, [debouncedSearch, statusFilter, categoryFilter, listingFormatFilter, listingStatusFilter, prepStatusFilter, sourceTypeFilter, sortConfig]);
 
   const fetchPlatforms = useCallback(async () => {
     try {
@@ -248,7 +254,7 @@ export function InventoryProvider({ children }) {
 
   useEffect(() => {
     fetchItems(1);
-  }, [debouncedSearch, statusFilter, categoryFilter, listingFormatFilter, listingStatusFilter, sortConfig.key, sortConfig.direction]);
+  }, [debouncedSearch, statusFilter, categoryFilter, listingFormatFilter, listingStatusFilter, prepStatusFilter, sourceTypeFilter, sortConfig.key, sortConfig.direction]);
 
   // --- Sync Engine Handlers ---
   const handleSyncEbay = useCallback(async (options = { manual: true }) => {
@@ -418,12 +424,16 @@ export function InventoryProvider({ children }) {
     categoryFilter, setCategoryFilter,
     listingFormatFilter, setListingFormatFilter,
     listingStatusFilter, setListingStatusFilter,
+    prepStatusFilter, setPrepStatusFilter,
+    sourceTypeFilter, setSourceTypeFilter,
+    dataHealthFilter, setDataHealthFilter,
     // Sorting
     sortConfig, handleSort,
     sortPreset, applySortPreset,
     // UI
     loading, error,
     pendingSaleItem, setPendingSaleItem,
+    pendingCommandAction, setPendingCommandAction,
     portfolioKpis,
     // Settings
     userSettings, setUserSettings,
@@ -440,9 +450,9 @@ export function InventoryProvider({ children }) {
   }), [
     items, sortedItems, platforms, platformOptions, categoryOptions,
     pagination, statusCounts,
-    search, statusFilter, categoryFilter, listingFormatFilter, listingStatusFilter,
+    search, statusFilter, categoryFilter, listingFormatFilter, listingStatusFilter, prepStatusFilter, sourceTypeFilter, dataHealthFilter,
     sortConfig, sortPreset, applySortPreset,
-    loading, error, pendingSaleItem, portfolioKpis,
+    loading, error, pendingSaleItem, pendingCommandAction, portfolioKpis,
     userSettings,
     syncSettings, ebaySyncing, vscoutSyncing, handleSyncEbay, handleSyncVScout,
     fetchItems, fetchPlatforms, refreshAll, updateItemLocal, handleFieldSave, handleSort,

@@ -8,6 +8,7 @@ import {
   normalizeHttps
 } from '../../utils/ebayUtils.js';
 import { checkRateLimit } from '../../utils/rateLimit.js';
+import { resolveDefaultItemCondition } from '../../../src/utils/itemCategories.js';
 
 // ============================================================
 // GET /api/items/enriched
@@ -28,6 +29,7 @@ export async function onRequestGet(context) {
     const listingFormat  = url.searchParams.get('listing_format') || '';
     const listingStatus  = url.searchParams.get('listing_status') || '';
     const prepStatus     = url.searchParams.get('prep_status') || '';
+    const sourceType     = (url.searchParams.get('source_type') || '').toLowerCase();
     const invoice_id     = url.searchParams.get('invoice_id') || '';
     const q              = url.searchParams.get('q') || '';
     const sortByParam    = url.searchParams.get('sort_by') || 'created_at';
@@ -134,6 +136,12 @@ export async function onRequestGet(context) {
       conditions.push('i.prep_status = ?');
       bindings.push(prepStatus);
     }
+    const VINE_SOURCE_SQL = "(i.is_vinescout = 1 OR EXISTS (SELECT 1 FROM auction_invoices inv_v WHERE inv_v.id = i.invoice_id AND inv_v.invoice_ref LIKE 'AMAZON-%') OR (i.attributes IS NOT NULL AND json_valid(i.attributes) AND (json_extract(i.attributes, '$.is_vinescout') = 1 OR json_extract(i.attributes, '$.source') = 'amazon_vinescout')))";
+    if (sourceType === 'vine') {
+      conditions.push(VINE_SOURCE_SQL);
+    } else if (sourceType === 'paid') {
+      conditions.push(`NOT ${VINE_SOURCE_SQL}`);
+    }
     if (invoice_id) { conditions.push('i.invoice_id = ?'); bindings.push(invoice_id); }
     if (q) {
       conditions.push('(i.item_name LIKE ? OR i.athlete_person LIKE ? OR i.category LIKE ? OR i.item_subtype LIKE ? OR i.cert_number LIKE ? OR i.authenticator LIKE ? OR i.sku LIKE ? OR i.storage_location LIKE ? OR i.source_vendor LIKE ?)');
@@ -161,6 +169,11 @@ export async function onRequestGet(context) {
     if (prepStatus && prepStatus !== 'All') {
       statusConditions.push('i.prep_status = ?');
       statusBindings.push(prepStatus);
+    }
+    if (sourceType === 'vine') {
+      statusConditions.push(VINE_SOURCE_SQL);
+    } else if (sourceType === 'paid') {
+      statusConditions.push(`NOT ${VINE_SOURCE_SQL}`);
     }
     if (invoice_id) {
       statusConditions.push('i.invoice_id = ?');
@@ -378,8 +391,8 @@ export async function onRequestGet(context) {
         included_in_sale: row.included_in_sale || parsedAttrs.included_in_sale || null,
         item_subtype: row.item_subtype || null,
         color: parsedAttrs.color || parsedAttrs.colorway || null,
-        item_condition: row.item_condition || parsedAttrs.condition || null,
-        condition: row.item_condition || parsedAttrs.condition || null,
+        item_condition: row.item_condition || parsedAttrs.condition || resolveDefaultItemCondition({ ...row, invoice_ref: row.invoice_ref }) || null,
+        condition: row.item_condition || parsedAttrs.condition || resolveDefaultItemCondition({ ...row, invoice_ref: row.invoice_ref }) || null,
         condition_notes: row.condition_notes || null,
         auth_type: row.auth_type || parsedAttrs.auth_type || null,
         prep_status: row.prep_status || 'Ready',

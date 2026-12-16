@@ -23,6 +23,7 @@ import {
   computeUtf16Length
 } from '../utils/platformListingRules';
 import { getApiUrl } from '../utils/api';
+import { ITEM_CONDITIONS, resolveDefaultItemCondition } from '../utils/itemCategories';
 import { parseAmazonProductContent } from '../utils/amazonParser';
 import {
   fetchEbayItemDetail,
@@ -130,10 +131,11 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
     setBrand(item.brand || parsedAttrs.brand || '');
     setProductType(item.category && item.category !== 'General' ? item.category : (parsedAttrs.category || ''));
     setSubtitle(parsedAttrs.model || '');
-    const resolvedCond = item.item_condition || item.condition || parsedAttrs.condition || 'Brand New / Excellent';
+    const resolvedCond = item.item_condition || item.condition || parsedAttrs.condition || resolveDefaultItemCondition(item) || 'Brand New / Excellent';
+    const isStrictBrandNew = /^(?:new|brand new|new \/ unopened)$/i.test(resolvedCond.trim());
     setCondition(resolvedCond);
-    setConditionHeader(parsedAttrs.condition_header || (resolvedCond.toLowerCase().includes('new') ? 'BRAND NEW IN ORIGINAL UNOPENED BOX' : ''));
-    setConditionSubheader(item.condition_notes || parsedAttrs.condition_subheader || (resolvedCond.toLowerCase().includes('new') ? 'Never installed or used' : ''));
+    setConditionHeader(parsedAttrs.condition_header || (isStrictBrandNew ? 'BRAND NEW IN ORIGINAL UNOPENED BOX' : ''));
+    setConditionSubheader(item.condition_notes || parsedAttrs.condition_subheader || (isStrictBrandNew ? 'Never installed or used' : ''));
     setFeatures(Array.isArray(parsedAttrs.features) ? parsedAttrs.features.join('\n') : (parsedAttrs.features || ''));
     setSpecs(typeof parsedAttrs.specs === 'object' && parsedAttrs.specs ? Object.entries(parsedAttrs.specs).map(([k, v]) => `${k}: ${v}`).join('\n') : (parsedAttrs.specs || ''));
     setCompatibility(parsedAttrs.compatibility || '');
@@ -966,6 +968,34 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
                     placeholder="e.g. For Kawasaki Mule 4000 & 4010 (2009+) and Mule 4010 Trans (2015+)"
                     className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
                   />
+                </div>
+
+                {/* Item Condition Selector */}
+                <div className="space-y-1 md:col-span-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                      Item Condition
+                    </label>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-300 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={condition === 'Authentic Used / Game-Used'}
+                        onChange={() => setCondition(condition === 'Authentic Used / Game-Used' ? 'Like New' : 'Authentic Used / Game-Used')}
+                        className="rounded border-slate-700 bg-slate-950 text-amber-400 focus:ring-amber-500"
+                      />
+                      <span>Authentic Used (Game-Used / Played)</span>
+                    </label>
+                  </div>
+                  <select
+                    value={condition}
+                    onChange={e => setCondition(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-semibold text-slate-200 focus:outline-none focus:border-amber-500"
+                  >
+                    {condition && !ITEM_CONDITIONS.includes(condition) && (
+                      <option value={condition}>{condition}</option>
+                    )}
+                    {ITEM_CONDITIONS.map(c => <option key={c} value={c}>{c}</option>)}
+                  </select>
                 </div>
 
                 {/* Condition Headline */}

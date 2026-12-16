@@ -51,6 +51,8 @@ export const ALL_ITEM_CATEGORIES = Object.freeze([
 
 export const ITEM_CONDITIONS = Object.freeze([
   'New / Unopened',
+  'Like New',
+  'Authentic Used / Game-Used',
   'Mint',
   'Near Mint',
   'Excellent',
@@ -266,4 +268,81 @@ export function isMemorabiliaCategory(category = '', itemName = '') {
 export function isFramedStatus(framingStatus = '') {
   const s = String(framingStatus || '').toLowerCase();
   return s === 'framed' || s === 'framed + matted' || s.startsWith('framed');
+}
+
+const AUTHENTIC_USED_NEGATIONS_RE = /\b(?:never\s+(?:installed\s+or\s+)?used|new\s*\/\s*unused|un-?used|not\s+(?:game[- ]|stage[- ]|event[- ]|player[- ]|tour[- ])?(?:used|worn|played)|non[- ](?:game[- ]|stage[- ]|tour[- ])?(?:used|worn|played))\b/gi;
+const AUTHENTIC_USED_SIGNALS_RE = /\b(?:authentic\s+used|game[- ]used|game[- ]worn|event[- ]worn|match[- ]worn|fight[- ]worn|ring[- ]worn|race[- ]used|player[- ]worn|team[- ]issued|stage[- ]used|stage[- ]played|tour[- ]used|concert[- ]used|actual[- ]played|played\s+guitar|used\s+guitar|used\s+drum\s*stick|used\s+drumstick|used\s+baseball|used\s+bat|used\s+helmet|used\s+jersey|used\s+glove|used\s+puck)\b/i;
+
+/**
+ * Returns true when an item explicitly indicates authentic game-used, stage-played,
+ * or worn memorabilia (ignoring negated phrases like "never used" or "non-stage-played").
+ *
+ * @param {object|string} itemOrText
+ * @returns {boolean}
+ */
+export function isAuthenticUsedMemorabilia(itemOrText = {}) {
+  const rawText = typeof itemOrText === 'string'
+    ? itemOrText
+    : [
+        itemOrText?.item_condition,
+        itemOrText?.condition,
+        itemOrText?.item_subtype,
+        itemOrText?.item_name,
+        itemOrText?.title,
+        itemOrText?.condition_notes,
+        itemOrText?.notes
+      ].filter(Boolean).join(' ');
+
+  if (!rawText) return false;
+  const cleaned = String(rawText).replace(AUTHENTIC_USED_NEGATIONS_RE, ' ');
+  return AUTHENTIC_USED_SIGNALS_RE.test(cleaned);
+}
+
+/**
+ * Returns true when an item or invoice originated from Pristine Auction
+ * (excluding Amazon / VineScout intakes).
+ *
+ * @param {object} item
+ * @param {object} [invoice]
+ * @returns {boolean}
+ */
+export function isPristineAuctionItem(item = {}, invoice = {}) {
+  if (item?.is_vinescout) return false;
+  const invRef = String(item?.invoice_ref || invoice?.invoice_ref || '').trim();
+  if (/^(?:AMAZON|VSCOUT)-/i.test(invRef)) return false;
+
+  const vendor = String(item?.source_vendor || invoice?.source_vendor || '').trim();
+  if (/pristine/i.test(vendor)) return true;
+
+  const desc = String(invoice?.description || item?.invoice_description || item?.description || '').trim();
+  if (/pristine/i.test(invRef) || /pristine/i.test(desc)) return true;
+
+  return /^(?:Batch\s+)?\d{6,8}$/i.test(invRef);
+}
+
+/**
+ * Resolves effective condition without overwriting explicit user values.
+ * Pristine Auction signed items default to "Like New" unless game/stage-used signals exist.
+ *
+ * @param {object} item
+ * @param {object} [invoice]
+ * @returns {string}
+ */
+export function resolveDefaultItemCondition(item = {}, invoice = {}) {
+  let parsedAttrs = {};
+  if (typeof item?.attributes === 'string') {
+    try {
+      const parsed = JSON.parse(item.attributes);
+      if (parsed && typeof parsed === 'object') parsedAttrs = parsed;
+    } catch (_) {}
+  } else if (item?.attributes && typeof item.attributes === 'object') {
+    parsedAttrs = item.attributes;
+  }
+
+  const explicit = String(item?.item_condition || item?.condition || parsedAttrs?.condition || '').trim();
+  if (explicit) return explicit;
+
+  if (isAuthenticUsedMemorabilia(item)) return 'Authentic Used / Game-Used';
+  if (isPristineAuctionItem(item, invoice)) return 'Like New';
+  return '';
 }

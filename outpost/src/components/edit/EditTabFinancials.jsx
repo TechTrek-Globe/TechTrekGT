@@ -13,6 +13,7 @@ import { DEFAULT_PLATFORM_FEE_PCT, DEFAULT_PLATFORM_FLAT_FEE } from '../../../fu
 import { MarginHealthBadge } from '../inventory/MarginHealthBadge';
 import { createEbayListingApi } from '../../utils/auctionApi';
 import { BundleTieCard } from './BundleTieCard';
+import { PlatformListingsCard } from './PlatformListingsCard';
 
 export function EditTabFinancials({
   form,
@@ -1159,6 +1160,9 @@ export function EditTabFinancials({
 
       {/* 2b. BUNDLED / TIED INVENTORY ITEMS                                         */}
       <BundleTieCard item={item} onBundleUpdated={onBundleUpdated} />
+
+      {/* 2c. CROSS-PLATFORM LISTINGS                                              */}
+      {item?.id && <PlatformListingsCard itemId={item.id} />}
 
       {/* ========================================================================= */}
       {/* 3. PRICING STRATEGY & OUTBOUND FULFILLMENT CONTROLS (ONLY WHEN NOT SOLD) */}

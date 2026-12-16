@@ -83,8 +83,8 @@ export function EditTabDetails({ form, updateField, allCategories = [], item, on
   // Extract primary image URL safely from item or form
   let rawImg = item?.image_url || null;
   let imageSource = null;
-  let additionalImages = [];
-  if (item?.attributes) {
+  let additionalImages = Array.isArray(form.image_urls) ? form.image_urls.filter(Boolean) : [];
+  if (additionalImages.length === 0 && item?.attributes) {
     try {
       const parsed = typeof item.attributes === 'string' ? JSON.parse(item.attributes) : item.attributes;
       if (Array.isArray(parsed?.image_urls)) {
@@ -222,39 +222,91 @@ export function EditTabDetails({ form, updateField, allCategories = [], item, on
 
       {/* Gallery Strip if multiple image assets exist */}
       {additionalImages.length > 1 && (
-        <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-2">
-          <div className="flex items-center justify-between">
+        <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800/80 space-y-2.5">
+          <div className="flex items-center justify-between flex-wrap gap-2">
             <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider">
               Asset Gallery ({additionalImages.length} photos)
             </span>
-            <span className="text-[10px] text-slate-500">Click to set as primary photo</span>
+            <span className="text-[10px] text-slate-500">Click thumbnail to set primary photo</span>
           </div>
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            {additionalImages.map((imgUrl, idx) => {
-              const isSelected = imgUrl === imageUrl;
-              return (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => {
-                    updateField('image_url', imgUrl);
-                    setImgError(false);
-                  }}
-                  className={`relative w-14 h-14 rounded-lg border overflow-hidden flex-shrink-0 transition-all ${
-                    isSelected
-                      ? 'border-amber-400 ring-2 ring-amber-400/30'
-                      : 'border-slate-800 hover:border-slate-700 opacity-70 hover:opacity-100'
-                  }`}
-                >
-                  <img src={imgUrl} alt={`Thumbnail ${idx + 1}`} className="w-full h-full object-contain p-0.5" />
-                  {isSelected && (
-                    <span className="absolute bottom-0 inset-x-0 bg-amber-500 text-[8px] font-bold text-slate-950 text-center py-0.5">
-                      Primary
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+          {additionalImages.length > 0 && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              {additionalImages.map((imgUrl, idx) => {
+                const isSelected = imgUrl === imageUrl;
+                return (
+                  <div key={`${imgUrl}-${idx}`} className="relative flex-shrink-0 group">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateField('image_url', imgUrl);
+                        setImgError(false);
+                      }}
+                      className={`relative w-14 h-14 rounded-lg border overflow-hidden transition-all ${
+                        isSelected
+                          ? 'border-amber-400 ring-2 ring-amber-400/30'
+                          : 'border-slate-800 hover:border-slate-700 opacity-75 hover:opacity-100'
+                      }`}
+                    >
+                      <img src={imgUrl} alt={`Thumbnail ${idx + 1}`} className="w-full h-full object-contain p-0.5" />
+                      {isSelected && (
+                        <span className="absolute bottom-0 inset-x-0 bg-amber-500 text-[8px] font-bold text-slate-950 text-center py-0.5">
+                          Primary
+                        </span>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      title="Remove photo"
+                      onClick={() => {
+                        const nextList = additionalImages.filter((_, i) => i !== idx);
+                        updateField('image_urls', nextList);
+                        if (isSelected) {
+                          updateField('image_url', nextList[0] || '');
+                        }
+                      }}
+                      className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-slate-900 border border-slate-700 text-slate-400 hover:text-red-400 text-[9px] font-bold opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center"
+                    >
+                      x
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          <div className="flex items-center gap-2">
+            <input
+              type="url"
+              placeholder="Paste image URL (https://...) to add to gallery"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  const val = e.currentTarget.value.trim();
+                  if (/^https?:\/\//i.test(val)) {
+                    const nextList = Array.from(new Set([...(additionalImages || []), val]));
+                    updateField('image_urls', nextList);
+                    if (!imageUrl) updateField('image_url', val);
+                    e.currentTarget.value = '';
+                  }
+                }
+              }}
+              className="flex-1 bg-slate-900 border border-slate-800 rounded-lg px-2.5 py-1 text-[11px] text-slate-200 placeholder-slate-500"
+            />
+            <button
+              type="button"
+              onClick={(e) => {
+                const input = e.currentTarget.previousElementSibling;
+                const val = input?.value?.trim() || '';
+                if (/^https?:\/\//i.test(val)) {
+                  const nextList = Array.from(new Set([...(additionalImages || []), val]));
+                  updateField('image_urls', nextList);
+                  if (!imageUrl) updateField('image_url', val);
+                  input.value = '';
+                }
+              }}
+              className="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-[11px] font-bold text-slate-200 border border-slate-700"
+            >
+              + Photo
+            </button>
           </div>
         </div>
       )}

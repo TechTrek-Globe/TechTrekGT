@@ -149,8 +149,14 @@ export const updateSale = (id, body) =>
     body: JSON.stringify(body)
   });
 
-export const deleteSale = (id) =>
-  apiFetch(`/api/sales/${id}`, { method: 'DELETE' });
+export const deleteSale = (id, options = {}) => {
+  const params = new URLSearchParams();
+  if (options.mode) params.set('mode', options.mode);
+  if (options.target_status) params.set('target_status', options.target_status);
+  if (options.shipping_loss != null) params.set('shipping_loss', String(options.shipping_loss));
+  const qs = params.toString();
+  return apiFetch(`/api/sales/${id}${qs ? `?${qs}` : ''}`, { method: 'DELETE' });
+};
 
 let platformsCache = null;
 let platformsCacheTime = 0;
@@ -508,5 +514,40 @@ export const getImportBatchFileUrl = (id, download = false) =>
 // --- Non-Vine Invoice Spend vs. Sold Net Standing ---
 export const getNonVinePnl = (range = 'all') =>
   apiFetch(`/api/reports/non-vine-pnl?range=${encodeURIComponent(range)}`);
+
+export const getSupplies = (year = 'all') =>
+  apiFetch(`/api/supplies?year=${encodeURIComponent(year)}`);
+
+export const createSupply = (data) =>
+  apiFetch('/api/supplies', {
+    method: 'POST',
+    body: JSON.stringify(data)
+  });
+
+export const updateSupply = (id, data) =>
+  apiFetch(`/api/supplies/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(data)
+  });
+
+export const deleteSupply = (id) =>
+  apiFetch(`/api/supplies/${encodeURIComponent(id)}`, {
+    method: 'DELETE'
+  });
+
+export const getItemPlatformListings = (itemId) =>
+  apiFetch(`/api/items/${encodeURIComponent(itemId)}/platform-listings`);
+
+export const upsertItemPlatformListing = (itemId, data) =>
+  apiFetch(`/api/items/${encodeURIComponent(itemId)}/platform-listings`, {
+    method: 'POST',
+    body: JSON.stringify(data)
+  });
+
+export const deleteItemPlatformListing = (itemId, platformName) =>
+  apiFetch(`/api/items/${encodeURIComponent(itemId)}/platform-listings?platform_name=${encodeURIComponent(platformName)}`, {
+    method: 'DELETE'
+  });
+
 
 

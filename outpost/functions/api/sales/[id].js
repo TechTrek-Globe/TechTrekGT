@@ -188,8 +188,25 @@ export async function onRequestDelete(context) {
     const payload = await requireAuth(request, env);
     if (!env.DB) return err('Database not available', 500);
 
-    const id = getSaleId(new URL(request.url));
+    const url = new URL(request.url);
+    const id = getSaleId(url);
     if (!id) return err('Sale ID required', 400);
+
+    const body = await request.json().catch(() => ({}));
+    const mode = String(url.searchParams.get('mode') || body.mode || 'cancel').trim().toLowerCase();
+    const isReturnMode = mode === 'return';
+    const rawTargetStatus = String(url.searchParams.get('target_status') || body.target_status || 'Returned').trim();
+    const targetStatus = rawTargetStatus === 'Available' ? 'Available' : 'Returned';
+
+    let shippingLoss = 0;
+    if (isReturnMode) {
+      const rawLoss = url.searchParams.get('shipping_loss') ?? body.shipping_loss ?? 0;
+      const parsedLoss = Number(rawLoss);
+      if (isNaN(parsedLoss) || parsedLoss < 0) {
+        return err('shipping_loss must be a non-negative number', 400);
+      }
+      shippingLoss = Math.round(parsedLoss * 100) / 100;
+    }
 
     const existing = await env.DB.prepare(
       'SELECT id, item_id FROM auction_sales WHERE id = ? AND user_id = ?'
@@ -197,7 +214,7 @@ export async function onRequestDelete(context) {
 
     if (!existing) return err('Sale not found', 404);
 
-    // Delete linked fee reconciliations, delete sale, and revert item status atomically
+    // Delete linked fee reconciliations, delete sale, and revert/return item status atomically
     const deleteReconStmt = env.DB.prepare(
       'DELETE FROM ebay_fee_reconciliations WHERE sale_id = ? AND user_id = ?'
     ).bind(id, payload.userId);
@@ -206,15 +223,32 @@ export async function onRequestDelete(context) {
       'DELETE FROM auction_sales WHERE id = ? AND user_id = ?'
     ).bind(id, payload.userId);
 
-    const revertItemStmt = env.DB.prepare(`
-      UPDATE auction_items SET
-        status = CASE WHEN date_listed IS NOT NULL AND date_listed != '' THEN 'Listed' ELSE 'Available' END,
-        actual_sell_price = NULL,
-        date_sold = NULL,
-        days_on_market = NULL,
-        updated_at = datetime('now')
-      WHERE id = ? AND user_id = ?
-    `).bind(existing.item_id, payload.userId);
+    const returnNoteSuffix = isReturnMode
+      ? `\n[Return ${new Date().toISOString().split('T')[0]}] Buyer return/refund${shippingLoss > 0 ? ` (unrecovered shipping loss +$${shippingLoss.toFixed(2)})` : ''}.`
+      : '';
+
+    const revertItemStmt = isReturnMode
+      ? env.DB.prepare(`
+          UPDATE auction_items SET
+            status = ?,
+            actual_sell_price = NULL,
+            date_sold = NULL,
+            days_on_market = NULL,
+            addon_cost = COALESCE(addon_cost, 0) + ?,
+            true_total_cost = COALESCE(true_total_cost, 0) + ?,
+            notes = COALESCE(notes, '') || ?,
+            updated_at = datetime('now')
+          WHERE id = ? AND user_id = ?
+        `).bind(targetStatus, shippingLoss, shippingLoss, returnNoteSuffix, existing.item_id, payload.userId)
+      : env.DB.prepare(`
+          UPDATE auction_items SET
+            status = CASE WHEN date_listed IS NOT NULL AND date_listed != '' THEN 'Listed' ELSE 'Available' END,
+            actual_sell_price = NULL,
+            date_sold = NULL,
+            days_on_market = NULL,
+            updated_at = datetime('now')
+          WHERE id = ? AND user_id = ?
+        `).bind(existing.item_id, payload.userId);
 
     try {
       if (typeof env.DB.batch === 'function') {
@@ -243,6 +277,14 @@ export async function onRequestDelete(context) {
       return err('Failed to delete sale. Database state preserved.', 500);
     }
 
-    return ok({ success: true, message: 'Sale deleted and item status reverted' });
+    return ok({
+      success: true,
+      mode: isReturnMode ? 'return' : 'cancel',
+      target_status: isReturnMode ? targetStatus : undefined,
+      shipping_loss: isReturnMode ? shippingLoss : undefined,
+      message: isReturnMode
+        ? `Return recorded and item moved to ${targetStatus}`
+        : 'Sale deleted and item status reverted'
+    });
   });
 }

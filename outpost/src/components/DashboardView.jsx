@@ -18,6 +18,7 @@ export function DashboardView({ onNavigate }) {
   const [error, setError] = useState('');
   const [repriceModalOpen, setRepriceModalOpen] = useState(false);
   const [syncingEbayLocal, setSyncingEbayLocal] = useState(false);
+  const [attrTab, setAttrTab] = useState('by_category');
   const fetchRequestIdRef = useRef(0);
 
   // Safe access to InventoryContext if available
@@ -117,6 +118,7 @@ export function DashboardView({ onNavigate }) {
   const monthlyTrend = data?.monthly_trend || [];
   const recentSales = data?.recent_sales || [];
   const recentAcquisitions = data?.recent_acquisitions || [];
+  const attribution = data?.attribution || { by_category: [], by_authenticator: [], by_source_vendor: [] };
 
   const activeCount = (inv.available_items || 0) + (inv.listed_items || 0);
   const listingCoveragePct = activeCount > 0 ? (inv.listed_items || 0) / activeCount : 0;
@@ -845,6 +847,70 @@ export function DashboardView({ onNavigate }) {
             <span className="text-slate-400 font-mono">Press / to search</span>
           </div>
         </div>
+      </div>
+
+      {/* 6b. Profitability Attribution Matrix */}
+      <div className="glass-card rounded-2xl p-5 border border-slate-800 space-y-3">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+            <BarChart2 className="w-4 h-4 text-amber-400" />
+            Profitability Attribution &amp; Sell-Through
+          </h3>
+          <div className="flex items-center gap-1 bg-slate-950 p-1 rounded-xl border border-slate-800">
+            {[
+              { id: 'by_category', label: 'By Category' },
+              { id: 'by_authenticator', label: 'By Authenticator' },
+              { id: 'by_source_vendor', label: 'By Source' }
+            ].map(tab => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setAttrTab(tab.id)}
+                className={`px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ${
+                  attrTab === tab.id
+                    ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+        {(attribution[attrTab] || []).length === 0 ? (
+          <p className="text-xs text-slate-500 py-4 text-center">No attribution data yet.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400">
+                  <th className="py-2 pr-3">Segment</th>
+                  <th className="py-2 px-2 text-right">Items</th>
+                  <th className="py-2 px-2 text-right">Sold</th>
+                  <th className="py-2 px-2 text-right">Sell-Through</th>
+                  <th className="py-2 px-2 text-right">Net Profit</th>
+                  <th className="py-2 px-2 text-right">Blended ROI</th>
+                  <th className="py-2 pl-2 text-right">Avg Days</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60">
+                {(attribution[attrTab] || []).map(row => (
+                  <tr key={row.label} className="hover:bg-slate-900/40">
+                    <td className="py-2 pr-3 font-semibold text-slate-200">{row.label}</td>
+                    <td className="py-2 px-2 text-right font-mono text-slate-300">{row.item_count}</td>
+                    <td className="py-2 px-2 text-right font-mono text-slate-300">{row.sold_count}</td>
+                    <td className="py-2 px-2 text-right font-mono text-cyan-300">{Number(row.sell_through_rate || 0).toFixed(1)}%</td>
+                    <td className={`py-2 px-2 text-right font-mono font-bold ${row.net_profit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {fmtCurrency(row.net_profit)}
+                    </td>
+                    <td className="py-2 px-2 text-right font-mono text-amber-300">{(Number(row.blended_roi || 0) * 100).toFixed(1)}%</td>
+                    <td className="py-2 pl-2 text-right font-mono text-slate-400">{row.avg_days_to_sell}d</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {/* 7. Mounted Aging Markdown Modal for 1-Click Operations */}

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
 import {
   TrendingUp, Plus, Search, X, RefreshCw, Loader2, AlertCircle,
-  Pencil, Trash2, DollarSign, Calendar, Tag, Package, Percent, Clock, ArrowUpRight, ChevronDown, ChevronUp, ExternalLink, Sparkles
+  Pencil, Trash2, RotateCcw, DollarSign, Calendar, Tag, Package, Percent, Clock, ArrowUpRight, ChevronDown, ChevronUp, ExternalLink, Sparkles
 } from 'lucide-react';
 import { getSales, deleteSale, getPlatforms, updateSale, getItem } from '../utils/auctionApi';
 import { getApiUrl } from '../utils/api';
@@ -80,12 +80,19 @@ export function SalesLogView() {
   const [platforms, setPlatforms] = useState([]);
   const [search, setSearch] = useState('');
   const [platformFilter, setPlatformFilter] = useState('');
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [excludeVine, setExcludeVine] = useState(false);
+  const [reconciledOnly, setReconciledOnly] = useState(false);
   const [showMetrics, setShowMetrics] = useState(false); // Collapsed by default for maximum table space
 
   const [modalOpen, setModalOpen] = useState(false);
   const [saleToEdit, setSaleToEdit] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
   const [pendingDeleteSaleId, setPendingDeleteSaleId] = useState(null);
+  const [pendingReturnSale, setPendingReturnSale] = useState(null);
+  const [returnTargetStatus, setReturnTargetStatus] = useState('Returned');
+  const [returnShippingLoss, setReturnShippingLoss] = useState('0');
   const [expandedFeeRow, setExpandedFeeRow] = useState(null);
   const [selectedDetailItem, setSelectedDetailItem] = useState(null);
   const [soldMatcherOpen, setSoldMatcherOpen] = useState(false);
@@ -135,6 +142,10 @@ export function SalesLogView() {
       const params = { page, limit: 50 };
       if (search) params.q = search;
       if (platformFilter) params.platform = platformFilter;
+      if (fromDate) params.from = fromDate;
+      if (toDate) params.to = toDate;
+      if (excludeVine) params.exclude_vine = 1;
+      if (reconciledOnly) params.reconciled_only = 1;
       const data = await getSales(params);
       if (reqId === fetchRequestIdRef.current) {
         setSales(data.sales || []);
@@ -158,7 +169,7 @@ export function SalesLogView() {
         setLoading(false);
       }
     }
-  }, [search, platformFilter]);
+  }, [search, platformFilter, fromDate, toDate, excludeVine, reconciledOnly]);
 
   const fetchPlatforms = useCallback(async () => {
     try {
@@ -396,6 +407,28 @@ export function SalesLogView() {
     }
   };
 
+  const executeReturnSale = async (e) => {
+    e.preventDefault();
+    if (!pendingReturnSale) return;
+    const id = pendingReturnSale.id;
+    setDeletingId(id);
+    setError('');
+    try {
+      await deleteSale(id, {
+        mode: 'return',
+        target_status: returnTargetStatus,
+        shipping_loss: parseFloat(returnShippingLoss) || 0
+      });
+      setPendingReturnSale(null);
+      setReturnShippingLoss('0');
+      await fetchSales(pagination.page);
+    } catch (err) {
+      setError(err.message || 'Failed to record return.');
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
   return (
     <div className="w-full flex-1 flex flex-col min-h-0 space-y-1">
       {/* Unified Compact Command Bar */}
@@ -444,6 +477,45 @@ export function SalesLogView() {
               <option key={p.id || p.name} value={p.name}>{p.name}</option>
             ))}
           </select>
+
+          <input
+            type="date"
+            value={fromDate}
+            onChange={e => setFromDate(e.target.value)}
+            title="From sale date"
+            className="hidden md:block bg-slate-950 border border-slate-700/80 rounded-lg px-2 py-0.5 text-[11px] text-slate-300 h-7"
+          />
+          <input
+            type="date"
+            value={toDate}
+            onChange={e => setToDate(e.target.value)}
+            title="To sale date"
+            className="hidden md:block bg-slate-950 border border-slate-700/80 rounded-lg px-2 py-0.5 text-[11px] text-slate-300 h-7"
+          />
+          <button
+            type="button"
+            onClick={() => setExcludeVine(v => !v)}
+            className={`px-2 py-0.5 rounded-lg border text-[11px] font-semibold h-7 transition-colors ${
+              excludeVine
+                ? 'bg-amber-500/15 border-amber-500/40 text-amber-300'
+                : 'bg-slate-950 border-slate-700/80 text-slate-400 hover:text-slate-200'
+            }`}
+            title="Exclude Amazon Vine items"
+          >
+            Paid Only
+          </button>
+          <button
+            type="button"
+            onClick={() => setReconciledOnly(v => !v)}
+            className={`px-2 py-0.5 rounded-lg border text-[11px] font-semibold h-7 transition-colors ${
+              reconciledOnly
+                ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
+                : 'bg-slate-950 border-slate-700/80 text-slate-400 hover:text-slate-200'
+            }`}
+            title="Show only eBay Finances API reconciled sales"
+          >
+            Reconciled
+          </button>
         </div>
 
         {/* Right: Inline Telemetry Badges + Action Buttons */}
@@ -954,6 +1026,18 @@ export function SalesLogView() {
                             <Pencil className="w-3.5 h-3.5 sm:w-2.5 sm:h-2.5" />
                           </button>
                           <button
+                            onClick={() => {
+                              setPendingReturnSale(sale);
+                              setReturnTargetStatus('Returned');
+                              setReturnShippingLoss(String(sale.actual_shipping_cost || 0));
+                            }}
+                            disabled={deletingId === sale.id}
+                            className="w-7 h-7 sm:w-5 sm:h-5 rounded flex items-center justify-center text-slate-400 hover:text-cyan-400 hover:bg-slate-800 transition-all disabled:opacity-50 cursor-pointer"
+                            title="Record buyer return / refund"
+                          >
+                            <RotateCcw className="w-3.5 h-3.5 sm:w-2.5 sm:h-2.5" />
+                          </button>
+                          <button
                             onClick={() => handleDeleteSale(sale.id)}
                             disabled={deletingId === sale.id}
                             className="w-7 h-7 sm:w-5 sm:h-5 rounded flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-slate-800 transition-all disabled:opacity-50 cursor-pointer"
@@ -1418,6 +1502,58 @@ export function SalesLogView() {
         onConfirm={executeDeleteSale}
         onCancel={() => setPendingDeleteSaleId(null)}
       />
+
+      {pendingReturnSale && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
+          <form onSubmit={executeReturnSale} className="w-full max-w-md bg-slate-950 border border-slate-800 rounded-2xl p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                <RotateCcw className="w-4 h-4 text-cyan-400" />
+                Record Buyer Return / Refund
+              </h3>
+              <button type="button" onClick={() => setPendingReturnSale(null)} className="text-slate-400 hover:text-white">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-slate-400">
+              Item: <strong className="text-slate-200">{pendingReturnSale.item_name}</strong>
+            </p>
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-400 mb-1">Transition Item Status To</label>
+                <select
+                  value={returnTargetStatus}
+                  onChange={e => setReturnTargetStatus(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-slate-200"
+                >
+                  <option value="Returned">Returned (Hold / Inspect)</option>
+                  <option value="Available">Available (Ready to Relist)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-400 mb-1">Unrecovered Shipping / Return Loss ($)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={returnShippingLoss}
+                  onChange={e => setReturnShippingLoss(e.target.value)}
+                  className="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-2 text-xs text-white font-mono"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">Added to item cost basis so relisting protects your true break-even floor.</p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setPendingReturnSale(null)} className="px-3 py-1.5 rounded-lg bg-slate-900 text-xs text-slate-300 border border-slate-700">
+                Cancel
+              </button>
+              <button type="submit" disabled={Boolean(deletingId)} className="px-4 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-500 text-xs font-bold text-white">
+                {deletingId ? 'Saving...' : 'Confirm Return'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
     </div>
   );
 }

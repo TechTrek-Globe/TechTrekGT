@@ -990,6 +990,8 @@ export function EditItemModal({
         cert_verification_url: form.cert_verification_url || null,
         cert_verified: Boolean(form.cert_verified),
         ebay_listing_id: form.ebay_listing_id?.trim() || null,
+        image_url: form.image_url?.trim() || undefined,
+        image_urls: Array.isArray(form.image_urls) ? form.image_urls : undefined,
 
         // Platform Guardrails & Memorabilia metadata
         brand: form.brand?.trim() || null,

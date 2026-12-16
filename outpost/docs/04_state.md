@@ -356,3 +356,8 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - **Gemini Backup Key Failover State**: `functions/api/ai/generate-ebay-details.js` reads `GEMINI_API_KEY` and `GEMINI_API_KEY_BACKUP` (Cloudflare Worker secrets + `.dev.vars`) and retries with the backup key on failure.
   - **EditItemModal Viewport State**: Uses `max-w-[96vw] xl:max-w-[1440px]` and `h-[94dvh] max-h-[94dvh]` for near-fullscreen desktop/tablet editing while preserving mobile safe-area bounds.
   - **Non-Destructive Item Bundle State (`migrations/0017_item_bundles.sql`)**: `auction_items.bundle_parent_id` links child items to a lead listing; `items/[id].js` and `enriched.js` compute `bundle_children`, `bundle_parent`, `bundle_landed_cost`, and `bundle_floor_price`, and `sales/index.js`, `sales/[id].js`, and `markItemSold()` synchronize child `Sold` / revert transitions and combined bundle COGS.
+  - **Phase 3 Lifecycle, Supplies, Cross-Platform & Attribution State**:
+    - Worker routes expanded to 93 validated entries in `src/worker.js` (`assertNoShadowedRoutes` + `ROUTE_MANIFEST`), adding `/api/supplies`, `/api/supplies/:id`, and `/api/items/:id/platform-listings`.
+    - `markItemSold()` transitions other active `auction_item_platform_listings` rows for the sold item to `status = 'Needs Delist'`.
+    - `DELETE /api/sales/:id` supports `mode: 'return'` (`target_status` `'Returned' | 'Available'`, `shipping_loss` added to `addon_cost` and `true_total_cost`).
+    - `GET /api/dashboard` returns `attribution` (`by_category`, `by_authenticator`, `by_source_vendor`); `GET /api/sales` filters by `from`, `to`, `category`, `exclude_vine=1`, and `reconciled_only=1`.

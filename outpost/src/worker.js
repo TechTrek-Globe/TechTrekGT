@@ -20,6 +20,7 @@ import { onRequestGet as itemGetHandler, onRequestPut as itemPutHandler, onReque
 import { onRequestGet as itemPlatformListingsGetHandler, onRequestPost as itemPlatformListingsPostHandler, onRequestPut as itemPlatformListingsPutHandler, onRequestDelete as itemPlatformListingsDeleteHandler } from '../functions/api/items/[id]/platform-listings.js';
 import { onRequestGet as repriceCandidatesHandler } from '../functions/api/items/reprice-candidates.js';
 import { onRequestPost as repriceApplyHandler } from '../functions/api/items/reprice-apply.js';
+import { onRequestPost as itemsBulkUpdateHandler } from '../functions/api/items/bulk-update.js';
 import { onRequestGet as salesListHandler, onRequestPost as salesCreateHandler } from '../functions/api/sales/index.js';
 import { onRequestGet as saleGetHandler, onRequestPut as salePutHandler, onRequestDelete as saleDeleteHandler } from '../functions/api/sales/[id].js';
 import { onRequestGet as platformsListHandler, onRequestPost as platformsCreateHandler } from '../functions/api/platforms/index.js';
@@ -216,6 +217,7 @@ export const ROUTES = [
   { method: 'POST',   pattern: '/api/items/auto-sku',         handler: itemsAutoSkuHandler,       auth: 'session' },
   { method: 'GET',    pattern: '/api/items/reprice-candidates', handler: repriceCandidatesHandler, auth: 'session' },
   { method: 'POST',   pattern: '/api/items/reprice-apply',      handler: repriceApplyHandler,      auth: 'session' },
+  { method: 'POST',   pattern: '/api/items/bulk-update',        handler: itemsBulkUpdateHandler,   auth: 'session' },
   { method: 'GET',    pattern: '/api/items',                  handler: itemsListHandler,          auth: 'session' },
   { method: 'GET',    pattern: '/api/items/:id',              handler: itemGetHandler,            auth: 'session' },
   { method: 'PUT',    pattern: '/api/items/:id',              handler: itemPutHandler,            auth: 'session' },

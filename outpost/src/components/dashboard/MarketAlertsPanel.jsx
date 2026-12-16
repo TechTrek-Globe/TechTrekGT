@@ -1,6 +1,7 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Bell, BellRing, Check, TrendingUp, TrendingDown, RefreshCw, AlertCircle, ExternalLink } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
+import { Bell, BellRing, Check, TrendingUp, TrendingDown, RefreshCw, AlertCircle, ExternalLink, ShieldAlert, Truck } from 'lucide-react';
 import { apiFetch } from '../../utils/auctionApi';
+import { useInventory } from '../../context/InventoryContext';
 
 export function MarketAlertsPanel() {
   const [alerts, setAlerts] = useState([]);
@@ -8,6 +9,19 @@ export function MarketAlertsPanel() {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState(null);
   const fetchRequestIdRef = useRef(0);
+  const { items = [] } = useInventory() || {};
+
+  const healthAlerts = useMemo(() => {
+    const active = (items || []).filter(it => it.status !== 'Sold');
+    const needsDelist = active.filter(it => it.status === 'delist_pending').length;
+    const missingCert = active.filter(it => it.authenticator && it.authenticator !== 'None' && !it.cert_number).length;
+    const zeroShipping = active.filter(it => it.status === 'Listed' && (!it.est_shipping_cost || Number(it.est_shipping_cost) <= 0)).length;
+    const list = [];
+    if (needsDelist > 0) list.push({ id: 'h-delist', title: `${needsDelist} item(s) require cross-platform delist`, tone: 'amber' });
+    if (missingCert > 0) list.push({ id: 'h-cert', title: `${missingCert} authenticated item(s) missing Cert #`, tone: 'cyan' });
+    if (zeroShipping > 0) list.push({ id: 'h-ship', title: `${zeroShipping} active listing(s) have $0 est. shipping`, tone: 'rose' });
+    return list;
+  }, [items]);
   
   const fetchAlerts = useCallback(async () => {
     const reqId = ++fetchRequestIdRef.current;
@@ -100,7 +114,18 @@ export function MarketAlertsPanel() {
           </div>
         )}
         
-        {alerts.length === 0 ? (
+        {healthAlerts.length > 0 && (
+          <div className="space-y-1.5 pb-2 border-b border-slate-800/80">
+            {healthAlerts.map(ha => (
+              <div key={ha.id} className="px-3 py-2 rounded-xl bg-slate-900/90 border border-slate-800 flex items-center gap-2 text-[11px] text-slate-200">
+                {ha.id === 'h-ship' ? <Truck className="w-3.5 h-3.5 text-rose-400 flex-shrink-0" /> : <ShieldAlert className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />}
+                <span className="font-semibold">{ha.title}</span>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {alerts.length === 0 && healthAlerts.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 py-8">
             <BellRing className="w-8 h-8 text-slate-700 mb-3" />
             <p className="text-sm font-semibold text-slate-400">No new alerts</p>

@@ -9,6 +9,8 @@ import { matchesDataHealthFilter } from '../utils/listingReadiness';
 
 // Sub-components
 import { InventoryCommandBar } from './inventory/InventoryCommandBar';
+import { SavedViewsBar } from './inventory/SavedViewsBar';
+import { BulkActionBar } from './inventory/BulkActionBar';
 import { InventoryMetricsStrip } from './inventory/InventoryMetricsStrip';
 import { InventoryDataGrid } from './inventory/InventoryDataGrid';
 import { PricingCardGrid } from './inventory/PricingCardGrid';
@@ -58,6 +60,18 @@ export function InventoryHubView({ onNavigate }) {
   const [syncResult, setSyncResult] = useState(null);
   const [soldMatcherOpen, setSoldMatcherOpen] = useState(false);
   const [actionError, setActionError] = useState('');
+  const [selectedIds, setSelectedIds] = useState([]);
+
+  const handleToggleSelectRow = useCallback((id) => {
+    setSelectedIds(prev => (prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]));
+  }, []);
+
+  const handleToggleSelectAll = useCallback((idsOnPage) => {
+    setSelectedIds(prev => {
+      const allSelected = idsOnPage.length > 0 && idsOnPage.every(id => prev.includes(id));
+      return allSelected ? prev.filter(id => !idsOnPage.includes(id)) : Array.from(new Set([...prev, ...idsOnPage])).slice(0, 100);
+    });
+  }, []);
 
   // Wrap context handler to add local toast feedback
   const handleSyncEbayWithToast = async () => {
@@ -400,6 +414,27 @@ export function InventoryHubView({ onNavigate }) {
       {/* Expanded Metrics Strip (Collapsible) */}
       {showMetrics && <InventoryMetricsStrip items={items} />}
 
+      {/* Saved Filter Views */}
+      <SavedViewsBar
+        userSettings={userSettings}
+        setUserSettings={setUserSettings}
+        currentFilters={{ statusFilter, prepStatusFilter, sourceTypeFilter, dataHealthFilter, sortPreset }}
+        onApplyView={(f) => {
+          if (f.statusFilter !== undefined) setStatusFilter(f.statusFilter);
+          if (f.prepStatusFilter !== undefined) setPrepStatusFilter(f.prepStatusFilter);
+          if (f.sourceTypeFilter !== undefined) setSourceTypeFilter(f.sourceTypeFilter);
+          if (f.dataHealthFilter !== undefined) setDataHealthFilter(f.dataHealthFilter);
+          if (f.sortPreset !== undefined) applySortPreset(f.sortPreset);
+        }}
+      />
+
+      {/* Bulk Action Bar (shown when 1+ rows selected) */}
+      <BulkActionBar
+        selectedIds={selectedIds}
+        onClearSelection={() => setSelectedIds([])}
+        onApplied={() => fetchItems(pagination.page)}
+      />
+
       {/* Delist Pending Alert - shown when eBay webhook fires ITEM_SOLD */}
       {!delistDismissed && delistPendingItems.length > 0 && (
         <DelistPendingAlert
@@ -458,6 +493,9 @@ export function InventoryHubView({ onNavigate }) {
             onVerifyCert={handleToggleCertVerified}
             onPromptCertVerify={(item, url) => setPendingCertPrompt({ item, url })}
             onActionError={setActionError}
+            selectedIds={selectedIds}
+            onToggleSelectRow={handleToggleSelectRow}
+            onToggleSelectAll={handleToggleSelectAll}
             userSettings={userSettings}
             setUserSettings={setUserSettings}
           />

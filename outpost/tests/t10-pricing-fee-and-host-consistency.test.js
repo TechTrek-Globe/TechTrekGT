@@ -110,10 +110,20 @@ describe('T-10 item 1/5: the client preview and the server floor share one formu
     assert.strictEqual(server.min_sell_price, 75.69);
   });
 
-  test('buyer-paid shipping does not offset the floor in either implementation', () => {
+  test('buyer-paid shipping offsets the floor identically in both implementations', () => {
     const withShippingCharged = computeFeeBreakdown({ ...INPUTS, buyer_shipping_cost: 6 });
+    const serverWithShip = computePricingFloors({
+      true_total_cost: INPUTS.cogs,
+      est_shipping_cost: INPUTS.est_shipping_cost,
+      buyer_shipping_cost: 6,
+      platform_flat_fee: INPUTS.platform_flat_fee,
+      platform_fee_pct: INPUTS.platform_fee_pct,
+      boost_pct: 0,
+      target_margin_pct: 0
+    });
     const without = computeFeeBreakdown(INPUTS);
-    assert.strictEqual(withShippingCharged.breakEvenFloor, without.breakEvenFloor);
+    assert.strictEqual(withShippingCharged.breakEvenFloor, serverWithShip.min_sell_price);
+    assert.ok(withShippingCharged.breakEvenFloor < without.breakEvenFloor);
   });
 
   test('a promoted-listing boost raises the floor, in the shared formula', () => {

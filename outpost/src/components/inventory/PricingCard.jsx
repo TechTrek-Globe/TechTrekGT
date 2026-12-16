@@ -28,6 +28,7 @@ export function PricingCard({
   onOpenEditModal
 }) {
   const [imgError, setImgError] = useState(false);
+  const [showComps, setShowComps] = useState(() => (typeof window === 'undefined' ? true : window.innerWidth >= 640));
   const imageUrl = normalizeHttps(item.image_url);
 
   const initDraft = () => ({
@@ -260,8 +261,17 @@ export function PricingCard({
           )}
         </div>
 
+        <button
+          type="button"
+          onClick={() => setShowComps(s => !s)}
+          className="sm:hidden w-full py-1.5 px-2.5 rounded-lg bg-slate-900 border border-slate-800 text-[11px] font-semibold text-slate-300 flex items-center justify-between"
+        >
+          <span>{showComps ? 'Hide Comps' : 'Show Sold & Active Comps'}</span>
+          <span className="font-mono text-amber-400">{soldAvg ? `Avg ${fmtCurrency(soldAvg)}` : '--'}</span>
+        </button>
+
         {/* Historical Sold Comps (1-3) */}
-        <div>
+        <div className={showComps ? 'block' : 'hidden sm:block'}>
           <div className="flex items-center justify-between mb-1">
             <span className="text-[10px] font-semibold text-slate-400">Sold Comps</span>
             <span className="text-[10px] font-bold text-amber-400">Avg: {soldAvg ? fmtCurrency(soldAvg) : '--'}</span>
@@ -282,7 +292,7 @@ export function PricingCard({
         </div>
 
         {/* Active Comps (1-3) */}
-        <div>
+        <div className={showComps ? 'block' : 'hidden sm:block'}>
           <div className="flex items-center justify-between mb-1">
             <span className="text-[10px] font-semibold text-slate-400">Active Comps</span>
             <span className="text-[10px] font-bold text-blue-400">Avg: {activeAvg ? fmtCurrency(activeAvg) : '--'}</span>

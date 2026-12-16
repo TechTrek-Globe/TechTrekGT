@@ -99,7 +99,10 @@ export function EditTabFinancials({
   const proratedShipping = parseFloat(item?.prorated_shipping) || 0;
   const proratedTax = parseFloat(item?.prorated_tax) || 0;
   const proratedDiscount = parseFloat(item?.prorated_discount) || 0;
-  const landedCost = parseFloat(form.true_total_cost) || parseFloat(item?.true_total_cost) || (basePrice + proratedShipping + proratedTax - proratedDiscount);
+  const bundleChildren = Array.isArray(item?.bundle_children) ? item.bundle_children : [];
+  const bundleChildrenCost = bundleChildren.reduce((s, c) => s + (Number(c.true_total_cost) || 0), 0);
+  const singleLandedCost = parseFloat(form.true_total_cost) || parseFloat(item?.true_total_cost) || (basePrice + proratedShipping + proratedTax - proratedDiscount);
+  const landedCost = Math.round((singleLandedCost + bundleChildrenCost) * 100) / 100;
   const prorationWeight = item?.proration_weight != null ? (Number(item.proration_weight) * 100).toFixed(1) : null;
 
   // Realized completed sale & reconciled fee ledger

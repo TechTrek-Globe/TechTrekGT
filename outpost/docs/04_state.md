@@ -361,3 +361,7 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
     - `markItemSold()` transitions other active `auction_item_platform_listings` rows for the sold item to `status = 'Needs Delist'`.
     - `DELETE /api/sales/:id` supports `mode: 'return'` (`target_status` `'Returned' | 'Available'`, `shipping_loss` added to `addon_cost` and `true_total_cost`).
     - `GET /api/dashboard` returns `attribution` (`by_category`, `by_authenticator`, `by_source_vendor`); `GET /api/sales` filters by `from`, `to`, `category`, `exclude_vine=1`, and `reconciled_only=1`.
+  - **Phase 4 Bulk Selection, Saved Views & Mobile State**:
+    - Worker routes expanded to 94 validated entries in `src/worker.js` (`assertNoShadowedRoutes` + `ROUTE_MANIFEST`), adding `POST /api/items/bulk-update`.
+    - `userSettings.js` persists `savedViews` alongside `BUILT_IN_SAVED_VIEWS` in user-scoped `localStorage`.
+    - `InventoryHubView` manages `selectedIds` for `BulkActionBar`; `MarketAlertsPanel` derives live `healthAlerts` from `InventoryContext`; `SalesLogView` and `PricingCard` adapt layouts below `640px`.

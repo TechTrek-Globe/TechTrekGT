@@ -3,7 +3,7 @@ import { getEbayUserToken, createEbayListing, reviseEbayListing } from './tokenH
 import { generateAiListingDetails } from '../ai/generate-ebay-details.js';
 import { generateEbayListingHtml } from '../../../src/utils/ebayTemplate.js';
 import { generateEbayCopy } from '../../../src/utils/listingCopyGenerator.js';
-import { resolveDefaultItemCondition } from '../../../src/utils/itemCategories.js';
+import { resolveDefaultItemCondition, resolveDefaultConditionNotes } from '../../../src/utils/itemCategories.js';
 
 /**
  * POST /api/ebay/create-listing
@@ -65,7 +65,7 @@ export async function onRequestPost(context) {
       return err('A valid listing price greater than $0.00 is required to list on eBay.', 400);
     }
 
-    // 5. Parse item attributes if JSON
+    // 5. Parse item attributes if JSON + load bundled children & gallery images
     let attrs = {};
     if (typeof item.attributes === 'string') {
       try {
@@ -74,6 +74,19 @@ export async function onRequestPost(context) {
     } else if (item.attributes && typeof item.attributes === 'object') {
       attrs = item.attributes;
     }
+
+    let bundleChildren = [];
+    let dbImages = [];
+    try {
+      const bcRes = await env.DB.prepare(
+        'SELECT id, item_name, category, authenticator, cert_number, item_condition FROM auction_items WHERE bundle_parent_id = ? AND user_id = ? ORDER BY created_at ASC'
+      ).bind(itemId, userId).all();
+      bundleChildren = bcRes?.results || [];
+      const imgRes = await env.DB.prepare(
+        'SELECT image_url FROM auction_item_images WHERE item_id = ? AND user_id = ? ORDER BY sort_order ASC'
+      ).bind(itemId, userId).all();
+      dbImages = (imgRes?.results || []).map(r => r.image_url).filter(Boolean);
+    } catch (_) {}
 
     // 6. Resolve HTML Description & Title
     let descriptionHtml = String(body.description_html || '').trim();
@@ -89,18 +102,47 @@ export async function onRequestPost(context) {
           const aiRes = await generateAiListingDetails(env, {
             title: body.title || item.item_name,
             brand: item.brand || attrs.brand || '',
+            model: item.model || attrs.model || '',
             productType: item.category || attrs.product_type || '',
             itemSubtype: item.item_subtype || '',
+            itemType: item.item_type || '',
             color: attrs.color || attrs.colorway || '',
             condition: effectiveCondition,
             conditionHeader: isStrictBrandNew ? 'BRAND NEW IN ORIGINAL UNOPENED BOX' : '',
-            conditionSubheader: item.condition_notes || attrs.condition_subheader || '',
+            conditionSubheader: item.condition_notes || attrs.condition_subheader || resolveDefaultConditionNotes(item) || '',
             authType: item.auth_type || '',
+            authenticator: item.authenticator || attrs.authenticator || '',
+            certNumber: item.cert_number || attrs.cert_number || '',
+            athletePerson: item.athlete_person || attrs.athlete_person || '',
+            teamOrBand: attrs.team_or_band || '',
+            inscription: attrs.inscription || '',
+            size: attrs.size || '',
+            jerseyStyle: attrs.jersey_style || '',
+            jerseyNumber: attrs.jersey_number || '',
+            equipmentModel: attrs.equipment_model || '',
+            guitarType: attrs.guitar_type || '',
+            instrumentFinish: attrs.instrument_finish || '',
+            mediaFormat: attrs.media_format || '',
+            albumTitle: attrs.album_title || '',
+            photoFinish: attrs.photo_finish || '',
+            cardYear: attrs.card_year || '',
+            cardSet: attrs.card_set || '',
+            cardNumber: attrs.card_number || '',
+            parallelSerial: attrs.parallel_serial || '',
+            cardGrade: attrs.card_grade || '',
+            autoGrade: attrs.auto_grade || '',
+            signedSurface: attrs.signed_surface || '',
+            signatureLocation: attrs.signature_location || '',
+            caseIncluded: Boolean(attrs.case_included),
+            includedInSale: attrs.included_in_sale || '',
+            upc: attrs.upc || '',
+            ean: attrs.ean || '',
             framingStatus: item.framing_status || '',
             frameDimensions: attrs.frame_dimensions || '',
             inkColor: attrs.ink_color || '',
             dimensions: attrs.dimensions || '',
-            notes: item.condition_notes || item.notes || '',
+            bundleItems: bundleChildren,
+            notes: item.condition_notes || item.notes || resolveDefaultConditionNotes(item) || '',
             specs: attrs.specs || '',
             features: attrs.features || ''
           });
@@ -115,6 +157,7 @@ export async function onRequestPost(context) {
       descriptionHtml = generateEbayListingHtml({
         ...item,
         ...attrs,
+        included_in_sale: attrs.included_in_sale || (bundleChildren.length > 0 ? `Includes ${[item.item_name, ...bundleChildren.map(b => b.item_name)].join(' + ')}` : ''),
         title: body.title || item.item_name,
         aiGeneratedMiddleSection: aiMiddleSection
       });
@@ -156,8 +199,8 @@ export async function onRequestPost(context) {
       condition: effectiveCondition || undefined,
       category: item.category,
       categoryId: body.category_id || item.category_id || attrs.category_id,
-      imageUrl: item.image_url || attrs.ebay_image_url || attrs.image_url,
-      pictureUrls: attrs.image_urls || attrs.picture_urls,
+      imageUrl: item.image_url || attrs.ebay_image_url || attrs.image_url || dbImages[0],
+      pictureUrls: Array.from(new Set([...(dbImages || []), ...((attrs.image_urls || attrs.picture_urls) || [])])).filter(Boolean),
       brand: (attrs.is_custom_jersey || attrs.is_pickguard_guitar) ? 'Unbranded' : (item.brand || attrs.brand),
       productType: item.item_subtype || item.category || attrs.product_type,
       sport: item.sport_genre || attrs.sport,
@@ -209,6 +252,45 @@ export async function onRequestPost(context) {
 
     const newEbayId = listingResult.listing_id;
     const ebayUrl = listingResult.ebay_url;
+    const defaultPromotedRate = body.promoted_rate != null
+      ? Number(body.promoted_rate)
+      : (item.ebay_promoted_rate != null ? Number(item.ebay_promoted_rate) : 2);
+    const safePromotedRate = Number.isFinite(defaultPromotedRate) && defaultPromotedRate >= 0 ? defaultPromotedRate : 2;
+    const safeBoostPct = Math.round((safePromotedRate / 100) * 10000) / 10000;
+
+    // Best-effort: enroll new listing in active eBay Promoted Listings campaign at default 2% ad rate
+    if (safePromotedRate > 0 && listingResult.action !== 'revised' && env?.EBAY_CLIENT_ID) {
+      try {
+        const mktHost = String(env?.EBAY_ENV || '').toLowerCase() === 'sandbox'
+          ? 'https://api.sandbox.ebay.com'
+          : 'https://api.ebay.com';
+        const campRes = await fetch(`${mktHost}/sell/marketing/v1/ad_campaign?limit=25`, {
+          headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
+          signal: AbortSignal.timeout(5000)
+        });
+        if (campRes.ok) {
+          const campData = await campRes.json().catch(() => ({}));
+          const runningCamp = (campData?.campaigns || []).find(
+            c => c.campaignStatus === 'RUNNING' && c.fundingStrategy?.fundingModel === 'COST_PER_SALE'
+          );
+          if (runningCamp?.campaignId) {
+            await fetch(`${mktHost}/sell/marketing/v1/ad_campaign/${runningCamp.campaignId}/ad`, {
+              method: 'POST',
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                'Content-Type': 'application/json',
+                Accept: 'application/json'
+              },
+              body: JSON.stringify({
+                listingId: String(newEbayId),
+                bidPercentage: safePromotedRate.toFixed(1)
+              }),
+              signal: AbortSignal.timeout(5000)
+            }).catch(() => {});
+          }
+        }
+      } catch (_) {}
+    }
 
     // 10. Atomically update D1: auction_items, ebay_active_listings, auction_item_platform_listings
     try {
@@ -220,10 +302,12 @@ export async function onRequestPost(context) {
             status = 'Listed',
             platform = 'eBay',
             current_list_price = ?,
+            ebay_promoted_rate = COALESCE(ebay_promoted_rate, ?),
+            boost_pct = COALESCE(boost_pct, ?),
             date_listed = COALESCE(date_listed, date('now')),
             updated_at = datetime('now')
           WHERE id = ? AND user_id = ?
-        `).bind(newEbayId, listingPrice, itemId, userId),
+        `).bind(newEbayId, listingPrice, safePromotedRate, safeBoostPct, itemId, userId),
 
         // Upsert into ebay_active_listings cache
         env.DB.prepare(`

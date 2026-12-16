@@ -323,25 +323,27 @@ export function computeSaleMetrics(sale) {
  *             pricing_error: string|null, fee_divisor: number }}
  */
 export function computePricingFloors(item) {
-  // MED-10: platform_fee_pct and boost_pct default to 0 if not configured.
-  const divisor = 1 - (item.platform_fee_pct || 0) - (item.boost_pct || 0);
+  const feePct = item.platform_fee_pct || 0;
+  const boostPct = item.boost_pct || 0;
+  const divisor = 1 - feePct - boostPct;
 
   if (divisor <= 0) {
     return {
       min_sell_price: null,
       suggested_list_price: null,
       pricing_error:
-        `Platform fee plus promoted-listing boost (${round2((item.platform_fee_pct || 0) * 100)}% + ${round2((item.boost_pct || 0) * 100)}%) ` +
+        `Platform fee plus promoted-listing boost (${round2(feePct * 100)}% + ${round2(boostPct * 100)}%) ` +
         'consumes 100% or more of the sale price, so no break-even price exists. ' +
         'Reduce the platform fee or the ad boost.',
       fee_divisor: divisor
     };
   }
 
-  // MED-10: est_shipping_cost and platform_flat_fee default to 0 if not applicable.
-  // true_total_cost safely defaults to 0 for un-costed drafts or $0 acquisition items.
-  const costBasis = (item.true_total_cost || 0) + (item.est_shipping_cost || 0) + (item.platform_flat_fee || 0);
-  const min_sell_price = round2(costBasis / divisor);
+  // MED-10: est_shipping_cost, buyer_shipping_cost, and platform_flat_fee default to 0 if not applicable.
+  // Buyer-paid shipping offsets outbound shipping after platform FVF is deducted on buyer shipping.
+  const buyerShipping = Math.max(0, Number(item.buyer_shipping_cost) || 0);
+  const costBasis = (item.true_total_cost || 0) + (item.est_shipping_cost || 0) + (item.platform_flat_fee || 0) - (buyerShipping * (1 - feePct));
+  const min_sell_price = round2(Math.max(0, costBasis / divisor));
 
   // MED-10: target_margin_pct defaults to 0 (no markup) if omitted.
   const suggested_list_price = round2(min_sell_price * (1 + (item.target_margin_pct || 0)));
@@ -612,6 +614,7 @@ export function computeAgingDecaySuggestion(item = {}, platformSchedule = {}, op
   const floorCalc = computePricingFloors({
     true_total_cost: Number(item.true_total_cost ?? item.unit_price ?? 0) || 0,
     est_shipping_cost: Number(item.est_shipping_cost ?? 0) || 0,
+    buyer_shipping_cost: Number(item.buyer_shipping_cost ?? 0) || 0,
     platform_flat_fee: Number(flatFee) || 0,
     platform_fee_pct: Number(feePct) || 0,
     boost_pct: Number(boostPct) || 0,
@@ -695,6 +698,7 @@ export function compareChannelEconomics(item = {}, options = {}) {
   const floorCalc = computePricingFloors({
     true_total_cost: cogs,
     est_shipping_cost: shippingCost,
+    buyer_shipping_cost: shippingCharged,
     platform_flat_fee: flatFee,
     platform_fee_pct: feePct,
     boost_pct: promotedRate,

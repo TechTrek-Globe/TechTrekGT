@@ -330,6 +330,20 @@ export function isPristineAuctionItem(item = {}, invoice = {}) {
   return /^(?:Batch\s+)?\d{6,8}$/i.test(invRef);
 }
 
+export const PRISTINE_DEFAULT_CONDITION_NOTE = 'Like new from smoke free collection. Please review the listing photos carefully for specifics.';
+
+/**
+ * Resolves default condition notes/description for Pristine Auction items
+ * without overwriting explicit user notes or Authentic Used / Game-Used items.
+ */
+export function resolveDefaultConditionNotes(item = {}, invoice = {}) {
+  const explicit = String(item?.condition_notes || '').trim();
+  if (explicit) return explicit;
+  if (isAuthenticUsedMemorabilia(item)) return '';
+  if (isPristineAuctionItem(item, invoice)) return PRISTINE_DEFAULT_CONDITION_NOTE;
+  return '';
+}
+
 /**
  * Resolves effective condition without overwriting explicit user values.
  * Pristine Auction signed items default to "Like New" unless game/stage-used signals exist.

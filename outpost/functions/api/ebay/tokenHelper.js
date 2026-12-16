@@ -1391,7 +1391,10 @@ async function resolveSellerBusinessProfiles(env, accessToken, { isFreeShipping,
     }
 
     const chosenReturn = returnPolicies.find(p => (p.categoryTypes || []).some(c => c.default)) || returnPolicies[0];
-    const chosenPayment = paymentPolicies.find(p => (p.categoryTypes || []).some(c => c.default)) || paymentPolicies[0];
+    const chosenPayment = paymentPolicies.find(p => p.immediatePay === true && (p.categoryTypes || []).some(c => c.default))
+      || paymentPolicies.find(p => p.immediatePay === true)
+      || paymentPolicies.find(p => (p.categoryTypes || []).some(c => c.default))
+      || paymentPolicies[0];
 
     if (!chosenFulfill?.fulfillmentPolicyId || !chosenReturn?.returnPolicyId || !chosenPayment?.paymentPolicyId) {
       return null;
@@ -1588,6 +1591,69 @@ export async function reviseEbayListing(env, accessToken, listingId, listingData
   throw err;
 }
 
+async function suggestEbayLeafCategory(tradingEndpoint, accessToken, query, isSandbox = false) {
+  const cleanQuery = String(query || '')
+    .replace(/["'🖋️🏆🎸⚾🏈🏀🏒]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 100);
+  if (!cleanQuery) return null;
+
+  // 1. Primary: eBay Commerce Taxonomy API (returns guaranteed leaf categories)
+  try {
+    const taxonomyHost = isSandbox ? 'https://api.sandbox.ebay.com' : 'https://api.ebay.com';
+    const taxUrl = `${taxonomyHost}/commerce/taxonomy/v1/category_tree/0/get_category_suggestions?q=${encodeURIComponent(cleanQuery)}`;
+    const taxRes = await fetchWithTimeout(taxUrl, {
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${accessToken}`,
+        'Accept': 'application/json'
+      }
+    }, 6000);
+    if (taxRes.ok) {
+      const data = await taxRes.json().catch(() => ({}));
+      const suggestions = Array.isArray(data?.categorySuggestions) ? data.categorySuggestions : [];
+      for (const s of suggestions) {
+        const cid = String(s?.category?.categoryId || '').trim();
+        if (cid && /^\d+$/.test(cid)) {
+          return cid;
+        }
+      }
+    }
+  } catch (_) {}
+
+  // 2. Fallback: Trading API GetSuggestedCategories
+  const xml = `<?xml version="1.0" encoding="utf-8"?>
+<GetSuggestedCategoriesRequest xmlns="urn:ebay:apis:eBLBaseComponents">
+  <RequesterCredentials>
+    <eBayAuthToken>${xmlEscape(accessToken)}</eBayAuthToken>
+  </RequesterCredentials>
+  <Query>${xmlEscape(cleanQuery)}</Query>
+</GetSuggestedCategoriesRequest>`;
+  try {
+    const res = await fetchWithTimeout(tradingEndpoint, {
+      method: 'POST',
+      headers: {
+        'X-EBAY-API-SITEID': '0',
+        'X-EBAY-API-COMPATIBILITY-LEVEL': '967',
+        'X-EBAY-API-CALL-NAME': 'GetSuggestedCategories',
+        'X-EBAY-API-IAF-TOKEN': accessToken,
+        'Content-Type': 'text/xml'
+      },
+      body: xml
+    }, 6000);
+    const text = await res.text();
+    const blockMatch = text.match(/<SuggestedCategory>([\s\S]*?)<\/SuggestedCategory>/i);
+    if (blockMatch) {
+      const catId = extractXmlTag(blockMatch[1], 'CategoryID');
+      if (catId && /^\d+$/.test(catId.trim())) {
+        return catId.trim();
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
 /**
  * Creates a new fixed-price Buy-It-Now listing on eBay via Trading API (AddFixedPriceItem).
  * Automatically resolves seller Business Policies (SellerProfiles) when opted in, or uses
@@ -1615,25 +1681,19 @@ export async function createEbayListing(env, accessToken, listingData = {}) {
   const cleanSku = String(listingData.sku || '').trim().slice(0, 50);
   const conditionId = resolveEbayConditionId(listingData.conditionId, listingData.condition);
 
-  // Category ID resolution (leaf categories for sports & entertainment memorabilia)
+  const isSandbox = isEbaySandbox(env);
+  const tradingEndpoint = isSandbox
+    ? 'https://api.sandbox.ebay.com/ws/api.dll'
+    : 'https://api.ebay.com/ws/api.dll';
+
+  // Category ID resolution: local category heuristics first; if eBay rejects with Error 87
+  // (non-leaf), createEbayListing automatically queries GetSuggestedCategories and retries.
   let categoryId = String(listingData.categoryId || listingData.category_id || '').trim();
   if (!categoryId) {
     const cat = String(listingData.category || '').toLowerCase();
     const ttl = title.toLowerCase();
     if (cat.includes('card') || ttl.includes('card') || ttl.includes('psa') || ttl.includes('bgs') || ttl.includes('beckett')) {
       categoryId = '213';
-    } else if (cat.includes('jersey') || ttl.includes('jersey')) {
-      categoryId = '27276';
-    } else if (cat.includes('baseball') || ttl.includes('baseball')) {
-      categoryId = '27260';
-    } else if (cat.includes('bat') || ttl.includes(' bat')) {
-      categoryId = '27261';
-    } else if (cat.includes('helmet') || ttl.includes('helmet')) {
-      categoryId = '27272';
-    } else if (cat.includes('photo') || ttl.includes('8x10') || ttl.includes('16x20') || ttl.includes('photo')) {
-      categoryId = '27279';
-    } else if (cat.includes('guitar') || cat.includes('pickguard') || ttl.includes('guitar') || ttl.includes('pickguard')) {
-      categoryId = '104999';
     } else if (cat.includes('media') || cat.includes('book') || cat.includes('dvd')) {
       categoryId = '267';
     } else if (cat.includes('electronic') || cat.includes('computer')) {
@@ -1667,13 +1727,9 @@ export async function createEbayListing(env, accessToken, listingData = {}) {
   const shippingCost = isFreeShipping
     ? '0.00'
     : (Number.isFinite(parsedShippingCost) && parsedShippingCost > 0 ? parsedShippingCost : 4.95).toFixed(2);
-  const postalCode = listingData.postalCode || '95125';
+  const postalCode = listingData.postalCode || '30033';
+  const itemLocation = listingData.location || 'Decatur, GA';
   const quantity = Math.max(1, parseInt(listingData.quantity, 10) || 1);
-
-  const isSandbox = isEbaySandbox(env);
-  const tradingEndpoint = isSandbox
-    ? 'https://api.sandbox.ebay.com/ws/api.dll'
-    : 'https://api.ebay.com/ws/api.dll';
 
   const picturesXml = pictureUrls
     .map(url => `<PictureURL>${xmlEscape(url)}</PictureURL>`)
@@ -1688,7 +1744,7 @@ export async function createEbayListing(env, accessToken, listingData = {}) {
     buyerShippingCost: Number(shippingCost)
   });
 
-  const buildAddXml = ({ useProfiles = Boolean(sellerProfiles), shippingService = 'ShippingMethodStandard' } = {}) => {
+  const buildAddXml = ({ useProfiles = Boolean(sellerProfiles), shippingService = 'ShippingMethodStandard', overrideCategoryId = null } = {}) => {
     const policySectionXml = useProfiles && sellerProfiles
       ? `${sellerProfiles.shipping.isCalculated ? `
     <ShippingPackageDetails>
@@ -1742,13 +1798,15 @@ export async function createEbayListing(env, accessToken, listingData = {}) {
     <Title>${xmlEscape(title)}</Title>
     <Description><![CDATA[${cleanCdataHtml}]]></Description>
     <PrimaryCategory>
-      <CategoryID>${xmlEscape(categoryId)}</CategoryID>
+      <CategoryID>${xmlEscape(overrideCategoryId || categoryId)}</CategoryID>
     </PrimaryCategory>
     <CategoryMappingAllowed>true</CategoryMappingAllowed>
     <StartPrice currencyID="USD">${formattedPrice}</StartPrice>
     <ConditionID>${conditionId}</ConditionID>
     <Country>US</Country>
     <Currency>USD</Currency>
+    <AutoPay>true</AutoPay>
+    <Location>${xmlEscape(itemLocation)}</Location>
     <ListingDuration>GTC</ListingDuration>
     <ListingType>FixedPriceItem</ListingType>
     <Quantity>${quantity}</Quantity>
@@ -1779,6 +1837,18 @@ export async function createEbayListing(env, accessToken, listingData = {}) {
   let text = await postAddRequest(buildAddXml({ useProfiles: Boolean(sellerProfiles), shippingService: 'ShippingMethodStandard' }));
   let ack = extractXmlTag(text, 'Ack') || 'Failure';
   let itemId = extractXmlTag(text, 'ItemID');
+
+  // Automatic fallback if Error 87 occurs (non-leaf CategoryID)
+  if (ack !== 'Success' && ack !== 'Warning') {
+    const catErr = extractTradingApiError(text, '');
+    if (catErr.errCode === '87' || /not a leaf category/i.test(catErr.errMsg || '')) {
+      const suggestedCat = await suggestEbayLeafCategory(tradingEndpoint, accessToken, `${listingData.category || ''} ${title}`, isSandbox);
+      const retryCat = (suggestedCat && suggestedCat !== categoryId) ? suggestedCat : '212';
+      text = await postAddRequest(buildAddXml({ useProfiles: Boolean(sellerProfiles), shippingService: 'ShippingMethodStandard', overrideCategoryId: retryCat }));
+      ack = extractXmlTag(text, 'Ack') || 'Failure';
+      itemId = extractXmlTag(text, 'ItemID');
+    }
+  }
 
   // Automatic fallback if Error 37 occurs on inline ShippingDetails / ShippingService
   if (ack !== 'Success' && ack !== 'Warning' && !sellerProfiles) {

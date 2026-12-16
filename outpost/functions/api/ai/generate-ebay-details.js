@@ -60,14 +60,21 @@ function extractTextFromGeminiResponse(data) {
 }
 
 const GEMINI_MODELS = [
-  { id: 'gemini-3.5-flash-lite', timeoutMs: 8000 },
-  { id: 'gemini-3.8-flash', timeoutMs: 10000 },
-  { id: 'gemini-2.5-flash', timeoutMs: 10000 }
+  { id: 'gemini-3.5-flash-lite', timeoutMs: 13000 },
+  { id: 'gemini-3.8-flash', timeoutMs: 9000 },
+  { id: 'gemini-2.5-flash-lite', timeoutMs: 8000 },
+  { id: 'gemini-2.5-flash', timeoutMs: 9000 }
 ];
 const TRANSIENT_GEMINI_STATUSES = new Set([429, 500, 502, 503, 504]);
-const TOTAL_GEMINI_BUDGET_MS = 14000;
+const TOTAL_GEMINI_BUDGET_MS = 22000;
 
 function buildGeminiUpstreamError(status, lastError) {
+  if (status === 402) {
+    return Object.assign(
+      new Error('Gemini API prepayment credits depleted (402). Please check billing or backup key.'),
+      { statusCode: 402 }
+    );
+  }
   if (status === 401 || status === 403) {
     return Object.assign(
       new Error(`Gemini API authentication failed (${status}). Please check GEMINI_API_KEY configuration.`),
@@ -189,8 +196,8 @@ async function callGeminiWithFallback(apiKey, systemInstruction, userPrompt, res
         const errBody = await res.text().catch(() => '');
         console.warn(`[generate-ebay-details] ${modelId} attempt ${attempt + 1} returned ${res.status}: ${errBody.slice(0, 200)}`);
 
-        // Auth or client request errors will not succeed on retry or alternate models
-        if (res.status === 401 || res.status === 403) {
+        // Auth, billing/credits, or client request errors will not succeed on retry or alternate models on the same key
+        if (res.status === 401 || res.status === 402 || res.status === 403) {
           throw buildGeminiUpstreamError(res.status, null);
         }
         if (!TRANSIENT_GEMINI_STATUSES.has(res.status)) {
@@ -264,17 +271,46 @@ export async function generateAiListingDetails(env, itemData = {}) {
   const {
     title = '',
     brand = '',
+    model = '',
     productType = '',
     itemSubtype = '',
+    itemType = '',
     color = '',
     condition = '',
     conditionHeader = '',
     conditionSubheader = '',
     authType = '',
+    authenticator = '',
+    certNumber = '',
+    athletePerson = '',
+    teamOrBand = '',
+    inscription = '',
+    size = '',
+    jerseyStyle = '',
+    jerseyNumber = '',
+    equipmentModel = '',
+    guitarType = '',
+    instrumentFinish = '',
+    mediaFormat = '',
+    albumTitle = '',
+    photoFinish = '',
+    cardYear = '',
+    cardSet = '',
+    cardNumber = '',
+    parallelSerial = '',
+    cardGrade = '',
+    autoGrade = '',
+    signedSurface = '',
+    signatureLocation = '',
+    caseIncluded = false,
+    includedInSale = '',
+    upc = '',
+    ean = '',
     framingStatus = '',
     frameDimensions = '',
     inkColor = '',
     dimensions = '',
+    bundleItems = [],
     notes = '',
     specs = '',
     features = ''
@@ -326,19 +362,51 @@ export async function generateAiListingDetails(env, itemData = {}) {
 
   const cleanNotes = stripInternalTrackingNotes(trimmedNotes);
 
+  const bundleSummary = Array.isArray(bundleItems) && bundleItems.length > 0
+    ? bundleItems.map(b => b?.item_name || b).filter(Boolean).join('; ')
+    : '';
+
   const promptLines = [
     `Item Title: ${trimmedTitle || 'Authentic Item'}`,
-    brand.trim() ? `Brand: ${brand.trim()}` : null,
-    productType.trim() ? `Product Type / Category: ${productType.trim()}${itemSubtype.trim() ? ` (${itemSubtype.trim()})` : ''}` : null,
-    color.trim() ? `Color: ${color.trim()}` : null,
-    condition.trim() ? `Condition: ${condition.trim()}` : null,
-    (conditionHeader.trim() || conditionSubheader.trim())
-      ? `Condition Notes: ${[conditionHeader.trim(), conditionSubheader.trim()].filter(Boolean).join(' : ')}`
+    String(brand || '').trim() ? `Brand: ${String(brand).trim()}` : null,
+    String(model || '').trim() ? `Model: ${String(model).trim()}` : null,
+    String(productType || '').trim() ? `Product Type / Category: ${String(productType).trim()}${String(itemSubtype || '').trim() ? ` (${String(itemSubtype).trim()})` : ''}` : null,
+    String(itemType || '').trim() ? `Item Profile: ${String(itemType).trim()}` : null,
+    String(athletePerson || '').trim() ? `Signer / Athlete / Artist: ${String(athletePerson).trim()}` : null,
+    String(teamOrBand || '').trim() ? `Team / Band / Franchise: ${String(teamOrBand).trim()}` : null,
+    String(inscription || '').trim() ? `Inscription: ${String(inscription).trim()}` : null,
+    String(authenticator || '').trim() ? `Authentication: ${String(authenticator).trim()}${String(certNumber || '').trim() ? ` (Cert #${String(certNumber).trim()})` : ''}` : null,
+    String(authType || '').trim() ? `Authentication Tier: ${String(authType).trim()}` : null,
+    String(color || '').trim() ? `Color / Finish: ${String(color).trim()}` : null,
+    String(condition || '').trim() ? `Condition: ${String(condition).trim()}` : null,
+    (String(conditionHeader || '').trim() || String(conditionSubheader || '').trim())
+      ? `Condition Notes: ${[String(conditionHeader || '').trim(), String(conditionSubheader || '').trim()].filter(Boolean).join(' : ')}`
       : null,
-    authType.trim() ? `Authentication Tier: ${authType.trim()}` : null,
-    framingStatus.trim() ? `Display / Framing: ${framingStatus.trim()}${frameDimensions.trim() ? ` (${frameDimensions.trim()})` : ''}` : null,
-    inkColor.trim() ? `Ink Color: ${inkColor.trim()}` : null,
-    dimensions.trim() ? `Dimensions: ${dimensions.trim()}` : null,
+    String(framingStatus || '').trim() ? `Display / Framing: ${String(framingStatus).trim()}${String(frameDimensions || '').trim() ? ` (${String(frameDimensions).trim()})` : ''}` : null,
+    String(size || '').trim() ? `Size: ${String(size).trim()}` : null,
+    String(jerseyStyle || '').trim() ? `Jersey Style: ${String(jerseyStyle).trim()}` : null,
+    String(jerseyNumber || '').trim() ? `Jersey Number: ${String(jerseyNumber).trim()}` : null,
+    String(equipmentModel || '').trim() ? `Equipment Model: ${String(equipmentModel).trim()}` : null,
+    String(guitarType || '').trim() ? `Guitar Type: ${String(guitarType).trim()}` : null,
+    String(instrumentFinish || '').trim() ? `Instrument Finish: ${String(instrumentFinish).trim()}` : null,
+    String(mediaFormat || '').trim() ? `Media Format: ${String(mediaFormat).trim()}` : null,
+    String(albumTitle || '').trim() ? `Album Title: ${String(albumTitle).trim()}` : null,
+    String(photoFinish || '').trim() ? `Photo Finish: ${String(photoFinish).trim()}` : null,
+    String(cardYear || '').trim() ? `Card Year: ${String(cardYear).trim()}` : null,
+    String(cardSet || '').trim() ? `Card Set: ${String(cardSet).trim()}` : null,
+    String(cardNumber || '').trim() ? `Card Number: ${String(cardNumber).trim()}` : null,
+    String(parallelSerial || '').trim() ? `Parallel / Serial #: ${String(parallelSerial).trim()}` : null,
+    String(cardGrade || '').trim() ? `Card Grade: ${String(cardGrade).trim()}` : null,
+    String(autoGrade || '').trim() ? `Auto Grade: ${String(autoGrade).trim()}` : null,
+    String(signedSurface || '').trim() ? `Signed Surface: ${String(signedSurface).trim()}` : null,
+    String(signatureLocation || '').trim() ? `Signature Location: ${String(signatureLocation).trim()}` : null,
+    caseIncluded ? 'Case / Display Included: Yes' : null,
+    String(inkColor || '').trim() ? `Ink Color: ${String(inkColor).trim()}` : null,
+    String(dimensions || '').trim() ? `Dimensions: ${String(dimensions).trim()}` : null,
+    String(upc || '').trim() ? `UPC: ${String(upc).trim()}` : null,
+    String(ean || '').trim() ? `EAN: ${String(ean).trim()}` : null,
+    String(includedInSale || '').trim() ? `Included in Sale: ${String(includedInSale).trim()}` : null,
+    bundleSummary ? `Bundled Items Included Together: ${bundleSummary}` : null,
     flags.isCustomJersey ? 'Variant Flag: Custom Stitched Collectible Jersey (never use official/authentic jersey or pro brand names)' : null,
     specsText ? `Technical Specifications:\n${specsText}` : null,
     featuresText ? `Features / Highlights:\n${featuresText}` : null,
@@ -418,6 +486,10 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     itemData.certNumber ? `Cert #: ${itemData.certNumber}` : null,
     itemData.inscription ? `Inscription / Milestone: ${itemData.inscription}` : null,
     itemData.size ? `Wearable Size: ${itemData.size}` : null,
+    itemData.framingStatus ? `Framing / Display: ${itemData.framingStatus}${itemData.frameDimensions ? ` (${itemData.frameDimensions})` : ''}` : null,
+    itemData.dimensions ? `Dimensions: ${itemData.dimensions}` : null,
+    itemData.includedInSale ? `Included in Sale: ${itemData.includedInSale}` : null,
+    Array.isArray(itemData.bundleItems) && itemData.bundleItems.length > 0 ? `Bundled Items Included: ${itemData.bundleItems.map(b => b?.item_name || b).filter(Boolean).join('; ')}` : null,
     itemData.targetNet ? `Target Net Payout USD: ${itemData.targetNet}` : null,
     flags.isCustomJersey ? 'Variant Flag: Custom Stitched Jersey (zero protected brands)' : null,
     flags.isPickguardSignedGuitar ? 'Variant Flag: Signed Pickguard mounted to generic display acoustic guitar' : null,
@@ -440,6 +512,12 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     ...baseline,
     ...(aiJson && typeof aiJson === 'object' ? aiJson : {})
   };
+  if (baseline.item_specifics || aiJson?.item_specifics) {
+    merged.item_specifics = {
+      ...(baseline.item_specifics || {}),
+      ...(aiJson?.item_specifics && typeof aiJson.item_specifics === 'object' ? aiJson.item_specifics : {})
+    };
+  }
 
   // Enforce deterministic pricing, logistics, brand nulling, and sanitization invariants
   merged.pricing_guidance = baseline.pricing_guidance;

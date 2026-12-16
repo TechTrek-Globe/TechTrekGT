@@ -326,6 +326,16 @@ export function InventoryGridRow({
           {item.athlete_person && (
             <p className="text-slate-400 text-[10px] pointer-events-none truncate leading-none mt-0.5 font-medium">{cleanAthleteName(item.athlete_person)}</p>
           )}
+          {Array.isArray(item.bundle_children) && item.bundle_children.length > 0 && (
+            <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.2 rounded text-[9px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+              Bundle ({item.bundle_children.length + 1})
+            </span>
+          )}
+          {item.bundle_parent && (
+            <span className="inline-flex items-center gap-1 mt-1 px-1.5 py-0.2 rounded text-[9px] font-semibold bg-slate-800 text-cyan-300 border border-cyan-500/30 truncate max-w-full" title={`Tied to ${item.bundle_parent.item_name}`}>
+              Tied -&gt; {item.bundle_parent.item_name}
+            </span>
+          )}
         </td>
       )}
 
@@ -443,9 +453,10 @@ export function InventoryGridRow({
           className="px-3 py-1.5 whitespace-nowrap overflow-hidden text-xs font-mono"
         >
           {(() => {
+            const hasBundleKids = Array.isArray(item.bundle_children) && item.bundle_children.length > 0;
             const listVal = Number(item.current_list_price) || 0;
-            const floorVal = Number(item.floor_price || item.min_sell_price) || 0;
-            const landedVal = Number(item.true_total_cost) || 0;
+            const floorVal = Number(hasBundleKids ? (item.bundle_floor_price || item.floor_price || item.min_sell_price) : (item.floor_price || item.min_sell_price)) || 0;
+            const landedVal = Number(hasBundleKids ? (item.bundle_landed_cost ?? item.true_total_cost) : item.true_total_cost) || 0;
             let badge = null;
             if (listVal > 0 && floorVal > 0) {
               if (listVal < floorVal) {

@@ -29,10 +29,11 @@ export async function onRequestGet(context) {
         i.date_acquired, i.date_listed, i.purchase_date, i.created_at,
         i.last_repriced_at, i.reprice_locked, i.reprice_tier,
         i.ebay_listing_id, i.image_url,
-        inv.invoice_ref
+        inv.invoice_ref,
+        COALESCE((SELECT SUM(bc.true_total_cost) FROM auction_items bc WHERE bc.bundle_parent_id = i.id AND bc.user_id = i.user_id), 0) AS bundle_children_cost
       FROM auction_items i
       LEFT JOIN auction_invoices inv ON i.invoice_id = inv.id
-      WHERE i.user_id = ? AND i.status = 'Listed'
+      WHERE i.user_id = ? AND i.status = 'Listed' AND i.bundle_parent_id IS NULL
       ORDER BY COALESCE(i.date_listed, i.created_at) ASC
     `).bind(payload.userId).all();
 
@@ -63,7 +64,11 @@ export async function onRequestGet(context) {
     let atFloorCount = 0;
 
     const allCandidates = items.map(item => {
-      const suggestion = computeAgingDecaySuggestion(item, platformSchedule);
+      const bundleChildrenCost = Number(item.bundle_children_cost || 0);
+      const effectiveItem = bundleChildrenCost > 0
+        ? { ...item, true_total_cost: Number(item.true_total_cost || 0) + bundleChildrenCost }
+        : item;
+      const suggestion = computeAgingDecaySuggestion(effectiveItem, platformSchedule);
       if (tierCounts[suggestion.tier] !== undefined) {
         tierCounts[suggestion.tier]++;
       }

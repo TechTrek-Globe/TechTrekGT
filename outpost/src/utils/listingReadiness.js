@@ -14,15 +14,7 @@ export function getCategoryShippingDefault(category = '', framingStatus = '') {
   if (framing.startsWith('Framed') || cat === 'Framed Photo') return 18.00;
   if (cat === 'Guitar') return 45.00;
   if (cat === 'Helmet' || cat === 'Bat' || cat === 'Basketball') return 14.50;
-  if (['Electronics', 'Tools', 'Automotive', 'Home & Kitchen'].includes(cat)) return 9.50;
-  if ([
-    'Jersey', 'Clothing', 'Mini Helmet', 'Football', 'Glove',
-    'Mask', 'CD / Vinyl', 'Album Flat', 'Pickguard', 'Drumhead'
-  ].includes(cat)) {
-    return 7.50;
-  }
-  if (cat === 'Card' || cat === 'Books & Media') return 4.75;
-  return 6.50;
+  return 6.95;
 }
 
 const UNCERTIFIED_AUTH_NAMES = new Set([

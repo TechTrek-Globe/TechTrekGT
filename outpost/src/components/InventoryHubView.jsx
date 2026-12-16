@@ -278,13 +278,16 @@ export function InventoryHubView({ onNavigate }) {
   const handleModalItemUpdated = useCallback((id, patch, meta) => {
     updateItemLocal(id, patch);
     setEditModalItem(prev => (prev?.id === id ? { ...prev, ...patch } : prev));
+    if (meta?.bundleChanged) {
+      fetchItems();
+    }
     if (patch?.status === 'Sold' && !meta?.fromEbaySync && !meta?.sale) {
       const fullItem = items.find(it => it.id === id);
       handleMarkSold(fullItem ? { ...fullItem, ...patch } : { id, ...patch });
     } else if (patch?.status === 'Listed' && (patch?.ebay_listing_id || meta?.fromEbaySync)) {
       setStatusFilter('Listed');
     }
-  }, [updateItemLocal, items, setStatusFilter]);
+  }, [updateItemLocal, fetchItems, items, setStatusFilter]);
 
   const handleItemLocalUpdate = useCallback((id, patch, meta) => {
     updateItemLocal(id, patch);

@@ -56,11 +56,15 @@ export async function onRequestPost(context) {
     if (!item) return err('Item not found', 404);
 
     let targetListingId = body.ebay_listing_id || item.ebay_listing_id;
+    let sharesBundleListing = false;
     if (targetListingId && targetListingId !== item.ebay_listing_id) {
       const existingListing = await env.DB.prepare(
-        'SELECT id, sku, item_name, status, user_id FROM auction_items WHERE ebay_listing_id = ? AND id != ? LIMIT 1'
+        'SELECT id, sku, item_name, status, user_id, bundle_parent_id FROM auction_items WHERE ebay_listing_id = ? AND id != ? LIMIT 1'
       ).bind(targetListingId, itemId).first();
-      if (existingListing) {
+      if (existingListing && existingListing.user_id === payload.userId &&
+          (item.bundle_parent_id === existingListing.id || existingListing.bundle_parent_id === itemId)) {
+        sharesBundleListing = true;
+      } else if (existingListing) {
         if (existingListing.user_id === payload.userId) {
           return err(
             `eBay listing #${targetListingId} is already linked to item "${existingListing.item_name}" (${existingListing.sku || existingListing.id}, status: ${existingListing.status}). Please unlink it first.`,
@@ -270,8 +274,8 @@ export async function onRequestPost(context) {
           updated_at = datetime('now')
         WHERE id = ? AND user_id = ?
       `).bind(
-        targetListingId || null,
-        newPrice || null,
+        sharesBundleListing ? null : (targetListingId || null),
+        sharesBundleListing ? null : (newPrice || null),
         liveImageUrl || null,
         newDateListed,
         newStatus,

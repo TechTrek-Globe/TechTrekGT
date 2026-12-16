@@ -40,7 +40,7 @@ export const DEFAULT_PLATFORM_FLAT_FEE = 0.40;
  * Rationale: USPS Ground Advantage / eBay standard label rate for a 1-2 lb
  * parcel with tracking, rounded up to cover the common padded-mailer case.
  */
-export const DEFAULT_EST_SHIPPING_COST = 6.50;
+export const DEFAULT_EST_SHIPPING_COST = 6.95;
 
 // ---------------------------------------------------------------------------
 // MARGIN

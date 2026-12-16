@@ -155,12 +155,13 @@ describe('Phase 1: listingReadiness & Data Health Helpers', () => {
     assert.equal(matchesDataHealthFilter(retail, 'below_floor'), false);
   });
 
-  test('getCategoryShippingDefault respects framing bump and retail defaults', () => {
+  test('getCategoryShippingDefault respects framing bump and 6.95 baseline', () => {
     assert.equal(getCategoryShippingDefault('Framed Photo'), 18.00);
     assert.equal(getCategoryShippingDefault('Jersey', 'Framed'), 18.00);
     assert.equal(getCategoryShippingDefault('Guitar'), 45.00);
-    assert.equal(getCategoryShippingDefault('Electronics'), 9.50);
-    assert.equal(getCategoryShippingDefault('Books & Media'), 4.75);
+    assert.equal(getCategoryShippingDefault('Bat'), 14.50);
+    assert.equal(getCategoryShippingDefault('Electronics'), 6.95);
+    assert.equal(getCategoryShippingDefault('Books & Media'), 6.95);
   });
 });
 

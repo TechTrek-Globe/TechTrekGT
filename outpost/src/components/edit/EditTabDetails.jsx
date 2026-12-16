@@ -30,8 +30,11 @@ import {
   CATEGORY_GROUP_LABELS,
   resolveCategoryGroup,
   isMemorabiliaCategory,
-  isFramedStatus
+  isFramedStatus,
+  resolveItemType,
+  computeAddonCost
 } from '../../utils/itemCategories';
+import { DynamicItemFields } from '../forms/DynamicItemFields';
 
 function normalizeHttps(url) {
   if (!url || typeof url !== 'string') return null;
@@ -1376,7 +1379,8 @@ export function EditTabDetails({ form, updateField, allCategories = [], item, on
                 onChange={e => {
                   const val = e.target.value;
                   const parsed = parseFloat(val);
-                  const autoLanded = !isNaN(parsed) ? (parsed + proratedNet).toFixed(2) : '';
+                  const addonTotal = computeAddonCost(form);
+                  const autoLanded = !isNaN(parsed) ? Math.max(0, parsed + proratedNet + addonTotal).toFixed(2) : '';
                   updateField('unit_price', val);
                   updateField('true_total_cost', autoLanded);
                 }}
@@ -1427,6 +1431,24 @@ export function EditTabDetails({ form, updateField, allCategories = [], item, on
           </div>
         </div>
       </div>
+
+      {/* 5b. Schema-Driven Package Specs & Post-Acquisition Add-On Costs */}
+      <DynamicItemFields
+        mode="full"
+        itemType={form.item_type || resolveItemType(form.category, form.item_name, Boolean(form.is_vinescout))}
+        values={form}
+        onChange={(key, val) => {
+          updateField(key, val);
+          if (key === 'addon_auth_cost' || key === 'addon_framing_cost' || key === 'addon_case_cost') {
+            const nextAddons = computeAddonCost({ ...form, [key]: val });
+            updateField('addon_cost', nextAddons);
+            const baseParsed = parseFloat(form.unit_price);
+            if (!isNaN(baseParsed)) {
+              updateField('true_total_cost', Math.max(0, baseParsed + proratedNet + nextAddons).toFixed(2));
+            }
+          }
+        }}
+      />
 
       {/* 6. Target Listing Window & Internal Warehouse Notes */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

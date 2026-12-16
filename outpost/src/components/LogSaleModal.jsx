@@ -295,7 +295,7 @@ export function LogSaleModal({ open, isOpen, saleToEdit, preselectedItem, item, 
     if (!selectedItem) return null;
     const gross = parseFloat(grossSalePrice) || 0;
     const net = parseFloat(netEarnings) || 0;
-    const cost = selectedItem.true_total_cost || 0;
+    const cost = selectedItem.bundle_landed_cost ?? selectedItem.true_total_cost ?? 0;
     const netProfit = net - cost;
     const roiPct = cost > 0 ? netProfit / cost : 0;
     const deductions = Math.max(0, gross - net);
@@ -446,7 +446,7 @@ export function LogSaleModal({ open, isOpen, saleToEdit, preselectedItem, item, 
                   <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 mt-0.5">
                     <span>Category: <strong className="text-slate-300">{selectedItem.category || 'Memorabilia'}</strong></span>
                     {selectedItem.athlete_person && <span>Athlete: <strong className="text-slate-300">{selectedItem.athlete_person}</strong></span>}
-                    <span>True Cost: <strong className="text-amber-400">{fmtCurrency(selectedItem.true_total_cost)}</strong></span>
+                    <span>{selectedItem.bundle_children?.length ? 'Bundle Cost' : 'True Cost'}: <strong className="text-amber-400">{fmtCurrency(selectedItem.bundle_landed_cost ?? selectedItem.true_total_cost)}</strong></span>
                   </div>
                 </div>
                 {!isEdit && !preselectedItem && (
@@ -493,8 +493,8 @@ export function LogSaleModal({ open, isOpen, saleToEdit, preselectedItem, item, 
                           <p className="text-[10px] text-slate-500">{it.category} · {it.athlete_person || 'Unspecified'} · Ref: {it.invoice_ref || 'None'}</p>
                         </div>
                         <div className="text-right">
-                          <span className="text-slate-300 font-semibold">{fmtCurrency(it.true_total_cost)}</span>
-                          <p className="text-[10px] text-emerald-400">Min: {fmtCurrency(it.min_sell_price)}</p>
+                          <span className="text-slate-300 font-semibold">{fmtCurrency(it.bundle_landed_cost ?? it.true_total_cost)}</span>
+                          <p className="text-[10px] text-emerald-400">Min: {fmtCurrency(it.bundle_floor_price ?? it.min_sell_price)}</p>
                         </div>
                       </button>
                     ))

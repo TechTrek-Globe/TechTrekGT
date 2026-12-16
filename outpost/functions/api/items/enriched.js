@@ -8,7 +8,9 @@ import {
   normalizeHttps
 } from '../../utils/ebayUtils.js';
 import { checkRateLimit } from '../../utils/rateLimit.js';
+import { computePricingFloors } from '../../utils/auction.js';
 import { resolveDefaultItemCondition } from '../../../src/utils/itemCategories.js';
+import { resolveItemType } from '../../utils/itemTypeSchema.js';
 
 // ============================================================
 // GET /api/items/enriched
@@ -190,7 +192,7 @@ export async function onRequestGet(context) {
     const rowsSql = 'SELECT '
       + 'i.*, '
       + 'inv.invoice_ref, '
-      + "json_object('inv_discount', inv.discount, 'inv_shipping', inv.shipping, 'inv_tax', inv.tax) AS _inv_json, "
+      + "json_object('inv_discount', inv.discount, 'inv_shipping', inv.shipping, 'inv_tax', inv.tax, 'inv_buyers_premium', inv.buyers_premium) AS _inv_json, "
       + "json_object('comp_id', c.id, 'comp_1', c.comp_1, 'comp_2', c.comp_2, 'comp_3', c.comp_3, 'manual_avg', c.manual_avg, 'live_avg', c.live_avg, 'active_comp_1', c.active_comp_1, 'active_comp_2', c.active_comp_2, 'active_comp_3', c.active_comp_3, 'active_avg', c.active_avg, 'sold_count', c.sold_count, 'comp_ebay_search_url', c.ebay_search_url, 'recommended_list_price', c.recommended_list_price, 'comp_updated_at', c.updated_at) AS _comp_json, "
       + "json_object('sale_id', s.id, 'gross_sale_price', s.gross_sale_price, 'buyer_shipping_paid', s.buyer_shipping_paid, 'actual_shipping_cost', s.actual_shipping_cost, 'platform_fees_amt', s.platform_fees_amt, 'promoted_listing_fee', s.promoted_listing_fee, 'net_proceeds', s.net_proceeds, 'net_profit', s.net_profit, 'buyer_handle', s.buyer_handle, 'ebay_order_id', s.ebay_order_id, 'fee_reconciled_at', s.fee_reconciled_at) AS _sale_json, "
       + "json_object('recon_final_value_fee', r.final_value_fee, 'recon_promoted_listing_fee', r.promoted_listing_fee, 'recon_shipping_label_cost', r.shipping_label_cost) AS _recon_json "
@@ -285,6 +287,26 @@ export async function onRequestGet(context) {
       }
       rows = await env.DB.prepare(rowsSql).bind(...bindings, limit, offset).all();
     }
+
+    let bundleChildrenMap = new Map();
+    let bundleParentsMap = new Map();
+    try {
+      const [childRows, parentRows] = await Promise.all([
+        env.DB.prepare(
+          'SELECT id, bundle_parent_id, item_name, sku, category, status, true_total_cost, authenticator, cert_number, image_url FROM auction_items WHERE user_id = ? AND bundle_parent_id IS NOT NULL ORDER BY created_at ASC'
+        ).bind(payload.userId).all(),
+        env.DB.prepare(
+          'SELECT DISTINCT p.id, p.item_name, p.sku, p.status, p.ebay_listing_id FROM auction_items p JOIN auction_items c ON c.bundle_parent_id = p.id WHERE c.user_id = ? AND p.user_id = ?'
+        ).bind(payload.userId, payload.userId).all()
+      ]);
+      for (const ch of (childRows?.results || [])) {
+        if (!bundleChildrenMap.has(ch.bundle_parent_id)) bundleChildrenMap.set(ch.bundle_parent_id, []);
+        bundleChildrenMap.get(ch.bundle_parent_id).push(ch);
+      }
+      for (const pr of (parentRows?.results || [])) {
+        bundleParentsMap.set(pr.id, pr);
+      }
+    } catch (_) {}
 
     const parseJoinedJson = (raw) => {
       if (!raw) return {};
@@ -399,6 +421,31 @@ export async function onRequestGet(context) {
         framing_status: row.framing_status || null,
         source_vendor: row.source_vendor || null,
         storage_location: row.storage_location || null,
+        item_type: row.item_type || resolveItemType(row.category, row.item_name, isVineScout),
+        addon_cost: Number(row.addon_cost) || 0,
+        bundle_parent_id: row.bundle_parent_id || null,
+        bundle_parent: row.bundle_parent_id ? (bundleParentsMap.get(row.bundle_parent_id) || null) : null,
+        bundle_children: bundleChildrenMap.get(row.id) || [],
+        bundle_landed_cost: (() => {
+          const kids = bundleChildrenMap.get(row.id) || [];
+          const kidCost = kids.reduce((s, c) => s + (Number(c.true_total_cost) || 0), 0);
+          return Math.round(((Number(row.true_total_cost) || 0) + kidCost) * 100) / 100;
+        })(),
+        bundle_floor_price: (() => {
+          const kids = bundleChildrenMap.get(row.id) || [];
+          if (kids.length === 0) return row.floor_price || row.min_sell_price || null;
+          const kidCost = kids.reduce((s, c) => s + (Number(c.true_total_cost) || 0), 0);
+          const totalCost = Math.round(((Number(row.true_total_cost) || 0) + kidCost) * 100) / 100;
+          const p = computePricingFloors({
+            true_total_cost: totalCost,
+            est_shipping_cost: row.est_shipping_cost || 0,
+            platform_flat_fee: row.platform_flat_fee ?? 0,
+            platform_fee_pct: row.platform_fee_pct ?? 0,
+            boost_pct: row.boost_pct || 0,
+            target_margin_pct: row.target_margin_pct ?? 0
+          });
+          return p.pricing_error ? (row.floor_price || row.min_sell_price || null) : p.min_sell_price;
+        })(),
         ebay_search_url: searchUrl,
         image_url: normalizeHttps(imageUrl),
         user_note: userNote,

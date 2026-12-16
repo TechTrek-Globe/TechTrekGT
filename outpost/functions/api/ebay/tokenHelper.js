@@ -2322,7 +2322,14 @@ export async function reconcileAndSaveEbaySale(env, userId, item, orderData = nu
   const platformFeesAmt = parseFloat((finalValueFee + promotedListingFee + paymentProcessingFee + regulatoryFee).toFixed(2));
   const actualShippingCost = shippingLabelCost;
   const netProceeds = parseFloat((grossSalePrice + buyerShippingPaid - platformFeesAmt - actualShippingCost).toFixed(2));
-  const trueCost = item.true_total_cost || (item.unit_price || 0);
+  let bundleChildrenCost = 0;
+  if (env?.DB && item?.id) {
+    const bRow = await env.DB.prepare(
+      'SELECT COALESCE(SUM(true_total_cost), 0) AS c FROM auction_items WHERE bundle_parent_id = ? AND user_id = ?'
+    ).bind(item.id, userId).first().catch(() => null);
+    bundleChildrenCost = Number(bRow?.c || 0);
+  }
+  const trueCost = parseFloat(((item.true_total_cost || (item.unit_price || 0)) + bundleChildrenCost).toFixed(2));
   const netProfit = parseFloat((netProceeds - trueCost).toFixed(2));
   // T-09 item 2: roi_pct is NOT computed here. normalizeSaleInput derives it from
   // computeSaleMetrics using the same net_proceeds and true_total_cost, so this

@@ -1,5 +1,5 @@
 import { round2, computePricingFloors } from './formulaPreview.js';
-import { isPristineAuctionItem, resolveDefaultItemCondition } from './itemCategories.js';
+import { isPristineAuctionItem, resolveDefaultItemCondition, resolveItemType } from './itemCategories.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
@@ -229,21 +229,29 @@ export function extractMetadataFromTitle(title) {
     if (/uda/i.test(result.authenticator)) result.authenticator = 'Upper Deck';
   }
 
-  // 2. Category inference
+  // 2. Category inference (specific tokens checked before broader parent categories)
   if (/\b(jersey|uniform)\b/i.test(t)) result.category = 'Jersey';
-  else if (/\b(photo|8x10|16x20|picture|print|lithograph|litho)\b/i.test(t)) result.category = 'Photo';
+  else if (/\b(framed\s*photo)\b/i.test(t)) result.category = 'Framed Photo';
+  else if (/\b(album\s*flat|12x12)\b/i.test(t)) result.category = 'Album Flat';
+  else if (/\b(cd\b|vinyl|lp\b|record\s+album)\b/i.test(t)) result.category = 'CD / Vinyl';
+  else if (/\b(photo|8x10|11x14|16x20|picture|print|lithograph|litho)\b/i.test(t)) result.category = 'Photo';
   else if (/\b(card|rc|rookie|prizm|optic|hoops|topps|bowman|panini|fleer|slab|gem|graded)\b/i.test(t)) result.category = 'Card';
-  else if (/\b(baseball|rawlings|official league)\b/i.test(t)) result.category = 'Baseball';
+  else if (/\b(basketball|spalding\s+basketball|wilson\s+basketball)\b/i.test(t)) result.category = 'Basketball';
+  else if (/\b(baseball|rawlings|official\s+league|omlb)\b/i.test(t)) result.category = 'Baseball';
   else if (/\b(bat)\b/i.test(t)) result.category = 'Bat';
-  else if (/\b(football|wilson football|duke)\b/i.test(t)) result.category = 'Football';
-  else if (/\b(helmet|mini helmet|full size helmet)\b/i.test(t)) result.category = 'Helmet';
-  else if (/\b(mask|jason voorhees mask)\b/i.test(t)) result.category = 'Mask';
-  else if (/\b(glove|boxing glove)\b/i.test(t)) result.category = 'Glove';
+  else if (/\b(football|wilson\s+football|duke)\b/i.test(t)) result.category = 'Football';
+  else if (/\b(mini\s*helmet)\b/i.test(t)) result.category = 'Mini Helmet';
+  else if (/\b(helmet|full\s*size\s*helmet)\b/i.test(t)) result.category = 'Helmet';
+  else if (/\b(mask|jason\s+voorhees\s+mask)\b/i.test(t)) result.category = 'Mask';
+  else if (/\b(glove|boxing\s+glove)\b/i.test(t)) result.category = 'Glove';
   else if (/\b(poster)\b/i.test(t)) result.category = 'Poster';
   else if (/\b(puck)\b/i.test(t)) result.category = 'Puck';
-  else if (/\b(drum stick|drumstick)\b/i.test(t)) result.category = 'Drum Stick';
+  else if (/\b(pickguard|pick\s*guard)\b/i.test(t)) result.category = 'Pickguard';
+  else if (/\b(guitar|stratocaster|telecaster|les\s+paul|acoustic)\b/i.test(t)) result.category = 'Guitar';
+  else if (/\b(drumhead|drum\s*head)\b/i.test(t)) result.category = 'Drumhead';
+  else if (/\b(drum\s*stick|drumstick)\b/i.test(t)) result.category = 'Drum Stick';
   else if (/\b(funko|pop)\b/i.test(t)) result.category = 'Other';
-  else result.category = 'Memorabilia';
+  else result.category = 'Other Memorabilia';
 
   // 3. Sport / Genre inference
   if (/\b(basketball|nba|hoops|spalding|lakers|bulls|celtics|warriors|kemp|jordan|lebron|bryant|curry)\b/i.test(t)) result.sport_genre = 'Basketball';
@@ -269,6 +277,23 @@ export function extractMetadataFromTitle(title) {
   if (certMatch) {
     result.cert_number = certMatch[1];
   }
+
+  // 6. Quoted inscription extraction (e.g. Inscribed "HOF 99" or Inscribed 'Go Dawgs')
+  const inscMatch = t.match(/\binscribed\s+(?:"([^"]{1,60})"|'([^']{1,60})')/i);
+  if (inscMatch) {
+    result.inscription = (inscMatch[1] || inscMatch[2] || '').trim();
+  }
+
+  // 7. Framing & dimensions extraction
+  if (/\bframed\s*\+?\s*matted\b/i.test(t)) result.framing_status = 'Framed + Matted';
+  else if (/\b(?:custom\s+)?framed\b/i.test(t)) result.framing_status = 'Framed';
+
+  const dimMatch = t.match(/\b(8x10|11x14|16x20|18x24|24x36)\b/i);
+  if (dimMatch) {
+    result.dimensions = dimMatch[1].toLowerCase();
+  }
+
+  result.item_type = resolveItemType(result.category, t);
 
   return result;
 }
@@ -439,15 +464,20 @@ export async function parseAuctionWorkbook(buffer, onProgress = null) {
         source_vendor: resolvedVendor
       }, invMeta);
 
+      const resolvedCategory = String(rawCategory || inferred.category || 'Other Memorabilia').trim();
       const item = {
         id: `item-${crypto.randomUUID()}`,
         invoice_ref: invoiceRef,
         item_name: cleanItemName(itemName),
-        category: String(rawCategory || inferred.category || 'Memorabilia').trim(),
+        category: resolvedCategory,
+        item_type: resolveItemType(resolvedCategory, itemName),
         sport_genre: String(rawSport || inferred.sport_genre || '').trim(),
         athlete_person: String(rawAthlete || inferred.athlete_person || '').trim(),
         authenticator: String(rawAuth || inferred.authenticator || '').trim(),
         cert_number: String(rawCert || inferred.cert_number || '').trim(),
+        framing_status: inferred.framing_status || undefined,
+        inscription: inferred.inscription || undefined,
+        dimensions: inferred.dimensions || undefined,
         source_vendor: resolvedVendor,
         item_condition: resolvedCondition,
         unit_price: unitPrice,

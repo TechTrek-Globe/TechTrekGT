@@ -213,6 +213,13 @@ export async function onRequestPost(context) {
       flatFee = flatFee ?? (plat?.flat_fee || 0);
     }
 
+    const bundleKidsRow = await env.DB.prepare(
+      'SELECT COALESCE(SUM(true_total_cost), 0) AS c, COUNT(*) AS n FROM auction_items WHERE bundle_parent_id = ? AND user_id = ?'
+    ).bind(item_id, payload.userId).first().catch(() => null);
+    const bundleChildrenCost = Number(bundleKidsRow?.c || 0);
+    const hasBundleChildren = Number(bundleKidsRow?.n || 0) > 0;
+    const combinedCost = Math.round(((Number(item.true_total_cost) || 0) + bundleChildrenCost) * 100) / 100;
+
     // T-08: normalize + upsert. All auction_sales SQL now lives in utils/sales.js;
     // roi_pct / net_profit come only from computeSaleMetrics.
     const record = normalizeSaleInput({
@@ -229,7 +236,7 @@ export async function onRequestPost(context) {
       payment_processing_amt: pProcessingAmt,
       promoted_listing_fee: pListingFee,
       net_proceeds: directNetProceeds,
-      true_total_cost: item.true_total_cost
+      true_total_cost: combinedCost
     }, item);
 
     const priorSale = await env.DB.prepare(
@@ -261,6 +268,12 @@ export async function onRequestPost(context) {
         item_id,
         payload.userId
       ).run();
+
+      if (hasBundleChildren) {
+        await env.DB.prepare(
+          `UPDATE auction_items SET status = 'Sold', date_sold = ?, actual_sell_price = 0, updated_at = datetime('now') WHERE bundle_parent_id = ? AND user_id = ?`
+        ).bind(record.sale_date, item_id, payload.userId).run().catch(() => {});
+      }
     } catch (itemErr) {
       console.error('[sales] Failed to update item status, rolling back sale:', itemErr);
       if (!priorSale) {

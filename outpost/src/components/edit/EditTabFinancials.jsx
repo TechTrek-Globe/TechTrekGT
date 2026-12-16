@@ -12,6 +12,7 @@ import { computeTargetPriceFromMargin, compareChannelEconomics } from '../../uti
 import { DEFAULT_PLATFORM_FEE_PCT, DEFAULT_PLATFORM_FLAT_FEE } from '../../../functions/utils/constants.js';
 import { MarginHealthBadge } from '../inventory/MarginHealthBadge';
 import { createEbayListingApi } from '../../utils/auctionApi';
+import { BundleTieCard } from './BundleTieCard';
 
 export function EditTabFinancials({
   form,
@@ -31,7 +32,8 @@ export function EditTabFinancials({
   ebaySearch = '',
   setEbaySearch,
   fetchActiveListings,
-  handlePairEbayListing
+  handlePairEbayListing,
+  onBundleUpdated
 }) {
   const [showFormulas, setShowFormulas] = useState(false);
   const [appliedSuggested, setAppliedSuggested] = useState(false);
@@ -343,10 +345,57 @@ export function EditTabFinancials({
     setShowChangePicker(false);
   };
 
+  if (item?.bundle_parent && !isSold) {
+    const lead = item.bundle_parent;
+    return (
+      <div className="space-y-4">
+        <div className="p-4 rounded-2xl bg-slate-900/80 border border-cyan-500/30 space-y-3">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <span className="text-xs font-bold text-cyan-300 uppercase tracking-wider">Sold together with lead listing</span>
+            {lead.ebay_listing_id && (
+              <a
+                href={`https://www.ebay.com/itm/${lead.ebay_listing_id}`}
+                target="_blank"
+                rel="noreferrer"
+                className="text-[11px] font-mono text-emerald-300 underline"
+              >
+                eBay #{lead.ebay_listing_id}
+              </a>
+            )}
+          </div>
+          <p className="text-sm text-slate-100 font-semibold">{lead.item_name}</p>
+          <p className="text-[11px] text-slate-400">
+            This item is part of the bundle above. Price, fees, and eBay connection are managed on the lead item. Status follows the lead ({lead.status}).
+          </p>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+            <div className="p-2 rounded-lg bg-slate-950 border border-slate-800">
+              <span className="text-[10.5px] uppercase text-slate-400 block">Bundle List Price</span>
+              <strong className="font-mono text-slate-100">{lead.current_list_price ? fmtCurrency(lead.current_list_price) : '--'}</strong>
+            </div>
+            <div className="p-2 rounded-lg bg-slate-950 border border-slate-800">
+              <span className="text-[10.5px] uppercase text-slate-400 block">This Item Cost</span>
+              <strong className="font-mono text-blue-400">{fmtCurrency(item.true_total_cost)}</strong>
+            </div>
+            <div className="p-2 rounded-lg bg-slate-950 border border-slate-800">
+              <span className="text-[10.5px] uppercase text-slate-400 block">Lead Cost</span>
+              <strong className="font-mono text-blue-300">{fmtCurrency(lead.true_total_cost)}</strong>
+            </div>
+            <div className="p-2 rounded-lg bg-slate-950 border border-slate-800">
+              <span className="text-[10.5px] uppercase text-slate-400 block">Combined Cost</span>
+              <strong className="font-mono text-cyan-300">{fmtCurrency((Number(item.true_total_cost) || 0) + (Number(lead.true_total_cost) || 0))}</strong>
+            </div>
+          </div>
+        </div>
+        <BundleTieCard item={item} onBundleUpdated={onBundleUpdated} />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-4">
       {/* ========================================================================= */}
       {/* 1. TOP FINANCIAL HERO BAR                                                */}
+
       {/* ========================================================================= */}
       <div className="p-4 rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900/95 to-slate-950 border border-slate-800 shadow-xl space-y-3">
         <div className="flex items-center justify-between flex-wrap gap-3">
@@ -1107,6 +1156,9 @@ export function EditTabFinancials({
           </div>
         )}
       </div>
+
+      {/* 2b. BUNDLED / TIED INVENTORY ITEMS                                         */}
+      <BundleTieCard item={item} onBundleUpdated={onBundleUpdated} />
 
       {/* ========================================================================= */}
       {/* 3. PRICING STRATEGY & OUTBOUND FULFILLMENT CONTROLS (ONLY WHEN NOT SOLD) */}

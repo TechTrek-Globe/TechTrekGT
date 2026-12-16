@@ -61,7 +61,7 @@ describe('List Price Breakdown and Floor Cost Metrics calculations', () => {
     assert.equal(Math.round(testMargin.marginPct), 20);
   });
 
-  test('enforces canonical floor price rule: buyer-paid shipping does not alter break-even floor', () => {
+  test('offsets break-even floor when buyer-paid shipping is charged', () => {
     const item = {
       true_total_cost: 50.00,
       platform_fee_pct: 0.136,
@@ -73,14 +73,14 @@ describe('List Price Breakdown and Floor Cost Metrics calculations', () => {
 
     const metrics = getItemFloorMetrics(item);
 
-    // Canonical Break-even Floor (T-10 item 1): (50.00 + 0.40) / (1 - 0.136 - 0.05) = 50.40 / 0.814 = 61.92
-    assert.equal(metrics.breakEvenFloor, 61.92);
+    // Break-even Floor with buyer shipping: (50.40 - 10 * 0.864) / (1 - 0.136 - 0.05) = 41.76 / 0.814 = 51.30
+    assert.equal(metrics.breakEvenFloor, 51.30);
 
     // Min Target Margin Floor: 50.40 / 0.614 = 82.08
     assert.equal(metrics.targetMarginFloor, 82.08);
 
-    // Honors explicit floor_price or min_sell_price override if present on item
-    const itemWithOverride = { ...item, min_sell_price: 178.64 };
+    // Honors explicit floor_price override if present on item
+    const itemWithOverride = { ...item, floor_price: 178.64 };
     const metricsOverride = getItemFloorMetrics(itemWithOverride);
     assert.equal(metricsOverride.breakEvenFloor, 178.64);
   });
@@ -143,13 +143,13 @@ describe('List Price Breakdown and Floor Cost Metrics calculations', () => {
 
     const metrics = getItemFloorMetrics(acunaItem);
     assert.equal(metrics.landed, 150.37);
-    assert.equal(metrics.breakEvenFloor, 178.64);
+    assert.equal(metrics.breakEvenFloor, 171.52);
     assert.equal(metrics.platformFees, 31.95);
     assert.equal(metrics.adFees, 4.50);
-    assert.equal(metrics.trueNetProfit, 38.18);
-    assert.equal(metrics.marginPct, 16.97);
-    assert.equal(metrics.marginPct.toFixed(1), '17.0');
-    assert.equal(metrics.roiPct, 25.39);
-    assert.equal(metrics.roiPct.toFixed(1), '25.4');
+    assert.equal(metrics.trueNetProfit, 45.13);
+    assert.equal(metrics.marginPct, 20.06);
+    assert.equal(metrics.marginPct.toFixed(1), '20.1');
+    assert.equal(metrics.roiPct, 30.01);
+    assert.equal(metrics.roiPct.toFixed(1), '30.0');
   });
 });

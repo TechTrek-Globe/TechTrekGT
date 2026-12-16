@@ -32,6 +32,9 @@ export function InventoryDataGrid({
   onVerifyCert,
   onPromptCertVerify,
   onActionError,
+  selectedIds = [],
+  onToggleSelectRow,
+  onToggleSelectAll,
   userSettings,
   setUserSettings
 }) {
@@ -124,14 +127,26 @@ export function InventoryDataGrid({
                         <span className="sr-only">Photo</span>
                       </div>
                     ) : (
-                      <div
-                        className="flex items-center gap-1.5 cursor-pointer hover:text-slate-200 transition-colors"
-                        onClick={() => onSort && onSort(key === 'landed_floor' ? 'floor_price' : key)}
-                      >
-                        {label}
-                        {key !== 'actions' && (
-                          <ArrowUpDown className={`w-3 h-3 ${(key === 'landed_floor' ? sortConfig?.key === 'floor_price' : sortConfig?.key === key) ? 'text-amber-400' : 'text-slate-600'}`} />
+                      <div className="flex items-center gap-1.5">
+                        {key === 'actions' && onToggleSelectAll && (
+                          <input
+                            type="checkbox"
+                            aria-label="Select all rows on page"
+                            checked={activeItems.length > 0 && activeItems.every(it => selectedIds.includes(it.id))}
+                            onChange={() => onToggleSelectAll(activeItems.map(it => it.id))}
+                            onClick={(e) => e.stopPropagation()}
+                            className="w-3.5 h-3.5 rounded border-slate-600 bg-slate-950 text-amber-500 focus:ring-0 cursor-pointer"
+                          />
                         )}
+                        <div
+                          className="flex items-center gap-1.5 cursor-pointer hover:text-slate-200 transition-colors"
+                          onClick={() => onSort && onSort(key === 'landed_floor' ? 'floor_price' : key)}
+                        >
+                          {label}
+                          {key !== 'actions' && (
+                            <ArrowUpDown className={`w-3 h-3 ${(key === 'landed_floor' ? sortConfig?.key === 'floor_price' : sortConfig?.key === key) ? 'text-amber-400' : 'text-slate-600'}`} />
+                          )}
+                        </div>
                       </div>
                     )}
                     {key !== 'actions' && key !== 'image' && (
@@ -178,6 +193,8 @@ export function InventoryDataGrid({
                   onVerifyCert={onVerifyCert}
                   onPromptCertVerify={onPromptCertVerify}
                   onActionError={onActionError}
+                  isSelected={selectedIds.includes(item.id)}
+                  onToggleSelect={onToggleSelectRow}
                   onShowTooltip={showTooltip}
                   onHideTooltip={hideTooltip}
                 />

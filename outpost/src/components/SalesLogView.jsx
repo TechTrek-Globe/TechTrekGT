@@ -685,8 +685,72 @@ export function SalesLogView() {
         </div>
       )}
 
+      {/* Mobile (<640px) Transaction Cards */}
+      <div className="sm:hidden flex-1 overflow-y-auto space-y-2 pb-2">
+        {loading ? (
+          <div className="p-8 text-center text-slate-400 text-xs">Loading sales...</div>
+        ) : sales.length === 0 ? (
+          <div className="p-8 text-center text-slate-500 text-xs glass-card rounded-xl border border-slate-800">No sales recorded matching your filters.</div>
+        ) : (
+          sales.map(sale => {
+            const metrics = computeSaleMetrics(sale);
+            const isProfit = metrics.net_profit >= 0;
+            return (
+              <div key={sale.id} className="glass-card rounded-xl p-3 border border-slate-800 space-y-2">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => handleViewItemDetails(sale)}
+                      className="text-xs font-bold text-slate-100 hover:text-amber-300 text-left line-clamp-2"
+                    >
+                      {sale.item_name}
+                    </button>
+                    <div className="flex items-center gap-2 mt-1 text-[10px] text-slate-400">
+                      <span>{sale.sale_date}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300 font-semibold">{sale.platform}</span>
+                      {sale.fee_reconciled_at && <span className="text-emerald-400 font-bold">Reconciled</span>}
+                    </div>
+                  </div>
+                  <div className="text-right flex-shrink-0">
+                    <div className={`text-sm font-mono font-black ${isProfit ? 'text-emerald-400' : 'text-rose-400'}`}>
+                      {isProfit ? '+' : ''}{fmtCurrency(metrics.net_profit)}
+                    </div>
+                    <div className="text-[10px] font-mono text-amber-300">{fmtPct(metrics.roi_pct)} ROI</div>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-800/80">
+                  <span>Gross <strong className="text-slate-200 font-mono">{fmtCurrency(sale.gross_sale_price)}</strong></span>
+                  <span>Cost <strong className="text-slate-200 font-mono">{fmtCurrency(sale.true_total_cost)}</strong></span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => handleEditSale(sale)}
+                      className="min-h-[36px] px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-slate-200 text-[11px] font-semibold"
+                    >
+                      Edit
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setPendingReturnSale(sale);
+                        setReturnTargetStatus('Returned');
+                        setReturnShippingLoss(String(sale.actual_shipping_cost || 0));
+                      }}
+                      className="min-h-[36px] px-2.5 rounded-lg bg-slate-900 border border-slate-700 text-cyan-300 text-[11px] font-semibold"
+                    >
+                      Return
+                    </button>
+                  </div>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
       {/* Sales Data Table Container - Compact & Fits like Inventory Tracker */}
-      <div className="w-full glass-card rounded-xl overflow-hidden border border-slate-800 shadow-xl flex-1 flex flex-col min-h-0">
+      <div className="hidden sm:flex w-full glass-card rounded-xl overflow-hidden border border-slate-800 shadow-xl flex-1 flex-col min-h-0">
         <div className="overflow-x-auto overflow-y-auto flex-1 min-h-0 relative">
           <table className="w-full text-xs border-collapse table-fixed">
             <thead className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur-md shadow-sm">

@@ -23,7 +23,7 @@ import {
   computeUtf16Length
 } from '../utils/platformListingRules';
 import { getApiUrl } from '../utils/api';
-import { ITEM_CONDITIONS, resolveDefaultItemCondition } from '../utils/itemCategories';
+import { ITEM_CONDITIONS, resolveDefaultItemCondition, resolveDefaultConditionNotes } from '../utils/itemCategories';
 import { parseAmazonProductContent } from '../utils/amazonParser';
 import {
   fetchEbayItemDetail,
@@ -135,12 +135,50 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
     const isStrictBrandNew = /^(?:new|brand new|new \/ unopened)$/i.test(resolvedCond.trim());
     setCondition(resolvedCond);
     setConditionHeader(parsedAttrs.condition_header || (isStrictBrandNew ? 'BRAND NEW IN ORIGINAL UNOPENED BOX' : ''));
-    setConditionSubheader(item.condition_notes || parsedAttrs.condition_subheader || (isStrictBrandNew ? 'Never installed or used' : ''));
+    setConditionSubheader(item.condition_notes || parsedAttrs.condition_subheader || (isStrictBrandNew ? 'Never installed or used' : resolveDefaultConditionNotes(item)));
     setFeatures(Array.isArray(parsedAttrs.features) ? parsedAttrs.features.join('\n') : (parsedAttrs.features || ''));
-    setSpecs(typeof parsedAttrs.specs === 'object' && parsedAttrs.specs ? Object.entries(parsedAttrs.specs).map(([k, v]) => `${k}: ${v}`).join('\n') : (parsedAttrs.specs || ''));
+    const existingSpecs = typeof parsedAttrs.specs === 'object' && parsedAttrs.specs
+      ? Object.entries(parsedAttrs.specs).map(([k, v]) => `${k}: ${v}`).join('\n')
+      : (parsedAttrs.specs || '');
+    if (existingSpecs) {
+      setSpecs(existingSpecs);
+    } else {
+      const autoSpecLines = [
+        item.framing_status ? `Display / Framing: ${item.framing_status}` : null,
+        parsedAttrs.frame_dimensions ? `Frame Dimensions: ${parsedAttrs.frame_dimensions}` : null,
+        parsedAttrs.dimensions ? `Dimensions: ${parsedAttrs.dimensions}` : null,
+        (parsedAttrs.color || parsedAttrs.colorway) ? `Color: ${parsedAttrs.color || parsedAttrs.colorway}` : null,
+        parsedAttrs.ink_color ? `Ink Color: ${parsedAttrs.ink_color}` : null,
+        parsedAttrs.signed_surface ? `Signed Surface: ${parsedAttrs.signed_surface}` : null,
+        parsedAttrs.signature_location ? `Signature Location: ${parsedAttrs.signature_location}` : null,
+        parsedAttrs.jersey_style ? `Jersey Style: ${parsedAttrs.jersey_style}` : null,
+        parsedAttrs.jersey_number ? `Jersey Number: ${parsedAttrs.jersey_number}` : null,
+        parsedAttrs.equipment_model ? `Equipment Model: ${parsedAttrs.equipment_model}` : null,
+        parsedAttrs.guitar_type ? `Guitar Type: ${parsedAttrs.guitar_type}` : null,
+        parsedAttrs.instrument_finish ? `Instrument Finish: ${parsedAttrs.instrument_finish}` : null,
+        parsedAttrs.media_format ? `Media Format: ${parsedAttrs.media_format}` : null,
+        parsedAttrs.album_title ? `Album Title: ${parsedAttrs.album_title}` : null,
+        parsedAttrs.photo_finish ? `Photo Finish: ${parsedAttrs.photo_finish}` : null,
+        parsedAttrs.card_year ? `Card Year: ${parsedAttrs.card_year}` : null,
+        parsedAttrs.card_set ? `Card Set: ${parsedAttrs.card_set}` : null,
+        parsedAttrs.card_number ? `Card Number: ${parsedAttrs.card_number}` : null,
+        parsedAttrs.parallel_serial ? `Parallel / Serial: ${parsedAttrs.parallel_serial}` : null,
+        parsedAttrs.card_grade ? `Card Grade: ${parsedAttrs.card_grade}` : null,
+        parsedAttrs.auto_grade ? `Auto Grade: ${parsedAttrs.auto_grade}` : null,
+        parsedAttrs.case_included ? 'Case / Display Included: Yes' : null,
+        item.auth_type ? `Authentication Tier: ${item.auth_type}` : null,
+        parsedAttrs.upc ? `UPC: ${parsedAttrs.upc}` : null,
+        parsedAttrs.ean ? `EAN: ${parsedAttrs.ean}` : null
+      ].filter(Boolean);
+      setSpecs(autoSpecLines.join('\n'));
+    }
     setCompatibility(parsedAttrs.compatibility || '');
-    setDescription(stripInternalTrackingNotes(item.condition_notes || item.notes || ''));
-    setIncludedInSale(parsedAttrs.included_in_sale || '');
+    setDescription(stripInternalTrackingNotes(item.condition_notes || item.notes || resolveDefaultConditionNotes(item) || ''));
+    const bundleList = Array.isArray(item.bundle_children) ? item.bundle_children : [];
+    const autoBundleIncluded = bundleList.length > 0
+      ? `Bundle includes: ${[item.item_name, ...bundleList.map(b => b.item_name)].filter(Boolean).join(' + ')}`
+      : '';
+    setIncludedInSale(parsedAttrs.included_in_sale || autoBundleIncluded);
     setAthlete(item.athlete_person || parsedAttrs.athlete_person || '');
     setTeamOrBand(item.team_or_band || parsedAttrs.team_or_band || '');
     setSportOrGenre(item.sport_genre || parsedAttrs.sport_genre || (item.category && item.category !== 'General' ? item.category : ''));
@@ -379,23 +417,69 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
     }
   };
 
+  const buildRichAiItemPayload = () => {
+    let parsedAttrs = {};
+    if (item?.attributes) {
+      try {
+        parsedAttrs = typeof item.attributes === 'string' ? JSON.parse(item.attributes) : item.attributes;
+      } catch (_) {}
+    }
+    const cleanNotes = stripInternalTrackingNotes(description || item?.notes || '');
+    return {
+      title: title || item?.item_name || '',
+      brand: brand || '',
+      model: item?.model || parsedAttrs.model || subtitle || '',
+      productType: productType || '',
+      itemSubtype: item?.item_subtype || '',
+      itemType: item?.item_type || '',
+      color: parsedAttrs.color || parsedAttrs.colorway || '',
+      condition: condition || '',
+      conditionHeader: conditionHeader || '',
+      conditionSubheader: conditionSubheader || '',
+      authType: item?.auth_type || '',
+      authenticator: authenticator || item?.authenticator || '',
+      certNumber: certNumber || item?.cert_number || '',
+      athletePerson: athlete || item?.athlete_person || '',
+      teamOrBand: teamOrBand || parsedAttrs.team_or_band || '',
+      inscription: inscription || parsedAttrs.inscription || '',
+      size: size || parsedAttrs.size || '',
+      jerseyStyle: parsedAttrs.jersey_style || '',
+      jerseyNumber: parsedAttrs.jersey_number || '',
+      equipmentModel: parsedAttrs.equipment_model || '',
+      guitarType: parsedAttrs.guitar_type || '',
+      instrumentFinish: parsedAttrs.instrument_finish || '',
+      mediaFormat: parsedAttrs.media_format || '',
+      albumTitle: parsedAttrs.album_title || '',
+      photoFinish: parsedAttrs.photo_finish || '',
+      cardYear: parsedAttrs.card_year || '',
+      cardSet: parsedAttrs.card_set || '',
+      cardNumber: parsedAttrs.card_number || '',
+      parallelSerial: parsedAttrs.parallel_serial || '',
+      cardGrade: parsedAttrs.card_grade || '',
+      autoGrade: parsedAttrs.auto_grade || '',
+      signedSurface: parsedAttrs.signed_surface || '',
+      signatureLocation: parsedAttrs.signature_location || '',
+      caseIncluded: Boolean(parsedAttrs.case_included),
+      includedInSale: includedInSale || parsedAttrs.included_in_sale || '',
+      upc: parsedAttrs.upc || '',
+      ean: parsedAttrs.ean || '',
+      framingStatus: item?.framing_status || '',
+      frameDimensions: parsedAttrs.frame_dimensions || '',
+      inkColor: parsedAttrs.ink_color || '',
+      dimensions: parsedAttrs.dimensions || '',
+      bundleItems: Array.isArray(item?.bundle_children) ? item.bundle_children : [],
+      notes: cleanNotes,
+      specs: specs || '',
+      features: features || ''
+    };
+  };
+
   // Handle Generating AI eBay Condition & Key Details Cards
   const handleGenerateAiDetails = async () => {
     setGeneratingAiDetails(true);
     setAiDetailsMsg(null);
     try {
-      const cleanNotes = stripInternalTrackingNotes(description || item.notes || '');
-      const res = await generateAiEbayDetails({
-        title: title || item.item_name || '',
-        brand: brand || '',
-        productType: productType || '',
-        condition: condition || '',
-        conditionHeader: conditionHeader || '',
-        conditionSubheader: conditionSubheader || '',
-        notes: cleanNotes,
-        specs: specs || '',
-        features: features || ''
-      });
+      const res = await generateAiEbayDetails(buildRichAiItemPayload());
 
       if (!res || res.success === false || !res.html) {
         throw new Error(res?.error || 'Failed to generate AI listing details.');
@@ -434,16 +518,11 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
     setGeneratingPlatformAi(true);
     setPlatformAiMsg(null);
     try {
-      const cleanNotes = stripInternalTrackingNotes(description || item.notes || '');
+      const rich = buildRichAiItemPayload();
       const res = await generateAiPlatformListingApi({
+        ...rich,
         platform: targetPlatform,
-        title: title || item.item_name || '',
-        brand: brand || '',
-        productType: productType || '',
-        condition: condition || '',
-        notes: cleanNotes,
         specs: parsedSpecs,
-        features,
         athlete,
         teamOrBand,
         sportOrGenre,
@@ -623,15 +702,8 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
       if (!middleSection) {
         try {
           const aiRes = await generateAiEbayDetails({
-            title: title || item.item_name,
-            brand,
-            productType,
-            condition,
-            conditionHeader,
-            conditionSubheader,
-            notes: description,
-            specs: parsedSpecs,
-            features
+            ...buildRichAiItemPayload(),
+            specs: parsedSpecs
           });
           if (aiRes?.html) {
             middleSection = aiRes.html;

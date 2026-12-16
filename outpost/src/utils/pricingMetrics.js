@@ -31,6 +31,9 @@ export function getItemFloorMetrics(item) {
       landedCost: 0,
       acquisition: 0,
       proratedShip: 0,
+      proratedTax: 0,
+      proratedDiscount: 0,
+      addonCost: 0,
       platformFeePct: DEFAULT_PLATFORM_FEE_PCT,
       platformFlatFee: DEFAULT_PLATFORM_FLAT_FEE,
       platformFees: 0,
@@ -47,6 +50,10 @@ export function getItemFloorMetrics(item) {
       targetMarginPct: DEFAULT_TARGET_MARGIN_PCT,
       targetFloor: 0,
       targetMarginFloor: 0,
+      bundleChildren: [],
+      bundleChildrenCost: 0,
+      isTiedChild: false,
+      bundleParentName: null,
       breakdown: null
     };
   }
@@ -55,7 +62,8 @@ export function getItemFloorMetrics(item) {
   const unitPrice = Number(item.unit_price) || 0;
   const proratedShip = Number(item.prorated_shipping || 0);
   const proratedTax = Number(item.prorated_tax || 0);
-  const proratedDiscount = Number(item.prorated_discount || 0);
+  const proratedDiscount = Math.abs(Number(item.prorated_discount || 0));
+  const addonCost = round2(Number(item.addon_cost || 0));
   const hasProration = proratedShip > 0 || proratedTax > 0 || proratedDiscount > 0;
   const acquisition = round2(
     unitPrice > 0
@@ -63,7 +71,12 @@ export function getItemFloorMetrics(item) {
       : (hasProration ? Math.max(0, trueCost - proratedShip - proratedTax + proratedDiscount) : trueCost)
   );
 
-  const landedCost = round2(trueCost > 0 ? trueCost : unitPrice);
+  const baseLandedCost = round2(trueCost > 0 ? trueCost : unitPrice);
+  const bundleChildren = Array.isArray(item.bundle_children) ? item.bundle_children : [];
+  const bundleChildrenCost = round2(bundleChildren.reduce((s, c) => s + (Number(c.true_total_cost) || 0), 0));
+  const landedCost = round2(baseLandedCost + bundleChildrenCost);
+  const isTiedChild = Boolean(item.bundle_parent_id);
+  const bundleParentName = item.bundle_parent?.item_name || null;
 
   const rawListPrice = item.current_list_price;
   const listPrice = (rawListPrice !== null && rawListPrice !== undefined && rawListPrice !== '' && !isNaN(Number(rawListPrice)))
@@ -94,53 +107,20 @@ export function getItemFloorMetrics(item) {
     : DEFAULT_TARGET_MARGIN_PCT;
   const targetMarginPct = normalizeRateDecimal(rawTarget);
 
-  // Buyer shipping paid
-  const buyerShipping = Math.max(
-    0,
-    Number(item.buyer_shipping_cost ?? item.shipping_charged ?? item.buyer_shipping_paid ?? 0) || 0
-  );
+  // Buyer shipping paid (tied child items are not shipped separately)
+  const buyerShipping = isTiedChild
+    ? 0
+    : Math.max(
+        0,
+        Number(item.buyer_shipping_cost ?? item.shipping_charged ?? item.buyer_shipping_paid ?? 0) || 0
+      );
 
   // 1. Platform & Ad Fees at listPrice
   // Final Value Fee applies to (listPrice + buyerShipping) plus flat fee
-  const platformFees = hasPrice ? round2(((listPrice + buyerShipping) * platformFeePct) + platformFlatFee) : 0;
-  const adFees = hasPrice ? round2(listPrice * adFeePct) : 0;
+  const platformFees = (hasPrice && !isTiedChild) ? round2(((listPrice + buyerShipping) * platformFeePct) + platformFlatFee) : 0;
+  const adFees = (hasPrice && !isTiedChild) ? round2(listPrice * adFeePct) : 0;
 
-  // 1. True Net Profit: listPrice - platformFees - adFees - landedCost
-  const trueNetProfit = hasPrice ? round2(listPrice - platformFees - adFees - landedCost) : 0;
-
-  // 2. Margin %: (True Net Profit / listPrice) * 100
-  const marginPct = (hasPrice && listPrice > 0) ? round2((trueNetProfit / listPrice) * 100) : 0;
-
-  // 3. ROI %: (True Net Profit / landedCost) * 100
-  const roiPct = (hasPrice && landedCost > 0) ? round2((trueNetProfit / landedCost) * 100) : 0;
-
-  // 4. Break-even Floor Price (0% profit):
-  //    Matches canonical computePricingFloors from functions/utils/auction.js (T-10 item 1).
-  //    Business rule: buyer-paid shipping does NOT offset or burden the item floor.
-  const estShippingCost = Math.max(0, Number(item.est_shipping_cost) || 0);
-  const floorCalc = computePricingFloors({
-    true_total_cost: landedCost,
-    est_shipping_cost: estShippingCost,
-    platform_flat_fee: platformFlatFee,
-    platform_fee_pct: platformFeePct,
-    boost_pct: adFeePct,
-    target_margin_pct: 0
-  });
-  const computedBreakEven = floorCalc.min_sell_price ?? 0;
-  const breakEvenFloor = Number(item.floor_price || item.min_sell_price) > 0
-    ? round2(Number(item.floor_price || item.min_sell_price))
-    : computedBreakEven;
-
-  // 5. Min Target Margin Floor via unified feeEngine calculation
-  const targetMarginFloor = computeTargetPriceFromMargin(
-    landedCost,
-    targetMarginPct,
-    platformFeePct,
-    adFeePct,
-    estShippingCost,
-    platformFlatFee,
-    buyerShipping
-  );
+  const estShippingCost = isTiedChild ? 0 : Math.max(0, Number(item.est_shipping_cost) || 0);
 
   const breakdown = computeFeeBreakdown({
     sellPrice: listPrice,
@@ -152,13 +132,61 @@ export function getItemFloorMetrics(item) {
     est_shipping_cost: estShippingCost
   });
 
+  // 1. True Net Profit: includes buyerShipping revenue and estShippingCost label
+  const trueNetProfit = hasPrice ? round2(breakdown.netProfit) : 0;
+
+  // 2. Margin %: (True Net Profit / listPrice) * 100
+  const marginPct = (hasPrice && listPrice > 0) ? round2((trueNetProfit / listPrice) * 100) : 0;
+
+  // 3. ROI %: (True Net Profit / landedCost) * 100
+  const roiPct = (hasPrice && landedCost > 0) ? round2((trueNetProfit / landedCost) * 100) : 0;
+
+  // 4. Break-even Floor Price (0% profit) accounting for buyer-paid shipping
+  const floorCalc = isTiedChild
+    ? { min_sell_price: 0 }
+    : computePricingFloors({
+        true_total_cost: landedCost,
+        est_shipping_cost: estShippingCost,
+        buyer_shipping_cost: buyerShipping,
+        platform_flat_fee: platformFlatFee,
+        platform_fee_pct: platformFeePct,
+        boost_pct: adFeePct,
+        target_margin_pct: 0
+      });
+  const computedBreakEven = floorCalc.min_sell_price ?? 0;
+  const breakEvenFloor = isTiedChild
+    ? 0
+    : (Number(item.floor_price || 0) > 0
+        ? round2(Number(item.floor_price))
+        : computedBreakEven);
+
+  // 5. Min Target Margin Floor via unified feeEngine calculation
+  const targetMarginFloor = isTiedChild
+    ? 0
+    : computeTargetPriceFromMargin(
+        landedCost,
+        targetMarginPct,
+        platformFeePct,
+        adFeePct,
+        estShippingCost,
+        platformFlatFee,
+        buyerShipping
+      );
+
   return {
-    hasPrice,
-    listPrice,
+    hasPrice: isTiedChild ? false : hasPrice,
+    listPrice: isTiedChild ? 0 : listPrice,
+    isTiedChild,
+    bundleParentName,
+    buyerShipping,
+    estShippingCost,
     landed: landedCost,
     landedCost,
     acquisition,
     proratedShip,
+    proratedTax: round2(proratedTax),
+    proratedDiscount: round2(proratedDiscount),
+    addonCost,
     platformFeePct,
     platformFlatFee,
     platformFees,
@@ -175,6 +203,8 @@ export function getItemFloorMetrics(item) {
     targetMarginPct,
     targetFloor: targetMarginFloor,
     targetMarginFloor,
+    bundleChildren,
+    bundleChildrenCost,
     breakdown
   };
 }

@@ -73,6 +73,16 @@ export const DEFAULT_SALES_COLUMNS = [
   { key: 'actions',          label: 'Actions',              defaultVisible: true, minWidth: 65,  defaultWidth: 75,  align: 'center' },
 ];
 
+export const BUILT_IN_SAVED_VIEWS = Object.freeze([
+  { id: 'ready_to_list', label: 'Ready to List', filters: { statusFilter: 'Available', prepStatusFilter: 'Ready to List', sourceTypeFilter: 'All', dataHealthFilter: 'All' } },
+  { id: 'not_ready', label: 'Not 6/6 Ready', filters: { statusFilter: '', prepStatusFilter: 'All', sourceTypeFilter: 'All', dataHealthFilter: 'not_ready' } },
+  { id: 'missing_cert', label: 'Missing Cert #', filters: { statusFilter: '', prepStatusFilter: 'All', sourceTypeFilter: 'All', dataHealthFilter: 'missing_cert' } },
+  { id: 'missing_photo', label: 'Missing Photo', filters: { statusFilter: '', prepStatusFilter: 'All', sourceTypeFilter: 'All', dataHealthFilter: 'missing_photo' } },
+  { id: 'stagnant_60', label: 'Stagnant 60d+', filters: { statusFilter: 'Listed', prepStatusFilter: 'All', sourceTypeFilter: 'All', dataHealthFilter: 'All', sortPreset: 'days_listed_desc' } },
+  { id: 'paid_only', label: 'Paid Inventory', filters: { statusFilter: '', prepStatusFilter: 'All', sourceTypeFilter: 'paid', dataHealthFilter: 'All' } },
+  { id: 'no_ebay_link', label: 'No eBay Link', filters: { statusFilter: '', prepStatusFilter: 'All', sourceTypeFilter: 'All', dataHealthFilter: 'no_ebay_link' } }
+]);
+
 const STORAGE_KEY = 'outpost_user_settings_v1';
 
 function getScopedStorageKey() {
@@ -104,7 +114,8 @@ export function getStoredUserSettings() {
       salesColumnWidths: { ...getDefaultSalesWidths(), ...(parsed.salesColumnWidths || {}) },
       categoryOrder: Array.isArray(parsed.categoryOrder) && parsed.categoryOrder.length > 0
         ? parsed.categoryOrder
-        : DEFAULT_CATEGORIES
+        : DEFAULT_CATEGORIES,
+      savedViews: Array.isArray(parsed.savedViews) ? parsed.savedViews : []
     };
   } catch (e) {
     return getDefaultUserSettings();
@@ -128,7 +139,8 @@ export function getDefaultUserSettings() {
     columnVisibility: getDefaultVisibility(),
     columnWidths: getDefaultWidths(),
     salesColumnWidths: getDefaultSalesWidths(),
-    categoryOrder: [...DEFAULT_CATEGORIES]
+    categoryOrder: [...DEFAULT_CATEGORIES],
+    savedViews: []
   };
 }
 
@@ -140,7 +152,8 @@ export function saveUserSettings(settings) {
       inventoryLayoutV2: true,
       columnWidths: settings.columnWidths || current.columnWidths,
       salesColumnWidths: settings.salesColumnWidths || current.salesColumnWidths,
-      categoryOrder: settings.categoryOrder || current.categoryOrder
+      categoryOrder: settings.categoryOrder || current.categoryOrder,
+      savedViews: Array.isArray(settings.savedViews) ? settings.savedViews : (current.savedViews || [])
     };
     localStorage.setItem(getScopedStorageKey(), JSON.stringify(updated));
 

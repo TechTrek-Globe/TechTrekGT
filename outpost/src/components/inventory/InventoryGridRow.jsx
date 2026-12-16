@@ -67,6 +67,8 @@ export function InventoryGridRow({
   onVerifyCert,
   onPromptCertVerify,
   onActionError,
+  isSelected = false,
+  onToggleSelect,
   onShowTooltip,
   onHideTooltip
 }) {
@@ -152,6 +154,15 @@ export function InventoryGridRow({
           className={`px-2 py-1.5 whitespace-nowrap overflow-hidden lg:sticky left-0 z-10 border-r border-slate-800/80 shadow-r transition-colors ${stickyBg} group-hover:bg-[#1a263d]`}
         >
           <div className="flex items-center gap-1">
+            {onToggleSelect && (
+              <input
+                type="checkbox"
+                aria-label={`Select ${item.item_name || 'item'}`}
+                checked={isSelected}
+                onChange={() => onToggleSelect(item.id)}
+                className="w-3.5 h-3.5 rounded border-slate-600 bg-slate-950 text-amber-500 focus:ring-0 cursor-pointer flex-shrink-0"
+              />
+            )}
             {/* Update / Sync Item Button */}
             <button
               onClick={async () => {
@@ -430,15 +441,24 @@ export function InventoryGridRow({
           }}
           className="px-3 py-1.5 whitespace-nowrap overflow-hidden text-xs font-mono font-bold"
         >
-          <InlineEditCell
-            value={item.current_list_price}
-            itemId={item.id}
-            field="current_list_price"
-            type="number"
-            prefix="$"
-            className="text-amber-300 font-bold"
-            onUpdated={onUpdateItem}
-          />
+          {item.bundle_parent_id ? (
+            <span
+              className="text-[11px] font-semibold text-cyan-400/80"
+              title={`Priced on lead listing: ${item.bundle_parent?.item_name || 'Lead'}`}
+            >
+              In Bundle
+            </span>
+          ) : (
+            <InlineEditCell
+              value={item.current_list_price}
+              itemId={item.id}
+              field="current_list_price"
+              type="number"
+              prefix="$"
+              className="text-amber-300 font-bold"
+              onUpdated={onUpdateItem}
+            />
+          )}
         </td>
       )}
 
@@ -453,10 +473,26 @@ export function InventoryGridRow({
           className="px-3 py-1.5 whitespace-nowrap overflow-hidden text-xs font-mono"
         >
           {(() => {
+            const isTiedChild = Boolean(item.bundle_parent_id);
             const hasBundleKids = Array.isArray(item.bundle_children) && item.bundle_children.length > 0;
             const listVal = Number(item.current_list_price) || 0;
             const floorVal = Number(hasBundleKids ? (item.bundle_floor_price || item.floor_price || item.min_sell_price) : (item.floor_price || item.min_sell_price)) || 0;
             const landedVal = Number(hasBundleKids ? (item.bundle_landed_cost ?? item.true_total_cost) : item.true_total_cost) || 0;
+            if (isTiedChild) {
+              return (
+                <div className="flex flex-col leading-tight min-w-0">
+                  <span className="text-[10px] text-slate-400 truncate">
+                    Landed {landedVal > 0 ? fmtCurrency(landedVal) : '--'}
+                  </span>
+                  <span
+                    className="text-[10px] text-cyan-400/80 truncate"
+                    title={`Shipping & floor calculated on lead listing: ${item.bundle_parent?.item_name || 'Lead'}`}
+                  >
+                    Floor: In Lead
+                  </span>
+                </div>
+              );
+            }
             let badge = null;
             if (listVal > 0 && floorVal > 0) {
               if (listVal < floorVal) {
@@ -474,7 +510,7 @@ export function InventoryGridRow({
                   <div className="flex items-center gap-1 text-cyan-400 font-semibold">
                     <span className="text-[10px] text-slate-500 font-normal">Floor</span>
                     <InlineEditCell
-                      value={item.floor_price || item.min_sell_price}
+                      value={floorVal}
                       itemId={item.id}
                       field="floor_price"
                       type="number"

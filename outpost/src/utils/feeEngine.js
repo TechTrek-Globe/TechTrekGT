@@ -149,6 +149,7 @@ export function computeFeeBreakdown(params = {}) {
   const floorCalc = computePricingFloors({
     true_total_cost: cogs,
     est_shipping_cost: shippingCost,
+    buyer_shipping_cost: shippingCharged,
     platform_flat_fee: platformFlatFee,
     platform_fee_pct: platformFeePct,
     boost_pct: promotedDecimal,

@@ -52,7 +52,7 @@ function getTimeoutSignal(optionsSignal, timeoutMs = 15000) {
 }
 
 export async function apiFetch(path, options = {}) {
-  const signal = getTimeoutSignal(options.signal);
+  const signal = getTimeoutSignal(options.signal, options.timeoutMs || 15000);
   const res = await fetch(getApiUrl(path), { ...OPTS, cache: 'no-store', signal, ...options });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
@@ -491,6 +491,7 @@ export const generateAiEbayDetails = (payload) =>
   apiFetch('/api/ai/generate-ebay-details', {
     method: 'POST',
     headers: JSON_HEADERS,
+    timeoutMs: 30000,
     body: JSON.stringify(payload)
   });
 
@@ -498,6 +499,7 @@ export const generateAiPlatformListingApi = (payload) =>
   apiFetch('/api/ai/generate-ebay-details', {
     method: 'POST',
     headers: JSON_HEADERS,
+    timeoutMs: 30000,
     body: JSON.stringify({ ...payload, mode: 'platform_listing' })
   });
 
@@ -548,6 +550,13 @@ export const deleteItemPlatformListing = (itemId, platformName) =>
   apiFetch(`/api/items/${encodeURIComponent(itemId)}/platform-listings?platform_name=${encodeURIComponent(platformName)}`, {
     method: 'DELETE'
   });
+
+export const bulkUpdateItems = (itemIds, patch) =>
+  apiFetch('/api/items/bulk-update', {
+    method: 'POST',
+    body: JSON.stringify({ item_ids: itemIds, patch })
+  });
+
 
 
 

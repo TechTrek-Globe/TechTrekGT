@@ -187,6 +187,7 @@ export async function onRequestGet(context) {
       const bundlePricing = computePricingFloors({
         true_total_cost: bundleLandedCost,
         est_shipping_cost: unpackedItem.est_shipping_cost || 0,
+        buyer_shipping_cost: unpackedItem.buyer_shipping_cost || 0,
         platform_flat_fee: unpackedItem.platform_flat_fee ?? 0,
         platform_fee_pct: unpackedItem.platform_fee_pct ?? DEFAULT_PLATFORM_FEE_PCT,
         boost_pct: unpackedItem.boost_pct || 0,

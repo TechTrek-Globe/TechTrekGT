@@ -291,10 +291,12 @@ export function InventoryCommandBar({
           >
             <option value="All">Health: All</option>
             <option value="ready">Ready (6/6)</option>
+            <option value="not_ready">Not 6/6 Ready</option>
             <option value="missing_photo">Missing Photo</option>
             <option value="missing_cert">Missing Cert #</option>
             <option value="zero_shipping">Zero Shipping</option>
             <option value="below_floor">Below Floor</option>
+            <option value="no_ebay_link">No eBay Link</option>
           </select>
         )}
 

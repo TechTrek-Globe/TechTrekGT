@@ -112,7 +112,7 @@ export async function onRequestGet(context) {
     const conditions = ['i.user_id = ?'];
     const bindings   = [payload.userId];
 
-    if (status) {
+    if (status && status.toLowerCase() !== 'all') {
       if (status === 'active') {
         conditions.push("i.status IN ('Available', 'Listed')");
       } else {
@@ -439,6 +439,7 @@ export async function onRequestGet(context) {
           const p = computePricingFloors({
             true_total_cost: totalCost,
             est_shipping_cost: row.est_shipping_cost || 0,
+            buyer_shipping_cost: row.buyer_shipping_cost || 0,
             platform_flat_fee: row.platform_flat_fee ?? 0,
             platform_fee_pct: row.platform_fee_pct ?? 0,
             boost_pct: row.boost_pct || 0,

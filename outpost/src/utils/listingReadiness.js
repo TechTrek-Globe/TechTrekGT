@@ -147,6 +147,8 @@ export function matchesDataHealthFilter(item, healthFilter = 'All') {
   switch (healthFilter) {
     case 'ready':
       return readiness.level === 'ready';
+    case 'not_ready':
+      return readiness.score < readiness.maxScore;
     case 'missing_photo':
       return !readiness.checks.photo;
     case 'missing_cert':
@@ -155,6 +157,8 @@ export function matchesDataHealthFilter(item, healthFilter = 'All') {
       return !readiness.checks.shipping;
     case 'below_floor':
       return readiness.checks.belowFloor;
+    case 'no_ebay_link':
+      return !String(item?.ebay_listing_id || '').trim() && !String(item?.bundle_parent?.ebay_listing_id || '').trim();
     default:
       return true;
   }

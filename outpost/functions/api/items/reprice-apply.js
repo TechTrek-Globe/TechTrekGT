@@ -52,13 +52,19 @@ export async function onRequestPost(context) {
       const item = await env.DB.prepare(`
         SELECT id, user_id, current_list_price, original_list_price, true_total_cost,
                est_shipping_cost, platform_flat_fee, platform_fee_pct, boost_pct,
-               ebay_promoted_rate, reprice_locked, ebay_listing_id, status
+               ebay_promoted_rate, reprice_locked, ebay_listing_id, status, bundle_parent_id,
+               COALESCE((SELECT SUM(bc.true_total_cost) FROM auction_items bc WHERE bc.bundle_parent_id = auction_items.id AND bc.user_id = auction_items.user_id), 0) AS bundle_children_cost
         FROM auction_items
         WHERE id = ? AND user_id = ?
       `).bind(itemId, payload.userId).first();
 
       if (!item) {
         results.push({ id: itemId, success: false, error: 'Item not found' });
+        continue;
+      }
+
+      if (item.bundle_parent_id) {
+        results.push({ id: itemId, success: false, error: 'Item is tied to a bundle parent' });
         continue;
       }
 
@@ -74,7 +80,7 @@ export async function onRequestPost(context) {
 
       // 2. Strict Server-Side Break-Even Floor Verification
       const floorCalc = computePricingFloors({
-        true_total_cost: Number(item.true_total_cost || 0),
+        true_total_cost: Number(item.true_total_cost || 0) + Number(item.bundle_children_cost || 0),
         est_shipping_cost: Number(item.est_shipping_cost || 0),
         platform_flat_fee: Number(item.platform_flat_fee || 0),
         platform_fee_pct: Number(item.platform_fee_pct || 0),

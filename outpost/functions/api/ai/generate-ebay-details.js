@@ -213,6 +213,40 @@ async function callGeminiWithFallback(apiKey, systemInstruction, userPrompt, res
   return generatedText;
 }
 
+function resolveGeminiApiKeys(env) {
+  const candidates = [
+    env?.GEMINI_API_KEY,
+    env?.GEMINI_API_KEY_BACKUP,
+    typeof process !== 'undefined' ? process.env?.GEMINI_API_KEY : '',
+    typeof process !== 'undefined' ? process.env?.GEMINI_API_KEY_BACKUP : ''
+  ];
+  const keys = [];
+  for (const raw of candidates) {
+    const clean = String(raw || '').trim().replace(/^['"]+|['"]+$/g, '');
+    if (clean && !keys.includes(clean)) keys.push(clean);
+  }
+  return keys;
+}
+
+async function callGeminiWithKeyFailover(env, systemInstruction, userPrompt, responseMimeType = null) {
+  const keys = resolveGeminiApiKeys(env);
+  if (keys.length === 0) {
+    throw Object.assign(new Error('AI generation service is not configured (missing GEMINI_API_KEY).'), { statusCode: 503 });
+  }
+  let lastErr = null;
+  for (let i = 0; i < keys.length; i++) {
+    try {
+      return await callGeminiWithFallback(keys[i], systemInstruction, userPrompt, responseMimeType);
+    } catch (err) {
+      lastErr = err;
+      if (i + 1 < keys.length) {
+        console.warn(`[generate-ebay-details] Primary key failed (${err.statusCode || 'error'}), failing over to backup key.`);
+      }
+    }
+  }
+  throw lastErr;
+}
+
 /**
  * Generates context-aware eBay listing HTML cards (Condition and Key Details)
  * using the Google Gemini API (gemini-3.5-flash-lite with gemini-3.8-flash / gemini-2.5-flash fallbacks).
@@ -222,9 +256,8 @@ async function callGeminiWithFallback(apiKey, systemInstruction, userPrompt, res
  * @returns {Promise<{ success: boolean, html: string }>}
  */
 export async function generateAiListingDetails(env, itemData = {}) {
-  const rawApiKey = env?.GEMINI_API_KEY || (typeof process !== 'undefined' ? process.env?.GEMINI_API_KEY : '');
-  const apiKey = (rawApiKey || '').trim().replace(/^['"]+|['"]+$/g, '');
-  if (!apiKey) {
+  const keys = resolveGeminiApiKeys(env);
+  if (keys.length === 0) {
     throw Object.assign(new Error('AI generation service is not configured (missing GEMINI_API_KEY).'), { statusCode: 503 });
   }
 
@@ -313,7 +346,7 @@ export async function generateAiListingDetails(env, itemData = {}) {
   ].filter(Boolean);
 
   const userPrompt = promptLines.join('\n\n');
-  const generatedText = await callGeminiWithFallback(apiKey, systemInstruction, userPrompt);
+  const generatedText = await callGeminiWithKeyFailover(env, systemInstruction, userPrompt);
 
   // Sanitize markdown fences, HTML tags/attributes, and whitespace
   const withoutFences = generatedText.replace(/^```(?:html)?\s*/i, '').replace(/```$/i, '').trim();
@@ -351,9 +384,8 @@ export async function generateAiListingDetails(env, itemData = {}) {
  * for ebay, facebook, mercari, whatnot, or reverb using Gemini + deterministic rules fallback.
  */
 export async function generateAiPlatformListing(env, itemData = {}) {
-  const rawApiKey = env?.GEMINI_API_KEY || (typeof process !== 'undefined' ? process.env?.GEMINI_API_KEY : '');
-  const apiKey = (rawApiKey || '').trim().replace(/^['"]+|['"]+$/g, '');
-  if (!apiKey) {
+  const keys = resolveGeminiApiKeys(env);
+  if (keys.length === 0) {
     throw Object.assign(new Error('AI generation service is not configured (missing GEMINI_API_KEY).'), { statusCode: 503 });
   }
 
@@ -392,7 +424,7 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     cleanNotes ? `Item Notes:\n${cleanNotes}` : null
   ].filter(Boolean);
 
-  const rawText = await callGeminiWithFallback(apiKey, systemInstruction, promptLines.join('\n'), 'application/json');
+  const rawText = await callGeminiWithKeyFailover(env, systemInstruction, promptLines.join('\n'), 'application/json');
   const cleanedJsonText = rawText.replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
 
   let aiJson = {};
@@ -534,9 +566,8 @@ export async function onRequestPost(context) {
     // Authenticate user via JWT session cookie / token_version check
     await requireAuth(request, env);
 
-    const rawApiKey = env.GEMINI_API_KEY || (typeof process !== 'undefined' ? process.env?.GEMINI_API_KEY : '');
-    const apiKey = (rawApiKey || '').trim().replace(/^['"]+|['"]+$/g, '');
-    if (!apiKey) {
+    const keys = resolveGeminiApiKeys(env);
+    if (keys.length === 0) {
       return err('AI generation service is not configured (missing GEMINI_API_KEY).', 503);
     }
 

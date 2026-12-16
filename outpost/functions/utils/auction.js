@@ -479,8 +479,27 @@ export function cleanItemDescription(itemName, athletePerson, authenticator) {
  * @returns {Promise<object>} The persisted auction_sales row
  */
 export async function markItemSold(env, userId, item, saleFields = {}) {
-  const record = normalizeSaleInput({ ...saleFields, item_id: item.id || item.item_id }, item);
-  return upsertSale(env, userId, record);
+  const itemId = item.id || item.item_id;
+  let bundleRow = null;
+  if (env?.DB && itemId) {
+    bundleRow = await env.DB.prepare(
+      'SELECT COALESCE(SUM(true_total_cost), 0) AS c, COUNT(*) AS n FROM auction_items WHERE bundle_parent_id = ? AND user_id = ?'
+    ).bind(itemId, userId).first().catch(() => null);
+  }
+  const hasChildren = Number(bundleRow?.n || 0) > 0;
+  const childrenCost = Number(bundleRow?.c || 0);
+  const effectiveSaleFields = (hasChildren && saleFields.true_total_cost === undefined)
+    ? { ...saleFields, true_total_cost: round2((Number(item.true_total_cost) || 0) + childrenCost) }
+    : saleFields;
+
+  const record = normalizeSaleInput({ ...effectiveSaleFields, item_id: itemId }, item);
+  const saved = await upsertSale(env, userId, record);
+  if (hasChildren && env?.DB) {
+    await env.DB.prepare(
+      `UPDATE auction_items SET status = 'Sold', date_sold = ?, actual_sell_price = 0, updated_at = datetime('now') WHERE bundle_parent_id = ? AND user_id = ?`
+    ).bind(record.sale_date, itemId, userId).run().catch(() => {});
+  }
+  return saved;
 }
 
 /**

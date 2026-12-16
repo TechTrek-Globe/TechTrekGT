@@ -224,6 +224,20 @@ export async function onRequestDelete(context) {
         await deleteSaleStmt.run();
         await revertItemStmt.run();
       }
+      await env.DB.prepare(`
+        UPDATE auction_items SET
+          status = CASE
+            WHEN (SELECT date_listed FROM auction_items p WHERE p.id = ? AND p.user_id = ?) IS NOT NULL
+              AND (SELECT date_listed FROM auction_items p WHERE p.id = ? AND p.user_id = ?) != ''
+            THEN 'Listed'
+            ELSE 'Available'
+          END,
+          actual_sell_price = NULL,
+          date_sold = NULL,
+          days_on_market = NULL,
+          updated_at = datetime('now')
+        WHERE bundle_parent_id = ? AND user_id = ?
+      `).bind(existing.item_id, payload.userId, existing.item_id, payload.userId, existing.item_id, payload.userId).run().catch(() => {});
     } catch (delErr) {
       console.error('[sales] Failed to delete sale and revert item status:', delErr);
       return err('Failed to delete sale. Database state preserved.', 500);

@@ -2,6 +2,16 @@
  * Canonical Item Categories, Product Groups & Domain Presets for TechTrek Outpost.
  * Pure ESM module shared by modals, grid views, and listing/comps utilities.
  */
+export {
+  ITEM_TYPES,
+  ITEM_TYPE_IDS,
+  ITEM_TYPE_PROFILES,
+  PHASE2_ATTR_KEYS,
+  resolveItemType,
+  getSchemaFieldsForType,
+  getSmartShippingDefault,
+  computeAddonCost
+} from '../../functions/utils/itemTypeSchema.js';
 
 export const MEMORABILIA_CATEGORIES = Object.freeze([
   'Jersey',

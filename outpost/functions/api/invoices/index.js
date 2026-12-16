@@ -4,6 +4,7 @@ import { generateSku, generateUniqueSku } from '../utils/sku.js';
 import { CHUNK_SIZE, DEFAULT_TARGET_MARGIN_PCT, normalizeItemStatus } from '../../utils/constants.js';
 import { CLIENT_SETTABLE_ATTR_KEYS } from '../items/[id].js';
 import { isPristineAuctionItem, resolveDefaultItemCondition } from '../../../src/utils/itemCategories.js';
+import { resolveItemType, computeAddonCost, sanitizeItemAttributes, PHASE2_ATTR_KEYS, ITEM_TYPE_IDS } from '../../utils/itemTypeSchema.js';
 
 // ============================================================
 // GET /api/invoices  - list all invoices for authenticated user
@@ -49,11 +50,13 @@ export async function onRequestPost(context) {
     let invDiscount;
     let invShipping;
     let invTax;
+    let invBuyersPremium;
 
     try {
       invDiscount = validateNonNegativeMoney(discount, 'discount') ?? 0;
       invShipping = validateNonNegativeMoney(shipping, 'shipping') ?? 0;
       invTax      = validateNonNegativeMoney(tax, 'tax') ?? 0;
+      invBuyersPremium = validateNonNegativeMoney(body.buyers_premium, 'buyers_premium') ?? 0;
 
       // Validate each item has a name and non-negative monetary fields
       for (let i = 0; i < items.length; i++) {
@@ -101,6 +104,15 @@ export async function onRequestPost(context) {
             validateNonNegativeMoney(it.attributes.tax_cost, `items[${i}].attributes.tax_cost`);
           }
         }
+        const p2Probe = {};
+        for (const k of PHASE2_ATTR_KEYS) {
+          if (it[k] !== undefined) p2Probe[k] = it[k];
+          else if (it.attributes && it.attributes[k] !== undefined) p2Probe[k] = it.attributes[k];
+        }
+        const p2Check = sanitizeItemAttributes(p2Probe);
+        if (p2Check.errors.length > 0) {
+          return err(`items[${i}]: ${p2Check.errors.join('; ')}`, 400);
+        }
       }
     } catch (e) {
       return err(e.message, 400);
@@ -114,18 +126,19 @@ export async function onRequestPost(context) {
       base_total,
       discount: invDiscount,
       shipping: invShipping,
-      tax: invTax
+      tax: invTax + invBuyersPremium
     };
 
     // Insert invoice
     await env.DB.prepare(`
-      INSERT INTO auction_invoices (id, user_id, invoice_ref, description, base_total, discount, shipping, tax, date_acquired)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO auction_invoices (id, user_id, invoice_ref, description, base_total, discount, shipping, tax, date_acquired, buyers_premium)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).bind(
       invoiceId, payload.userId, invoice_ref.trim(),
       description || null, base_total,
       invDiscount, invShipping, invTax,
-      date_acquired || null
+      date_acquired || null,
+      invBuyersPremium
     ).run();
 
     // Collect distinct platforms needing fee lookup
@@ -155,6 +168,13 @@ export async function onRequestPost(context) {
     for (const it of items) {
       const itemId = `item-${crypto.randomUUID()}`;
       const proration = computeItemProration({ unit_price: it.unit_price }, invoicePayload, items.length);
+      const addonProbe = { ...((it.attributes && typeof it.attributes === 'object') ? it.attributes : {}) };
+      for (const k of PHASE2_ATTR_KEYS) {
+        if (it[k] !== undefined && it[k] !== null && it[k] !== '') addonProbe[k] = it[k];
+      }
+      const addonCostVal = computeAddonCost(addonProbe);
+      const landedCost = Math.round((proration.true_total_cost + addonCostVal) * 100) / 100;
+      const itemTypeVal = resolveItemType(it.category, it.item_name, Boolean(it.is_vinescout || (it.attributes && it.attributes.is_vinescout)));
 
       // Fetch platform fee defaults if platform name provided
       let feePct = it.platform_fee_pct != null ? it.platform_fee_pct : 0;
@@ -169,7 +189,7 @@ export async function onRequestPost(context) {
       const targetMarginPct = it.target_margin_pct ?? DEFAULT_TARGET_MARGIN_PCT;
 
       const pricing = computePricingFloors({
-        true_total_cost:  proration.true_total_cost,
+        true_total_cost:  landedCost,
         est_shipping_cost: estShipping,
         platform_flat_fee: flatFee,
         platform_fee_pct:  feePct,
@@ -236,7 +256,7 @@ export async function onRequestPost(context) {
             date_acquired, date_listed, notes, best_listing_window, sku,
             item_subtype, item_condition, condition_notes, auth_type,
             prep_status, framing_status, source_vendor, storage_location,
-            asin, order_id, image_url, is_vinescout, etv, tax_cost, attributes
+            asin, order_id, image_url, is_vinescout, etv, tax_cost, attributes, item_type, addon_cost
           ) VALUES (
             ?,?,?,?,?,?,?,
             ?,?,?,?,
@@ -247,7 +267,7 @@ export async function onRequestPost(context) {
             ?,?,?,?,?,
             ?,?,?,?,
             ?,?,?,?,
-            ?,?,?,?,?,?,?
+            ?,?,?,?,?,?,?,?,?
           )
         `).bind(
           itemId, payload.userId, invoiceId,
@@ -256,7 +276,7 @@ export async function onRequestPost(context) {
           it.authenticator || null, it.cert_number || null,
           it.unit_price, it.unit_price,
           proration.proration_weight, proration.prorated_discount,
-          proration.prorated_shipping, proration.prorated_tax, proration.true_total_cost,
+          proration.prorated_shipping, proration.prorated_tax, landedCost,
           normalizeItemStatus(it.status) || 'Available',
           it.platform || null, feePct, flatFee,
           estShipping, boostPct, pricing.min_sell_price, pricing.suggested_list_price,
@@ -278,7 +298,9 @@ export async function onRequestPost(context) {
           isVineVal,
           etvVal,
           taxCostVal,
-          attributesJson
+          attributesJson,
+          (it.item_type && ITEM_TYPE_IDS.includes(it.item_type)) ? it.item_type : itemTypeVal,
+          addonCostVal
         )
       );
 

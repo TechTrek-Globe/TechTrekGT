@@ -98,6 +98,18 @@ const EMPTY_FORM = {
   target_net: '',
   // Category-specific memorabilia & product attributes
   color: '',
+  // Phase 2: item_type, add-on costs & package dimensions
+  item_type: '',
+  addon_cost: 0,
+  upc: '',
+  weight_oz: '',
+  pkg_length_in: '',
+  pkg_width_in: '',
+  pkg_height_in: '',
+  addon_auth_cost: '',
+  addon_framing_cost: '',
+  addon_case_cost: '',
+  addon_notes: '',
   ink_color: '',
   signed_surface: '',
   signature_location: '',
@@ -396,7 +408,20 @@ export function EditItemModal({
         asin: item.asin || '',
         order_id: item.order_id || '',
         etv: item.etv != null ? String(item.etv) : '',
-        tax_cost: item.tax_cost != null ? String(item.tax_cost) : ''
+        tax_cost: item.tax_cost != null ? String(item.tax_cost) : '',
+
+        // Phase 2: item_type, add-on costs & package dimensions
+        item_type: item.item_type || '',
+        addon_cost: Number(item.addon_cost) || 0,
+        upc: item.upc || parsedAttrs.upc || '',
+        weight_oz: (item.weight_oz ?? parsedAttrs.weight_oz) != null ? String(item.weight_oz ?? parsedAttrs.weight_oz) : '',
+        pkg_length_in: (item.pkg_length_in ?? parsedAttrs.pkg_length_in) != null ? String(item.pkg_length_in ?? parsedAttrs.pkg_length_in) : '',
+        pkg_width_in: (item.pkg_width_in ?? parsedAttrs.pkg_width_in) != null ? String(item.pkg_width_in ?? parsedAttrs.pkg_width_in) : '',
+        pkg_height_in: (item.pkg_height_in ?? parsedAttrs.pkg_height_in) != null ? String(item.pkg_height_in ?? parsedAttrs.pkg_height_in) : '',
+        addon_auth_cost: (item.addon_auth_cost ?? parsedAttrs.addon_auth_cost) != null ? String(item.addon_auth_cost ?? parsedAttrs.addon_auth_cost) : '',
+        addon_framing_cost: (item.addon_framing_cost ?? parsedAttrs.addon_framing_cost) != null ? String(item.addon_framing_cost ?? parsedAttrs.addon_framing_cost) : '',
+        addon_case_cost: (item.addon_case_cost ?? parsedAttrs.addon_case_cost) != null ? String(item.addon_case_cost ?? parsedAttrs.addon_case_cost) : '',
+        addon_notes: item.addon_notes || parsedAttrs.addon_notes || ''
       };
 
       setForm(populated);
@@ -1008,7 +1033,19 @@ export function EditItemModal({
         asin: form.asin?.trim() || null,
         order_id: form.order_id?.trim() || null,
         etv: form.etv !== '' && form.etv != null ? parseFloat(form.etv) : null,
-        tax_cost: form.tax_cost !== '' && form.tax_cost != null ? parseFloat(form.tax_cost) : null
+        tax_cost: form.tax_cost !== '' && form.tax_cost != null ? parseFloat(form.tax_cost) : null,
+
+        // Phase 2: item_type, add-on costs & package dimensions
+        item_type: form.item_type || undefined,
+        upc: form.upc?.trim() || null,
+        weight_oz: form.weight_oz !== '' && form.weight_oz != null ? parseFloat(form.weight_oz) : null,
+        pkg_length_in: form.pkg_length_in !== '' && form.pkg_length_in != null ? parseFloat(form.pkg_length_in) : null,
+        pkg_width_in: form.pkg_width_in !== '' && form.pkg_width_in != null ? parseFloat(form.pkg_width_in) : null,
+        pkg_height_in: form.pkg_height_in !== '' && form.pkg_height_in != null ? parseFloat(form.pkg_height_in) : null,
+        addon_auth_cost: form.addon_auth_cost !== '' && form.addon_auth_cost != null ? parseFloat(form.addon_auth_cost) : null,
+        addon_framing_cost: form.addon_framing_cost !== '' && form.addon_framing_cost != null ? parseFloat(form.addon_framing_cost) : null,
+        addon_case_cost: form.addon_case_cost !== '' && form.addon_case_cost != null ? parseFloat(form.addon_case_cost) : null,
+        addon_notes: form.addon_notes?.trim() || null
       };
 
       // Auto-save comps if any comp value exists in draft
@@ -1079,11 +1116,11 @@ export function EditItemModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-150"
+      className="fixed inset-0 z-50 flex items-center justify-center p-1.5 sm:p-3 lg:p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-150"
       onClick={handleClose}
     >
       <div
-        className="w-full max-w-3xl bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden flex flex-col max-h-[94dvh] animate-in zoom-in-95 duration-150"
+        className="w-full max-w-[96vw] xl:max-w-[1440px] h-[94dvh] max-h-[94dvh] bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-150"
         onClick={e => e.stopPropagation()}
       >
         {/* Sticky Header */}
@@ -1131,6 +1168,14 @@ export function EditItemModal({
               setEbaySearch={setEbaySearch}
               fetchActiveListings={fetchActiveListings}
               handlePairEbayListing={handlePairEbayListing}
+              onBundleUpdated={async () => {
+                try {
+                  const res = await getItem(item.id);
+                  if (res?.item && onUpdated) {
+                    onUpdated(item.id, res.item, { bundleChanged: true });
+                  }
+                } catch (_) {}
+              }}
             />
           )}
 

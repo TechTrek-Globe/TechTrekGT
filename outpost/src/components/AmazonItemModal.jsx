@@ -10,8 +10,9 @@ import {
   DEFAULT_TARGET_MARGIN_PCT
 } from '../../functions/utils/constants.js';
 import { parseAmazonProductContent } from '../utils/amazonParser';
-import { ALL_ITEM_CATEGORIES, ITEM_CONDITIONS } from '../utils/itemCategories';
+import { ALL_ITEM_CATEGORIES, ITEM_CONDITIONS, resolveItemType } from '../utils/itemCategories';
 import { getCategoryShippingDefault } from '../utils/listingReadiness';
+import { DynamicItemFields } from './forms/DynamicItemFields';
 
 const CATEGORIES = ALL_ITEM_CATEGORIES;
 
@@ -63,7 +64,7 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
   const [brand, setBrand]             = useState('');
   const [model, setModel]             = useState('');
   const [storageLocation, setStorageLocation] = useState('');
-  const [estShippingCost, setEstShippingCost] = useState('9.50');
+  const [estShippingCost, setEstShippingCost] = useState('6.95');
   const [shippingTouched, setShippingTouched] = useState(false);
   
   const [fetching, setFetching]       = useState(false);
@@ -73,6 +74,8 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
   const [success, setSuccess]         = useState(false);
   const [showSmartPaste, setShowSmartPaste] = useState(false);
   const [smartPasteText, setSmartPasteText] = useState('');
+  const [upc, setUpc] = useState('');
+  const [weightOz, setWeightOz] = useState('');
 
   const defaultPlatform = (platforms || []).find(p => p.is_default)
     || (platforms || [])[0]
@@ -90,7 +93,8 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
     setCategory('Electronics'); setUnitPrice(''); setNotes(''); setImageUrl('');
     setIsVineItem(false); setEtv(''); setTaxCost('');
     setItemCondition('New / Unopened'); setBrand(''); setModel('');
-    setStorageLocation(''); setEstShippingCost('9.50'); setShippingTouched(false);
+    setStorageLocation(''); setEstShippingCost('6.95'); setShippingTouched(false);
+    setUpc(''); setWeightOz('');
     setFetching(false); setError(''); setFetchMsg(''); setSuccess(false);
     setShowSmartPaste(false); setSmartPasteText('');
   };
@@ -226,6 +230,8 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
       if (imageUrl) structuredAttrs.image_url = imageUrl;
       if (brand.trim()) structuredAttrs.brand = brand.trim();
       if (model.trim()) structuredAttrs.model = model.trim();
+      if (upc.trim()) structuredAttrs.upc = upc.trim();
+      if (weightOz !== '' && Number.isFinite(parseFloat(weightOz))) structuredAttrs.weight_oz = parseFloat(weightOz);
       if (isVineItem) {
         structuredAttrs.is_vinescout = true;
         if (parsedEtv != null) structuredAttrs.etv = parsedEtv;
@@ -243,6 +249,7 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
         items: [{
           item_name: itemName.trim(),
           category,
+          item_type: resolveItemType(category, itemName, isVineItem),
           athlete_person: '',
           authenticator: '',
           cert_number: '',
@@ -257,6 +264,8 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
           tax_cost: isVineItem && parsedTaxCost != null ? parsedTaxCost : undefined,
           brand: brand.trim() || undefined,
           model: model.trim() || undefined,
+          upc: upc.trim() || undefined,
+          weight_oz: weightOz !== '' ? parseFloat(weightOz) : undefined,
           attributes: Object.keys(structuredAttrs).length > 0 ? structuredAttrs : undefined,
           unit_price: price,
           platform: defaultPlatform.name,
@@ -564,6 +573,17 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
               />
             </div>
           </div>
+
+          <DynamicItemFields
+            mode="intake"
+            itemType={resolveItemType(category, itemName, isVineItem)}
+            values={{ upc, weight_oz: weightOz }}
+            onChange={(key, val) => {
+              if (key === 'upc') setUpc(val);
+              else if (key === 'weight_oz') setWeightOz(val);
+            }}
+            excludeKeys={['framing_status', 'inscription', 'team_or_band']}
+          />
 
           {/* Amazon Vine ($0 / ETV / Tax Cost) Toggle */}
           <div className="p-3 rounded-xl bg-teal-950/25 border border-teal-500/25 space-y-2.5">

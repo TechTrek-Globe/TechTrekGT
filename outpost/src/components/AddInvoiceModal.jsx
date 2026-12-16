@@ -18,10 +18,12 @@ import {
   SOURCE_VENDORS,
   isMemorabiliaCategory,
   isPristineAuctionItem,
-  resolveDefaultItemCondition
+  resolveDefaultItemCondition,
+  resolveItemType,
+  getSmartShippingDefault
 } from '../utils/itemCategories';
 import { AUTHENTICATORS as CANONICAL_AUTHENTICATORS } from '../utils/certLookup';
-import { getCategoryShippingDefault } from '../utils/listingReadiness';
+import { DynamicItemFields } from './forms/DynamicItemFields';
 
 const CATEGORIES = ALL_ITEM_CATEGORIES;
 const AUTHENTICATORS = ['', ...CANONICAL_AUTHENTICATORS.map(a => a.id)];
@@ -32,7 +34,8 @@ const emptyItem = () => ({
   item_name: '', category: 'Jersey', sport_genre: '', athlete_person: '',
   authenticator: 'JSA', cert_number: '', unit_price: '',
   item_condition: '', prep_status: 'Ready', storage_location: '', image_url: '',
-  platform: 'eBay', boost_pct: 0, est_shipping_cost: 7.5,
+  framing_status: '', inscription: '', upc: '', weight_oz: '',
+  platform: 'eBay', boost_pct: 0, est_shipping_cost: 6.95,
   target_margin_pct: DEFAULT_TARGET_MARGIN_PCT, status: 'Available',
   notes: '', best_listing_window: '',
   _shippingTouched: false,
@@ -59,6 +62,7 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
   const [discount,      setDiscount]      = useState('');
   const [shipping,      setShipping]      = useState('');
   const [tax,           setTax]           = useState('');
+  const [buyersPremium, setBuyersPremium] = useState('');
 
   // Line items
   const [items, setItems] = useState([emptyItem()]);
@@ -69,7 +73,7 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
   const reset = () => {
     setStep(1); setError('');
     setInvoiceRef(''); setDescription(''); setSourceVendor(''); setDateAcquired('');
-    setDiscount(''); setShipping(''); setTax('');
+    setDiscount(''); setShipping(''); setTax(''); setBuyersPremium('');
     setItems([emptyItem()]);
   };
 
@@ -82,7 +86,7 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
       base_total: baseTotal,
       discount: parseFloat(discount) || 0,
       shipping: parseFloat(shipping) || 0,
-      tax: parseFloat(tax) || 0
+      tax: (parseFloat(tax) || 0) + (parseFloat(buyersPremium) || 0)
     };
 
     setItems(prev => prev.map(it => {
@@ -100,7 +104,7 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
       });
       return { ...it, _preview: { ...proration, ...pricing } };
     }));
-  }, [discount, shipping, tax, platforms, items.map(i => `${i._key}:${i.unit_price}:${i.platform}:${i.est_shipping_cost}:${i.boost_pct}:${i.target_margin_pct}`).join('|')]);
+    }, [discount, shipping, tax, buyersPremium, platforms, items.map(i => `${i._key}:${i.unit_price}:${i.platform}:${i.est_shipping_cost}:${i.boost_pct}:${i.target_margin_pct}`).join('|')]);
 
   // Auto-populate Pristine Auction default condition ("Like New", or "Authentic Used / Game-Used" if detected) on untouched rows
   useEffect(() => {
@@ -142,7 +146,10 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
     setItems(prev => prev.map(i => {
       if (i._key !== key) return i;
       const isMem = isMemorabiliaCategory(newCat, i.item_name) || i._forceMemorabilia;
-      const nextShip = i._shippingTouched ? i.est_shipping_cost : getCategoryShippingDefault(newCat);
+      const nextType = resolveItemType(newCat, i.item_name);
+      const smartDefaults = getSmartShippingDefault(nextType, newCat, i.framing_status);
+      const nextShip = i._shippingTouched ? i.est_shipping_cost : smartDefaults.est_shipping_cost;
+      const nextWeight = i.weight_oz === '' ? smartDefaults.weight_oz : i.weight_oz;
       let nextAuth = i.authenticator;
       if (!isMem && !i.athlete_person && !i.cert_number && i.authenticator === 'JSA') {
         nextAuth = '';
@@ -153,6 +160,7 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
         ...i,
         category: newCat,
         est_shipping_cost: nextShip,
+        weight_oz: nextWeight,
         authenticator: nextAuth
       };
     }));
@@ -221,17 +229,23 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
         discount:      parseFloat(discount) || 0,
         shipping:      parseFloat(shipping) || 0,
         tax:           parseFloat(tax)      || 0,
+        buyers_premium: parseFloat(buyersPremium) || 0,
         items: items.map(it => {
           const plat = (platforms || []).find(p => p.name === it.platform) || defaultPlatform;
           return {
             item_name:         it.item_name.trim(),
             category:          it.category,
+            item_type:         resolveItemType(it.category, it.item_name),
             sport_genre:       it.sport_genre || undefined,
             athlete_person:    it.athlete_person || undefined,
             authenticator:     it.authenticator || undefined,
             cert_number:       it.cert_number || undefined,
             item_condition:    it.item_condition || undefined,
             prep_status:       it.prep_status || 'Ready',
+            framing_status:    it.framing_status || undefined,
+            inscription:       it.inscription?.trim() || undefined,
+            upc:               it.upc?.trim() || undefined,
+            weight_oz:         it.weight_oz !== '' ? parseFloat(it.weight_oz) : undefined,
             storage_location:  it.storage_location?.trim() || undefined,
             image_url:         it.image_url?.trim() || undefined,
             source_vendor:     sourceVendor || undefined,
@@ -260,7 +274,7 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
   if (!isModalOpen) return null;
 
   const baseTotal = items.reduce((s, it) => s + (parseFloat(it.unit_price) || 0), 0);
-  const netLanded = baseTotal - (parseFloat(discount) || 0) + (parseFloat(shipping) || 0) + (parseFloat(tax) || 0);
+  const netLanded = baseTotal - (parseFloat(discount) || 0) + (parseFloat(shipping) || 0) + (parseFloat(tax) || 0) + (parseFloat(buyersPremium) || 0);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/70 backdrop-blur-sm">
@@ -332,11 +346,12 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
               </div>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 sm:gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
               {[
                 { id: 'inv-discount', label: 'Total Discount ($)', val: discount, set: setDiscount, Icon: Tag, hint: 'e.g. 45.00' },
                 { id: 'inv-shipping', label: 'Total Shipping ($)', val: shipping, set: setShipping, Icon: Truck, hint: 'e.g. 25.77' },
                 { id: 'inv-tax',      label: 'Total Tax ($)',      val: tax,      set: setTax,      Icon: DollarSign, hint: 'e.g. 13.01' },
+                { id: 'inv-bp',       label: "Buyer's Premium ($)", val: buyersPremium, set: setBuyersPremium, Icon: DollarSign, hint: 'e.g. 18.00' },
               ].map(({ id, label, val, set, Icon, hint }) => (
                 <div key={id}>
                   <label className="block text-xs font-semibold text-slate-400 mb-1.5">{label}</label>
@@ -552,6 +567,15 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
                         {PREP_STATUSES.map(p => <option key={p} value={p}>Prep: {p}</option>)}
                       </select>
                     </div>
+
+                    {/* Schema-driven intake fields */}
+                    <DynamicItemFields
+                      mode="intake"
+                      itemType={resolveItemType(it.category, it.item_name)}
+                      values={it}
+                      onChange={(field, val) => updateItem(it._key, field, val)}
+                      excludeKeys={['team_or_band']}
+                    />
 
                     {/* Notes */}
                     <div className="col-span-12">

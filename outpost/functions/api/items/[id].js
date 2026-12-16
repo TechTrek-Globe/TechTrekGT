@@ -6,6 +6,13 @@ import {
   normalizeItemStatus,
   invalidStatusError
 } from '../../utils/constants.js';
+import {
+  PHASE2_ATTR_KEYS,
+  ITEM_TYPE_IDS,
+  resolveItemType,
+  computeAddonCost,
+  sanitizeItemAttributes
+} from '../../utils/itemTypeSchema.js';
 
 // ============================================================
 // GET    /api/items/:id  - get single item
@@ -66,7 +73,9 @@ export const CLIENT_SETTABLE_ATTR_KEYS = Object.freeze([
   'card_number',
   'parallel_serial',
   'card_grade',
-  'auto_grade'
+  'auto_grade',
+  // Phase 2: shipping logistics, UPC, and post-acquisition add-on cost keys
+  ...PHASE2_ATTR_KEYS
 ]);
 
 export async function onRequestGet(context) {
@@ -157,6 +166,41 @@ export async function onRequestGet(context) {
       }
     }
 
+    let bundleChildren = [];
+    let bundleParent = null;
+    try {
+      const childRes = await env.DB.prepare(
+        'SELECT id, item_name, sku, category, status, unit_price, true_total_cost, authenticator, cert_number, image_url FROM auction_items WHERE bundle_parent_id = ? AND user_id = ? ORDER BY created_at ASC'
+      ).bind(id, payload.userId).all();
+      bundleChildren = childRes?.results || [];
+      if (unpackedItem.bundle_parent_id) {
+        bundleParent = await env.DB.prepare(
+          'SELECT id, item_name, sku, status, ebay_listing_id, current_list_price, true_total_cost, platform FROM auction_items WHERE id = ? AND user_id = ?'
+        ).bind(unpackedItem.bundle_parent_id, payload.userId).first();
+      }
+    } catch (_) {}
+
+    const childrenCost = bundleChildren.reduce((s, c) => s + (Number(c.true_total_cost) || 0), 0);
+    const bundleLandedCost = Math.round(((Number(unpackedItem.true_total_cost) || 0) + childrenCost) * 100) / 100;
+    let bundleFloorPrice = unpackedItem.floor_price || unpackedItem.min_sell_price || null;
+    if (bundleChildren.length > 0) {
+      const bundlePricing = computePricingFloors({
+        true_total_cost: bundleLandedCost,
+        est_shipping_cost: unpackedItem.est_shipping_cost || 0,
+        platform_flat_fee: unpackedItem.platform_flat_fee ?? 0,
+        platform_fee_pct: unpackedItem.platform_fee_pct ?? DEFAULT_PLATFORM_FEE_PCT,
+        boost_pct: unpackedItem.boost_pct || 0,
+        target_margin_pct: unpackedItem.target_margin_pct ?? 0
+      });
+      if (!bundlePricing.pricing_error) {
+        bundleFloorPrice = bundlePricing.min_sell_price;
+      }
+    }
+    unpackedItem.bundle_children = bundleChildren;
+    unpackedItem.bundle_parent = bundleParent || null;
+    unpackedItem.bundle_landed_cost = bundleLandedCost;
+    unpackedItem.bundle_floor_price = bundleFloorPrice;
+
     return ok({ item: unpackedItem, sale, reconciliation });
   });
 }
@@ -241,6 +285,52 @@ export async function onRequestPut(context) {
       normalizedStatus = 'Listed';
     }
 
+    // Phase 2: validate shipping/UPC/add-on attributes and derive add-on cost so that
+    // editing unit_price never erases post-acquisition framing/auth/case costs.
+    let existingAttrsEarly = {};
+    if (item.attributes) {
+      try {
+        existingAttrsEarly = typeof item.attributes === 'string' ? JSON.parse(item.attributes) : (item.attributes || {});
+      } catch (_) {}
+    }
+    const bodyAttrObj = (body.attributes && typeof body.attributes === 'object' && !Array.isArray(body.attributes))
+      ? body.attributes
+      : {};
+    const phase2Input = {};
+    for (const key of PHASE2_ATTR_KEYS) {
+      if (body[key] !== undefined) phase2Input[key] = body[key];
+      else if (bodyAttrObj[key] !== undefined) phase2Input[key] = bodyAttrObj[key];
+    }
+    const phase2Result = sanitizeItemAttributes(phase2Input);
+    if (phase2Result.errors.length > 0) {
+      return err(phase2Result.errors.join('; '), 400);
+    }
+    const prevAddonCost = Number(item.addon_cost) || 0;
+    let nextAddonCost = prevAddonCost;
+    if (body.addon_cost !== undefined) {
+      const explicitAddon = Number(body.addon_cost === '' || body.addon_cost == null ? 0 : body.addon_cost);
+      if (!Number.isFinite(explicitAddon) || explicitAddon < 0) {
+        return err('addon_cost must be a non-negative number', 400);
+      }
+      nextAddonCost = Math.round(explicitAddon * 100) / 100;
+    } else if (Object.keys(phase2Input).some(k => k.startsWith('addon_') && k !== 'addon_notes')) {
+      const mergedForAddon = { ...existingAttrsEarly };
+      for (const key of Object.keys(phase2Input)) {
+        mergedForAddon[key] = phase2Result.attributes[key] ?? null;
+      }
+      nextAddonCost = computeAddonCost(mergedForAddon);
+    }
+    const addonDelta = Math.round((nextAddonCost - prevAddonCost) * 100) / 100;
+
+    let nextItemType = item.item_type || null;
+    if (body.item_type !== undefined) {
+      const requested = body.item_type ? String(body.item_type).trim() : null;
+      if (requested && !ITEM_TYPE_IDS.includes(requested)) {
+        return err('Invalid item_type', 400);
+      }
+      nextItemType = requested;
+    }
+
     // Merge only provided fields (use !== undefined so explicit clears/nulls persist)
     const updated = {
       item_name:          (body.item_name !== undefined && String(body.item_name).trim()) ? String(body.item_name).trim() : item.item_name,
@@ -253,8 +343,10 @@ export async function onRequestPut(context) {
       true_total_cost:    body.true_total_cost !== undefined && body.true_total_cost !== null && body.true_total_cost !== ''
         ? round2Nullable(body.true_total_cost)
         : (body.unit_price !== undefined && body.unit_price !== null && body.unit_price !== ''
-          ? Math.max(0, round2Nullable(parseFloat(body.unit_price) - (item.prorated_discount || 0) + (item.prorated_shipping || 0) + (item.prorated_tax || 0)) ?? 0)
-          : round2Nullable(item.true_total_cost)),
+          ? Math.max(0, round2Nullable(parseFloat(body.unit_price) - (item.prorated_discount || 0) + (item.prorated_shipping || 0) + (item.prorated_tax || 0) + nextAddonCost) ?? 0)
+          : (addonDelta !== 0
+            ? Math.max(0, round2Nullable((Number(item.true_total_cost) || 0) + addonDelta) ?? 0)
+            : round2Nullable(item.true_total_cost))),
       status:             normalizedStatus,
       platform:           body.platform           !== undefined ? (body.platform || null) : (body.ebay_listing_id && (item.status === 'Available' || item.status === 'Draft') ? 'eBay' : item.platform),
       platform_fee_pct:   body.platform_fee_pct   !== undefined && body.platform_fee_pct !== null ? body.platform_fee_pct : item.platform_fee_pct,
@@ -300,8 +392,67 @@ export async function onRequestPut(context) {
       prep_status:                body.prep_status          !== undefined ? (body.prep_status ? String(body.prep_status).trim() : 'Ready') : (item.prep_status || 'Ready'),
       framing_status:             body.framing_status       !== undefined ? (body.framing_status ? String(body.framing_status).trim() : null) : item.framing_status,
       source_vendor:              body.source_vendor        !== undefined ? (body.source_vendor ? String(body.source_vendor).trim() : null) : item.source_vendor,
-      storage_location:           body.storage_location     !== undefined ? (body.storage_location ? String(body.storage_location).trim() : null) : item.storage_location
+      storage_location:           body.storage_location     !== undefined ? (body.storage_location ? String(body.storage_location).trim() : null) : item.storage_location,
+      item_type:                  nextItemType,
+      addon_cost:                 nextAddonCost,
+      bundle_parent_id:           item.bundle_parent_id ?? null
     };
+
+    if (body.bundle_parent_id !== undefined) {
+      const targetParentId = body.bundle_parent_id ? String(body.bundle_parent_id).trim() : null;
+      if (targetParentId === id) {
+        return err('An item cannot be bundled with itself.', 400);
+      }
+      if (targetParentId) {
+        const parentRow = await env.DB.prepare(
+          'SELECT id, status, bundle_parent_id FROM auction_items WHERE id = ? AND user_id = ?'
+        ).bind(targetParentId, payload.userId).first();
+        if (!parentRow) {
+          return err('Target lead listing not found.', 404);
+        }
+        if (parentRow.status === 'Sold' || updated.status === 'Sold') {
+          return err('Cannot bundle Sold items.', 400);
+        }
+        if (parentRow.bundle_parent_id) {
+          return err('Target item is already bundled under another lead listing.', 400);
+        }
+        const ownChild = await env.DB.prepare(
+          'SELECT id FROM auction_items WHERE bundle_parent_id = ? AND user_id = ? LIMIT 1'
+        ).bind(id, payload.userId).first().catch(() => null);
+        if (ownChild) {
+          return err('Split existing bundled items before tying this item to another listing.', 400);
+        }
+        updated.bundle_parent_id = parentRow.id;
+        if (body.status === undefined) {
+          updated.status = parentRow.status === 'Listed' ? 'Listed' : 'Available';
+        }
+      } else {
+        updated.bundle_parent_id = null;
+        if (item.bundle_parent_id && body.status === undefined && item.status !== 'Sold') {
+          updated.status = 'Available';
+        }
+      }
+    }
+
+    // Phase 2: keep item_type in sync when the category changes without an explicit item_type
+    if (body.item_type === undefined && (!updated.item_type || (body.category !== undefined && body.category !== item.category))) {
+      updated.item_type = resolveItemType(updated.category, updated.item_name, Boolean(item.is_vinescout));
+    }
+
+    // Tied bundle children share the lead's eBay listing implicitly: never store a duplicate id
+    if (updated.ebay_listing_id && updated.ebay_listing_id !== item.ebay_listing_id) {
+      const leadId = updated.bundle_parent_id || null;
+      const tiedChildren = await env.DB.prepare(
+        'SELECT 1 AS x FROM auction_items WHERE bundle_parent_id = ? AND user_id = ? LIMIT 1'
+      ).bind(id, payload.userId).first();
+      const sharedRow = await env.DB.prepare(
+        `SELECT id FROM auction_items WHERE ebay_listing_id = ? AND user_id = ? AND id != ?
+           AND (id = ? OR bundle_parent_id = ?) LIMIT 1`
+      ).bind(updated.ebay_listing_id, payload.userId, id, leadId || '', tiedChildren ? id : '').first();
+      if (sharedRow && (leadId || tiedChildren)) {
+        updated.ebay_listing_id = item.ebay_listing_id || null;
+      }
+    }
 
     // Guard against unique constraint collision on ebay_listing_id
     if (updated.ebay_listing_id && updated.ebay_listing_id !== item.ebay_listing_id) {
@@ -540,6 +691,11 @@ export async function onRequestPut(context) {
       }
     }
 
+    // Phase 2 attributes: apply sanitized values (empty input clears the key)
+    for (const key of Object.keys(phase2Input)) {
+      nextAttrs[key] = phase2Result.attributes[key] ?? null;
+    }
+
     const attributesJson = JSON.stringify(nextAttrs);
 
     try {
@@ -563,6 +719,7 @@ export async function onRequestPut(context) {
           cert_verified = ?, cert_verified_at = ?,
           item_subtype = ?, item_condition = ?, condition_notes = ?, auth_type = ?,
           prep_status = ?, framing_status = ?, source_vendor = ?, storage_location = ?,
+          item_type = ?, addon_cost = ?, bundle_parent_id = ?,
           reprice_locked = COALESCE(?, reprice_locked),
           updated_at = datetime('now')
         WHERE id = ? AND user_id = ?
@@ -597,6 +754,9 @@ export async function onRequestPut(context) {
         updated.framing_status,
         updated.source_vendor,
         updated.storage_location,
+        updated.item_type,
+        updated.addon_cost,
+        updated.bundle_parent_id,
         body.reprice_locked !== undefined ? (body.reprice_locked ? 1 : 0) : null,
         id, payload.userId
       ).run();
@@ -608,6 +768,14 @@ export async function onRequestPut(context) {
            VALUES (?, ?, 0, ?, 1)
            ON CONFLICT(item_id, sort_order) DO UPDATE SET image_url = excluded.image_url, is_primary = 1`
         ).bind(id, payload.userId, primaryImg).run().catch(() => {});
+      }
+
+      if (updated.status !== 'Sold' && updated.status !== item.status) {
+        try {
+          await env.DB.prepare(
+            `UPDATE auction_items SET status = ?, updated_at = datetime('now') WHERE bundle_parent_id = ? AND user_id = ? AND status != 'Sold'`
+          ).bind(updated.status, id, payload.userId).run();
+        } catch (_) {}
       }
     } catch (updateErr) {
       console.error('[items] Failed to update item record in D1:', updateErr);
@@ -665,7 +833,6 @@ export async function onRequestPut(context) {
             actual_shipping_cost: shippingCost,
             platform_fee_pct: feePct,
             platform_flat_fee: flatFee,
-            true_total_cost: updated.true_total_cost != null ? updated.true_total_cost : (item.true_total_cost || 0),
             // T-11 item 8: null (invalid date ordering) is passed through rather
             // than coerced to 0.
             days_to_sell: days_on_market ?? null
@@ -686,6 +853,9 @@ export async function onRequestPut(context) {
           await deleteReconStmt.run().catch(() => {});
           await deleteSaleStmt.run();
         }
+        await env.DB.prepare(
+          `UPDATE auction_items SET status = ?, date_sold = NULL, actual_sell_price = NULL, days_on_market = NULL, updated_at = datetime('now') WHERE bundle_parent_id = ? AND user_id = ?`
+        ).bind(updated.status === 'Listed' ? 'Listed' : 'Available', id, payload.userId).run().catch(() => {});
       }
     } catch (syncErr) {
       console.error('[items] Failed to synchronize Sold Tracker status, reverting item:', syncErr);

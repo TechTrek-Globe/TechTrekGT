@@ -5,6 +5,9 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../utils/auctionApi';
 import { ImportHistoryPanel } from './ImportHistoryModal';
+import { ALL_ITEM_CATEGORIES } from '../utils/itemCategories';
+import { AUTHENTICATORS } from '../utils/certLookup';
+import { DynamicItemFields } from './forms/DynamicItemFields';
 
 const MAX_ARCHIVE_FILE_BYTES = 10 * 1024 * 1024;
 
@@ -51,6 +54,11 @@ export function SpreadsheetImporterModal({ isOpen, onClose, onImportSuccess }) {
   const [strategy, setStrategy] = useState('append'); // 'append' | 'replace'
   const [isProcessing, setIsProcessing] = useState(false);
   const [parseProgress, setParseProgress] = useState('');
+  const [batchDefaults, setBatchDefaults] = useState({
+    source_vendor: '',
+    storage_location: '',
+    prep_status: 'Ready'
+  });
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [successResult, setSuccessResult] = useState(null);
@@ -133,6 +141,12 @@ export function SpreadsheetImporterModal({ isOpen, onClose, onImportSuccess }) {
     setIsSubmitting(true);
     setError('');
     try {
+      const enrichedItems = (parsedData.items || []).map(it => ({
+        ...it,
+        source_vendor: it.source_vendor || batchDefaults.source_vendor || undefined,
+        storage_location: it.storage_location || batchDefaults.storage_location?.trim() || undefined,
+        prep_status: it.prep_status || batchDefaults.prep_status || 'Ready'
+      }));
       const data = await apiFetch('/api/import/batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -141,7 +155,7 @@ export function SpreadsheetImporterModal({ isOpen, onClose, onImportSuccess }) {
           confirmReplace: strategy === 'replace',
           file: fileArchiveMeta,
           invoices: parsedData.invoices,
-          items: parsedData.items,
+          items: enrichedItems,
           sales: parsedData.sales,
           comps: parsedData.comps
         })
@@ -391,9 +405,16 @@ export function SpreadsheetImporterModal({ isOpen, onClose, onImportSuccess }) {
                 );
               })()}
 
+              {/* Batch Defaults */}
+              <DynamicItemFields
+                mode="batch_defaults"
+                values={batchDefaults}
+                onChange={(key, val) => setBatchDefaults(prev => ({ ...prev, [key]: val }))}
+              />
+
               {/* Items Preview Table */}
               <div>
-                <p className="text-xs font-semibold text-slate-400 mb-2">Item Sample Preview (First 5 Items)</p>
+                <p className="text-xs font-semibold text-slate-400 mb-2">Item Sample Preview (First 5 Items - Inline Editable)</p>
                 <div className="border border-slate-800 rounded-xl overflow-hidden max-h-44 overflow-y-auto">
                   <table className="w-full text-left text-xs">
                     <thead className="bg-slate-950 text-slate-400 border-b border-slate-800 sticky top-0">
@@ -401,13 +422,14 @@ export function SpreadsheetImporterModal({ isOpen, onClose, onImportSuccess }) {
                         <th className="px-3 py-2">Item Name</th>
                         <th className="px-3 py-2">Status</th>
                         <th className="px-3 py-2">Category</th>
+                        <th className="px-3 py-2">COA</th>
                         <th className="px-3 py-2 text-right">Landed Cost</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/60 bg-slate-900/40">
                       {parsedData.items.slice(0, 5).map((it, idx) => (
                         <tr key={idx} className="hover:bg-slate-800/30">
-                          <td className="px-3 py-2 text-slate-200 truncate max-w-[200px]">{it.item_name}</td>
+                          <td className="px-3 py-2 text-slate-200 truncate max-w-[180px]">{it.item_name}</td>
                           <td className="px-3 py-2">
                             <span className={`inline-flex px-1.5 py-0.5 rounded text-[10px] font-bold ${
                               it.status === 'Sold' ? 'bg-emerald-500/15 text-emerald-400' :
@@ -417,7 +439,40 @@ export function SpreadsheetImporterModal({ isOpen, onClose, onImportSuccess }) {
                               {it.status}
                             </span>
                           </td>
-                          <td className="px-3 py-2 text-slate-400">{it.category}</td>
+                          <td className="px-2 py-1.5">
+                            <select
+                              value={it.category || 'Other Memorabilia'}
+                              onChange={e => {
+                                const val = e.target.value;
+                                setParsedData(prev => ({
+                                  ...prev,
+                                  items: prev.items.map((row, rIdx) => rIdx === idx ? { ...row, category: val } : row)
+                                }));
+                              }}
+                              className="bg-slate-950 border border-slate-800 rounded px-1.5 py-1 text-[11px] text-slate-200"
+                            >
+                              {!ALL_ITEM_CATEGORIES.includes(it.category) && it.category && (
+                                <option value={it.category}>{it.category}</option>
+                              )}
+                              {ALL_ITEM_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                            </select>
+                          </td>
+                          <td className="px-2 py-1.5">
+                            <select
+                              value={it.authenticator || ''}
+                              onChange={e => {
+                                const val = e.target.value;
+                                setParsedData(prev => ({
+                                  ...prev,
+                                  items: prev.items.map((row, rIdx) => rIdx === idx ? { ...row, authenticator: val } : row)
+                                }));
+                              }}
+                              className="bg-slate-950 border border-slate-800 rounded px-1.5 py-1 text-[11px] text-slate-300"
+                            >
+                              <option value="">None</option>
+                              {AUTHENTICATORS.map(a => <option key={a.id} value={a.id}>{a.id}</option>)}
+                            </select>
+                          </td>
                           <td className="px-3 py-2 text-right font-mono text-amber-400">
                             ${(it.true_total_cost ?? it.unit_price).toFixed(2)}
                           </td>

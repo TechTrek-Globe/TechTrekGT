@@ -845,5 +845,25 @@ CREATE INDEX IF NOT EXISTS idx_auction_items_prep_status
   ON auction_items(user_id, prep_status)
   WHERE prep_status IS NOT NULL AND prep_status != 'Ready';
 
+-- ============================================================
+-- MIGRATION 0016: ITEM TYPE, ADD-ON COSTS & BUYER'S PREMIUM
+-- ============================================================
+ALTER TABLE auction_items ADD COLUMN item_type TEXT;
+ALTER TABLE auction_items ADD COLUMN addon_cost REAL NOT NULL DEFAULT 0.0;
+ALTER TABLE auction_invoices ADD COLUMN buyers_premium REAL NOT NULL DEFAULT 0.0;
+
+CREATE INDEX IF NOT EXISTS idx_auction_items_user_type
+  ON auction_items(user_id, item_type)
+  WHERE item_type IS NOT NULL;
+
+-- ============================================================
+-- MIGRATION 0017: NON-DESTRUCTIVE ITEM BUNDLING (TIED LISTINGS)
+-- ============================================================
+ALTER TABLE auction_items ADD COLUMN bundle_parent_id TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_auction_items_bundle_parent
+  ON auction_items(user_id, bundle_parent_id)
+  WHERE bundle_parent_id IS NOT NULL;
+
 
 

@@ -1075,3 +1075,70 @@ Implemented schema-neutral UX, data quality, intake fidelity, and navigation upg
     3. **Proactive Operational Health Alerts (`MarketAlertsPanel.jsx`)**: Surfaces local `Needs Delist`, missing `Cert #`, and `$0` estimated shipping alerts alongside live market comp alerts.
     4. **Mobile `<640px` Excellence (`SalesLogView.jsx`, `PricingCard.jsx`)**: Renders touch-friendly mobile transaction cards below `640px` (`sm:hidden`) in `SalesLogView` and collapsible comps drawers on `<640px` in `PricingCard`.
     5. **Enriched Listing Creator & AI Context (`ListingCopyModal.jsx`, `generate-ebay-details.js`, `create-listing.js`)**: Automatically seeds `specs` and `includedInSale` from Item Details and `bundle_children`, and passes all structured item attributes (signer, COA/cert #, inscription, framing/dimensions, jersey/equipment/card/music specs, UPC/EAN, and bundled items) into Gemini AI (`GEMINI_API_KEY` + `GEMINI_API_KEY_BACKUP` failover) and `create-listing.js` (including `auction_item_images` gallery URLs).
+
+## Multi-Channel Listing Creator Entry Points, Modal Stacking & Bidirectional Draft Handoff (Phase 1) [ACTION ID: LIST-004]
+
+Resolved modal stacking occlusion, added high-visibility launch triggers, and enabled safe bidirectional draft synchronization between `EditItemModal` and `ListingCopyModal`:
+
+1. **Modal Stacking & Return Flow (`InventoryHubView.jsx`, `ListingCopyModal.jsx`)**:
+   - Mounted `<ListingCopyModal />` after `<EditItemModal />` in the DOM and elevated `ListingCopyModal` from `z-50` to `z-[60]` so launching from Item Details renders cleanly on top.
+   - Tracked `copyModalFromEdit` (`launchedFromEdit`) in `InventoryHubView.jsx` and added header/footer `Back to Item Details` controls (plus `Escape` dismissal with `suppressEscape` on `EditItemModal`), returning to `EditItemModal` on the exact tab the user left.
+2. **Synchronized Header & Footer Launchers (`EditModalHeader.jsx`, `EditModalFooter.jsx`)**:
+   - Added a compact high-contrast amber pill `Create Listing` button in `EditModalHeader.jsx` (short `List` label with icon on `< 640px` mobile) and synchronized `EditModalFooter.jsx` with the same handler and `< 640px` wrapping ergonomics.
+3. **Bidirectional Live Draft Handoff & Safe `Save Item` Merge (`EditItemModal.jsx`, `ListingCopyModal.jsx`)**:
+   - `EditItemModal.jsx` passes a normalized merged draft (`{ ...item, ...cleanPayload, attributes: mergedAttributes }`) and `isDirty` flag into `onOpenCopyModal`, and refreshes `form`/`initialForm` via `externalSyncVersion` when `ListingCopyModal` saves.
+   - When launched with unsaved edits (`hasUnsavedDraft`), `ListingCopyModal.jsx` displays a non-blocking banner (`Loaded with unsaved edits from Item Detail - click Save Item to persist changes`).
+   - `ListingCopyModal.jsx` `handleSaveItem` shallow-merges `DRAFT_PRESERVE_KEYS` and allowlisted `attributes` into the `PUT /api/items/:id` payload so saving inside the Listing Creator persists and preserves fields edited on other `EditItemModal` tabs (such as Financials or Shipping).
+
+## Multi-Channel Listing Creator Templates, Title Builder & Decomposition (Phase 2) [ACTION ID: LIST-005]
+
+Decomposed the monolithic listing creator into focused sub-components, introduced an interactive 80-character eBay SEO Title Builder, hardened mobile-first eBay HTML templates, and upgraded the Facebook Marketplace pricing and copy engine:
+
+1. **Modular Creator Decomposition (`src/components/listing/*`, `ListingCopyModal.jsx`)**:
+   - Extracted `ListingPricingBar.jsx`, `EbayTitleBuilder.jsx`, `ListingPreviewPane.jsx`, `FacebookListingPanel.jsx`, `PlatformQuickCopyPanels.jsx`, and `ListingDetailsForm.jsx`, reducing `ListingCopyModal.jsx` to a clean orchestrator.
+   - Added a `Unit Economics & Margin Baseline` strip (`ListingPricingBar.jsx`) powered by `pricingMetrics.js`, surfacing Landed Cost, Break-Even Floor, eBay List Target, Est. eBay Net Profit, and an `"Add Cost Basis"` warning when cost basis is unset.
+2. **Interactive 80-Character eBay SEO Title Builder (`src/utils/ebayTitleBuilder.js`, `EbayTitleBuilder.jsx`)**:
+   - Provides live UTF-16 character budgeting (`XX / 80`), 3 keyword-order presets (`Balanced SEO`, `Collector / COA` or `Spec / Condition`, and `Short Mobile <= 62`), clickable keyword token chips, and real-time compliance linting against `platformListingRules.js` blocklists.
+3. **Mobile-First eBay HTML Template v2 (`src/utils/ebayTemplate.js`, `ListingPreviewPane.jsx`)**:
+   - Upgraded `wrapEbayFullTemplate` with a dark/gold fallback store header bar (preserving `alt=""` on the banner `<img>` and `ADD/END LISTING INFO HERE` delimiters) and replaced the rigid 2-column `nowrap` footer `<table>` with responsive wrapping blocks for `< 375px` mobile webviews.
+   - Added a `Condition Highlights` callout in `generateEbayListingHtml`, enforced `sanitizeListingHtml` on both inner and wrapped outputs, and ensured `safeHeaderBrand` never leaks protected brands onto custom jerseys or unbranded display guitars.
+   - Added a `Desktop` / `375px Mobile` preview width toggle inside `ListingPreviewPane.jsx`.
+4. **Upgraded Facebook Marketplace Engine & Safe Local Pricing (`src/utils/facebookPricing.js`, `listingCopyGenerator.js`, `userSettings.js`, `FacebookListingPanel.jsx`)**:
+   - `computeFacebookLocalPricing` computes eBay Net Proceeds vs. Suggested FB Local Cash Price, Buyer Savings, and Extra Seller Profit, guarding missing or `$0` `landed_cost` by falling back to `eBay List - 10%` with a non-blocking cost-basis prompt (zero `NaN` or negative savings).
+   - `generateFacebookCopy` (`enforcePlatformRules: true` or `usePhase2Format: true`) generates an above-the-fold hook, scannable specs, `Local Pickup` / `Shipping Available` / `Local + Shipping` framing, user-scoped pickup area persistence (`getFbPickupArea` / `setFbPickupArea`), searchable tags, and 1-click copy buttons (`Copy Title`, `Copy Price`, `Copy Description`, `Copy Tags`, `Copy All`) with a non-blocking confirmation banner.
+5. **Item-Type Dynamic Details Form (`src/utils/listingFormConfig.js`, `ListingDetailsForm.jsx`, `ListingCopyModal.jsx`)**:
+   - Drives `ListingDetailsForm` visibility and placeholders from `itemTypeSchema.js` (`ITEM_TYPE_PROFILES` + `resolveItemType`, expanded to 26 specialized Memorabilia & Collectibles and Retail/Consumer/Amazon categories grouped via `<optgroup>` in `ListingDetailsForm.jsx`) via an explicit `Item Type` selector persisted on `Save Item` (`item_type`).
+   - Suppresses `Vehicle Compatibility`, `Wearable Size`, `Wearable Apparel`, `Custom Stitched Jersey`, `Signed Pickguard Display Guitar`, and `Amazon Product Lookup` controls whenever they do not apply to the active item type (such as `autographed_sports_equipment` for a signed NFL Mini Helmet), omits the paid `Subtitle / Model Sub-headline` field from `ListingDetailsForm`, expands `Item Specifications` full width when compatibility is hidden, and restricts `extractAsinFromItem` to real Amazon ASINs (`B0...` or digit-containing `ASIN:` tokens).
+
+## Multi-Channel Listing Creator eBay Intelligence, Taxonomy & Live Comps (Phase 3) [ACTION ID: LIST-006]
+
+Integrated live eBay listing snapshots, Commerce Taxonomy category/aspect intelligence, seller Business Policies, and live market comps directly inside the Multi-Channel Listing Creator:
+
+1. **Application OAuth & Browse-to-Trading Fallback (`functions/api/ebay/tokenHelper.js`, `item-snapshot.js`)**:
+   - Added `getEbayApplicationToken` (Client Credentials `api_scope` with fail-open `RATE_LIMIT_KV` token caching under `ebay_app_token:v1:*`) and `resolveEbayPublicReadToken`, allowing Browse and Taxonomy lookups without requiring a seller OAuth connection.
+   - Added `GET /api/ebay/item-snapshot?listing_id=...` (`fetchEbayItemSnapshot`) querying Browse API with `fetchWithTimeout(..., 15000)` and falling back automatically to Trading `GetItem` (`fetchSingleEbayListing` enhanced with `ConditionDisplayName`, `ConditionDescription`, and `localized_aspects`) whenever Browse returns HTTP `404` for ended or draft listings. Does not mutate `last_ebay_sync_at`.
+2. **Commerce Taxonomy & Seller Account Policies (`functions/api/ebay/taxonomy/suggest.js`, `aspects.js`, `account-policies.js`)**:
+   - Added `GET /api/ebay/taxonomy/suggest?q=...` (24h fail-open `RATE_LIMIT_KV` cache under `ebay_tax_suggest:v1:<normalized_query>`) and `GET /api/ebay/taxonomy/aspects?category_id=...` (7-day fail-open `RATE_LIMIT_KV` cache under `ebay_tax_aspects:v1:<categoryId>`) separating required (`aspectConstraint.aspectRequired`) vs. recommended specifics.
+   - Added `GET /api/ebay/account-policies` querying seller fulfillment, return, and payment policies via `sell.account.readonly`, normalizing policy summaries and gracefully handling non-opted-in accounts (`opted_in: false`).
+   - Expanded `src/worker.js` route manifest from `94` to `98` verified routes and allowlisted `category_id`, `category_path`, `shipping_policy`, and `return_policy` in `functions/api/items/[id].js`.
+3. **Selective Live Pull, Aspect Mapping & Live Comps UI (`src/utils/ebayEnrichment.js`, `auctionApi.js`, `EbayIntelligenceDrawer.jsx`, `LiveCompsMarginDrawer.jsx`, `ListingCopyModal.jsx`)**:
+   - Routed all new frontend calls through subpath-safe `apiFetch` helpers in `src/utils/auctionApi.js` with monotonic `useRef` request race guards (`conditionReqIdRef`, `amazonReqIdRef`, `snapshotReqIdRef`, `suggestReqIdRef`, `aspectsReqIdRef`, `policiesReqIdRef`, `compsReqIdRef`) and `finally {}` state cleanup.
+   - Updated live eBay pull to prioritize `item.ebay_listing_id` via `resolveLiveEbayListingId`, render a selective checkbox diff preview (`Apply Selected Fields` for `title`, `price`, `condition`, `categoryId`, `aspects`, and `images`), auto-map Outpost fields onto Taxonomy specifics (`mapOutpostItemToTaxonomyAspects`), apply seller Business Policies, and surface live Gateway `fetchLiveComps` pricing/margin checks inside `LiveCompsMarginDrawer.jsx`.
+
+## Multi-Channel Listing Creator Cross-Channel Sync & Mobile Polish (Phase 4) [ACTION ID: LIST-007]
+
+Completed cross-channel status synchronization into D1's `auction_item_platform_listings` table alongside responsive `< 640px` UI polish across the Multi-Channel Listing Creator:
+
+1. **Cross-Channel Sync API & Metadata (`functions/api/items/[id]/platform-listings.js`, `functions/api/items/[id].js`)**:
+   - Expanded `ALLOWED_STATUSES` to include `'Draft'` (`Draft`, `Listed`, `Ended`, `Needs Delist`, `Sold`) and made `external_listing_id` optional when logging manual cross-posts (defaulting to deterministic `manual-<platform>-<id>`), while still synchronizing `other_platform_listing_ids` onto `auction_items`.
+   - Allowlisted `channel_meta` in `CLIENT_SETTABLE_ATTR_KEYS` to retain per-channel asking prices and update timestamps inside `attributes` JSON with zero D1 schema changes.
+2. **In-Modal Cross-Channel Sync Bar & Tab Status Pills (`src/components/listing/CrossChannelSyncBar.jsx`, `ListingCopyModal.jsx`)**:
+   - Added `CrossChannelSyncBar.jsx` allowing sellers to mark any active tab (`eBay`, `Facebook`, `Mercari`, `Whatnot`, `Reverb`) as `Listed`, `Draft`, `Ended`, or removed directly from the creator with optional URL/ID entry, monotonic request tracking (`channelReqIdRef`), and `finally {}` resets.
+   - Displays `LIVE` / `DRAFT` / `DELIST` status pills directly on the 5 platform tabs and tightens `< 640px` mobile header/footer wrapping ergonomics.
+3. **Photo Drop-In Multimodal AI Interpreter (`functions/api/ai/generate-ebay-details.js`, `src/utils/imageResize.js`, `src/components/listing/PhotoDropExtractor.jsx`, `ListingDetailsForm.jsx`, `ListingCopyModal.jsx`, `EditTabDetails.jsx`, `EditItemModal.jsx`)**:
+   - Added `mode: 'extract_from_photos'` (`extractItemDetailsFromPhotos`) on `POST /api/ai/generate-ebay-details` accepting 1 to 3 photos (`JPEG`, `PNG`, `WEBP`, `GIF`) via Gemini `inlineData` with key failover, JSON schema extraction across all 26 `ITEM_TYPES`, zero em-dash sanitization, and category-aware wearable/compatibility guardrails.
+   - Added browser canvas photo compression (`preparePhotoForVision`, max `1280px` edge JPEG) and `PhotoDropExtractor.jsx` supporting drag-and-drop, mobile/desktop file picker, clipboard `Ctrl+V` paste, monotonic `visionReqIdRef` race guard, and non-destructive `Fill Missing Fields` vs. `Overwrite & Apply All` triggers across both `ListingDetailsForm.jsx` (Listing Creator) and `EditTabDetails.jsx` / `EditItemModal.jsx` (Item Details). Allowlisted `compatibility` in `functions/api/items/[id].js`.
+4. **Pristine Auction URL & Smart Paste Extractor (`src/utils/pristineParser.js`, `PhotoDropExtractor.jsx`, `EditTabDetails.jsx`, `ListingCopyModal.jsx`, `src/worker.js`)**:
+   - Added pure client-side `pristineParser.js` (`isPristineAuctionUrl`, `parsePristineAuctionUrl`, `parsePristineAuctionHtmlOrText`) mounted directly inside `PhotoDropExtractor.jsx` (right below Product Media in **Item Details** and inside **Item Details & Specifications** in **Multi-Channel Listing Creator**).
+   - Dropping, pasting, or entering a `pristineauction.com/a<lotId>-...` link immediately extracts clean title, `source_vendor` (`Pristine Auction`), `source_lot_ref`, dual/single signers, team/sport (with ambiguous mascot disambiguation), equipment brand/model, COA authenticator, `Like New` condition, and `item_type` without bypassing Cloudflare bot challenges.
+   - Added collapsible **Smart Paste Page** inside `PhotoDropExtractor.jsx` (plus `Open on Pristine` quick link) for copied Pristine page text/HTML (rejecting challenge screens safely while pulling Cert #, signature location, inscription, framing, description, and `image_url`/`image_urls` thumbnails with `img-src` CSP support in `src/worker.js`).

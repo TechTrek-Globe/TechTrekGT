@@ -1,5 +1,5 @@
 import { getCertVerificationUrl } from './certLookup.js';
-import { generateEbayListingHtml, wrapEbayFullTemplate, stripInternalTrackingNotes, escapeHtml, sanitizeListingHtml } from './ebayTemplate.js';
+import { generateEbayListingHtml, wrapEbayFullTemplate, stripInternalTrackingNotes, escapeHtml, sanitizeListingHtml, scrubCustomJerseyClaims } from './ebayTemplate.js';
 import {
   SUPPORTED_PLATFORMS,
   PLATFORM_RULES_REGISTRY,
@@ -7,8 +7,14 @@ import {
   computeUtf16Length,
   buildPlatformPayload,
   validatePlatformPayload,
-  normalizeListingTitleTokens
+  buildPlatformTags,
+  detectItemVariantFlags,
+  normalizeListingTitleTokens,
+  sanitizeNoEmDash,
+  scrubProtectedBrandsFromCopy
 } from './platformListingRules.js';
+import { computeFacebookLocalPricing } from './facebookPricing.js';
+import { buildEbayTitleVariations, lintEbayTitle, extractTitleTokenChips } from './ebayTitleBuilder.js';
 
 export {
   generateEbayListingHtml,
@@ -20,7 +26,11 @@ export {
   getPlatformRules,
   computeUtf16Length,
   buildPlatformPayload,
-  validatePlatformPayload
+  validatePlatformPayload,
+  computeFacebookLocalPricing,
+  buildEbayTitleVariations,
+  lintEbayTitle,
+  extractTitleTokenChips
 };
 
 /**
@@ -275,102 +285,253 @@ export function generateEbayCopy(item = {}, options = {}) {
   };
 }
 
-export function generateFacebookCopy(item = {}, options = {}) {
-  if (options.enforcePlatformRules) {
-    const { payload, validation } = buildPlatformPayload('facebook', item, options);
-    const listPrice = payload.pricing_guidance?.suggested_list_price ?? 0;
-    return {
-      title: payload.title,
-      relistTitle: payload.relist_title,
-      price: `$${Number(listPrice).toFixed(2)}`,
-      description: payload.description_plain_text,
-      textBody: payload.description_plain_text,
-      payload,
-      validation
-    };
-  }
-  const titleInput = (options.title || item.item_name || '').trim();
-  const brand = (options.brand || '').trim();
-  const condition = options.condition || item.condition || 'Brand New / Excellent';
+function formatFacebookMarketplaceBody(item = {}, options = {}, payload = null, pricingComparison = null) {
+  const flags = {
+    ...detectItemVariantFlags(item, options),
+    signerName: String(options.athlete || item.athlete_person || '').trim()
+  };
+  const titleInput = stripInternalTrackingNotes((options.title || item.item_name || '').trim());
   const athlete = (options.athlete || item.athlete_person || '').trim();
+  const teamOrBand = (options.teamOrBand || item.team_or_band || '').trim();
   const rawAuth = (options.authenticator || item.authenticator || '').trim();
   const certNumber = (options.certNumber || item.cert_number) ? String(options.certNumber || item.cert_number).trim() : '';
   const isCertified = Boolean(rawAuth && !['Raw', 'Uncertified', 'None', 'Other', 'N/A'].includes(rawAuth));
   const authenticator = isCertified ? rawAuth : '';
+  const certUrl = (isCertified && certNumber) ? getCertVerificationUrl(authenticator, certNumber) : null;
+  const inscription = (options.inscription || item.inscription || '').trim();
+  const size = (options.size || item.size || '').trim();
+  const isWearable = Boolean(options.isWearable ?? item.is_wearable);
+  const condition = payload?.condition || options.condition || item.item_condition || item.condition || 'Used - Like New';
+  const brand = payload ? payload.brand : (options.brand || item.brand || '').trim();
+  const model = (options.subtitle || options.model || item.model || '').trim();
+  const includedInSale = stripInternalTrackingNotes((options.includedInSale || item.included_in_sale || '').trim());
 
-  // Calculate or format asking price
-  const rawPrice = options.localPrice ?? options.price ?? item.current_list_price ?? item.suggested_list_price ?? item.unit_price ?? 0;
-  const numPrice = Number(rawPrice) || 0;
-  const priceFormatted = numPrice > 0 ? `$${numPrice.toFixed(0)}` : '';
-  const priceExact = numPrice > 0 ? `$${numPrice.toFixed(2)}` : '$0.00';
+  const deliveryMode = options.deliveryMode || 'local_and_shipping';
+  const defaultMeetup = payload?.logistics?.meetup_location || 'Safe public meetup (Local Police Precinct / QuikTrip Safe Place)';
+  const pickupLocation = String(options.pickupLocation || '').trim() || defaultMeetup;
+  const paymentTerms = options.paymentTerms || 'Cash or Apple Pay accepted at pickup';
 
-  // Optimized Facebook Marketplace Title (up to 100 chars, readable)
+  // Above-the-fold hook (first 1-2 lines under ~120 chars before FB "See more" fold)
+  const subjectLead = athlete
+    ? `Authentic hand-signed ${athlete} ${options.productType || titleInput || 'collectible'}`
+    : (titleInput || options.productType || 'Clean ready-to-own item');
+  const authShort = isCertified ? ` - ${authenticator}${certNumber ? ` (#${certNumber})` : ''} Certified` : '';
+  const deliveryShort = deliveryMode === 'local_pickup'
+    ? 'Local pickup ready.'
+    : (deliveryMode === 'shipping' ? 'Tracked shipping available.' : 'Pickup or shipping ready.');
+  const hookLine = `${subjectLead}${authShort} | ${condition}, ${deliveryShort}`.replace(/\s+/g, ' ').trim();
+
+  // Scannable hyphen-prefixed specs block
+  const specsLines = [];
+  if (athlete) specsLines.push(`- Signer / Subject: ${athlete}${teamOrBand ? ` (${teamOrBand})` : ''}`);
+  else if (brand) specsLines.push(`- Brand: ${brand}${model ? ` | Model: ${model}` : ''}`);
+  else if (model) specsLines.push(`- Model: ${model}`);
+  specsLines.push(`- Condition: ${condition}`);
+  if (size && (isWearable || !athlete)) specsLines.push(`- Size / Dimensions: ${size}`);
+  if (isCertified || certNumber) {
+    specsLines.push(`- Authentication: ${authenticator || 'Certified'}${certNumber ? ` Cert #${certNumber}` : ''}${certUrl ? ` (Verify: ${certUrl})` : ''}`);
+  }
+  if (inscription) specsLines.push(`- Inscription: "${inscription}"`);
+  if (includedInSale) specsLines.push(`- Included: ${includedInSale}`);
+
+  // Features & details (plain text, zero HTML)
+  let features = [];
+  if (Array.isArray(options.features)) {
+    features = options.features.map(f => stripInternalTrackingNotes(String(f || ''))).filter(Boolean);
+  } else if (typeof options.features === 'string' && options.features.trim()) {
+    features = options.features.split('\n').map(s => stripInternalTrackingNotes(s.trim().replace(/^[-•*]\s*/, ''))).filter(Boolean);
+  }
+  const cleanDescription = stripInternalTrackingNotes((options.description || options.notes || item.condition_notes || item.notes || '').trim());
+
+  const logisticsLines = ['- Smoke-Free Collection (stored clean & climate-controlled).'];
+  if (deliveryMode === 'local_pickup') {
+    logisticsLines.push(`- Local Pickup Only: ${pickupLocation}. ${paymentTerms}.`);
+  } else if (deliveryMode === 'shipping') {
+    logisticsLines.push('- Tracked Shipping: Packed securely for safe arrival with tracking.');
+    if (pricingComparison?.activeLocalPrice > 500) {
+      logisticsLines.push('- High-Value Note: Facebook Checkout caps native protection at $500; insured shipping or local meetup available.');
+    }
+  } else {
+    logisticsLines.push(`- Local Pickup: ${pickupLocation}. ${paymentTerms}.`);
+    logisticsLines.push('- Shipping Available: Packed securely with tracking if shipped.');
+  }
+
+  if (flags.isCustomJersey) {
+    logisticsLines.push('- Collector Note: Custom stitched display jersey; not affiliated with or manufactured by any pro sports league or apparel brand.');
+  } else if (flags.isPickguardSignedGuitar) {
+    logisticsLines.push('- Collector Note: Signed on custom insert pickguard mounted to a new, non-stage-played display acoustic guitar.');
+  }
+
+  const bodySections = [
+    hookLine,
+    '',
+    'Item Specs:',
+    ...specsLines
+  ];
+
+  if (features.length > 0) {
+    bodySections.push('', 'Highlights:', ...features.slice(0, 6).map(f => `- ${f}`));
+  }
+  if (cleanDescription && cleanDescription.toLowerCase() !== hookLine.toLowerCase()) {
+    bodySections.push('', 'Details:', cleanDescription);
+  }
+
+  bodySections.push(
+    '',
+    'Pickup, Shipping & Terms:',
+    ...logisticsLines,
+    '',
+    'Message anytime with questions. If this listing is active, it is still available!'
+  );
+
+  let text = sanitizeNoEmDash(bodySections.join('\n').replace(/<[^>]+>/g, ''));
+  text = scrubProtectedBrandsFromCopy(text, flags);
+  if (flags.isCustomJersey) {
+    text = scrubCustomJerseyClaims(text);
+  }
+  return text.trim();
+}
+
+export function generateFacebookCopy(item = {}, options = {}) {
+  const pricingComparison = computeFacebookLocalPricing(item, {
+    ebayListPrice: options.ebayListPrice ?? options.price,
+    localPrice: options.localPrice,
+    targetNet: options.targetNet
+  });
+
+  if (options.enforcePlatformRules) {
+    const { payload, validation } = buildPlatformPayload('facebook', item, options);
+    const bodyText = formatFacebookMarketplaceBody(item, options, payload, pricingComparison);
+    payload.description_plain_text = bodyText;
+    const displayPrice = options.localPrice && Number(options.localPrice) > 0
+      ? Number(options.localPrice)
+      : (pricingComparison.suggestedLocalPrice > 0
+          ? pricingComparison.suggestedLocalPrice
+          : (payload.pricing_guidance?.suggested_list_price ?? 0));
+
+    return {
+      title: payload.title,
+      relistTitle: payload.relist_title,
+      price: `$${Number(displayPrice).toFixed(2)}`,
+      suggestedLocalPrice: pricingComparison.activeLocalPrice,
+      pricingComparison,
+      tags: payload.product_tags || [],
+      description: bodyText,
+      textBody: bodyText,
+      payload,
+      validation
+    };
+  }
+
+  const titleInput = (options.title || item.item_name || '').trim();
+  const brand = (options.brand || '').trim();
+  const condition = options.condition || item.condition || 'Brand New / Excellent';
+  const tags = buildPlatformTags('facebook', item, options);
+
+  if (!options.usePhase2Format) {
+    const athlete = (options.athlete || item.athlete_person || '').trim();
+    const rawAuth = (options.authenticator || item.authenticator || '').trim();
+    const certNumber = (options.certNumber || item.cert_number) ? String(options.certNumber || item.cert_number).trim() : '';
+    const isCertified = Boolean(rawAuth && !['Raw', 'Uncertified', 'None', 'Other', 'N/A'].includes(rawAuth));
+    const authenticator = isCertified ? rawAuth : '';
+
+    const rawPrice = options.localPrice ?? options.price ?? item.current_list_price ?? item.suggested_list_price ?? item.unit_price ?? 0;
+    const numPrice = Number(rawPrice) || 0;
+    const priceFormatted = numPrice > 0 ? `$${numPrice.toFixed(0)}` : '';
+    const priceExact = numPrice > 0 ? `$${numPrice.toFixed(2)}` : '$0.00';
+
+    let title = titleInput;
+    if (brand && !title.toLowerCase().includes(brand.toLowerCase())) {
+      title = `${brand} - ${title}`;
+    }
+    if (condition.toLowerCase().includes('brand new') && !title.toLowerCase().includes('new')) {
+      title = `${title} (New)`;
+    }
+    if (title.length > 100) {
+      const truncated = title.substring(0, 100);
+      const lastSpace = truncated.lastIndexOf(' ');
+      title = (lastSpace > 50 ? truncated.substring(0, lastSpace) : truncated).trim();
+    }
+
+    let features = [];
+    if (Array.isArray(options.features)) {
+      features = options.features.filter(Boolean);
+    } else if (typeof options.features === 'string' && options.features.trim()) {
+      features = options.features.split('\n').map(s => s.trim().replace(/^[-•*]\s*/, '')).filter(Boolean);
+    }
+
+    const rawDescription = (options.description || options.notes || item.description || item.notes || '').trim();
+    const cleanDescription = stripInternalTrackingNotes(rawDescription);
+    const pickupLocation = options.pickupLocation || 'Public meeting location / local pickup';
+    const paymentTerms = options.paymentTerms || 'Cash, Venmo, or Zelle accepted upon pickup';
+
+    const bodyLines = [
+      titleInput,
+      priceFormatted ? `Price: ${priceFormatted} (${priceExact})` : null,
+      `Condition: ${condition}`,
+      ''
+    ];
+    if (athlete) bodyLines.push(`Athlete / Subject: ${athlete}`);
+    if (isCertified || certNumber) {
+      bodyLines.push(`Authentication: ${authenticator || 'Certified'}${certNumber ? ` (Cert #${certNumber})` : ''}`);
+      bodyLines.push('100% Guaranteed authentic.');
+    }
+    if (features.length > 0) {
+      bodyLines.push('', 'Highlights & Features:');
+      features.forEach(f => bodyLines.push(`• ${f}`));
+    }
+    if (cleanDescription) {
+      bodyLines.push('', 'Details:', cleanDescription);
+    }
+    bodyLines.push(
+      '',
+      'Local Pickup & Terms:',
+      '• Smoke-Free Collection',
+      `• ${pickupLocation}`,
+      `• ${paymentTerms}`,
+      '• First come, first served. Serious inquiries only. No trades.',
+      '',
+      'Feel free to message with any questions. Thanks for looking!'
+    );
+
+    const textBody = bodyLines.filter(line => line !== null).join('\n');
+    return {
+      title,
+      price: priceExact,
+      suggestedLocalPrice: pricingComparison.activeLocalPrice,
+      pricingComparison,
+      tags,
+      description: textBody,
+      textBody
+    };
+  }
+
   let title = titleInput;
   if (brand && !title.toLowerCase().includes(brand.toLowerCase())) {
     title = `${brand} - ${title}`;
   }
-  if (condition.toLowerCase().includes('brand new') && !title.toLowerCase().includes('new')) {
-    title = `${title} (New)`;
-  }
-  if (title.length > 100) {
-    const truncated = title.substring(0, 100);
+  if (title.length > 80) {
+    const truncated = title.substring(0, 80);
     const lastSpace = truncated.lastIndexOf(' ');
-    title = (lastSpace > 50 ? truncated.substring(0, lastSpace) : truncated).trim();
+    title = (lastSpace > 40 ? truncated.substring(0, lastSpace) : truncated).trim();
   }
 
-  // Feature Bullet Points
-  let features = [];
-  if (Array.isArray(options.features)) {
-    features = options.features.filter(Boolean);
-  } else if (typeof options.features === 'string' && options.features.trim()) {
-    features = options.features.split('\n').map(s => s.trim().replace(/^[-•*]\s*/, '')).filter(Boolean);
-  }
+  const textBody = formatFacebookMarketplaceBody(item, options, null, pricingComparison);
+  const activePrice = pricingComparison.activeLocalPrice > 0
+    ? pricingComparison.activeLocalPrice
+    : (Number(options.localPrice ?? options.price ?? item.current_list_price ?? item.suggested_list_price ?? item.unit_price ?? 0) || 0);
+  const priceExact = activePrice > 0 ? `$${activePrice.toFixed(2)}` : '$0.00';
 
-  const rawDescription = (options.description || options.notes || item.description || item.notes || '').trim();
-  const cleanDescription = stripInternalTrackingNotes(rawDescription);
-
-  const pickupLocation = options.pickupLocation || 'Public meeting location / local pickup';
-  const paymentTerms = options.paymentTerms || 'Cash, Venmo, or Zelle accepted upon pickup';
-
-  const bodyLines = [
-    titleInput,
-    priceFormatted ? `Price: ${priceFormatted} (${priceExact})` : null,
-    `Condition: ${condition}`,
-    ''
-  ];
-
-  if (athlete) {
-    bodyLines.push(`Athlete / Subject: ${athlete}`);
-  }
-  if (isCertified || certNumber) {
-    bodyLines.push(`Authentication: ${authenticator || 'Certified'}${certNumber ? ` (Cert #${certNumber})` : ''}`);
-    bodyLines.push('100% Guaranteed authentic.');
-  }
-
-  if (features.length > 0) {
-    bodyLines.push('', 'Highlights & Features:');
-    features.forEach(f => bodyLines.push(`• ${f}`));
-  }
-
-  if (cleanDescription) {
-    bodyLines.push('', 'Details:', cleanDescription);
-  }
-
-  bodyLines.push(
-    '',
-    'Local Pickup & Terms:',
-    '• Smoke-Free Collection',
-    `• ${pickupLocation}`,
-    `• ${paymentTerms}`,
-    '• First come, first served. Serious inquiries only. No trades.',
-    '',
-    'Feel free to message with any questions. Thanks for looking!'
-  );
-
-  const textBody = bodyLines.filter(line => line !== null).join('\n');
-  const description = textBody;
-
-  return { title, price: priceExact, description, textBody };
+  return {
+    title: sanitizeNoEmDash(title),
+    relistTitle: sanitizeNoEmDash(title),
+    price: priceExact,
+    suggestedLocalPrice: pricingComparison.activeLocalPrice,
+    pricingComparison,
+    tags,
+    description: textBody,
+    textBody
+  };
 }
 
 export function generateWhatnotCopy(item = {}, options = {}) {

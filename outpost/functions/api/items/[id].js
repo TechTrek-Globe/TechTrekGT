@@ -46,6 +46,7 @@ export const CLIENT_SETTABLE_ATTR_KEYS = Object.freeze([
   'condition_subheader',
   'features',
   'specs',
+  'compatibility',
   'model',
   'included_in_sale',
   'ai_middle_section',
@@ -74,6 +75,11 @@ export const CLIENT_SETTABLE_ATTR_KEYS = Object.freeze([
   'parallel_serial',
   'card_grade',
   'auto_grade',
+  'category_id',
+  'category_path',
+  'shipping_policy',
+  'return_policy',
+  'channel_meta',
   // Phase 2: shipping logistics, UPC, and post-acquisition add-on cost keys
   ...PHASE2_ATTR_KEYS
 ]);

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Save, Loader2, CheckCircle2, AlertCircle, Copy, X } from 'lucide-react';
+import { Save, Loader2, CheckCircle2, AlertCircle, Sparkles, X } from 'lucide-react';
 
 export function EditModalFooter({
   isDirty,
@@ -13,12 +13,12 @@ export function EditModalFooter({
   return (
     <div className="border-t border-slate-800 bg-slate-950/95 backdrop-blur-md px-3.5 py-3 sm:px-6 sm:py-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
       {/* Left side actions */}
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
         <button
           type="button"
           onClick={onClose}
           disabled={saving}
-          className="px-3.5 sm:px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white bg-slate-900 hover:bg-slate-800 border border-slate-700/80 rounded-xl transition-colors disabled:opacity-50"
+          className="px-3 sm:px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white bg-slate-900 hover:bg-slate-800 border border-slate-700/80 rounded-xl transition-colors disabled:opacity-50"
         >
           Cancel
         </button>
@@ -27,11 +27,12 @@ export function EditModalFooter({
           <button
             type="button"
             onClick={onOpenCopyModal}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-400/90 hover:text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/20 rounded-xl transition-colors cursor-pointer"
-            title="Generate AI & Template Listing Copy"
+            className="inline-flex items-center gap-1.5 px-2.5 sm:px-3.5 py-2 text-xs font-bold text-amber-300 hover:text-slate-950 bg-amber-500/15 hover:bg-amber-400 border border-amber-500/35 hover:border-amber-400 rounded-xl transition-all cursor-pointer whitespace-nowrap"
+            title="Open Multi-Channel Listing Creator with current item details"
           >
-            <Copy className="w-3.5 h-3.5" />
-            <span>Listing Copy</span>
+            <Sparkles className="w-3.5 h-3.5 flex-shrink-0" />
+            <span className="hidden sm:inline">Create Listing</span>
+            <span className="sm:hidden">Create Listing</span>
           </button>
         )}
       </div>

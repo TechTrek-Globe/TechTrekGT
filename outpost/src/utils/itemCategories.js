@@ -34,7 +34,17 @@ export const MEMORABILIA_CATEGORIES = Object.freeze([
   'Framed Photo',
   'Poster',
   'Card',
-  'Other Memorabilia'
+  'Other Memorabilia',
+  'Custom Jersey',
+  'Trunks / Shorts',
+  'Funko Pop',
+  'Diecast',
+  'Bobblehead / Figurine',
+  'Comic Book',
+  'Magazine / Program',
+  'Sealed Wax / Box',
+  'Game-Used Gear',
+  'Ticket Stub / Credentials'
 ]);
 
 export const GENERAL_CATEGORIES = Object.freeze([
@@ -51,7 +61,52 @@ export const GENERAL_CATEGORIES = Object.freeze([
   'Beauty',
   'Pet Supplies',
   'Sports',
-  'Other'
+  'Other',
+  'Audio & Headphones',
+  'Cameras & Drones',
+  'Smart Home',
+  'Gaming Consoles & Gear',
+  'PC Components & Accessories',
+  'Motorcycle & ATV/UTV Parts',
+  'Car Electronics',
+  'Marine & Boat',
+  'Power Tools',
+  'Hand Tools',
+  'Hardware & Fasteners',
+  'Small Appliances',
+  'Furniture & Decor',
+  'Lighting',
+  'Bedding & Bath',
+  'Lawn & Garden',
+  'Patio & Grill',
+  'Pool & Spa',
+  'Outdoor Gear',
+  'Shoes & Sneakers',
+  'Handbags & Wallets',
+  'Sunglasses',
+  'LEGO & Building Sets',
+  'Board Games & Puzzles',
+  'RC & Hobby',
+  'Collectible Figures',
+  'Action Figures',
+  'Model Kits',
+  'Golf',
+  'Fitness & Weights',
+  'Cycling & Camping',
+  'Pro Audio & Studio',
+  'Guitars & Amps (Non-Signed)',
+  'DJ & PA Gear',
+  'Video Games',
+  'Movies & Blu-ray',
+  'Vinyl & CDs (Unsigned)',
+  'Networking & Printers',
+  'Point of Sale / Labels',
+  'Grooming & Fragrances',
+  'Baby & Nursery',
+  'Pet Tech',
+  'Watches',
+  'Jewelry',
+  'Coins & Bullion'
 ]);
 
 export const ALL_ITEM_CATEGORIES = Object.freeze([
@@ -241,12 +296,12 @@ export function resolveCategoryGroup(category = '', itemName = '') {
   const text = `${cat} ${String(itemName || '').toLowerCase()}`.trim();
 
   if (cat) {
-    if (['jersey', 'clothing', 'hat / cap'].includes(cat)) return 'jersey_apparel';
-    if (['baseball', 'football', 'basketball', 'helmet', 'mini helmet', 'bat', 'puck', 'glove', 'mask'].includes(cat)) return 'sports_gear';
+    if (['jersey', 'custom jersey', 'clothing', 'hat / cap'].includes(cat)) return 'jersey_apparel';
+    if (['baseball', 'football', 'basketball', 'helmet', 'mini helmet', 'bat', 'puck', 'glove', 'mask', 'trunks / shorts', 'game-used gear'].includes(cat)) return 'sports_gear';
     if (['guitar', 'pickguard', 'drumhead', 'drum stick'].includes(cat)) return 'music_instrument';
     if (['cd / vinyl', 'album flat'].includes(cat)) return 'music_media';
-    if (['photo', 'framed photo', 'poster'].includes(cat)) return 'photo_print';
-    if (['card', 'trading card', 'sports cards'].includes(cat)) return 'trading_card';
+    if (['photo', 'framed photo', 'poster', 'funko pop', 'diecast', 'bobblehead / figurine', 'ticket stub / credentials', 'comic book', 'magazine / program'].includes(cat)) return 'photo_print';
+    if (['card', 'trading card', 'sports cards', 'sealed wax / box'].includes(cat)) return 'trading_card';
     if (GENERAL_CATEGORIES.some(g => g.toLowerCase() === cat)) return 'general';
   }
 

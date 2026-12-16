@@ -174,4 +174,34 @@ export function resetColumnWidths() {
   return saveUserSettings({ ...current, columnWidths: resetWidths, salesColumnWidths: resetSalesWidths });
 }
 
+export const DEFAULT_FB_PICKUP_AREA = 'Safe public meetup (Local Police Precinct / QuikTrip Safe Place)';
+
+function getFbPickupStorageKey() {
+  try {
+    const uid = typeof sessionStorage !== 'undefined' ? sessionStorage.getItem('outpost_current_user_id') : '';
+    return uid ? `outpost_fb_pickup_area:${uid}` : 'outpost_fb_pickup_area';
+  } catch {
+    return 'outpost_fb_pickup_area';
+  }
+}
+
+export function getFbPickupArea() {
+  try {
+    if (typeof localStorage === 'undefined') return DEFAULT_FB_PICKUP_AREA;
+    return localStorage.getItem(getFbPickupStorageKey()) || localStorage.getItem('outpost_fb_pickup_area') || DEFAULT_FB_PICKUP_AREA;
+  } catch {
+    return DEFAULT_FB_PICKUP_AREA;
+  }
+}
+
+export function setFbPickupArea(area) {
+  const clean = String(area || '').trim() || DEFAULT_FB_PICKUP_AREA;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(getFbPickupStorageKey(), clean);
+    }
+  } catch (_) {}
+  return clean;
+}
+
 

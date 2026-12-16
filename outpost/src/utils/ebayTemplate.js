@@ -291,12 +291,31 @@ export const wrapEbayFullTemplate = (insertHtml, options = {}) => {
   const storeName = options.storeName || 'TechTrek Outpost';
   const storeUrl = options.storeUrl || 'https://www.ebay.com/usr/tt_globetrotter';
 
+  // Header Banner with dark/gold fallback bar if eBay prunes external banner image
+  const headerBannerHtml = `  <!-- Header Banner -->
+  <div style="width: 100%; margin-bottom: 18px; background-color: #111111; border: 1px solid #d6b56d; border-radius: 6px; padding: 8px 10px; box-sizing: border-box; text-align: center;">
+    <img src="${escapeHtml(storeBanner)}" alt="" width="950" height="100" style="max-width: 100%; height: auto; display: block; margin: 0 auto; border-radius: 4px;">
+    <div style="margin-top: 6px; font-size: 12px; color: #f1c15b; font-family: Arial, Helvetica, sans-serif; font-weight: bold; letter-spacing: 0.4px;">
+      ${escapeHtml(storeName)} <span style="color: #e0e0e0; font-weight: normal;">| Verified Inventory &#8226; Exact Photos &#8226; Fast Tracked Shipping</span>
+    </div>
+  </div>`;
+
+  // Mobile-first responsive footer strip (stacks cleanly below 375px without nowrap table overflow)
+  const responsiveFooterHtml = `  <!-- Compact Dark Footer Strip -->
+  <div style="width: 100%; background-color: #111111; border: 1px solid #333333; border-radius: 6px; padding: 14px 16px; margin-top: 20px; box-sizing: border-box; text-align: center;">
+    <div style="color: #e0e0e0; font-size: 13px; font-family: Arial, Helvetica, sans-serif; line-height: 1.5; margin-bottom: 10px;">
+      <strong style="color: #f1c15b;">${escapeHtml(storeName)}</strong> &nbsp;|&nbsp; Clear Item Details &nbsp;&#8226;&nbsp; Exact Photos &nbsp;&#8226;&nbsp; Carefully Packed
+    </div>
+    <div style="display: inline-block;">
+      <a href="${escapeHtml(storeUrl)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; padding: 8px 16px; background-color: #b37a16; color: #ffffff !important; text-decoration: none; font-size: 12px; font-weight: bold; border-radius: 4px; font-family: Arial, Helvetica, sans-serif;">
+        Browse All Listings
+      </a>
+    </div>
+  </div>`;
+
   return sanitizeListingHtml(`<div vocab="https://schema.org/" typeof="Product" style="max-width: 900px; margin: 0 auto; font-family: Arial, Helvetica, sans-serif; background-color: #ffffff; color: #111111; box-sizing: border-box; line-height: 1.5;">
 
-  <!-- Header Banner -->
-  <div style="width: 100%; margin-bottom: 20px; border-bottom: 2px solid #e5e5e5; padding-bottom: 12px; box-sizing: border-box;">
-    <img src="${escapeHtml(storeBanner)}" alt="" width="950" height="100" style="max-width: 100%; height: auto; display: block; margin: 0 auto; border-radius: 4px;">
-  </div>
+${headerBannerHtml}
 
   <!-- Content Container -->
   <div style="font-size: 15px; background-color: #ffffff; color: #111111; margin-bottom: 20px; box-sizing: border-box;">
@@ -313,21 +332,7 @@ ${insertHtml}
 
   </div>
 
-  <!-- Compact Dark Footer Strip -->
-  <table role="presentation" style="width: 100%; background-color: #111111; border-radius: 6px; padding: 12px 16px; margin-top: 24px; border-collapse: collapse; box-sizing: border-box;">
-    <tbody>
-      <tr>
-        <td style="color: #e0e0e0; font-size: 13px; font-family: Arial, Helvetica, sans-serif; text-align: left; vertical-align: middle;">
-          <strong style="color: #f1c15b;">${escapeHtml(storeName)}</strong> &nbsp;|&nbsp; Clear Item Details &nbsp;•&nbsp; Exact Photos &nbsp;•&nbsp; Carefully Packed
-        </td>
-        <td style="text-align: right; vertical-align: middle;">
-          <a href="${escapeHtml(storeUrl)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; padding: 7px 15px; background-color: #b37a16; color: #ffffff !important; text-decoration: none; font-size: 12px; font-weight: bold; border-radius: 4px; white-space: nowrap; font-family: Arial, Helvetica, sans-serif;">
-            Browse All Listings
-          </a>
-        </td>
-      </tr>
-    </tbody>
-  </table>
+${responsiveFooterHtml}
 
 </div>`.trim());
 };
@@ -479,6 +484,7 @@ export const generateEbayListingHtml = (item = {}) => {
   const categoryBucket = detectEbayTemplateCategory(item, parsedAttrs);
   const isMusic = categoryBucket === 'music' || categoryBucket === 'guitar';
 
+  const safeHeaderBrand = (isCustomJersey || isPickguardSignedGuitar) ? 'Unbranded' : brand;
   // Dynamic header subtitle bar
   const subtitleParts = isAutographed
     ? [
@@ -487,7 +493,7 @@ export const generateEbayListingHtml = (item = {}) => {
         inscription ? `Inscription: "${inscription}"` : ''
       ].filter(Boolean)
     : [
-        brand ? `Brand: ${brand}` : '',
+        safeHeaderBrand ? `Brand: ${safeHeaderBrand}` : '',
         model ? `Model: ${model}` : (productType || (category && category !== 'General' ? category : '')),
         condition ? `Condition: ${condition}` : ''
       ].filter(Boolean);
@@ -573,6 +579,10 @@ export const generateEbayListingHtml = (item = {}) => {
   // Block 3: Conditional Dark Authentication Card OR Key Features Card (for non-autographed goods)
   let block3Html = '';
   if (authentication) {
+    const hasValidCertNum = Boolean(authentication.certNumber && authentication.certNumber !== 'N/A');
+    const safeVerificationLine = hasValidCertNum
+      ? `Verify serial number ${escapeHtml(authentication.certNumber)} directly in the ${escapeHtml(authentication.provider)} online certification database.`
+      : `Verify directly in the ${escapeHtml(authentication.provider)} online certification database.`;
     block3Html = `
   <!-- Block 3: Authentication Card -->
   <div style="background-color: #111111; border: 1px solid #333333; color: #e0e0e0; padding: 18px; margin-bottom: 15px; border-radius: 6px;">
@@ -580,9 +590,9 @@ export const generateEbayListingHtml = (item = {}) => {
     <p style="color: #e0e0e0; margin-bottom: 10px;">This item has been professionally authenticated.</p>
     <ul style="margin: 0; padding-left: 20px; color: #e0e0e0;">
       <li>Authenticator: ${escapeHtml(authentication.provider)}</li>
-      ${authentication.certNumber && authentication.certNumber !== 'N/A' ? `<li>Certification Number: ${escapeHtml(authentication.certNumber)}</li>` : ''}
+      ${hasValidCertNum ? `<li>Certification Number: ${escapeHtml(authentication.certNumber)}</li>` : ''}
       <li>Details: ${escapeHtml(authentication.type)}</li>
-      <li>Verification: Verify ${authentication.certNumber && authentication.certNumber !== 'N/A' ? `serial number ${escapeHtml(authentication.certNumber)} directly ` : ''}in the ${escapeHtml(authentication.provider)} online certification database.</li>
+      <li>Verification: ${safeVerificationLine}</li>
     </ul>
   </div>`;
   } else if (features.length > 0) {
@@ -595,6 +605,13 @@ export const generateEbayListingHtml = (item = {}) => {
     </ul>
   </div>`;
   }
+
+  const cleanConditionSummary = isCustomJersey ? scrubCustomJerseyClaims(conditionDetails) : conditionDetails;
+  const conditionCalloutHtml = cleanConditionSummary
+    ? `<div style="background-color: #f8f5ee; border-left: 4px solid #b37a16; color: #111111; padding: 10px 12px; margin: 0 0 12px 0; border-radius: 4px; font-size: 13px; line-height: 1.5;">
+      <strong style="color: #111111;">Condition Highlights (${escapeHtml(condition || 'Inspected')}):</strong> ${escapeHtml(cleanConditionSummary)}
+    </div>`
+    : '';
 
   // Resolve middle section: AI-generated content normalized into Block 2 Clean White Card, or deterministic Block 2 + Block 3
   const hasAiMiddle = typeof item.aiGeneratedMiddleSection === 'string' && item.aiGeneratedMiddleSection.trim().length > 0;
@@ -609,6 +626,7 @@ export const generateEbayListingHtml = (item = {}) => {
     middleSectionHtml = `  <!-- Block 2: Clean White Specifications Card -->
   <div style="background-color: #ffffff; border: 1px solid #dddddd; color: #111111; padding: 18px; margin-bottom: 15px; border-radius: 6px;">
     <h3 style="color: #111111; margin: 0 0 10px 0; padding-bottom: 6px; border-bottom: 2px solid #b37a16;">Item Details &amp; Specifications</h3>
+    ${conditionCalloutHtml}
     <ul style="margin: 0; padding-left: 20px; color: #111111; line-height: 1.7;">
       ${specBulletsHtml}
     </ul>
@@ -637,7 +655,7 @@ export const generateEbayListingHtml = (item = {}) => {
     ? "What's Included &amp; Collector Notes"
     : "What's Included &amp; Buyer Notes";
 
-  return `
+  return sanitizeListingHtml(`
 <div style="font-family: Arial, Helvetica, sans-serif; background-color: #ffffff; color: #111111; max-width: 900px; margin: 0 auto; line-height: 1.5;">
 
   <!-- Dark Gold Title Header Card -->
@@ -666,5 +684,5 @@ ${middleSectionHtml}
   </div>
 
 </div>
-  `.trim();
+  `);
 };

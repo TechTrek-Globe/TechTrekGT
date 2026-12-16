@@ -35,6 +35,8 @@ import {
   computeAddonCost
 } from '../../utils/itemCategories';
 import { DynamicItemFields } from '../forms/DynamicItemFields';
+import { PhotoDropExtractor } from '../listing/PhotoDropExtractor';
+import { mergeAspectsIntoSpecs } from '../../utils/ebayEnrichment';
 
 function normalizeHttps(url) {
   if (!url || typeof url !== 'string') return null;
@@ -45,7 +47,7 @@ function normalizeHttps(url) {
   return trimmed;
 }
 
-export function EditTabDetails({ form, updateField, allCategories = [], item, onSwitchTab }) {
+export function EditTabDetails({ form, updateField, onApplyFields, allCategories = [], item, onSwitchTab }) {
   const [imgError, setImgError] = useState(false);
   const [pushingSku, setPushingSku] = useState(false);
   const [skuFeedback, setSkuFeedback] = useState(null);
@@ -154,6 +156,108 @@ export function EditTabDetails({ form, updateField, allCategories = [], item, on
 
   const isVineLinked = Boolean(form.is_vinescout || form.asin || form.order_id);
 
+  const handleApplyPhotoExtraction = (extracted, overwrite = false) => {
+    if (!extracted) return;
+    const pick = (cur, next) => {
+      const cleanNext = String(next || '').trim();
+      if (!cleanNext) return cur;
+      return (overwrite || !String(cur || '').trim()) ? cleanNext : cur;
+    };
+
+    const nextPatch = {};
+    if (extracted.title) nextPatch.item_name = pick(form.item_name, extracted.title);
+    if (extracted.item_type && (overwrite || !form.item_type)) {
+      nextPatch.item_type = extracted.item_type;
+    }
+    if (extracted.product_type) {
+      nextPatch.category = pick(form.category, extracted.product_type);
+    }
+    if (extracted.brand) nextPatch.brand = pick(form.brand, extracted.brand);
+    if (extracted.model) nextPatch.model = pick(form.model, extracted.model);
+    if (extracted.condition && (overwrite || !form.item_condition)) {
+      nextPatch.item_condition = extracted.condition;
+    }
+    if (extracted.condition_subheader || extracted.description) {
+      const condNote = extracted.condition_subheader || extracted.description;
+      nextPatch.condition_notes = pick(form.condition_notes, condNote);
+    }
+    if (extracted.condition_header) {
+      nextPatch.condition_header = pick(form.condition_header, extracted.condition_header);
+    }
+    if (extracted.condition_subheader) {
+      nextPatch.condition_subheader = pick(form.condition_subheader, extracted.condition_subheader);
+    }
+    if (extracted.athlete) nextPatch.athlete_person = pick(form.athlete_person, extracted.athlete);
+    if (extracted.team_or_band) nextPatch.team_or_band = pick(form.team_or_band, extracted.team_or_band);
+    if (extracted.sport_genre) nextPatch.sport_genre = pick(form.sport_genre, extracted.sport_genre);
+    if (extracted.authenticator) {
+      nextPatch.authenticator = pick(form.authenticator, extracted.authenticator);
+      setShowAuthCard(true);
+    }
+    if (extracted.cert_number) {
+      nextPatch.cert_number = pick(form.cert_number, extracted.cert_number);
+      setShowAuthCard(true);
+    }
+    if (extracted.inscription) nextPatch.inscription = pick(form.inscription, extracted.inscription);
+    if (extracted.size) nextPatch.size = pick(form.size, extracted.size);
+    if (extracted.upc) nextPatch.upc = pick(form.upc, extracted.upc);
+    if (extracted.color) nextPatch.color = pick(form.color, extracted.color);
+    if (extracted.dimensions) nextPatch.dimensions = pick(form.dimensions, extracted.dimensions);
+    if (extracted.included_in_sale) nextPatch.included_in_sale = pick(form.included_in_sale, extracted.included_in_sale);
+    if (extracted.compatibility) nextPatch.compatibility = pick(form.compatibility, extracted.compatibility);
+    if (extracted.description) nextPatch.notes = pick(form.notes, extracted.description);
+    if (extracted.source_vendor) nextPatch.source_vendor = pick(form.source_vendor, extracted.source_vendor);
+    if (extracted.source_lot_ref) nextPatch.source_lot_ref = pick(form.source_lot_ref, extracted.source_lot_ref);
+    if (extracted.equipment_model) nextPatch.equipment_model = pick(form.equipment_model, extracted.equipment_model);
+    if (extracted.signature_location) nextPatch.signature_location = pick(form.signature_location, extracted.signature_location);
+    if (extracted.framing_status) nextPatch.framing_status = pick(form.framing_status, extracted.framing_status);
+    if (extracted.image_url) {
+      const nextImg = pick(form.image_url, extracted.image_url);
+      if (nextImg && nextImg !== form.image_url) {
+        nextPatch.image_url = nextImg;
+        setImgError(false);
+      }
+    }
+    if (Array.isArray(extracted.image_urls) && extracted.image_urls.length > 0) {
+      if (overwrite || !Array.isArray(form.image_urls) || form.image_urls.length === 0) {
+        nextPatch.image_urls = extracted.image_urls;
+      }
+    }
+
+    if (Array.isArray(extracted.features) && extracted.features.length > 0) {
+      const featText = extracted.features.join('\n');
+      if (overwrite || !String(form.features || '').trim()) {
+        nextPatch.features = featText;
+      }
+    }
+    if (extracted.specs && typeof extracted.specs === 'object' && Object.keys(extracted.specs).length > 0) {
+      const aspectArr = Object.entries(extracted.specs).map(([name, value]) => ({ name, value }));
+      nextPatch.specs = (overwrite || !String(form.specs || '').trim())
+        ? aspectArr.map(a => `${a.name}: ${a.value}`).join('\n')
+        : mergeAspectsIntoSpecs(form.specs || '', aspectArr);
+    }
+
+    if (overwrite) {
+      nextPatch.is_wearable = Boolean(extracted.is_wearable);
+      nextPatch.is_custom_jersey = Boolean(extracted.is_custom_jersey);
+      nextPatch.is_pickguard_guitar = Boolean(extracted.is_pickguard_guitar);
+    } else {
+      if (extracted.is_wearable) nextPatch.is_wearable = true;
+      if (extracted.is_custom_jersey) nextPatch.is_custom_jersey = true;
+      if (extracted.is_pickguard_guitar) nextPatch.is_pickguard_guitar = true;
+    }
+
+    if (Object.keys(nextPatch).length > 0) {
+      if (onApplyFields) {
+        onApplyFields(nextPatch);
+      } else {
+        for (const [k, v] of Object.entries(nextPatch)) {
+          updateField(k, v);
+        }
+      }
+    }
+  };
+
   return (
     <div className="space-y-4">
       {/* 0. Product Media Card */}
@@ -219,6 +323,15 @@ export function EditTabDetails({ form, updateField, allCategories = [], item, on
           </div>
         </div>
       </div>
+
+      {/* Photo Drop-In AI Interpreter */}
+      <PhotoDropExtractor
+        itemId={item?.id}
+        title={form.item_name}
+        productType={form.item_subtype}
+        itemCategory={form.category}
+        onApplyExtracted={handleApplyPhotoExtraction}
+      />
 
       {/* Gallery Strip if multiple image assets exist */}
       {additionalImages.length > 1 && (

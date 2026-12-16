@@ -1,5 +1,5 @@
 import React from 'react';
-import { Package, X, ShieldCheck, Tag, ExternalLink, Check, Loader2, AlertTriangle, Pencil } from 'lucide-react';
+import { Package, X, ShieldCheck, Tag, ExternalLink, Check, Loader2, AlertTriangle, Pencil, Sparkles } from 'lucide-react';
 import { STATUS_META } from '../../utils/constants';
 import { computeListingReadiness } from '../../utils/listingReadiness';
 
@@ -12,7 +12,7 @@ function normalizeHttps(url) {
   return trimmed;
 }
 
-export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime, autoSaveError, updateField, onClose }) {
+export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime, autoSaveError, updateField, onOpenCopyModal, onClose }) {
   const [imgError, setImgError] = React.useState(false);
   const [editingTitle, setEditingTitle] = React.useState(false);
   const [titleDraft, setTitleDraft] = React.useState('');
@@ -247,15 +247,30 @@ export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime
         </div>
       </div>
 
-      <button
-        type="button"
-        onClick={onClose}
-        className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition-colors flex-shrink-0 cursor-pointer"
-        title="Close (Esc)"
-        aria-label="Close modal"
-      >
-        <X className="w-4 h-4" />
-      </button>
+      <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+        {onOpenCopyModal && (
+          <button
+            type="button"
+            onClick={onOpenCopyModal}
+            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3.5 sm:py-1.5 rounded-full text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-400/60 shadow-md shadow-amber-500/20 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+            title="Open Multi-Channel Listing Creator with current item details"
+          >
+            <Sparkles className="w-3.5 h-3.5 flex-shrink-0" />
+            <span className="hidden sm:inline">Create Listing</span>
+            <span className="sm:hidden">List</span>
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={onClose}
+          className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-white hover:bg-slate-800 transition-colors flex-shrink-0 cursor-pointer"
+          title="Close (Esc)"
+          aria-label="Close modal"
+        >
+          <X className="w-4 h-4" />
+        </button>
+      </div>
     </div>
   );
 }

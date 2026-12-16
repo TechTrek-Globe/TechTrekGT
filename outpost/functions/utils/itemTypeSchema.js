@@ -5,13 +5,34 @@
  */
 
 export const ITEM_TYPES = Object.freeze({
+  // Autographed Memorabilia & Collectibles
   AUTOGRAPHED_APPAREL: 'autographed_apparel',
   AUTOGRAPHED_SPORTS_EQUIPMENT: 'autographed_sports_equipment',
   AUTOGRAPHED_MUSIC_INSTRUMENT: 'autographed_music_instrument',
   AUTOGRAPHED_MUSIC_MEDIA: 'autographed_music_media',
   AUTOGRAPHED_PHOTO_PRINT: 'autographed_photo_print',
   TRADING_CARD_SLAB: 'trading_card_slab',
+  SIGNED_FUNKO_COLLECTIBLE: 'signed_funko_collectible',
+  SIGNED_COMIC_BOOK: 'signed_comic_book',
+  GAME_USED_EPHEMERA: 'game_used_ephemera',
+
+  // Retail, Consumer Goods & Amazon / Vine
   AMAZON_VINE_RETAIL: 'amazon_vine_retail',
+  RETAIL_ELECTRONICS: 'retail_electronics',
+  RETAIL_AUTOMOTIVE: 'retail_automotive',
+  RETAIL_TOOLS_HARDWARE: 'retail_tools_hardware',
+  RETAIL_HOME_KITCHEN: 'retail_home_kitchen',
+  RETAIL_LAWN_GARDEN: 'retail_lawn_garden',
+  RETAIL_CLOTHING_FOOTWEAR: 'retail_clothing_footwear',
+  RETAIL_TOYS_GAMES: 'retail_toys_games',
+  RETAIL_COLLECTIBLES_RETAIL: 'retail_collectibles_retail',
+  RETAIL_SPORTS_FITNESS: 'retail_sports_fitness',
+  RETAIL_MUSIC_PRO_AUDIO: 'retail_music_pro_audio',
+  RETAIL_BOOKS_MEDIA: 'retail_books_media',
+  RETAIL_OFFICE_BUSINESS: 'retail_office_business',
+  RETAIL_HEALTH_BEAUTY: 'retail_health_beauty',
+  RETAIL_PET_BABY: 'retail_pet_baby',
+  RETAIL_WATCHES_JEWELRY: 'retail_watches_jewelry',
   GENERAL_RESALE: 'general_resale_merchandise'
 });
 
@@ -101,9 +122,10 @@ const DISPLAY = { id: 'display', label: 'Display', fields: ['framing_status', 'f
 export const ITEM_TYPE_PROFILES = Object.freeze({
   autographed_apparel: {
     id: 'autographed_apparel',
-    label: 'Autographed Apparel',
+    group: 'memorabilia',
+    label: 'Autographed Jersey / Apparel',
     isMemorabilia: true,
-    categories: ['Jersey', 'Hat / Cap'],
+    categories: ['Jersey', 'Custom Jersey', 'Hat / Cap'],
     defaultAuthenticator: 'JSA',
     groups: [
       SUBJECT,
@@ -113,9 +135,10 @@ export const ITEM_TYPE_PROFILES = Object.freeze({
   },
   autographed_sports_equipment: {
     id: 'autographed_sports_equipment',
-    label: 'Autographed Sports Equipment',
+    group: 'memorabilia',
+    label: 'Autographed Helmet / Ball / Sports Gear',
     isMemorabilia: true,
-    categories: ['Baseball', 'Football', 'Basketball', 'Helmet', 'Mini Helmet', 'Bat', 'Puck', 'Glove', 'Mask'],
+    categories: ['Baseball', 'Football', 'Basketball', 'Helmet', 'Mini Helmet', 'Bat', 'Puck', 'Glove', 'Mask', 'Trunks / Shorts'],
     defaultAuthenticator: 'JSA',
     groups: [
       SUBJECT,
@@ -125,7 +148,8 @@ export const ITEM_TYPE_PROFILES = Object.freeze({
   },
   autographed_music_instrument: {
     id: 'autographed_music_instrument',
-    label: 'Autographed Music Instrument',
+    group: 'memorabilia',
+    label: 'Autographed Guitar / Drum / Instrument',
     isMemorabilia: true,
     categories: ['Guitar', 'Pickguard', 'Drumhead', 'Drum Stick'],
     defaultAuthenticator: 'JSA',
@@ -137,7 +161,8 @@ export const ITEM_TYPE_PROFILES = Object.freeze({
   },
   autographed_music_media: {
     id: 'autographed_music_media',
-    label: 'Autographed Music Media',
+    group: 'memorabilia',
+    label: 'Autographed Vinyl / CD / Album Flat',
     isMemorabilia: true,
     categories: ['CD / Vinyl', 'Album Flat'],
     defaultAuthenticator: 'JSA',
@@ -149,7 +174,8 @@ export const ITEM_TYPE_PROFILES = Object.freeze({
   },
   autographed_photo_print: {
     id: 'autographed_photo_print',
-    label: 'Autographed Photo / Print',
+    group: 'memorabilia',
+    label: 'Autographed Photo / Framed / Poster',
     isMemorabilia: true,
     categories: ['Photo', 'Framed Photo', 'Poster', 'Other Memorabilia', 'Memorabilia'],
     defaultAuthenticator: 'JSA',
@@ -161,9 +187,10 @@ export const ITEM_TYPE_PROFILES = Object.freeze({
   },
   trading_card_slab: {
     id: 'trading_card_slab',
-    label: 'Trading Card / Slab',
+    group: 'memorabilia',
+    label: 'Trading Card / Graded Slab',
     isMemorabilia: true,
-    categories: ['Card'],
+    categories: ['Card', 'Sealed Wax / Box'],
     defaultAuthenticator: '',
     groups: [
       { id: 'subject', label: 'Subject', fields: ['athlete_person', 'team_or_band', 'sport_genre'] },
@@ -172,9 +199,49 @@ export const ITEM_TYPE_PROFILES = Object.freeze({
       PREP, SHIPPING, ADDONS
     ]
   },
+  signed_funko_collectible: {
+    id: 'signed_funko_collectible',
+    group: 'memorabilia',
+    label: 'Signed Funko Pop / Diecast / Figurine',
+    isMemorabilia: true,
+    categories: ['Funko Pop', 'Diecast', 'Bobblehead / Figurine'],
+    defaultAuthenticator: 'JSA',
+    groups: [
+      SUBJECT,
+      { id: 'collectible', label: 'Collectible', fields: ['brand', 'model', 'signature_location', 'ink_color', 'case_included'] },
+      COA, DISPLAY, PREP, SHIPPING, ADDONS
+    ]
+  },
+  signed_comic_book: {
+    id: 'signed_comic_book',
+    group: 'memorabilia',
+    label: 'Signed / Graded Comic / Magazine',
+    isMemorabilia: true,
+    categories: ['Comic Book', 'Magazine / Program'],
+    defaultAuthenticator: 'CGC',
+    groups: [
+      SUBJECT,
+      { id: 'comic', label: 'Publication / Grade', fields: ['card_year', 'card_set', 'card_number', 'card_grade', 'signature_location', 'ink_color'] },
+      COA, DISPLAY, PREP, SHIPPING, ADDONS
+    ]
+  },
+  game_used_ephemera: {
+    id: 'game_used_ephemera',
+    group: 'memorabilia',
+    label: 'Game-Used / Ticket / Ephemera',
+    isMemorabilia: true,
+    categories: ['Game-Used Gear', 'Ticket Stub / Credentials'],
+    defaultAuthenticator: 'MeiGray',
+    groups: [
+      SUBJECT,
+      { id: 'provenance', label: 'Provenance', fields: ['equipment_model', 'brand', 'dimensions', 'case_included'] },
+      COA, DISPLAY, PREP, SHIPPING, ADDONS
+    ]
+  },
   amazon_vine_retail: {
     id: 'amazon_vine_retail',
-    label: 'Amazon / Vine Retail',
+    group: 'retail',
+    label: 'Amazon / Vine Retail (ASIN)',
     isMemorabilia: false,
     categories: [],
     defaultAuthenticator: '',
@@ -184,14 +251,192 @@ export const ITEM_TYPE_PROFILES = Object.freeze({
       PREP, SHIPPING
     ]
   },
+  retail_electronics: {
+    id: 'retail_electronics',
+    group: 'retail',
+    label: 'Electronics, Audio & Tech',
+    isMemorabilia: false,
+    categories: ['Electronics', 'Audio & Headphones', 'Cameras & Drones', 'Smart Home', 'Gaming Consoles & Gear', 'PC Components & Accessories'],
+    defaultAuthenticator: '',
+    groups: [
+      { id: 'retail', label: 'Tech Specs', fields: ['brand', 'model', 'upc', 'color', 'dimensions'] },
+      PREP, SHIPPING
+    ]
+  },
+  retail_automotive: {
+    id: 'retail_automotive',
+    group: 'retail',
+    label: 'Automotive, UTV & Powersports',
+    isMemorabilia: false,
+    categories: ['Automotive', 'Motorcycle & ATV/UTV Parts', 'Car Electronics', 'Marine & Boat'],
+    defaultAuthenticator: '',
+    groups: [
+      { id: 'retail', label: 'Auto / Part Specs', fields: ['brand', 'model', 'upc', 'color', 'dimensions'] },
+      PREP, SHIPPING
+    ]
+  },
+  retail_tools_hardware: {
+    id: 'retail_tools_hardware',
+    group: 'retail',
+    label: 'Tools, Workshop & Hardware',
+    isMemorabilia: false,
+    categories: ['Tools', 'Power Tools', 'Hand Tools', 'Hardware & Fasteners'],
+    defaultAuthenticator: '',
+    groups: [
+      { id: 'retail', label: 'Tool Specs', fields: ['brand', 'model', 'upc', 'color', 'dimensions'] },
+      PREP, SHIPPING
+    ]
+  },
+  retail_home_kitchen: {
+    id: 'retail_home_kitchen',
+    group: 'retail',
+    label: 'Home, Kitchen & Appliances',
+    isMemorabilia: false,
+    categories: ['Home & Kitchen', 'Small Appliances', 'Furniture & Decor', 'Lighting', 'Bedding & Bath'],
+    defaultAuthenticator: '',
+    groups: [
+      { id: 'retail', label: 'Home & Kitchen', fields: ['brand', 'model', 'upc', 'color', 'dimensions'] },
+      PREP, SHIPPING
+    ]
+  },
+  retail_lawn_garden: {
+    id: 'retail_lawn_garden',
+    group: 'retail',
+    label: 'Lawn, Patio & Outdoor Living',
+    isMemorabilia: false,
+    categories: ['Lawn & Garden', 'Patio & Grill', 'Pool & Spa', 'Outdoor Gear'],
+    defaultAuthenticator: '',
+    groups: [
+      { id: 'retail', label: 'Outdoor Specs', fields: ['brand', 'model', 'upc', 'color', 'dimensions'] },
+      PREP, SHIPPING
+    ]
+  },
+  retail_clothing_footwear: {
+    id: 'retail_clothing_footwear',
+    group: 'retail',
+    label: 'Clothing, Shoes & Accessories (Retail)',
+    isMemorabilia: false,
+    categories: ['Clothing', 'Shoes & Sneakers', 'Handbags & Wallets', 'Hat / Cap', 'Sunglasses'],
+    defaultAuthenticator: '',
+    groups: [
+      { id: 'retail', label: 'Apparel & Sizing', fields: ['brand', 'model', 'size', 'color', 'upc'] },
+      PREP, SHIPPING
+    ]
+  },
+  retail_toys_games: {
+    id: 'retail_toys_games',
+    group: 'retail',
+    label: 'Toys, Board Games & LEGO',
+    isMemorabilia: false,
+    categories: ['Toys & Games', 'LEGO & Building Sets', 'Board Games & Puzzles', 'RC & Hobby'],
+    defaultAuthenticator: '',
+    groups: [
+      { id: 'retail', label: 'Toys & Games', fields: ['brand', 'model', 'upc', 'dimensions', 'color'] },
+      PREP, SHIPPING
+    ]
+  },
+  retail_collectibles_retail: {
+    id: 'retail_collectibles_retail',
+    group: 'retail',
+    label: 'Collectibles, Funko & Figurines (Retail)',
+    isMemorabilia: false,
+    categories: ['Collectible Figures', 'Action Figures', 'Model Kits'],
+    defaultAuthenticator: '',
+    groups: [
+      { id: 'retail', label: 'Collectible Specs', fields: ['brand', 'model', 'upc', 'dimensions', 'color'] },
+      PREP, SHIPPING
+    ]
+  },
+  retail_sports_fitness: {
+    id: 'retail_sports_fitness',
+    group: 'retail',
+    label: 'Sporting Goods, Golf & Fitness',
+    isMemorabilia: false,
+    categories: ['Sports', 'Golf', 'Fitness & Weights', 'Cycling & Camping'],
+    defaultAuthenticator: '',
+    groups: [
+      { id: 'retail', label: 'Sports & Fitness', fields: ['brand', 'model', 'upc', 'color', 'dimensions'] },
+      PREP, SHIPPING
+    ]
+  },
+  retail_music_pro_audio: {
+    id: 'retail_music_pro_audio',
+    group: 'retail',
+    label: 'Musical Instruments & Pro Audio (Retail)',
+    isMemorabilia: false,
+    categories: ['Pro Audio & Studio', 'Guitars & Amps (Non-Signed)', 'DJ & PA Gear'],
+    defaultAuthenticator: '',
+    groups: [
+      { id: 'retail', label: 'Instrument / Audio', fields: ['brand', 'model', 'upc', 'instrument_finish', 'dimensions'] },
+      PREP, SHIPPING
+    ]
+  },
+  retail_books_media: {
+    id: 'retail_books_media',
+    group: 'retail',
+    label: 'Books, Video Games & Physical Media',
+    isMemorabilia: false,
+    categories: ['Books', 'Video Games', 'Movies & Blu-ray', 'Vinyl & CDs (Unsigned)'],
+    defaultAuthenticator: '',
+    groups: [
+      { id: 'retail', label: 'Media Specs', fields: ['brand', 'model', 'upc', 'media_format', 'dimensions'] },
+      PREP, SHIPPING
+    ]
+  },
+  retail_office_business: {
+    id: 'retail_office_business',
+    group: 'retail',
+    label: 'Office, Printers & Commercial Supplies',
+    isMemorabilia: false,
+    categories: ['Office', 'Networking & Printers', 'Point of Sale / Labels'],
+    defaultAuthenticator: '',
+    groups: [
+      { id: 'retail', label: 'Office / Commercial', fields: ['brand', 'model', 'upc', 'color', 'dimensions'] },
+      PREP, SHIPPING
+    ]
+  },
+  retail_health_beauty: {
+    id: 'retail_health_beauty',
+    group: 'retail',
+    label: 'Health, Personal Care & Beauty',
+    isMemorabilia: false,
+    categories: ['Health', 'Beauty', 'Grooming & Fragrances'],
+    defaultAuthenticator: '',
+    groups: [
+      { id: 'retail', label: 'Health & Beauty', fields: ['brand', 'model', 'upc', 'dimensions', 'color'] },
+      PREP, SHIPPING
+    ]
+  },
+  retail_pet_baby: {
+    id: 'retail_pet_baby',
+    group: 'retail',
+    label: 'Pet Supplies, Baby & Nursery',
+    isMemorabilia: false,
+    categories: ['Pet Supplies', 'Baby & Nursery', 'Pet Tech'],
+    defaultAuthenticator: '',
+    groups: [
+      { id: 'retail', label: 'Pet & Baby', fields: ['brand', 'model', 'upc', 'color', 'dimensions'] },
+      PREP, SHIPPING
+    ]
+  },
+  retail_watches_jewelry: {
+    id: 'retail_watches_jewelry',
+    group: 'retail',
+    label: 'Watches, Jewelry & Coins',
+    isMemorabilia: false,
+    categories: ['Watches', 'Jewelry', 'Coins & Bullion'],
+    defaultAuthenticator: '',
+    groups: [
+      { id: 'retail', label: 'Watches & Jewelry', fields: ['brand', 'model', 'upc', 'color', 'dimensions'] },
+      PREP, SHIPPING
+    ]
+  },
   general_resale_merchandise: {
     id: 'general_resale_merchandise',
-    label: 'General Resale',
+    group: 'retail',
+    label: 'General Resale / Miscellaneous',
     isMemorabilia: false,
-    categories: [
-      'Electronics', 'Tools', 'Home & Kitchen', 'Toys & Games', 'Clothing', 'Hat / Cap',
-      'Books', 'Automotive', 'Office', 'Health', 'Beauty', 'Pet Supplies', 'Sports', 'Other'
-    ],
+    categories: ['Other'],
     defaultAuthenticator: '',
     groups: [
       { id: 'retail', label: 'Retail', fields: ['brand', 'model', 'upc', 'color', 'dimensions', 'size'] },
@@ -221,17 +466,72 @@ export function resolveItemType(category = '', itemName = '', isVinescout = fals
   const signed = /\b(signed|autograph|autographed|inscribed|jsa|beckett|psa\/dna|coa)\b/.test(name);
 
   if (cat === 'hat / cap') {
-    return signed ? ITEM_TYPES.AUTOGRAPHED_APPAREL : ITEM_TYPES.GENERAL_RESALE;
+    return signed ? ITEM_TYPES.AUTOGRAPHED_APPAREL : ITEM_TYPES.RETAIL_CLOTHING_FOOTWEAR;
   }
   if (cat && CATEGORY_TO_TYPE.has(cat)) return CATEGORY_TO_TYPE.get(cat);
 
-  if (/\b(guitar|pickguard|pick guard|drumhead|drum head|drum stick|drumstick)\b/.test(name)) return ITEM_TYPES.AUTOGRAPHED_MUSIC_INSTRUMENT;
-  if (/\b(cd|vinyl|lp|album flat|booklet)\b/.test(name)) return ITEM_TYPES.AUTOGRAPHED_MUSIC_MEDIA;
+  if (/\b(funko|pop!|diecast|bobblehead|figurine)\b/.test(name)) {
+    return signed ? ITEM_TYPES.SIGNED_FUNKO_COLLECTIBLE : ITEM_TYPES.RETAIL_COLLECTIBLES_RETAIL;
+  }
+  if (/\b(comic book|cgc|cbcs|magazine|si magazine)\b/.test(name) && signed) {
+    return ITEM_TYPES.SIGNED_COMIC_BOOK;
+  }
+  if (/\b(game[- ]used|event[- ]worn|ticket stub|credentials)\b/.test(name)) {
+    return ITEM_TYPES.GAME_USED_EPHEMERA;
+  }
+  if (/\b(guitar|pickguard|pick guard|drumhead|drum head|drum stick|drumstick)\b/.test(name)) {
+    return signed || !/\b(amp|amplifier|pedal|microphone|mixer)\b/.test(name)
+      ? ITEM_TYPES.AUTOGRAPHED_MUSIC_INSTRUMENT
+      : ITEM_TYPES.RETAIL_MUSIC_PRO_AUDIO;
+  }
+  if (/\b(cd|vinyl|lp|album flat|booklet)\b/.test(name)) {
+    return signed ? ITEM_TYPES.AUTOGRAPHED_MUSIC_MEDIA : ITEM_TYPES.RETAIL_BOOKS_MEDIA;
+  }
   if (/\b(jersey|uniform)\b/.test(name)) return ITEM_TYPES.AUTOGRAPHED_APPAREL;
   if (/\b(trading card|rookie card|panini|prizm|topps|bowman)\b/.test(name)) return ITEM_TYPES.TRADING_CARD_SLAB;
   if (/\b(baseball|football|basketball|helmet|bat|puck|glove|mask)\b/.test(name)) return ITEM_TYPES.AUTOGRAPHED_SPORTS_EQUIPMENT;
   if (/\b(photo|8x10|11x14|16x20|poster|print|lithograph)\b/.test(name)) return ITEM_TYPES.AUTOGRAPHED_PHOTO_PRINT;
   if (signed) return ITEM_TYPES.AUTOGRAPHED_PHOTO_PRINT;
+
+  if (/\b(utv|atv|windshield|motorcycle|car part|headlight|taillight|floor mat|brake|alternator|polaris|kawasaki|honda civic|ford f-?150)\b/.test(name)) {
+    return ITEM_TYPES.RETAIL_AUTOMOTIVE;
+  }
+  if (/\b(drill|saw|wrench|impact driver|dewalt|milwaukee|makita|socket set|toolbox|workbench)\b/.test(name)) {
+    return ITEM_TYPES.RETAIL_TOOLS_HARDWARE;
+  }
+  if (/\b(headphones|earbuds|bluetooth|speaker|camera|webcam|router|monitor|laptop|tablet|keyboard|mouse|charger|power bank|hdmi|ssd)\b/.test(name)) {
+    return ITEM_TYPES.RETAIL_ELECTRONICS;
+  }
+  if (/\b(air fryer|coffee maker|blender|vacuum|mattress|curtain|lamp|faucet|sink|kitchen|cookware|toaster)\b/.test(name)) {
+    return ITEM_TYPES.RETAIL_HOME_KITCHEN;
+  }
+  if (/\b(mower|trimmer|hose|sprinkler|patio|grill|pool|garden|planter|outdoor light)\b/.test(name)) {
+    return ITEM_TYPES.RETAIL_LAWN_GARDEN;
+  }
+  if (/\b(shoes|sneakers|boots|jacket|hoodie|shirt|jeans|pants|coat|dress|sunglasses|handbag|backpack)\b/.test(name)) {
+    return ITEM_TYPES.RETAIL_CLOTHING_FOOTWEAR;
+  }
+  if (/\b(lego|board game|puzzle|doll|nerf|rc car|toy)\b/.test(name)) {
+    return ITEM_TYPES.RETAIL_TOYS_GAMES;
+  }
+  if (/\b(dog|cat|pet|litter|aquarium|collar|leash|stroller|baby monitor|crib)\b/.test(name)) {
+    return ITEM_TYPES.RETAIL_PET_BABY;
+  }
+  if (/\b(watch|rolex|seiko|ring|necklace|bracelet|earring|coin|bullion|silver eagle)\b/.test(name)) {
+    return ITEM_TYPES.RETAIL_WATCHES_JEWELRY;
+  }
+  if (/\b(printer|toner|ink cartridge|label maker|shredder|desk chair|standing desk)\b/.test(name)) {
+    return ITEM_TYPES.RETAIL_OFFICE_BUSINESS;
+  }
+  if (/\b(shampoo|serum|perfume|cologne|razor|toothbrush|massage gun|vitamin|supplement)\b/.test(name)) {
+    return ITEM_TYPES.RETAIL_HEALTH_BEAUTY;
+  }
+  if (/\b(golf|dumbbell|treadmill|yoga|bicycle|bike helmet|tent|sleeping bag|fishing)\b/.test(name)) {
+    return ITEM_TYPES.RETAIL_SPORTS_FITNESS;
+  }
+  if (/\b(book|novel|textbook|blu-ray|dvd|ps5|xbox|nintendo switch)\b/.test(name)) {
+    return ITEM_TYPES.RETAIL_BOOKS_MEDIA;
+  }
   return ITEM_TYPES.GENERAL_RESALE;
 }
 
@@ -268,9 +568,24 @@ export function getSmartShippingDefault(itemType, category = '', framingStatus =
     case ITEM_TYPES.AUTOGRAPHED_MUSIC_MEDIA:
       return { est_shipping_cost: 6.95, weight_oz: cat === 'Album Flat' || /vinyl/i.test(cat) ? 24 : 12 };
     case ITEM_TYPES.AUTOGRAPHED_PHOTO_PRINT:
+    case ITEM_TYPES.SIGNED_COMIC_BOOK:
       return { est_shipping_cost: 6.95, weight_oz: 10 };
+    case ITEM_TYPES.SIGNED_FUNKO_COLLECTIBLE:
+    case ITEM_TYPES.RETAIL_COLLECTIBLES_RETAIL:
+      return { est_shipping_cost: 6.95, weight_oz: 14 };
+    case ITEM_TYPES.GAME_USED_EPHEMERA:
+      return { est_shipping_cost: 9.95, weight_oz: 24 };
     case ITEM_TYPES.TRADING_CARD_SLAB:
+    case ITEM_TYPES.RETAIL_WATCHES_JEWELRY:
       return { est_shipping_cost: 6.95, weight_oz: 4 };
+    case ITEM_TYPES.RETAIL_AUTOMOTIVE:
+    case ITEM_TYPES.RETAIL_TOOLS_HARDWARE:
+    case ITEM_TYPES.RETAIL_HOME_KITCHEN:
+    case ITEM_TYPES.RETAIL_LAWN_GARDEN:
+      return { est_shipping_cost: 9.95, weight_oz: 36 };
+    case ITEM_TYPES.RETAIL_SPORTS_FITNESS:
+    case ITEM_TYPES.RETAIL_MUSIC_PRO_AUDIO:
+      return { est_shipping_cost: 9.95, weight_oz: 32 };
     case ITEM_TYPES.AMAZON_VINE_RETAIL:
       return { est_shipping_cost: 6.95, weight_oz: 16 };
     default:

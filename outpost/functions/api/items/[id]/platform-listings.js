@@ -13,7 +13,7 @@ const ALLOWED_PLATFORMS = new Set([
   'Depop'
 ]);
 
-const ALLOWED_STATUSES = new Set(['Listed', 'Ended', 'Needs Delist', 'Sold']);
+const ALLOWED_STATUSES = new Set(['Draft', 'Listed', 'Ended', 'Needs Delist', 'Sold']);
 
 function getItemIdFromPath(url) {
   const parts = url.pathname.split('/').filter(Boolean);
@@ -84,10 +84,8 @@ export async function onRequestPost(context) {
       return err(`platform_name must be one of: ${Array.from(ALLOWED_PLATFORMS).join(', ')}`, 400);
     }
 
-    const externalId = String(body.external_listing_id || '').trim();
-    if (!externalId) {
-      return err('external_listing_id is required', 400);
-    }
+    const rawExternalId = String(body.external_listing_id || '').trim();
+    const externalId = rawExternalId || `manual-${platformName.toLowerCase()}-${itemId.slice(-8)}`;
 
     const listingUrl = body.listing_url ? String(body.listing_url).trim().slice(0, 500) : null;
     if (listingUrl && !/^https?:\/\//i.test(listingUrl)) {

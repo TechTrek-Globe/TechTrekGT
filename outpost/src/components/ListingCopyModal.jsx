@@ -1,11 +1,9 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
-  X, Copy, Check, Sparkles, FileCode,
-  FileText, Eye, ChevronDown, ChevronUp,
+  X, Copy, Check, Sparkles, ChevronDown, ChevronUp,
   Globe, Loader2, AlertCircle, CheckCircle2,
-  SlidersHorizontal, RefreshCw, ExternalLink, ClipboardPaste,
-  RotateCcw, ShieldCheck, ShieldAlert, DollarSign,
-  MapPin, Tag, Package, Music, Camera, Save
+  SlidersHorizontal, ExternalLink, RotateCcw,
+  ShieldCheck, ShieldAlert, DollarSign, Camera, Save, ArrowLeft
 } from 'lucide-react';
 import {
   generateEbayCopy,
@@ -13,8 +11,7 @@ import {
   generateWhatnotCopy,
   generateMercariCopy,
   generateReverbCopy,
-  stripInternalTrackingNotes,
-  sanitizeListingHtml
+  stripInternalTrackingNotes
 } from '../utils/listingCopyGenerator';
 import {
   SUPPORTED_PLATFORMS,
@@ -22,17 +19,35 @@ import {
   getPlatformRules,
   computeUtf16Length
 } from '../utils/platformListingRules';
-import { getApiUrl } from '../utils/api';
-import { ITEM_CONDITIONS, resolveDefaultItemCondition, resolveDefaultConditionNotes } from '../utils/itemCategories';
+import { ITEM_TYPES, resolveItemType, resolveDefaultItemCondition, resolveDefaultConditionNotes } from '../utils/itemCategories';
+import { PHASE2_ATTR_KEYS } from '../../functions/utils/itemTypeSchema';
 import { parseAmazonProductContent } from '../utils/amazonParser';
+import { getFbPickupArea, setFbPickupArea as persistFbPickupArea } from '../utils/userSettings';
 import {
-  fetchEbayItemDetail,
+  fetchEbayItemSnapshot,
   fetchAmazonProduct,
   generateAiEbayDetails,
   generateAiPlatformListingApi,
   createEbayListingApi,
-  updateItem
+  updateItem,
+  getItemPlatformListings,
+  upsertItemPlatformListing,
+  deleteItemPlatformListing
 } from '../utils/auctionApi';
+import {
+  resolveLiveEbayListingId,
+  mergeAspectsIntoSpecs,
+  upsertSpecLine
+} from '../utils/ebayEnrichment';
+import { ListingPricingBar } from './listing/ListingPricingBar';
+import { LiveCompsMarginDrawer } from './listing/LiveCompsMarginDrawer';
+import { EbayTitleBuilder } from './listing/EbayTitleBuilder';
+import { EbayIntelligenceDrawer } from './listing/EbayIntelligenceDrawer';
+import { CrossChannelSyncBar, TAB_TO_PLATFORM_NAME } from './listing/CrossChannelSyncBar';
+import { ListingPreviewPane } from './listing/ListingPreviewPane';
+import { FacebookListingPanel } from './listing/FacebookListingPanel';
+import { PlatformQuickCopyPanels } from './listing/PlatformQuickCopyPanels';
+import { ListingDetailsForm } from './listing/ListingDetailsForm';
 
 /**
  * Extracts Order ID or ASIN from an item's notes or invoice_ref.
@@ -40,12 +55,56 @@ import {
 function extractAsinFromItem(item) {
   if (!item) return '';
   const searchStr = `${item.notes || ''} ${item.invoice_ref || ''} ${item.item_name || ''}`;
-  const match = searchStr.match(/\b([A-Z0-9]{10})\b/i);
-  if (match) return match[1].toUpperCase();
+  const b0Match = searchStr.match(/\b(B0[A-Z0-9]{8})\b/i);
+  if (b0Match) return b0Match[1].toUpperCase();
+  const explicitMatch = searchStr.match(/\bASIN\s*[:#]?\s*([A-Z0-9]{10})\b/i);
+  if (explicitMatch && /\d/.test(explicitMatch[1])) return explicitMatch[1].toUpperCase();
   return '';
 }
 
-export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onItemUpdated }) {
+const CLIENT_SETTABLE_ATTR_ALLOWLIST = new Set([
+  'asin', 'order_id', 'etv', 'tax_cost', 'cert_verified', 'is_vinescout', 'cert_verified_at',
+  'brand', 'team_or_band', 'inscription', 'size', 'is_wearable', 'is_custom_jersey',
+  'is_pickguard_guitar', 'target_net', 'condition_header', 'condition_subheader',
+  'features', 'specs', 'model', 'included_in_sale', 'ai_middle_section',
+  'color', 'ink_color', 'signed_surface', 'signature_location', 'dimensions', 'frame_dimensions',
+  'source_lot_ref', 'jersey_style', 'colorway', 'jersey_number', 'equipment_model',
+  'case_included', 'guitar_type', 'instrument_finish', 'media_format', 'album_title',
+  'media_included', 'photo_finish', 'card_year', 'card_set', 'card_number',
+  'parallel_serial', 'card_grade', 'auto_grade',
+  'category_id', 'category_path', 'shipping_policy', 'return_policy', 'channel_meta',
+  ...PHASE2_ATTR_KEYS
+]);
+
+const DRAFT_PRESERVE_KEYS = [
+  'sku', 'category', 'item_subtype', 'quantity', 'best_listing_window',
+  'auth_type', 'prep_status', 'framing_status', 'source_vendor', 'source_lot_ref', 'storage_location',
+  'unit_price', 'true_total_cost',
+  'status', 'listing_format', 'listing_status', 'platform',
+  'platform_fee_pct', 'platform_flat_fee', 'est_shipping_cost', 'buyer_shipping_cost',
+  'current_list_price', 'buy_it_now_price', 'floor_price', 'actual_sell_price',
+  'target_margin_pct', 'ebay_promoted_rate', 'boost_pct',
+  'purchase_date', 'date_acquired', 'date_listed', 'date_sold',
+  'cert_verification_url', 'cert_verified', 'ebay_listing_id',
+  'image_url', 'image_urls',
+  'color', 'ink_color', 'signed_surface', 'signature_location', 'dimensions', 'frame_dimensions',
+  'jersey_style', 'colorway', 'jersey_number', 'equipment_model', 'case_included',
+  'guitar_type', 'instrument_finish', 'media_format', 'album_title', 'media_included', 'photo_finish',
+  'card_year', 'card_set', 'card_number', 'parallel_serial', 'card_grade', 'auto_grade',
+  'is_vinescout', 'order_id', 'etv', 'tax_cost',
+  'item_type', 'upc', 'weight_oz', 'pkg_length_in', 'pkg_width_in', 'pkg_height_in',
+  'addon_auth_cost', 'addon_framing_cost', 'addon_case_cost', 'addon_notes'
+];
+
+export function ListingCopyModal({
+  isOpen,
+  onClose,
+  item,
+  onListingCreated,
+  onItemUpdated,
+  launchedFromEdit = false,
+  hasUnsavedDraft = false
+}) {
   const [platform, setPlatform] = useState('ebay');
   const [format, setFormat] = useState('html_preview'); // 'text' | 'html_preview' | 'html_code'
   const [copiedField, setCopiedField] = useState('');
@@ -56,12 +115,14 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
   const [savingItem, setSavingItem] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveError, setSaveError] = useState('');
+  const [showUnsavedDraftBanner, setShowUnsavedDraftBanner] = useState(false);
+  const lastSessionRef = useRef({ itemId: null, isOpen: false });
 
   // Form Fields State
+  const [itemType, setItemType] = useState('');
   const [title, setTitle] = useState('');
   const [brand, setBrand] = useState('');
   const [productType, setProductType] = useState('');
-  const [subtitle, setSubtitle] = useState('');
   const [conditionHeader, setConditionHeader] = useState('');
   const [conditionSubheader, setConditionSubheader] = useState('');
   const [condition, setCondition] = useState('Brand New / Excellent');
@@ -109,6 +170,27 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
   const [publishingEbay, setPublishingEbay] = useState(false);
   const [publishResult, setPublishResult] = useState(null);
 
+  // Phase 2 Interactive Title & Facebook Studio State
+  const [customEbayTitle, setCustomEbayTitle] = useState('');
+  const [fbDeliveryMode, setFbDeliveryMode] = useState('local_and_shipping');
+  const [fbPickupArea, setFbPickupArea] = useState(() => getFbPickupArea());
+  const [fbCustomLocalPrice, setFbCustomLocalPrice] = useState('');
+  const [fbCopyNotice, setFbCopyNotice] = useState('');
+
+  // Phase 3 Live Pull, Taxonomy & Policy State + Monotonic Race Guards
+  const [ebayCategoryId, setEbayCategoryId] = useState('');
+  const [ebayCategoryPath, setEbayCategoryPath] = useState('');
+  const [pulledImageUrl, setPulledImageUrl] = useState('');
+  const [pulledImages, setPulledImages] = useState(null);
+  const conditionReqIdRef = useRef(0);
+  const amazonReqIdRef = useRef(0);
+
+  // Phase 4 Cross-Channel Sync State
+  const [platformListings, setPlatformListings] = useState([]);
+  const [loadingPlatformListings, setLoadingPlatformListings] = useState(false);
+  const [channelMeta, setChannelMeta] = useState({});
+  const channelReqIdRef = useRef(0);
+
   // Initialize fields when item changes or modal opens
   useEffect(() => {
     if (!item) return;
@@ -120,17 +202,24 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
     }
 
     const initialAsin = item.asin || parsedAttrs.asin || extractAsinFromItem(item);
+    const resolvedItemType = item.item_type || resolveItemType(item.category, item.item_name, Boolean(item.is_vinescout || initialAsin));
     const combinedText = `${item.item_name || ''} ${item.category || ''} ${item.notes || ''}`.toLowerCase();
-    const detectedWearable = /\b(jersey|shirt|t-shirt|hoodie|jacket|hat|cap)\b/.test(combinedText);
-    const detectedCustomJersey = /\bcustom\b/.test(combinedText) && /\bjersey\b/.test(combinedText);
-    const detectedPickguard = /\b(pickguard|pick guard)\b/.test(combinedText) && /\bguitar\b/.test(combinedText);
+    const allowsWearableDetection =
+      resolvedItemType === ITEM_TYPES.AUTOGRAPHED_APPAREL ||
+      resolvedItemType === ITEM_TYPES.RETAIL_CLOTHING_FOOTWEAR ||
+      resolvedItemType === ITEM_TYPES.GENERAL_RESALE;
+    const detectedWearable = allowsWearableDetection && /\b(jersey|shirt|t-shirt|hoodie|jacket|hat|cap|shoes|sneakers|boots)\b/.test(combinedText);
+    const detectedCustomJersey = resolvedItemType === ITEM_TYPES.AUTOGRAPHED_APPAREL && /\bcustom\b/.test(combinedText) && /\bjersey\b/.test(combinedText);
+    const detectedPickguard =
+      (resolvedItemType === ITEM_TYPES.AUTOGRAPHED_MUSIC_INSTRUMENT || resolvedItemType === ITEM_TYPES.RETAIL_MUSIC_PRO_AUDIO) &&
+      /\b(pickguard|pick guard)\b/.test(combinedText) && /\bguitar\b/.test(combinedText);
 
+    setItemType(resolvedItemType);
     setAsinInput(initialAsin);
 
     setTitle(item.item_name || '');
     setBrand(item.brand || parsedAttrs.brand || '');
     setProductType(item.category && item.category !== 'General' ? item.category : (parsedAttrs.category || ''));
-    setSubtitle(parsedAttrs.model || '');
     const resolvedCond = item.item_condition || item.condition || parsedAttrs.condition || resolveDefaultItemCondition(item) || 'Brand New / Excellent';
     const isStrictBrandNew = /^(?:new|brand new|new \/ unopened)$/i.test(resolvedCond.trim());
     setCondition(resolvedCond);
@@ -191,22 +280,73 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
     setIsPickguardSignedGuitar(Boolean(item.is_pickguard_guitar ?? parsedAttrs.is_pickguard_guitar ?? detectedPickguard));
     const seedPrice = item.target_net ?? parsedAttrs.target_net ?? item.min_sell_price ?? item.suggested_list_price ?? item.current_list_price ?? item.unit_price ?? '';
     setTargetNet(seedPrice ? String(seedPrice) : '');
-    setAiPlatformPayloads({});
-    setGeneratingPlatformAi(false);
-    setPlatformAiMsg(null);
-    setAmazonMsg(null);
-    setConditionMsg(null);
-    setSmartPasteText('');
-    setShowSmartPaste(false);
     setAiGeneratedMiddleSection(parsedAttrs.ai_middle_section || '');
-    setGeneratingAiDetails(false);
-    setAiDetailsMsg(null);
-    setPublishingEbay(false);
-    setPublishResult(null);
-    setSavingItem(false);
-    setSaveSuccess(false);
-    setSaveError('');
+    setEbayCategoryId(String(item.category_id || parsedAttrs.category_id || ''));
+    setEbayCategoryPath(String(item.category_path || parsedAttrs.category_path || ''));
+    setShippingPolicy(parsedAttrs.shipping_policy || 'Ships securely in bubble mailer / box with tracking within 1 business day.');
+    setReturnPolicy(parsedAttrs.return_policy || '30-Day Returns accepted if item is in original unaltered condition.');
+    setChannelMeta(
+      parsedAttrs.channel_meta && typeof parsedAttrs.channel_meta === 'object'
+        ? parsedAttrs.channel_meta
+        : {}
+    );
+    const isNewSession = !lastSessionRef.current.isOpen || lastSessionRef.current.itemId !== item.id;
+    lastSessionRef.current = { itemId: item.id, isOpen: Boolean(isOpen) };
+    if (isNewSession) {
+      setAiPlatformPayloads({});
+      setGeneratingPlatformAi(false);
+      setPlatformAiMsg(null);
+      setAmazonMsg(null);
+      setConditionMsg(null);
+      setSmartPasteText('');
+      setShowSmartPaste(false);
+      setGeneratingAiDetails(false);
+      setAiDetailsMsg(null);
+      setPublishingEbay(false);
+      setPublishResult(null);
+      setSavingItem(false);
+      setSaveSuccess(false);
+      setSaveError('');
+      setCustomEbayTitle('');
+      setFbCustomLocalPrice('');
+      setFbCopyNotice('');
+      setPulledImageUrl('');
+      setPulledImages(null);
+    }
   }, [item, isOpen]);
+
+  useEffect(() => {
+    setShowUnsavedDraftBanner(Boolean(isOpen && hasUnsavedDraft));
+  }, [isOpen, hasUnsavedDraft]);
+
+  useEffect(() => {
+    if (!isOpen || !item?.id) return;
+    const reqId = ++channelReqIdRef.current;
+    setLoadingPlatformListings(true);
+    getItemPlatformListings(item.id)
+      .then(res => {
+        if (reqId !== channelReqIdRef.current) return;
+        setPlatformListings(Array.isArray(res?.listings) ? res.listings : []);
+      })
+      .catch(() => {
+        if (reqId !== channelReqIdRef.current) return;
+        setPlatformListings([]);
+      })
+      .finally(() => {
+        if (reqId === channelReqIdRef.current) {
+          setLoadingPlatformListings(false);
+        }
+      });
+  }, [isOpen, item?.id]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isOpen, onClose]);
 
   // Persist all user-edited listing fields directly to the item in SQLite D1
   const handleSaveItem = async () => {
@@ -216,8 +356,19 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
     setSaveSuccess(false);
 
     try {
-      const payload = {
+      let existingAttrs = {};
+      if (item.attributes) {
+        try {
+          existingAttrs = typeof item.attributes === 'string'
+            ? JSON.parse(item.attributes)
+            : (item.attributes || {});
+        } catch (_) {}
+      }
+
+      const listingFields = {
         item_name: title?.trim() || item.item_name,
+        item_type: itemType || item.item_type || undefined,
+        category: productType?.trim() || item.category || null,
         brand: brand?.trim() || null,
         athlete_person: athlete?.trim() || null,
         team_or_band: teamOrBand?.trim() || null,
@@ -237,17 +388,71 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
         condition_subheader: conditionSubheader?.trim() || null,
         features: features?.trim() || null,
         specs: specs?.trim() || null,
-        model: subtitle?.trim() || null,
+        model: item.model ?? existingAttrs.model ?? null,
         included_in_sale: includedInSale?.trim() || null,
         ai_middle_section: aiGeneratedMiddleSection?.trim() || null,
         notes: description?.trim() || item.notes || null
       };
 
+      const preservedDraftFields = {};
+      for (const key of DRAFT_PRESERVE_KEYS) {
+        if (item[key] !== undefined) {
+          preservedDraftFields[key] = item[key];
+        }
+      }
+      if (pulledImageUrl) {
+        preservedDraftFields.image_url = pulledImageUrl;
+      }
+      if (Array.isArray(pulledImages) && pulledImages.length > 0) {
+        preservedDraftFields.image_urls = pulledImages;
+      }
+
+      const mergedAttributes = {
+        ...existingAttrs,
+        brand: listingFields.brand,
+        team_or_band: listingFields.team_or_band,
+        inscription: listingFields.inscription,
+        size: listingFields.size,
+        is_wearable: listingFields.is_wearable,
+        is_custom_jersey: listingFields.is_custom_jersey,
+        is_pickguard_guitar: listingFields.is_pickguard_guitar,
+        target_net: listingFields.target_net,
+        asin: listingFields.asin ? String(listingFields.asin).trim().toUpperCase() : null,
+        condition_header: listingFields.condition_header,
+        condition_subheader: listingFields.condition_subheader,
+        features: listingFields.features,
+        specs: listingFields.specs,
+        model: listingFields.model,
+        included_in_sale: listingFields.included_in_sale,
+        ai_middle_section: listingFields.ai_middle_section,
+        category_id: ebayCategoryId?.trim() || null,
+        category_path: ebayCategoryPath?.trim() || null,
+        shipping_policy: shippingPolicy?.trim() || null,
+        return_policy: returnPolicy?.trim() || null,
+        channel_meta: Object.keys(channelMeta || {}).length > 0 ? channelMeta : null
+      };
+
+      const settableAttributes = {};
+      for (const [k, v] of Object.entries(mergedAttributes)) {
+        if (CLIENT_SETTABLE_ATTR_ALLOWLIST.has(k)) {
+          settableAttributes[k] = v;
+        }
+      }
+
+      const payload = {
+        ...preservedDraftFields,
+        ...listingFields,
+        attributes: settableAttributes
+      };
+
       const res = await updateItem(item.id, payload);
       setSaveSuccess(true);
+      setShowUnsavedDraftBanner(false);
       const updatedItem = {
         ...item,
-        ...payload,
+        ...preservedDraftFields,
+        ...listingFields,
+        attributes: mergedAttributes,
         ...(res?.item || res || {})
       };
       if (onItemUpdated) {
@@ -308,17 +513,19 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
     }
   };
 
-  // Handle Fetching Amazon Product Details
+  // Handle Fetching Amazon Product Details (monotonic race-guarded)
   const handleFetchAmazon = async (overrideInput) => {
     const query = (overrideInput || asinInput || '').trim();
     if (!query) {
       setAmazonMsg({ type: 'warning', text: 'Please enter an Amazon URL, ASIN, or Order ID.' });
       return;
     }
+    const reqId = ++amazonReqIdRef.current;
     setFetchingAmazon(true);
     setAmazonMsg(null);
     try {
       const data = await fetchAmazonProduct(query);
+      if (reqId !== amazonReqIdRef.current) return;
       if (data.error === 'AMAZON_BLOCKED' || data.success === false || data.error) {
         setShowSmartPaste(true);
         if (data.error === 'AMAZON_BLOCKED' || (data.message && data.message.toLowerCase().includes('bot protection'))) {
@@ -342,79 +549,240 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
         text: `Successfully imported product details from Amazon for ASIN ${data.asin || query}!`
       });
     } catch (err) {
+      if (reqId !== amazonReqIdRef.current) return;
       setShowSmartPaste(true);
       setAmazonMsg({
         type: 'error',
         text: 'Network error connecting to Amazon scraper. Use Smart Paste below.'
       });
     } finally {
-      setFetchingAmazon(false);
+      if (reqId === amazonReqIdRef.current) {
+        setFetchingAmazon(false);
+      }
     }
   };
 
-  // Handle Fetching eBay Item Details for Condition Report
+  // Handle Fetching eBay Item Details for Condition Report (prioritizes item.ebay_listing_id + Trading GetItem fallback)
   const handleAutoGenerateCondition = async () => {
     setConditionMsg(null);
-    // Try to extract an eBay Item ID from asinInput or notes.
-    // eBay item IDs are usually 12 digits.
-    const searchStr = `${asinInput} ${item.notes || ''} ${item.invoice_ref || ''}`;
-    const match = searchStr.match(/\b(\d{12})\b/);
-    if (!match) {
+    const resolvedId = resolveLiveEbayListingId(item, asinInput);
+    if (!resolvedId) {
       setConditionMsg({
         type: 'error',
-        text: 'Could not detect a 12-digit eBay Item ID in the Amazon lookup field, notes, or invoice_ref.'
+        text: 'No linked eBay Listing ID found on this item (or in notes/invoice ref). Use Pull Live eBay Listing below to enter one manually.'
       });
       return;
     }
-    const itemId = `v1|${match[1]}|0`;
-    
+
+    const reqId = ++conditionReqIdRef.current;
     setGeneratingReport(true);
     try {
-      const data = await fetchEbayItemDetail(itemId);
-      
+      const data = await fetchEbayItemSnapshot(resolvedId);
+      if (reqId !== conditionReqIdRef.current) return;
+
       let conditionText = data.condition || 'Unknown Condition';
       if (data.conditionDescription) {
         conditionText += ` - ${data.conditionDescription}`;
       }
-      
-      setConditionHeader(data.condition || '');
-      setConditionSubheader(data.conditionDescription || '');
-      
-      let reportLines = [];
+
+      if (data.condition) setConditionHeader(data.condition);
+      if (data.conditionDescription) setConditionSubheader(data.conditionDescription);
+      if (data.categoryId) setEbayCategoryId(String(data.categoryId));
+      if (data.categoryPath) setEbayCategoryPath(String(data.categoryPath));
+
+      const reportLines = [];
       reportLines.push(`**Condition Report - ${new Date().toLocaleDateString()}**`);
       reportLines.push('');
-      reportLines.push(`Based on our inspection and the original listing details (Item ID: ${match[1]}), this item is described as:`);
+      reportLines.push(`Based on our inspection and the listing details (Item ID: ${data.legacyItemId || resolvedId}), this item is described as:`);
       reportLines.push(`• ${conditionText}`);
       reportLines.push('');
-      
+
       if (item.authenticator && item.authenticator !== 'Other') {
         reportLines.push(`**Authentication Guarantee:**`);
         reportLines.push(`This item has been authenticated by ${item.authenticator}. Certificate Number: ${item.cert_number || 'Available upon request'}.`);
         reportLines.push(`The authenticator's opinion is final and binding regarding the authenticity of the signature(s).`);
         reportLines.push('');
       }
-      
+
       reportLines.push(`*Please review all provided high-resolution images carefully, as they constitute a major part of the condition report. If you have specific questions about corners, edges, or surfaces, please message us prior to purchase.*`);
-      
-      setDescription((prev) => {
-        if (prev) {
-          return prev + '\n\n' + reportLines.join('\n');
-        }
-        return reportLines.join('\n');
-      });
-      
+
+      setDescription((prev) => (prev ? `${prev}\n\n${reportLines.join('\n')}` : reportLines.join('\n')));
+
       setConditionMsg({
         type: 'success',
-        text: `Condition report generated from eBay item ${match[1]}.`
+        text: `Condition report generated from eBay item ${data.legacyItemId || resolvedId} (${data.source === 'trading' ? 'Trading GetItem' : 'Browse API'}).`
       });
     } catch (err) {
+      if (reqId !== conditionReqIdRef.current) return;
       setConditionMsg({
         type: 'error',
         text: `Failed to fetch eBay item details: ${err.message}`
       });
     } finally {
-      setGeneratingReport(false);
+      if (reqId === conditionReqIdRef.current) {
+        setGeneratingReport(false);
+      }
     }
+  };
+
+  // Apply selectively checked fields from a live/ended eBay snapshot without clobbering untouched edits
+  const handleApplyLiveSnapshot = (snapshot, selectedFields = {}) => {
+    if (!snapshot) return;
+    if (selectedFields.title && snapshot.title) {
+      setTitle(String(snapshot.title).trim());
+      setCustomEbayTitle(String(snapshot.title).trim().slice(0, 80));
+    }
+    if (selectedFields.price && snapshot.price != null && Number(snapshot.price) > 0) {
+      setTargetNet(Number(snapshot.price).toFixed(2));
+    }
+    if (selectedFields.condition) {
+      if (snapshot.condition) setConditionHeader(String(snapshot.condition));
+      if (snapshot.conditionDescription) {
+        const cleanDesc = stripInternalTrackingNotes(snapshot.conditionDescription);
+        setConditionSubheader(cleanDesc);
+      }
+    }
+    if (selectedFields.category && snapshot.categoryId) {
+      setEbayCategoryId(String(snapshot.categoryId));
+      if (snapshot.categoryPath) setEbayCategoryPath(String(snapshot.categoryPath));
+    }
+    if (selectedFields.aspects && Array.isArray(snapshot.localizedAspects) && snapshot.localizedAspects.length > 0) {
+      setSpecs(prev => mergeAspectsIntoSpecs(prev, snapshot.localizedAspects));
+    }
+    if (selectedFields.images && (snapshot.image_url || (Array.isArray(snapshot.images) && snapshot.images.length > 0))) {
+      if (snapshot.image_url) setPulledImageUrl(snapshot.image_url);
+      if (Array.isArray(snapshot.images) && snapshot.images.length > 0) setPulledImages(snapshot.images);
+    }
+  };
+
+  const handleUpsertSpec = (specKey, specVal) => {
+    setSpecs(prev => upsertSpecLine(prev, specKey, specVal));
+  };
+
+  const handleApplyPhotoExtraction = (extracted, overwrite = false) => {
+    if (!extracted) return;
+    const pick = (cur, next) => {
+      const cleanNext = String(next || '').trim();
+      if (!cleanNext) return cur;
+      return (overwrite || !String(cur || '').trim()) ? cleanNext : cur;
+    };
+
+    if (extracted.item_type && (overwrite || !itemType)) {
+      handleChangeItemType(extracted.item_type);
+    }
+    if (extracted.title) {
+      const nextTitle = pick(title, extracted.title);
+      setTitle(nextTitle);
+      if (overwrite || !customEbayTitle.trim()) {
+        setCustomEbayTitle(String(extracted.title).slice(0, 80));
+      }
+    }
+    setBrand(prev => pick(prev, extracted.brand));
+    setProductType(prev => pick(prev, extracted.product_type));
+    if (extracted.condition && (overwrite || !condition)) {
+      setCondition(extracted.condition);
+    }
+    setConditionHeader(prev => pick(prev, extracted.condition_header));
+    setConditionSubheader(prev => pick(prev, extracted.condition_subheader));
+    setAthlete(prev => pick(prev, extracted.athlete));
+    setTeamOrBand(prev => pick(prev, extracted.team_or_band));
+    setSportOrGenre(prev => pick(prev, extracted.sport_genre));
+    setAuthenticator(prev => pick(prev, extracted.authenticator));
+    setCertNumber(prev => pick(prev, extracted.cert_number));
+    setInscription(prev => pick(prev, extracted.inscription));
+    setSize(prev => pick(prev, extracted.size));
+    if (overwrite) {
+      setIsWearable(Boolean(extracted.is_wearable));
+      setIsCustomJersey(Boolean(extracted.is_custom_jersey));
+      setIsPickguardSignedGuitar(Boolean(extracted.is_pickguard_guitar));
+    } else {
+      if (extracted.is_wearable) setIsWearable(true);
+      if (extracted.is_custom_jersey) setIsCustomJersey(true);
+      if (extracted.is_pickguard_guitar) setIsPickguardSignedGuitar(true);
+    }
+    if (Array.isArray(extracted.features) && extracted.features.length > 0) {
+      const featText = extracted.features.join('\n');
+      setFeatures(prev => (overwrite || !prev.trim()) ? featText : prev);
+    }
+    if (extracted.specs && typeof extracted.specs === 'object' && Object.keys(extracted.specs).length > 0) {
+      const aspectArr = Object.entries(extracted.specs).map(([name, value]) => ({ name, value }));
+      setSpecs(prev => (overwrite || !prev.trim())
+        ? aspectArr.map(a => `${a.name}: ${a.value}`).join('\n')
+        : mergeAspectsIntoSpecs(prev, aspectArr));
+    }
+    setCompatibility(prev => pick(prev, extracted.compatibility));
+    setIncludedInSale(prev => pick(prev, extracted.included_in_sale));
+    setDescription(prev => pick(prev, extracted.description));
+    if (extracted.image_url) {
+      setPulledImageUrl(prev => pick(prev, extracted.image_url));
+    }
+    if (Array.isArray(extracted.image_urls) && extracted.image_urls.length > 0) {
+      setPulledImages(prev => (overwrite || !Array.isArray(prev) || prev.length === 0) ? extracted.image_urls : prev);
+    }
+  };
+
+  const handleUpsertChannelStatus = async ({ platformKey, platformName, externalListingId, listingUrl, status, metaPatch }) => {
+    if (!item?.id) return;
+    const res = await upsertItemPlatformListing(item.id, {
+      platform_name: platformName,
+      external_listing_id: externalListingId,
+      listing_url: listingUrl,
+      status
+    });
+    const nextListings = Array.isArray(res?.listings) ? res.listings : [];
+    setPlatformListings(nextListings);
+    const nextMeta = {
+      ...(channelMeta || {}),
+      [platformKey]: {
+        ...(channelMeta?.[platformKey] || {}),
+        ...(metaPatch || {})
+      }
+    };
+    setChannelMeta(nextMeta);
+    try {
+      let existingAttrs = {};
+      if (item.attributes) {
+        existingAttrs = typeof item.attributes === 'string' ? JSON.parse(item.attributes) : item.attributes;
+      }
+      await updateItem(item.id, {
+        attributes: { ...existingAttrs, channel_meta: nextMeta }
+      });
+      if (onItemUpdated) {
+        onItemUpdated({
+          ...item,
+          other_platform_listing_ids: JSON.stringify(nextListings),
+          attributes: { ...existingAttrs, channel_meta: nextMeta }
+        });
+      }
+    } catch (_) {
+      // Primary platform_listings upsert already succeeded; ignore secondary attr sync errors
+    }
+  };
+
+  const handleDeleteChannelStatus = async ({ platformKey, platformName }) => {
+    if (!item?.id) return;
+    const res = await deleteItemPlatformListing(item.id, platformName);
+    const nextListings = Array.isArray(res?.listings) ? res.listings : [];
+    setPlatformListings(nextListings);
+    const nextMeta = { ...(channelMeta || {}) };
+    delete nextMeta[platformKey];
+    setChannelMeta(nextMeta);
+    try {
+      let existingAttrs = {};
+      if (item.attributes) {
+        existingAttrs = typeof item.attributes === 'string' ? JSON.parse(item.attributes) : item.attributes;
+      }
+      await updateItem(item.id, {
+        attributes: { ...existingAttrs, channel_meta: Object.keys(nextMeta).length > 0 ? nextMeta : null }
+      });
+      if (onItemUpdated) {
+        onItemUpdated({
+          ...item,
+          other_platform_listing_ids: JSON.stringify(nextListings),
+          attributes: { ...existingAttrs, channel_meta: Object.keys(nextMeta).length > 0 ? nextMeta : null }
+        });
+      }
+    } catch (_) {}
   };
 
   const buildRichAiItemPayload = () => {
@@ -428,10 +796,10 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
     return {
       title: title || item?.item_name || '',
       brand: brand || '',
-      model: item?.model || parsedAttrs.model || subtitle || '',
+      model: item?.model || parsedAttrs.model || '',
       productType: productType || '',
       itemSubtype: item?.item_subtype || '',
-      itemType: item?.item_type || '',
+      itemType: itemType || item?.item_type || '',
       color: parsedAttrs.color || parsedAttrs.colorway || '',
       condition: condition || '',
       conditionHeader: conditionHeader || '',
@@ -596,15 +964,35 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
     }).filter(Boolean);
   }, [compatibility]);
 
-  // Generate All Platform Copy
-  const generated = useMemo(() => {
+  const handleChangeItemType = (nextType) => {
+    setItemType(nextType);
+    if (nextType === ITEM_TYPES.AUTOGRAPHED_APPAREL) {
+      setIsWearable(true);
+      setIsPickguardSignedGuitar(false);
+    } else if (nextType === ITEM_TYPES.RETAIL_CLOTHING_FOOTWEAR) {
+      setIsWearable(true);
+      setIsCustomJersey(false);
+      setIsPickguardSignedGuitar(false);
+    } else if (nextType === ITEM_TYPES.AUTOGRAPHED_MUSIC_INSTRUMENT) {
+      setIsWearable(false);
+      setIsCustomJersey(false);
+    } else {
+      setIsWearable(false);
+      setIsCustomJersey(false);
+      setIsPickguardSignedGuitar(false);
+    }
+  };
+
+  // Shared generation options memo (reused by platform generators and EbayTitleBuilder)
+  const generationOptions = useMemo(() => {
     if (!item) return {};
-    const options = {
+    return {
       enforcePlatformRules: true,
+      itemType: itemType || item.item_type,
       title: title || item.item_name,
       brand,
       productType,
-      subtitle,
+      model: item.model || undefined,
       conditionHeader,
       conditionSubheader,
       condition,
@@ -626,26 +1014,38 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
       isWearable,
       isCustomJersey,
       isPickguardSignedGuitar,
-      targetNet: targetNet ? Number(targetNet) : undefined
+      targetNet: targetNet ? Number(targetNet) : undefined,
+      deliveryMode: fbDeliveryMode,
+      pickupLocation: fbPickupArea,
+      localPrice: fbCustomLocalPrice !== '' && Number(fbCustomLocalPrice) > 0 ? Number(fbCustomLocalPrice) : undefined
     };
-    const ebay = generateEbayCopy(item, options);
-    const facebook = generateFacebookCopy(item, options);
-    const whatnot = generateWhatnotCopy(item, options);
-    const mercari = generateMercariCopy(item, options);
-    const reverb = generateReverbCopy(item, options);
-
-    return { ebay, facebook, whatnot, mercari, reverb };
   }, [
-    item, title, brand, productType, subtitle, conditionHeader, conditionSubheader,
+    item, itemType, title, brand, productType, conditionHeader, conditionSubheader,
     condition, features, parsedSpecs, parsedCompatibility, description, includedInSale,
     shippingPolicy, returnPolicy, aiGeneratedMiddleSection, athlete, teamOrBand,
     sportOrGenre, authenticator, certNumber, inscription, size, isWearable,
-    isCustomJersey, isPickguardSignedGuitar, targetNet
+    isCustomJersey, isPickguardSignedGuitar, targetNet,
+    fbDeliveryMode, fbPickupArea, fbCustomLocalPrice
   ]);
 
-  const copyToClipboard = (text, fieldName) => {
+  // Generate All Platform Copy
+  const generated = useMemo(() => {
+    if (!item) return {};
+    const ebay = generateEbayCopy(item, generationOptions);
+    const facebook = generateFacebookCopy(item, generationOptions);
+    const whatnot = generateWhatnotCopy(item, generationOptions);
+    const mercari = generateMercariCopy(item, generationOptions);
+    const reverb = generateReverbCopy(item, generationOptions);
+
+    return { ebay, facebook, whatnot, mercari, reverb };
+  }, [item, generationOptions]);
+
+  const copyToClipboard = (text, fieldName, noticeText = '') => {
     navigator.clipboard.writeText(text);
     setCopiedField(fieldName);
+    if (noticeText) {
+      setFbCopyNotice(noticeText);
+    }
     setTimeout(() => {
       setCopiedField('');
     }, 2000);
@@ -674,7 +1074,10 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
     };
   };
 
-  const curEbay = mergeAiOverride('ebay', generated.ebay);
+  const baseEbay = mergeAiOverride('ebay', generated.ebay);
+  const curEbay = customEbayTitle.trim()
+    ? { ...baseEbay, title: customEbayTitle.trim() }
+    : baseEbay;
   const curFacebook = mergeAiOverride('facebook', generated.facebook);
   const curWhatnot = mergeAiOverride('whatnot', generated.whatnot);
   const curMercari = mergeAiOverride('mercari', generated.mercari);
@@ -719,6 +1122,7 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
         title: curEbay.title || title || item.item_name,
         description_html: curEbay.htmlBody,
         price: item.current_list_price || item.suggested_list_price || item.min_sell_price,
+        category_id: ebayCategoryId?.trim() || undefined,
         use_ai: Boolean(middleSection),
         shipping_cost: item.buyer_shipping_cost || 0,
         free_shipping: item.buyer_shipping_cost === 0
@@ -752,30 +1156,42 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-sm animate-fade-in overflow-y-auto">
+    <div className="fixed inset-0 z-[60] flex items-center justify-center p-2 sm:p-4 bg-black/75 backdrop-blur-sm animate-fade-in overflow-y-auto">
       <div className="w-full max-w-4xl glass-card rounded-2xl border border-slate-700/80 shadow-2xl overflow-hidden my-auto animate-scale-up flex flex-col max-h-[92dvh]">
         {/* Header */}
-        <div className="flex items-center justify-between px-4 py-3 sm:px-6 sm:py-4 border-b border-slate-800 bg-slate-900/80 shrink-0">
-          <div className="flex items-center gap-2.5">
+        <div className="flex items-center justify-between gap-2 px-3.5 py-3 sm:px-6 sm:py-4 border-b border-slate-800 bg-slate-900/80 shrink-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 font-black flex-shrink-0">
               <Sparkles className="w-4 h-4" />
             </div>
-            <div>
-              <h2 className="text-sm font-black text-slate-100 flex items-center gap-2">
-                Multi-Channel Listing Creator
-                <span className="hidden sm:inline px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+            <div className="min-w-0">
+              <h2 className="text-sm font-black text-slate-100 flex items-center gap-2 truncate">
+                <span className="truncate">Multi-Channel Listing Creator</span>
+                <span className="hidden sm:inline px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20 shrink-0">
                   Enhanced
                 </span>
               </h2>
-              <p className="text-[11px] text-slate-400 truncate max-w-xs sm:max-w-md">{item.item_name}</p>
+              <p className="text-[11px] text-slate-400 truncate max-w-[140px] sm:max-w-md">{title || item.item_name}</p>
             </div>
           </div>
-          <div className="flex items-center gap-2 flex-shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
+            {launchedFromEdit && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border cursor-pointer bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white"
+                title="Return to Item Details modal on your active tab"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">Back to Item Details</span>
+                <span className="md:hidden">Back</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleSaveItem}
               disabled={savingItem}
-              className="px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border cursor-pointer bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30 disabled:opacity-50"
+              className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border cursor-pointer bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30 disabled:opacity-50"
               title="Save all changes to item in database"
             >
               {savingItem ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : saveSuccess ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Save className="w-3.5 h-3.5" />}
@@ -784,7 +1200,7 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
             </button>
             <button
               onClick={() => setShowEditor(!showEditor)}
-              className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border cursor-pointer ${
+              className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border cursor-pointer ${
                 showEditor
                   ? 'bg-amber-500/20 text-amber-300 border-amber-500/30'
                   : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
@@ -798,11 +1214,30 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
             <button
               onClick={onClose}
               className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center text-slate-400 hover:text-slate-200 hover:bg-slate-800 transition-colors cursor-pointer"
+              aria-label="Close modal"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
+
+        {/* Unsaved Draft Notice Banner */}
+        {showUnsavedDraftBanner && !saveSuccess && (
+          <div className="mx-4 mt-2 p-2.5 rounded-xl bg-amber-950/60 border border-amber-500/40 text-amber-200 text-xs flex items-center gap-2 shrink-0">
+            <AlertCircle className="w-4 h-4 shrink-0 text-amber-400" />
+            <span className="flex-1 font-medium">
+              Loaded with unsaved edits from Item Detail - click Save Item to persist changes
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowUnsavedDraftBanner(false)}
+              className="text-amber-300/70 hover:text-white cursor-pointer"
+              aria-label="Dismiss unsaved edits notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {/* Global Save Feedback Banner */}
         {saveError && (
@@ -825,551 +1260,93 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
         <div className="overflow-y-auto flex-1 p-3.5 sm:p-6 space-y-4 sm:space-y-6">
           {/* Collapsible Item Details / Amazon Lookup Form */}
           {showEditor && (
-            <div className="p-4 rounded-2xl bg-slate-900/90 border border-slate-700/80 space-y-4 shadow-inner">
-              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
-                <div className="flex items-center gap-2">
-                  <Globe className="w-4 h-4 text-amber-400" />
-                  <h3 className="text-xs font-bold text-slate-200 uppercase tracking-wider">
-                    Item Details &amp; Specifications
-                  </h3>
-                </div>
-                <span className="text-[11px] text-slate-400">
-                  Fill in specifics to generate professional listing copy
-                </span>
-              </div>
-
-              {/* De-emphasized Collapsible Amazon Product Lookup & Smart Assist */}
-              <div className="rounded-xl border border-slate-800 bg-slate-950/40 overflow-hidden">
-                <div
-                  onClick={() => setShowAmazonAssist(!showAmazonAssist)}
-                  className="flex items-center justify-between p-2.5 sm:px-3.5 bg-slate-950/70 hover:bg-slate-900/60 transition-colors cursor-pointer select-none"
-                >
-                  <div className="flex items-center gap-2 min-w-0">
-                    <Sparkles className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <span className="text-xs font-semibold text-slate-300 truncate">
-                      Amazon Product Lookup &amp; Smart Assist
-                    </span>
-                    {asinInput.trim() && (
-                      <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20 shrink-0">
-                        ASIN: {asinInput.trim()}
-                      </span>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    {asinInput.trim() && (
-                      <a
-                        href={asinInput.startsWith('http') ? asinInput : `https://www.amazon.com/dp/${asinInput.trim()}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        onClick={e => e.stopPropagation()}
-                        className="text-[10px] text-amber-400 hover:text-amber-300 font-semibold flex items-center gap-1 bg-amber-500/10 px-2 py-0.5 rounded border border-amber-500/20 transition-colors"
-                      >
-                        <span>Amazon ↗</span>
-                      </a>
-                    )}
-                    <span className="text-[11px] font-bold text-slate-400 flex items-center gap-1">
-                      {showAmazonAssist ? (
-                        <>
-                          <span className="hidden sm:inline">Collapse</span>
-                          <ChevronUp className="w-3.5 h-3.5" />
-                        </>
-                      ) : (
-                        <>
-                          <span className="hidden sm:inline text-slate-500">Expand</span>
-                          <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
-                        </>
-                      )}
-                    </span>
-                  </div>
-                </div>
-
-                {showAmazonAssist && (
-                  <div className="p-3.5 border-t border-slate-800/80 space-y-2.5 bg-slate-950/70 animate-in fade-in-0 duration-150">
-                    <div className="flex items-center justify-between">
-                      <span className="text-[11px] text-slate-400">
-                        Fetch specs, features and bullets using an ASIN, Order ID, or direct URL.
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setShowSmartPaste(!showSmartPaste)}
-                        className={`text-[11px] font-semibold px-2 py-0.5 rounded flex items-center gap-1 border transition-colors ${
-                          showSmartPaste
-                            ? 'bg-blue-500/20 text-blue-300 border-blue-500/30'
-                            : 'bg-slate-800 text-slate-300 border-slate-700 hover:bg-slate-700'
-                        }`}
-                      >
-                        <ClipboardPaste className="w-3 h-3" />
-                        <span>{showSmartPaste ? 'Hide Smart Paste' : 'Smart Paste'}</span>
-                      </button>
-                    </div>
-
-                    <div className="flex flex-col sm:flex-row gap-2">
-                      <input
-                        type="text"
-                        value={asinInput}
-                        onChange={e => setAsinInput(e.target.value)}
-                        placeholder="Paste Amazon Product URL, ASIN (e.g. B08N5WRWNW), or Order ID"
-                        className="flex-1 px-3 py-2 rounded-xl bg-slate-900 border border-slate-700 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-amber-500"
-                      />
-                      <button
-                        onClick={() => handleFetchAmazon()}
-                        disabled={fetchingAmazon || !asinInput.trim()}
-                        className="px-4 py-2 rounded-xl text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center gap-1.5 shrink-0 shadow-md shadow-amber-500/10 cursor-pointer"
-                      >
-                        {fetchingAmazon ? (
-                          <>
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                            <span>Fetching...</span>
-                          </>
-                        ) : (
-                          <>
-                            <RefreshCw className="w-3.5 h-3.5" />
-                            <span>Fetch from Amazon</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-
-                    {/* Smart Paste Drawer */}
-                    {showSmartPaste && (
-                      <div className="p-3 rounded-xl bg-slate-900 border border-blue-900/40 space-y-2 animate-in fade-in-0 duration-150">
-                        <div className="flex items-center justify-between">
-                          <span className="text-[11px] font-bold text-blue-300 flex items-center gap-1">
-                            <ClipboardPaste className="w-3.5 h-3.5 text-blue-400" />
-                            1-Click Smart Paste (Bypasses Bot Checks)
-                          </span>
-                          <span className="text-[10px] text-slate-400">
-                            Paste copied text or HTML from Amazon to auto-extract details
-                          </span>
-                        </div>
-                        <textarea
-                          rows={3}
-                          value={smartPasteText}
-                          onChange={e => setSmartPasteText(e.target.value)}
-                          placeholder="Paste any text, specifications, bullet points, or page HTML copied from Amazon here..."
-                          className="w-full px-3 py-2 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-blue-500 font-mono"
-                        />
-                        <div className="flex justify-end gap-2">
-                          <button
-                            type="button"
-                            onClick={() => handleExtractFromSmartPaste()}
-                            disabled={!smartPasteText.trim()}
-                            className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-950 bg-blue-400 hover:bg-blue-300 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer"
-                          >
-                            <Sparkles className="w-3.5 h-3.5" />
-                            <span>Extract &amp; Apply Details</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {amazonMsg && (
-                      <div className={`p-2.5 rounded-lg text-xs flex items-center gap-2 border ${
-                        amazonMsg.type === 'success'
-                          ? 'bg-emerald-950/40 text-emerald-300 border-emerald-800'
-                          : amazonMsg.type === 'warning'
-                            ? 'bg-amber-950/40 text-amber-300 border-amber-800'
-                            : 'bg-rose-950/40 text-rose-300 border-rose-800'
-                      }`}>
-                        {amazonMsg.type === 'success' ? (
-                          <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-                        ) : (
-                          <AlertCircle className="w-4 h-4 shrink-0" />
-                        )}
-                        <span className="flex-1">{amazonMsg.text}</span>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-
-              {/* Editable Fields Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {/* Title */}
-                <div className="space-y-1 md:col-span-2">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Product Title / Headline
-                  </label>
-                  <input
-                    type="text"
-                    value={title}
-                    onChange={e => setTitle(e.target.value)}
-                    placeholder="e.g. KEMIMOTO UTV Flip Windshield"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                {/* Brand */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Brand Name
-                  </label>
-                  <input
-                    type="text"
-                    value={brand}
-                    onChange={e => setBrand(e.target.value)}
-                    placeholder="e.g. KEMIMOTO, Nike, Apple"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                {/* Product Type / Subtitle */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Product Type / Category
-                  </label>
-                  <input
-                    type="text"
-                    value={productType}
-                    onChange={e => setProductType(e.target.value)}
-                    placeholder="e.g. Flip-Up Front UTV Windshield"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                {/* Subtitle / Model Line */}
-                <div className="space-y-1 md:col-span-2">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Subtitle / Model Sub-headline
-                  </label>
-                  <input
-                    type="text"
-                    value={subtitle}
-                    onChange={e => setSubtitle(e.target.value)}
-                    placeholder="e.g. For Kawasaki Mule 4000 & 4010 (2009+) and Mule 4010 Trans (2015+)"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                {/* Item Condition Selector */}
-                <div className="space-y-1 md:col-span-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Item Condition
-                    </label>
-                    <label className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-amber-300 cursor-pointer select-none">
-                      <input
-                        type="checkbox"
-                        checked={condition === 'Authentic Used / Game-Used'}
-                        onChange={() => setCondition(condition === 'Authentic Used / Game-Used' ? 'Like New' : 'Authentic Used / Game-Used')}
-                        className="rounded border-slate-700 bg-slate-950 text-amber-400 focus:ring-amber-500"
-                      />
-                      <span>Authentic Used (Game-Used / Played)</span>
-                    </label>
-                  </div>
-                  <select
-                    value={condition}
-                    onChange={e => setCondition(e.target.value)}
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-semibold text-slate-200 focus:outline-none focus:border-amber-500"
-                  >
-                    {condition && !ITEM_CONDITIONS.includes(condition) && (
-                      <option value={condition}>{condition}</option>
-                    )}
-                    {ITEM_CONDITIONS.map(c => <option key={c} value={c}>{c}</option>)}
-                  </select>
-                </div>
-
-                {/* Condition Headline */}
-                <div className="space-y-1">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Condition Banner Headline
-                    </label>
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={handleGenerateAiDetails}
-                        disabled={generatingAiDetails}
-                        className="text-[10px] text-amber-300 hover:text-amber-200 font-bold flex items-center gap-1 bg-amber-500/20 px-2 py-0.5 rounded border border-amber-500/30 disabled:opacity-50"
-                        title="Generate AI Condition & Details Cards"
-                      >
-                        {generatingAiDetails ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
-                        <span>AI Condition &amp; Details</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={handleAutoGenerateCondition}
-                        disabled={generatingReport}
-                        className="text-[10px] text-slate-400 hover:text-slate-300 font-bold flex items-center gap-1 bg-slate-800 px-2 py-0.5 rounded border border-slate-700 disabled:opacity-50"
-                        title="Auto-Gen from 12-digit eBay Item ID"
-                      >
-                        {generatingReport ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
-                        <span>eBay Item Report</span>
-                      </button>
-                    </div>
-                  </div>
-                  {conditionMsg && (
-                    <div className={`text-[10px] p-2 rounded-lg border ${
-                      conditionMsg.type === 'error'
-                        ? 'bg-red-950/60 border-red-500/40 text-red-300'
-                        : 'bg-emerald-950/60 border-emerald-500/40 text-emerald-300'
-                    }`}>
-                      {conditionMsg.text}
-                    </div>
-                  )}
-                  <input
-                    type="text"
-                    value={conditionHeader}
-                    onChange={e => setConditionHeader(e.target.value)}
-                    placeholder="e.g. BRAND NEW IN ORIGINAL UNOPENED BOX"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                {/* Condition Sub-text */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Condition Sub-text
-                  </label>
-                  <input
-                    type="text"
-                    value={conditionSubheader}
-                    onChange={e => setConditionSubheader(e.target.value)}
-                    placeholder="e.g. Never installed or used"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                {/* Features (Bullet Points) */}
-                <div className="space-y-1 md:col-span-2">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Product Features (1 per line)
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={features}
-                    onChange={e => setFeatures(e.target.value)}
-                    placeholder="Flip-up design provides open and closed operating positions&#10;Clear, hard-coated polycarbonate construction&#10;Scratch-resistant surface design"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500 font-mono leading-relaxed"
-                  />
-                </div>
-
-                {/* Technical Specs Table */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Item Specifications (Key: Value)
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={specs}
-                    onChange={e => setSpecs(e.target.value)}
-                    placeholder="Material: Hard-Coated Polycarbonate&#10;Color: Clear&#10;Placement: Front"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500 font-mono leading-relaxed"
-                  />
-                </div>
-
-                {/* Vehicle Compatibility Table */}
-                <div className="space-y-1">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Vehicle Compatibility (Model: Years)
-                  </label>
-                  <textarea
-                    rows={4}
-                    value={compatibility}
-                    onChange={e => setCompatibility(e.target.value)}
-                    placeholder="Make: Kawasaki&#10;Mule 4000: 2009 and newer&#10;Mule 4010: 2009 and newer&#10;Mule 4010 Trans: 2015 and newer"
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500 font-mono leading-relaxed"
-                  />
-                </div>
-
-                {/* Memorabilia, Authentication & Platform Rule Guards */}
-                <div className="md:col-span-2 p-3.5 rounded-xl bg-slate-900/70 border border-amber-500/25 space-y-3">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                      <ShieldCheck className="w-3.5 h-3.5 text-amber-400" />
-                      Memorabilia, Sizing &amp; Platform Guardrails
-                    </span>
-                    <span className="text-[10px] text-slate-400">
-                      Feeds all 5 platform rule engines (80-char UTF-16 budget, Size token, COA check, Pricing math)
-                    </span>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Athlete / Artist / Signer
-                      </label>
-                      <input
-                        type="text"
-                        value={athlete}
-                        onChange={e => setAthlete(e.target.value)}
-                        placeholder="e.g. Brock Bowers, Taylor Swift"
-                        className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
-                      />
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Team / Band / Franchise
-                      </label>
-                      <input
-                        type="text"
-                        value={teamOrBand}
-                        onChange={e => setTeamOrBand(e.target.value)}
-                        placeholder="e.g. Georgia Bulldogs"
-                        className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
-                      />
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Authenticator (COA)
-                      </label>
-                      <input
-                        type="text"
-                        value={authenticator}
-                        onChange={e => setAuthenticator(e.target.value)}
-                        placeholder="e.g. JSA, PSA/DNA, Beckett, SWAU"
-                        className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
-                      />
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Cert / Hologram #
-                      </label>
-                      <input
-                        type="text"
-                        value={certNumber}
-                        onChange={e => setCertNumber(e.target.value)}
-                        placeholder="e.g. AB12345"
-                        className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 font-mono focus:outline-none focus:border-amber-500"
-                      />
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Sport / Music Genre
-                      </label>
-                      <input
-                        type="text"
-                        value={sportOrGenre}
-                        onChange={e => setSportOrGenre(e.target.value)}
-                        placeholder="e.g. Football, Country Guitar"
-                        className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
-                      />
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Inscription (Exact)
-                      </label>
-                      <input
-                        type="text"
-                        value={inscription}
-                        onChange={e => setInscription(e.target.value)}
-                        placeholder="e.g. Go Dawgs, HOF 20"
-                        className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
-                      />
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Wearable Size (XL, 52...)
-                      </label>
-                      <input
-                        type="text"
-                        value={size}
-                        onChange={e => setSize(e.target.value)}
-                        placeholder="Apparel only (e.g. XL, 52)"
-                        className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 font-mono focus:outline-none focus:border-amber-500"
-                      />
-                    </div>
-
-                    <div className="space-y-1">
-                      <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                        Target Net Payout ($)
-                      </label>
-                      <input
-                        type="number"
-                        min="1"
-                        step="1"
-                        value={targetNet}
-                        onChange={e => setTargetNet(e.target.value)}
-                        placeholder="e.g. 200"
-                        className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 font-mono tabular-nums focus:outline-none focus:border-amber-500"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="flex flex-wrap items-center gap-4 pt-1 text-xs text-slate-300">
-                    <label className="inline-flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={isWearable}
-                        onChange={e => setIsWearable(e.target.checked)}
-                        className="rounded border-slate-700 bg-slate-950 text-amber-400 focus:ring-amber-500"
-                      />
-                      <span>Wearable Apparel / Jersey (injects standalone Size token)</span>
-                    </label>
-                    <label className="inline-flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={isCustomJersey}
-                        onChange={e => setIsCustomJersey(e.target.checked)}
-                        className="rounded border-slate-700 bg-slate-950 text-amber-400 focus:ring-amber-500"
-                      />
-                      <span>Custom Stitched Jersey (strips Nike/NFL/OEM spoofing)</span>
-                    </label>
-                    <label className="inline-flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={isPickguardSignedGuitar}
-                        onChange={e => setIsPickguardSignedGuitar(e.target.checked)}
-                        className="rounded border-slate-700 bg-slate-950 text-amber-400 focus:ring-amber-500"
-                      />
-                      <span>Signed Pickguard Display Guitar (strips Fender/Gibson spoofing)</span>
-                    </label>
-                  </div>
-                </div>
-
-                {/* Detailed Description */}
-                <div className="space-y-1 md:col-span-2">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Detailed Item Description
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={description}
-                    onChange={e => setDescription(e.target.value)}
-                    placeholder="Offered is a brand-new flip-up front windshield designed for select utility vehicles..."
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500 leading-relaxed"
-                  />
-                </div>
-
-                {/* Included in Sale */}
-                <div className="space-y-1 md:col-span-2">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Included in the Sale
-                  </label>
-                  <input
-                    type="text"
-                    value={includedInSale}
-                    onChange={e => setIncludedInSale(e.target.value)}
-                    placeholder="e.g. One unopened KEMIMOTO UTV Flip Windshield package in its original box."
-                    className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
-                  />
-                </div>
-
-                {/* Save Details Row */}
-                <div className="md:col-span-2 pt-2 border-t border-slate-800 flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] text-slate-400">
-                    Saves all attributes, guardrails, notes, and specs to this item in the database.
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleSaveItem}
-                    disabled={savingItem}
-                    className="px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border cursor-pointer bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30 disabled:opacity-50"
-                  >
-                    {savingItem ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : saveSuccess ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Save className="w-3.5 h-3.5" />}
-                    <span>{savingItem ? 'Saving Changes...' : saveSuccess ? 'Saved to Database!' : 'Save Item Details'}</span>
-                  </button>
-                </div>
-              </div>
-            </div>
+            <ListingDetailsForm
+              itemId={item.id}
+              itemType={itemType}
+              onChangeItemType={handleChangeItemType}
+              onApplyPhotoExtraction={handleApplyPhotoExtraction}
+              itemCategory={item.category}
+              isVinescout={Boolean(item.is_vinescout)}
+              showAmazonAssist={showAmazonAssist}
+              setShowAmazonAssist={setShowAmazonAssist}
+              asinInput={asinInput}
+              setAsinInput={setAsinInput}
+              showSmartPaste={showSmartPaste}
+              setShowSmartPaste={setShowSmartPaste}
+              smartPasteText={smartPasteText}
+              setSmartPasteText={setSmartPasteText}
+              fetchingAmazon={fetchingAmazon}
+              handleFetchAmazon={handleFetchAmazon}
+              handleExtractFromSmartPaste={handleExtractFromSmartPaste}
+              amazonMsg={amazonMsg}
+              title={title}
+              setTitle={setTitle}
+              brand={brand}
+              setBrand={setBrand}
+              productType={productType}
+              setProductType={setProductType}
+              condition={condition}
+              setCondition={setCondition}
+              conditionHeader={conditionHeader}
+              setConditionHeader={setConditionHeader}
+              conditionSubheader={conditionSubheader}
+              setConditionSubheader={setConditionSubheader}
+              generatingAiDetails={generatingAiDetails}
+              handleGenerateAiDetails={handleGenerateAiDetails}
+              generatingReport={generatingReport}
+              handleAutoGenerateCondition={handleAutoGenerateCondition}
+              conditionMsg={conditionMsg}
+              features={features}
+              setFeatures={setFeatures}
+              specs={specs}
+              setSpecs={setSpecs}
+              compatibility={compatibility}
+              setCompatibility={setCompatibility}
+              athlete={athlete}
+              setAthlete={setAthlete}
+              teamOrBand={teamOrBand}
+              setTeamOrBand={setTeamOrBand}
+              authenticator={authenticator}
+              setAuthenticator={setAuthenticator}
+              certNumber={certNumber}
+              setCertNumber={setCertNumber}
+              sportOrGenre={sportOrGenre}
+              setSportOrGenre={setSportOrGenre}
+              inscription={inscription}
+              setInscription={setInscription}
+              size={size}
+              setSize={setSize}
+              targetNet={targetNet}
+              setTargetNet={setTargetNet}
+              isWearable={isWearable}
+              setIsWearable={setIsWearable}
+              isCustomJersey={isCustomJersey}
+              setIsCustomJersey={setIsCustomJersey}
+              isPickguardSignedGuitar={isPickguardSignedGuitar}
+              setIsPickguardSignedGuitar={setIsPickguardSignedGuitar}
+              description={description}
+              setDescription={setDescription}
+              includedInSale={includedInSale}
+              setIncludedInSale={setIncludedInSale}
+              savingItem={savingItem}
+              saveSuccess={saveSuccess}
+              handleSaveItem={handleSaveItem}
+            />
           )}
+
+          {/* Unit Economics & Margin Strip */}
+          <ListingPricingBar item={item} targetNet={targetNet} />
+
+          {/* Collapsible Live Comps & Margin Drawer */}
+          <LiveCompsMarginDrawer
+            item={item}
+            title={title}
+            athlete={athlete}
+            productType={productType}
+            authenticator={authenticator}
+            targetNet={targetNet}
+            onApplyTargetPrice={setTargetNet}
+          />
 
           {/* Platform Selection Tabs (Amber Tactical 5-Platform Switcher) */}
           <div className="flex border-b border-slate-800 bg-slate-950/60 pt-2 gap-2 overflow-x-auto rounded-t-xl px-2">
@@ -1379,11 +1356,16 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
               const tabChars = computeUtf16Length(tabData.title || '');
               const tabPassed = tabData.validation ? tabData.validation.passed : true;
               const isSelected = platform === tabId;
+              const canonicalPlat = TAB_TO_PLATFORM_NAME[tabId];
+              const trackedRow = platformListings.find(
+                r => String(r.platform_name || '').toLowerCase() === String(canonicalPlat || '').toLowerCase()
+              );
+              const trackedStatus = trackedRow?.status || (tabId === 'ebay' && item?.ebay_listing_id ? 'Listed' : '');
               return (
                 <button
                   key={tabId}
                   onClick={() => setPlatform(tabId)}
-                  className={`px-3.5 py-2 text-xs font-bold border-b-2 transition-all flex items-center gap-2 whitespace-nowrap ${
+                  className={`px-3 sm:px-3.5 py-2 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 sm:gap-2 whitespace-nowrap shrink-0 cursor-pointer ${
                     isSelected
                       ? 'border-amber-400 text-amber-300 bg-amber-500/10'
                       : 'border-transparent text-slate-400 hover:text-slate-200'
@@ -1400,6 +1382,17 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
                   }`}>
                     {tabChars}/80
                   </span>
+                  {trackedStatus && (
+                    <span className={`px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border ${
+                      trackedStatus === 'Needs Delist'
+                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                        : trackedStatus === 'Listed'
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          : 'bg-slate-800 text-slate-300 border-slate-700'
+                    }`}>
+                      {trackedStatus === 'Needs Delist' ? 'DELIST' : trackedStatus === 'Listed' ? 'LIVE' : trackedStatus.toUpperCase()}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -1553,6 +1546,18 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
             </div>
           </div>
 
+          {/* Cross-Channel Tracking & Sync Bar */}
+          <CrossChannelSyncBar
+            item={item}
+            platform={platform}
+            activePlatformData={activePlatformData}
+            platformListings={platformListings}
+            loadingListings={loadingPlatformListings}
+            channelMeta={channelMeta}
+            onUpsertChannel={handleUpsertChannelStatus}
+            onDeleteChannel={handleDeleteChannelStatus}
+          />
+
           {/* eBay Tab Content */}
           {platform === 'ebay' && (
             <div className="space-y-4">
@@ -1646,33 +1651,51 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
                 )}
               </div>
 
-              {/* Title Section */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Listing Title ({curEbay.title?.length || 0}/80 chars)
-                  </label>
-                  <button
-                    onClick={() => copyToClipboard(curEbay.title, 'ebay_title')}
-                    className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold"
-                  >
-                    {copiedField === 'ebay_title' ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-emerald-400" />
-                        <span className="text-emerald-400">Copied!</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Copy Title</span>
-                      </>
-                    )}
-                  </button>
-                </div>
-                <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs font-mono text-slate-200 select-all">
-                  {curEbay.title}
-                </div>
-              </div>
+              {/* Interactive 80-Char eBay SEO Title Builder */}
+              <EbayTitleBuilder
+                item={item}
+                options={generationOptions}
+                activeTitle={curEbay.title}
+                defaultTitle={baseEbay.title}
+                customTitle={customEbayTitle}
+                onChangeCustomTitle={setCustomEbayTitle}
+                onCopyTitle={t => copyToClipboard(t, 'ebay_title')}
+                copied={copiedField === 'ebay_title'}
+              />
+
+              {/* eBay API Live Pull, Taxonomy Item Specifics & Seller Policies */}
+              <EbayIntelligenceDrawer
+                item={item}
+                title={title}
+                productType={productType}
+                brand={brand}
+                specs={specs}
+                condition={condition}
+                conditionHeader={conditionHeader}
+                targetNet={targetNet}
+                athlete={athlete}
+                teamOrBand={teamOrBand}
+                sportOrGenre={sportOrGenre}
+                authenticator={authenticator}
+                certNumber={certNumber}
+                inscription={inscription}
+                size={size}
+                isWearable={isWearable}
+                isCustomJersey={isCustomJersey}
+                isPickguardSignedGuitar={isPickguardSignedGuitar}
+                ebayCategoryId={ebayCategoryId}
+                ebayCategoryPath={ebayCategoryPath}
+                onChangeEbayCategory={(cid, cpath) => {
+                  setEbayCategoryId(cid);
+                  if (cpath) setEbayCategoryPath(cpath);
+                }}
+                shippingPolicy={shippingPolicy}
+                returnPolicy={returnPolicy}
+                onChangeShippingPolicy={setShippingPolicy}
+                onChangeReturnPolicy={setReturnPolicy}
+                onApplyLiveSnapshot={handleApplyLiveSnapshot}
+                onUpsertSpec={handleUpsertSpec}
+              />
 
               {/* Gemini AI Listing Cards Enhancer */}
               <div className="p-3.5 rounded-xl bg-gradient-to-r from-amber-500/10 via-slate-900/90 to-amber-500/5 border border-amber-500/30 space-y-2.5 shadow-sm">
@@ -1708,7 +1731,7 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
                         type="button"
                         onClick={handleResetAiDetails}
                         disabled={generatingAiDetails}
-                        className="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors flex items-center gap-1.5"
+                        className="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer"
                       >
                         <RotateCcw className="w-3.5 h-3.5" />
                         <span>Reset to Static</span>
@@ -1718,7 +1741,7 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
                       type="button"
                       onClick={handleGenerateAiDetails}
                       disabled={generatingAiDetails}
-                      className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-300 hover:to-amber-200 disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center gap-1.5 shadow-md shadow-amber-500/15"
+                      className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-300 hover:to-amber-200 disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center gap-1.5 shadow-md shadow-amber-500/15 cursor-pointer"
                     >
                       {generatingAiDetails ? (
                         <>
@@ -1760,419 +1783,54 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
                 )}
               </div>
 
-              {/* Format Toggle for Description */}
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/80">
-                <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800">
-                  <button
-                    onClick={() => setFormat('text')}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 ${
-                      format === 'text' ? 'bg-amber-500/20 text-amber-300' : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <FileText className="w-3 h-3" /> Plain Text
-                  </button>
-                  <button
-                    onClick={() => setFormat('html_preview')}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 ${
-                      format === 'html_preview' ? 'bg-amber-500/20 text-amber-300' : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <Eye className="w-3 h-3" /> HTML Preview
-                  </button>
-                  <button
-                    onClick={() => setFormat('html_code')}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 ${
-                      format === 'html_code' ? 'bg-amber-500/20 text-amber-300' : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <FileCode className="w-3 h-3" /> Raw HTML
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    onClick={() => copyToClipboard(format === 'text' ? curEbay.textBody : curEbay.htmlBody, 'ebay_desc')}
-                    className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 transition-all flex items-center gap-1 shadow-md shadow-amber-500/10"
-                  >
-                    {copiedField === 'ebay_desc' ? (
-                      <>
-                        <Check className="w-3.5 h-3.5 text-slate-950" />
-                        <span>Copied!</span>
-                      </>
-                    ) : (
-                      <>
-                        <Copy className="w-3.5 h-3.5" />
-                        <span>Copy {format === 'text' ? 'Text' : 'Full HTML'}</span>
-                      </>
-                    )}
-                  </button>
-                  {format !== 'text' && (
-                    <button
-                      type="button"
-                      onClick={() => copyToClipboard(curEbay.insertHtml || curEbay.htmlBody, 'ebay_insert')}
-                      className="px-2.5 py-1.5 rounded-xl text-xs font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-all flex items-center gap-1"
-                      title="Copy only the inner listing content cards without the outer banner and footer strip"
-                    >
-                      {copiedField === 'ebay_insert' ? (
-                        <>
-                          <Check className="w-3.5 h-3.5 text-emerald-400" />
-                          <span className="text-emerald-400">Copied!</span>
-                        </>
-                      ) : (
-                        <>
-                          <Copy className="w-3.5 h-3.5" />
-                          <span>Copy Insert Only</span>
-                        </>
-                      )}
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Description Body Display */}
-              {format === 'text' && (
-                <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs font-mono text-slate-300 whitespace-pre-wrap select-all max-h-80 overflow-y-auto leading-relaxed">
-                  {curEbay.textBody}
-                </div>
-              )}
-
-              {format === 'html_preview' && (
-                <div
-                  className="p-4 rounded-xl bg-white text-slate-900 border border-slate-800 max-h-96 overflow-y-auto shadow-inner"
-                  dangerouslySetInnerHTML={{ __html: sanitizeListingHtml(curEbay.htmlBody) }}
-                />
-              )}
-
-              {format === 'html_code' && (
-                <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-[11px] font-mono text-amber-300/80 whitespace-pre-wrap select-all max-h-80 overflow-y-auto">
-                  {curEbay.htmlBody}
-                </div>
-              )}
+              {/* Preview & Copy Controls */}
+              <ListingPreviewPane
+                format={format}
+                setFormat={setFormat}
+                textBody={curEbay.textBody}
+                htmlBody={curEbay.htmlBody}
+                insertHtml={curEbay.insertHtml}
+                copiedField={copiedField}
+                onCopy={(val, key) => copyToClipboard(val, key)}
+              />
             </div>
           )}
 
           {/* Facebook Marketplace / Local Pickup Tab Content */}
           {platform === 'facebook' && (
-            <div className="space-y-4">
-              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-amber-300 font-semibold">
-                  <MapPin className="w-4 h-4 text-amber-400" />
-                  <span>
-                    {curFacebook.payload?.logistics?.risk_tier || 'Facebook Marketplace'} Meetup:{' '}
-                    {curFacebook.payload?.logistics?.meetup_location || 'Local Police Precinct / QT Safe Place'}
-                  </span>
-                </div>
-                <span className="text-[11px] font-mono text-emerald-300">
-                  Local Payments: {(curFacebook.payload?.logistics?.accepted_local_payments || ['Cash', 'Apple Pay']).join(' / ')}
-                  {' · '}Brand: {curFacebook.payload?.brand === null ? 'null (Custom/Unbranded Guard)' : (curFacebook.payload?.brand || 'N/A')}
-                </span>
-              </div>
-
-              {/* Primary + 14-Day Relist Titles */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Primary Marketplace Title ({computeUtf16Length(curFacebook.title || '')}/80 UTF-16)
-                    </label>
-                    <button
-                      onClick={() => copyToClipboard(curFacebook.title, 'fb_title')}
-                      className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold"
-                    >
-                      {copiedField === 'fb_title' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedField === 'fb_title' ? 'Copied!' : 'Copy Title'}</span>
-                    </button>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs font-mono text-slate-200 select-all">
-                    {curFacebook.title}
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      14-Day Relist Title ({computeUtf16Length(curFacebook.payload?.relist_title || '')}/80 UTF-16)
-                    </label>
-                    <button
-                      onClick={() => copyToClipboard(curFacebook.payload?.relist_title || curFacebook.title, 'fb_relist_title')}
-                      className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold"
-                    >
-                      {copiedField === 'fb_relist_title' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedField === 'fb_relist_title' ? 'Copied!' : 'Copy Relist'}</span>
-                    </button>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs font-mono text-amber-200/90 select-all">
-                    {curFacebook.payload?.relist_title || curFacebook.title}
-                  </div>
-                </div>
-              </div>
-
-              {/* Asking Price & Metadata Strip */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Suggested List Price (+15% Buffer)
-                    </label>
-                    <button
-                      onClick={() => copyToClipboard(curFacebook.price, 'fb_price')}
-                      className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold"
-                    >
-                      {copiedField === 'fb_price' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedField === 'fb_price' ? 'Copied!' : 'Copy Price'}</span>
-                    </button>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs font-mono font-bold text-emerald-400 tabular-nums select-all">
-                    {curFacebook.price} (Min Floor: ${curFacebook.payload?.pricing_guidance?.minimum_acceptable_price || '--'})
-                  </div>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                      Category &amp; Condition
-                    </label>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs font-mono text-slate-300">
-                    {curFacebook.payload?.marketplace_category || 'Collectibles'} | {curFacebook.payload?.condition || 'New'}
-                  </div>
-                </div>
-              </div>
-
-              {/* Product Tags */}
-              {Array.isArray(curFacebook.payload?.product_tags) && curFacebook.payload.product_tags.length > 0 && (
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
-                    <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1">
-                      <Tag className="w-3 h-3 text-amber-400" />
-                      Product Tags ({curFacebook.payload.product_tags.length} tags)
-                    </label>
-                    <button
-                      onClick={() => copyToClipboard(curFacebook.payload.product_tags.join(', '), 'fb_tags')}
-                      className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold"
-                    >
-                      {copiedField === 'fb_tags' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                      <span>{copiedField === 'fb_tags' ? 'Copied!' : 'Copy Tags'}</span>
-                    </button>
-                  </div>
-                  <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-wrap gap-1.5">
-                    {curFacebook.payload.product_tags.map(tag => (
-                      <span key={tag} className="px-2 py-0.5 rounded bg-slate-950 border border-slate-700 text-[11px] font-mono text-slate-300">
-                        {tag}
-                      </span>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Full Description Section */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Plain-Text Marketplace Description &amp; Safe Meetup Terms
-                  </label>
-                  <button
-                    onClick={() => copyToClipboard(curFacebook.textBody, 'fb_desc')}
-                    className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold"
-                  >
-                    {copiedField === 'fb_desc' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedField === 'fb_desc' ? 'Copied!' : 'Copy Description'}</span>
-                  </button>
-                </div>
-                <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs font-mono text-slate-300 whitespace-pre-wrap select-all max-h-80 overflow-y-auto leading-relaxed">
-                  {curFacebook.textBody}
-                </div>
-              </div>
-            </div>
+            <FacebookListingPanel
+              curFacebook={curFacebook}
+              deliveryMode={fbDeliveryMode}
+              onChangeDeliveryMode={setFbDeliveryMode}
+              pickupArea={fbPickupArea}
+              onChangePickupArea={(val) => {
+                setFbPickupArea(val);
+                persistFbPickupArea(val);
+              }}
+              customLocalPrice={fbCustomLocalPrice}
+              onChangeCustomLocalPrice={setFbCustomLocalPrice}
+              copiedField={copiedField}
+              fbCopyNotice={fbCopyNotice}
+              onDismissCopyNotice={() => setFbCopyNotice('')}
+              onCopy={copyToClipboard}
+            />
           )}
 
-          {/* Whatnot Tab Content */}
-          {platform === 'whatnot' && (
-            <div className="space-y-4">
-              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-amber-300 font-semibold">
-                  <Package className="w-4 h-4 text-amber-400" />
-                  <span>
-                    {curWhatnot.payload?.listing_format_recommendation || 'Live Auction / BIN'} |{' '}
-                    Weight Tier: {curWhatnot.payload?.shipping_profile?.estimated_packed_weight || '1-2 lbs'}
-                  </span>
-                </div>
-                <span className="text-[11px] font-mono text-slate-300">
-                  {curWhatnot.payload?.whatnot_category || 'Sports Memorabilia > Autographed Memorabilia'}
-                </span>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Live-Show Scannable Title ({computeUtf16Length(curWhatnot.title || '')}/80 UTF-16)
-                  </label>
-                  <button
-                    onClick={() => copyToClipboard(curWhatnot.title, 'wn_title')}
-                    className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold"
-                  >
-                    {copiedField === 'wn_title' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedField === 'wn_title' ? 'Copied!' : 'Copy Title'}</span>
-                  </button>
-                </div>
-                <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs font-mono text-slate-200 select-all">
-                  {curWhatnot.title}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Plain-Text Show Notes &amp; Packaging Guarantee
-                  </label>
-                  <button
-                    onClick={() => copyToClipboard(curWhatnot.notes, 'wn_notes')}
-                    className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold"
-                  >
-                    {copiedField === 'wn_notes' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedField === 'wn_notes' ? 'Copied!' : 'Copy Stream Notes'}</span>
-                  </button>
-                </div>
-                <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs font-mono text-slate-300 whitespace-pre-wrap select-all max-h-64 overflow-y-auto leading-relaxed">
-                  {curWhatnot.notes}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Mercari Tab Content */}
-          {platform === 'mercari' && (
-            <div className="space-y-4">
-              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-amber-300 font-semibold">
-                  <Tag className="w-4 h-4 text-amber-400" />
-                  <span>
-                    Brand Field: {curMercari.payload?.brand || 'No Brand'} | Condition: {curMercari.payload?.condition || 'New'}
-                  </span>
-                </div>
-                <span className={`text-[11px] font-mono tabular-nums ${(curMercari.description || '').length > 1000 ? 'text-rose-400 font-bold' : 'text-emerald-300'}`}>
-                  Plain Text Length: {(curMercari.description || '').length}/1000 chars | Zero URLs
-                </span>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Mercari Title ({computeUtf16Length(curMercari.title || '')}/80 UTF-16)
-                  </label>
-                  <button
-                    onClick={() => copyToClipboard(curMercari.title, 'mercari_title')}
-                    className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold"
-                  >
-                    {copiedField === 'mercari_title' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedField === 'mercari_title' ? 'Copied!' : 'Copy Title'}</span>
-                  </button>
-                </div>
-                <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs font-mono text-slate-200 select-all">
-                  {curMercari.title}
-                </div>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Plain-Text Description + {curMercari.payload?.hashtags?.length || 0} Hashtags (Max 1000 Chars)
-                  </label>
-                  <button
-                    onClick={() => copyToClipboard(curMercari.description, 'mercari_desc')}
-                    className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold"
-                  >
-                    {copiedField === 'mercari_desc' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedField === 'mercari_desc' ? 'Copied!' : 'Copy Description'}</span>
-                  </button>
-                </div>
-                <div className="p-3.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs font-mono text-slate-300 whitespace-pre-wrap select-all max-h-64 overflow-y-auto leading-relaxed">
-                  {curMercari.description}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Reverb Tab Content */}
-          {platform === 'reverb' && (
-            <div className="space-y-4">
-              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25 text-xs flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-amber-300 font-semibold">
-                  <Music className="w-4 h-4 text-amber-400" />
-                  <span>
-                    Brand: {curReverb.payload?.brand || 'Unbranded'} | Model: {curReverb.payload?.model || 'Custom Display Acoustic Guitar'}
-                  </span>
-                </div>
-                <span className="text-[11px] font-mono text-slate-300">
-                  Condition: {curReverb.payload?.condition || 'Mint'} | Handling: {curReverb.payload?.shipping_profile?.handling_days || 3} business days
-                </span>
-              </div>
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Reverb SEO Title ({computeUtf16Length(curReverb.title || '')}/80 UTF-16)
-                  </label>
-                  <button
-                    onClick={() => copyToClipboard(curReverb.title, 'reverb_title')}
-                    className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold"
-                  >
-                    {copiedField === 'reverb_title' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-                    <span>{copiedField === 'reverb_title' ? 'Copied!' : 'Copy Title'}</span>
-                  </button>
-                </div>
-                <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs font-mono text-slate-200 select-all">
-                  {curReverb.title}
-                </div>
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-[11px] text-slate-300">
-                <span className="text-amber-400 font-bold uppercase tracking-wider mr-2">Shipping Profile:</span>
-                {curReverb.payload?.shipping_profile?.box_dimensions_note}
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                <div className="flex items-center gap-1 bg-slate-900 p-1 rounded-xl border border-slate-800">
-                  <button
-                    onClick={() => setFormat('html_preview')}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 ${
-                      format !== 'html_code' ? 'bg-amber-500/20 text-amber-300' : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <Eye className="w-3 h-3" /> HTML Preview
-                  </button>
-                  <button
-                    onClick={() => setFormat('html_code')}
-                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold transition-all flex items-center gap-1 ${
-                      format === 'html_code' ? 'bg-amber-500/20 text-amber-300' : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    <FileCode className="w-3 h-3" /> Raw HTML
-                  </button>
-                </div>
-                <button
-                  onClick={() => copyToClipboard(curReverb.htmlBody || '', 'reverb_html')}
-                  className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 transition-all flex items-center gap-1"
-                >
-                  {copiedField === 'reverb_html' ? <Check className="w-3.5 h-3.5 text-slate-950" /> : <Copy className="w-3.5 h-3.5" />}
-                  <span>{copiedField === 'reverb_html' ? 'Copied!' : 'Copy Reverb HTML'}</span>
-                </button>
-              </div>
-
-              {format === 'html_code' ? (
-                <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 text-[11px] font-mono text-amber-300/80 whitespace-pre-wrap select-all max-h-80 overflow-y-auto">
-                  {curReverb.htmlBody}
-                </div>
-              ) : (
-                <div
-                  className="p-4 rounded-xl bg-white text-slate-900 border border-slate-800 max-h-80 overflow-y-auto shadow-inner"
-                  dangerouslySetInnerHTML={{ __html: sanitizeListingHtml(curReverb.htmlBody || '') }}
-                />
-              )}
-            </div>
+          {/* Whatnot / Mercari / Reverb Panels */}
+          {(platform === 'whatnot' || platform === 'mercari' || platform === 'reverb') && (
+            <PlatformQuickCopyPanels
+              platform={platform}
+              curWhatnot={curWhatnot}
+              curMercari={curMercari}
+              curReverb={curReverb}
+              format={format}
+              setFormat={setFormat}
+              copiedField={copiedField}
+              onCopy={copyToClipboard}
+            />
           )}
         </div>
-        <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 sm:px-6 sm:py-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-slate-800 bg-slate-900/50 text-xs shrink-0">
+        <div className="flex flex-col-reverse sm:flex-row sm:flex-wrap sm:items-center sm:justify-between gap-2.5 px-4 py-3 sm:px-6 sm:py-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] border-t border-slate-800 bg-slate-900/50 text-xs shrink-0">
           <div className="flex flex-wrap items-center gap-3">
             <a
               href="https://www.ebay.com/sl/prelist/suggest"
@@ -2216,7 +1874,17 @@ export function ListingCopyModal({ isOpen, onClose, item, onListingCreated, onIt
             </a>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {launchedFromEdit && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors cursor-pointer flex items-center gap-1.5"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to Item Details</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={handleSaveItem}

@@ -46,6 +46,10 @@ import { onRequestGet as adminStatsGetHandler } from '../functions/api/admin/sta
 import { onRequestGet as ebayOAuthStatusHandler } from '../functions/api/ebay/oauth-status.js';
 import { onRequestGet as ebayFindListingsHandler } from '../functions/api/ebay/find-listings.js';
 import { onRequestGet as ebayActiveListingsHandler } from '../functions/api/ebay/active-listings.js';
+import { onRequestGet as ebayItemSnapshotHandler } from '../functions/api/ebay/item-snapshot.js';
+import { onRequestGet as ebayTaxonomySuggestHandler } from '../functions/api/ebay/taxonomy/suggest.js';
+import { onRequestGet as ebayTaxonomyAspectsHandler } from '../functions/api/ebay/taxonomy/aspects.js';
+import { onRequestGet as ebayAccountPoliciesHandler } from '../functions/api/ebay/account-policies.js';
 import { onRequestPost as ebayCreateListingHandler } from '../functions/api/ebay/create-listing.js';
 import { onRequestPost as ebayReconcileHandler } from '../functions/api/ebay/reconcile.js';
 import { onRequestPost as ebaySyncItemHandler } from '../functions/api/ebay/sync-item.js';
@@ -124,7 +128,7 @@ function addSecurityHeaders(response, isLocalhostOrOptions = false, maybeRequest
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       scriptSrc,
       "connect-src 'self' https://techtrekgt.com https://challenges.cloudflare.com",
-      "img-src 'self' data: blob: https://challenges.cloudflare.com https://*.ebayimg.com https://i.ebayimg.com https://*.ebaystatic.com https://*.media-amazon.com https://m.media-amazon.com https://images-na.ssl-images-amazon.com https://*.ssl-images-amazon.com",
+      "img-src 'self' data: blob: https://challenges.cloudflare.com https://*.ebayimg.com https://i.ebayimg.com https://*.ebaystatic.com https://*.media-amazon.com https://m.media-amazon.com https://images-na.ssl-images-amazon.com https://*.ssl-images-amazon.com https://*.pristineauction.com https://pristineauction.com https://*.cloudfront.net",
       "font-src 'self' data: https://fonts.gstatic.com",
       "frame-src 'self' https://challenges.cloudflare.com blob:",
       "child-src 'self' https://challenges.cloudflare.com blob:",
@@ -278,10 +282,14 @@ export const ROUTES = [
   { method: 'POST',   pattern: '/api/market-alerts/refresh-all', handler: marketAlertsPostHandler, auth: 'session' },
   { method: 'PUT',    pattern: '/api/market-alerts/:id',      handler: marketAlertsPutHandler,    auth: 'session' },
 
-  // eBay Operations & Analytics (14 routes)
+  // eBay Operations & Analytics (18 routes)
   { method: 'GET',    pattern: '/api/ebay/oauth-status',      handler: ebayOAuthStatusHandler,    auth: 'session' },
   { method: 'GET',    pattern: '/api/ebay/find-listings',     handler: ebayFindListingsHandler,   auth: 'session' },
   { method: 'GET',    pattern: '/api/ebay/active-listings',   handler: ebayActiveListingsHandler, auth: 'session' },
+  { method: 'GET',    pattern: '/api/ebay/item-snapshot',     handler: ebayItemSnapshotHandler,   auth: 'session' },
+  { method: 'GET',    pattern: '/api/ebay/taxonomy/suggest',  handler: ebayTaxonomySuggestHandler, auth: 'session' },
+  { method: 'GET',    pattern: '/api/ebay/taxonomy/aspects',  handler: ebayTaxonomyAspectsHandler, auth: 'session' },
+  { method: 'GET',    pattern: '/api/ebay/account-policies',  handler: ebayAccountPoliciesHandler, auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/create-listing',    handler: ebayCreateListingHandler,  auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/sync-item',         handler: ebaySyncItemHandler,       auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/sync-all',          handler: ebaySyncAllHandler,        auth: 'session' },

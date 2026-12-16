@@ -125,8 +125,13 @@ export function extractXmlTag(xml, tag) {
 
 // --- eBay endpoint resolution ---
 
-function isEbaySandbox(env) {
-  const clientId = String(env.EBAY_CLIENT_ID || '').trim();
+function getCleanCredential(val) {
+  if (!val) return '';
+  return String(val).trim().replace(/^['"]|['"]$/g, '').trim();
+}
+
+export function isEbaySandbox(env) {
+  const clientId = getCleanCredential(env.EBAY_CLIENT_ID);
   return (
     (env.EBAY_ENV && env.EBAY_ENV.toLowerCase() === 'sandbox') ||
     clientId.toUpperCase().includes('-SBX-') ||
@@ -145,6 +150,125 @@ export function getEbayApiBase(env) {
   return isEbaySandbox(env)
     ? 'https://api.sandbox.ebay.com'
     : 'https://api.ebay.com';
+}
+
+const EBAY_PUBLIC_SCOPE = 'https://api.ebay.com/oauth/api_scope';
+const appTokenMemCache = new Map();
+
+/**
+ * Retrieves an eBay Application (Client Credentials) OAuth token with api_scope.
+ * Caches in RATE_LIMIT_KV (`ebay_app_token:v1:<env>`) inside fail-open try/catch blocks
+ * and falls back to an isolate-local Map when KV is unbound.
+ *
+ * @param {object} env
+ * @returns {Promise<string>}
+ */
+export async function getEbayApplicationToken(env) {
+  const clientId = getCleanCredential(env?.EBAY_CLIENT_ID);
+  const clientSecret = getCleanCredential(env?.EBAY_CLIENT_SECRET);
+
+  if (!clientId || !clientSecret) {
+    throw Object.assign(
+      new Error('EBAY_CLIENT_ID and EBAY_CLIENT_SECRET are required for eBay Application OAuth.'),
+      { statusCode: 503 }
+    );
+  }
+
+  const sandbox = isEbaySandbox(env);
+  const envTag = sandbox ? 'sbx' : 'prod';
+  const memKey = `${envTag}:${clientId.slice(-8)}`;
+  const now = Date.now();
+
+  const memCached = appTokenMemCache.get(memKey);
+  if (memCached && memCached.token && memCached.expiresAt > now + 60 * 1000) {
+    return memCached.token;
+  }
+
+  const kvKey = `ebay_app_token:v1:${envTag}`;
+  if (env?.RATE_LIMIT_KV) {
+    try {
+      const kvCached = await env.RATE_LIMIT_KV.get(kvKey, { type: 'json' });
+      if (kvCached && kvCached.token && Number(kvCached.expires_at) > now + 60 * 1000) {
+        appTokenMemCache.set(memKey, { token: kvCached.token, expiresAt: Number(kvCached.expires_at) });
+        return kvCached.token;
+      }
+    } catch (_) {
+      // Fail-open on KV read errors
+    }
+  }
+
+  const credentials = btoa(`${clientId}:${clientSecret}`);
+  const res = await fetchWithTimeout(getEbayOAuthUrl(env), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      'Authorization': `Basic ${credentials}`
+    },
+    body: `grant_type=client_credentials&scope=${encodeURIComponent(EBAY_PUBLIC_SCOPE)}`
+  }, 15000);
+
+  if (!res.ok) {
+    const text = await res.text().catch(() => '');
+    console.error(`[tokenHelper] eBay client_credentials failed (${res.status}):`, text.slice(0, 200));
+    throw Object.assign(
+      new Error(res.status === 429
+        ? 'eBay OAuth rate limit exceeded. Please try again shortly.'
+        : 'Failed to authenticate eBay application credentials.'),
+      { statusCode: res.status === 429 ? 429 : 502 }
+    );
+  }
+
+  const data = await res.json().catch(() => ({}));
+  if (!data?.access_token) {
+    throw Object.assign(new Error('eBay OAuth response missing access_token.'), { statusCode: 502 });
+  }
+
+  const ttlSeconds = Math.min(6600, Math.max(300, Number(data.expires_in || 7200) - 600));
+  const expiresAt = Date.now() + ttlSeconds * 1000;
+  appTokenMemCache.set(memKey, { token: data.access_token, expiresAt });
+
+  if (env?.RATE_LIMIT_KV) {
+    try {
+      await env.RATE_LIMIT_KV.put(
+        kvKey,
+        JSON.stringify({ token: data.access_token, expires_at: expiresAt }),
+        { expirationTtl: ttlSeconds }
+      );
+    } catch (_) {
+      // Fail-open on KV write errors
+    }
+  }
+
+  return data.access_token;
+}
+
+/**
+ * Resolves a token suitable for public eBay APIs (Browse / Commerce Taxonomy).
+ * Prefers Application (Client Credentials) token so Taxonomy & public Browse work even
+ * before a seller connects personal eBay OAuth, falling back to User token when needed.
+ *
+ * @param {object} env
+ * @param {string|null} [userId=null]
+ * @returns {Promise<{ token: string, tokenType: 'application'|'user' }>}
+ */
+export async function resolveEbayPublicReadToken(env, userId = null) {
+  let appErr = null;
+  try {
+    const token = await getEbayApplicationToken(env);
+    return { token, tokenType: 'application' };
+  } catch (e) {
+    appErr = e;
+    if (e?.statusCode === 429) throw e;
+  }
+
+  if (userId && env?.DB) {
+    try {
+      const userToken = await getEbayUserToken(env, userId);
+      return { token: userToken, tokenType: 'user' };
+    } catch (_) {}
+  }
+
+  throw appErr || Object.assign(new Error('eBay credentials unavailable.'), { statusCode: 503 });
 }
 
 // --- Token retrieval with auto-refresh ---
@@ -532,9 +656,11 @@ export async function fetchSingleEbayListing(env, accessToken, listingId, campai
       }
       const imageUrl = pictureUrls[0] || galleryUrl || null;
 
-      // Category details
+      // Category & Condition details
       const categoryId = extractXmlTag(xmlText, 'CategoryID');
       const categoryName = extractXmlTag(xmlText, 'CategoryName');
+      const conditionDisplayName = extractXmlTag(xmlText, 'ConditionDisplayName') || null;
+      const conditionDescription = extractXmlTag(xmlText, 'ConditionDescription') || null;
       const feeStructure = calculateEbayCategoryFees(categoryId, categoryName, price);
 
       // Shipping details (Free shipping vs Buyer pays flat/calculated)
@@ -677,6 +803,7 @@ export async function fetchSingleEbayListing(env, accessToken, listingId, campai
 
       // Item Specifics (Athlete, Cert Number, Grader/Authenticator, Sport)
       const specifics = {};
+      const localizedAspects = [];
       let athlete = null;
       let certNumber = null;
       let authenticator = null;
@@ -689,13 +816,16 @@ export async function fetchSingleEbayListing(env, accessToken, listingId, campai
         const n = extractXmlTag(block, 'Name');
         const v = extractXmlTag(block, 'Value');
         if (n && v) {
-          const key = n.toLowerCase().trim();
-          specifics[key] = v.trim();
+          const cleanName = n.trim();
+          const cleanVal = v.trim();
+          const key = cleanName.toLowerCase();
+          specifics[key] = cleanVal;
+          localizedAspects.push({ name: cleanName, value: cleanVal });
           
-          if (key === 'athlete' || key.includes('player')) athlete = v.trim();
-          if (key.includes('cert') || key.includes('certification number')) certNumber = v.trim();
-          if (key.includes('authenticator') || key.includes('professional grader')) authenticator = v.trim();
-          if (key === 'sport') sport = v.trim();
+          if (key === 'athlete' || key.includes('player')) athlete = cleanVal;
+          if (key.includes('cert') || key.includes('certification number')) certNumber = cleanVal;
+          if (key.includes('authenticator') || key.includes('professional grader')) authenticator = cleanVal;
+          if (key === 'sport') sport = cleanVal;
         }
       }
 
@@ -904,6 +1034,9 @@ export async function fetchSingleEbayListing(env, accessToken, listingId, campai
           // Expanded Category & Fees
           category_id: categoryId,
           category_name: categoryName,
+          category_path: categoryName,
+          condition: conditionDisplayName,
+          condition_description: conditionDescription,
           platform_fee_pct: feeStructure.fee_pct,
           platform_flat_fee: feeStructure.flat_fee,
           category_tier: feeStructure.category_tier,
@@ -918,6 +1051,7 @@ export async function fetchSingleEbayListing(env, accessToken, listingId, campai
             authenticator,
             sport
           },
+          localized_aspects: localizedAspects,
           image_url: imageUrl,
           picture_urls: pictureUrls,
           listing_url: `https://www.ebay.com/itm/${itemId || cleanId}`
@@ -2565,6 +2699,193 @@ export async function reconcileAndSaveEbaySale(env, userId, item, orderData = nu
     sale: savedSale,
     reconciliation: reconRow
   };
+}
+
+/**
+ * Normalizes a raw eBay Item ID, REST ID (`v1|123456789012|0`), or eBay URL into
+ * a legacy 12-digit ItemID and/or REST ItemID.
+ */
+export function parseEbayListingIdentifier(rawInput) {
+  const raw = String(rawInput || '').trim();
+  if (!raw) return { raw: '', legacyId: null, restId: null };
+  const urlMatch = raw.match(/(?:itm\/|item=|v1\||[/?&=]|^)(\d{12})(?:\||$|\b)/);
+  const digitsOnly = /^\d{9,14}$/.test(raw) ? raw : null;
+  const legacyId = urlMatch ? urlMatch[1] : digitsOnly;
+  const restId = /^v\d+\|[^|]+\|\d+$/i.test(raw) ? raw : null;
+  return { raw, legacyId, restId };
+}
+
+/**
+ * Fetches a normalized eBay listing snapshot using Browse API first and falling back to
+ * Trading API GetItem whenever Browse returns 404 (e.g. ended, unsold, or seller draft listings).
+ *
+ * @param {object} env
+ * @param {object} params
+ * @param {string} params.listingId
+ * @param {string|null} [params.userId=null]
+ * @returns {Promise<object>}
+ */
+export async function fetchEbayItemSnapshot(env, { listingId, userId = null } = {}) {
+  const { raw, legacyId, restId } = parseEbayListingIdentifier(listingId);
+  const targetLookupId = legacyId || restId || raw;
+  if (!targetLookupId) {
+    throw Object.assign(new Error('listing_id is required'), { statusCode: 400 });
+  }
+
+  const restBase = getEbayApiBase(env);
+  let browseStatus = null;
+  let browseErrMsg = '';
+  let tokenType = null;
+
+  try {
+    const resolved = await resolveEbayPublicReadToken(env, userId);
+    tokenType = resolved.tokenType;
+    const targetUrl = legacyId && !restId
+      ? `${restBase}/buy/browse/v1/item/get_item_by_legacy_id?legacy_item_id=${encodeURIComponent(legacyId)}&fieldgroups=PRODUCT,COMPACT`
+      : `${restBase}/buy/browse/v1/item/${encodeURIComponent(restId || raw)}?fieldgroups=PRODUCT,COMPACT`;
+
+    const browseRes = await fetchWithTimeout(targetUrl, {
+      headers: {
+        Authorization: `Bearer ${resolved.token}`,
+        'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US',
+        Accept: 'application/json'
+      }
+    }, 15000);
+
+    browseStatus = browseRes.status;
+    if (browseRes.status === 429) {
+      throw Object.assign(
+        new Error('eBay API rate limit reached. Please try again in a moment.'),
+        { statusCode: 429 }
+      );
+    }
+
+    if (browseRes.ok) {
+      const data = await browseRes.json().catch(() => ({}));
+      const priceVal = data?.price?.value != null ? parseFloat(data.price.value) : null;
+      const imageSet = new Set();
+      if (data?.image?.imageUrl) imageSet.add(normalizeHttps(data.image.imageUrl));
+      for (const img of (data?.additionalImages || [])) {
+        if (img?.imageUrl) imageSet.add(normalizeHttps(img.imageUrl));
+      }
+      for (const thumb of (data?.thumbnailImages || [])) {
+        if (thumb?.imageUrl && imageSet.size === 0) imageSet.add(normalizeHttps(thumb.imageUrl));
+      }
+      const images = Array.from(imageSet).filter(Boolean);
+      const firstShip = Array.isArray(data?.shippingOptions) ? data.shippingOptions[0] : null;
+      const shipCostVal = firstShip?.shippingCost?.value != null ? parseFloat(firstShip.shippingCost.value) : null;
+      const isFreeShipping = Boolean(
+        firstShip?.shippingCostType === 'FREE' ||
+        (Number.isFinite(shipCostVal) && shipCostVal === 0)
+      );
+      const finalLegacyId = legacyId || data?.legacyItemId || null;
+      const normalizedAspects = Array.isArray(data?.localizedAspects)
+        ? data.localizedAspects
+          .filter(a => a && a.name && a.value != null && String(a.value).trim() !== '')
+          .map(a => ({ name: String(a.name).trim(), value: String(a.value).trim() }))
+        : [];
+
+      return {
+        success: true,
+        source: 'browse',
+        token_type: tokenType,
+        itemId: data?.itemId || finalLegacyId || targetLookupId,
+        legacyItemId: finalLegacyId,
+        title: data?.title || '',
+        price: Number.isFinite(priceVal) ? priceVal : null,
+        price_formatted: Number.isFinite(priceVal) ? `$${priceVal.toFixed(2)}` : null,
+        condition: data?.condition || null,
+        conditionDescription: data?.conditionDescription || null,
+        categoryId: data?.categoryId ? String(data.categoryId) : null,
+        categoryPath: data?.categoryPath || null,
+        localizedAspects: normalizedAspects,
+        shortDescription: data?.shortDescription || null,
+        image_url: images[0] || null,
+        images,
+        is_free_shipping: isFreeShipping,
+        buyer_shipping_cost: Number.isFinite(shipCostVal) ? shipCostVal : (isFreeShipping ? 0 : null),
+        shipping_service: firstShip?.shippingServiceCode || null,
+        item_url: data?.itemWebUrl || (finalLegacyId ? `https://www.ebay.com/itm/${finalLegacyId}` : null),
+        status: 'Listed'
+      };
+    }
+
+    const errText = await browseRes.text().catch(() => '');
+    browseErrMsg = errText.slice(0, 200);
+  } catch (err) {
+    if (err?.statusCode === 429 || err?.isTimeout || err?.statusCode === 504) {
+      throw err;
+    }
+    browseErrMsg = err?.message || 'Browse lookup failed';
+  }
+
+  // Fallback to Trading GetItem when Browse returns 404 (ended, draft, or private seller listing)
+  const shouldFallbackToTrading =
+    (browseStatus === 404 || browseStatus === 400 || browseStatus === 403 || browseStatus === null) &&
+    Boolean(legacyId) &&
+    Boolean(userId) &&
+    Boolean(env?.DB);
+
+  let userTokenMissing = false;
+  if (shouldFallbackToTrading) {
+    try {
+      const userToken = await getEbayUserToken(env, userId);
+      const tradingData = await fetchSingleEbayListing(env, userToken, legacyId);
+      if (tradingData) {
+        const priceNum = Number.isFinite(Number(tradingData.price)) ? Number(tradingData.price) : null;
+        const images = Array.isArray(tradingData.picture_urls) && tradingData.picture_urls.length > 0
+          ? tradingData.picture_urls
+          : (tradingData.image_url ? [tradingData.image_url] : []);
+        return {
+          success: true,
+          source: 'trading',
+          fallback_reason: browseStatus === 404 ? 'browse_404_ended_or_draft' : 'browse_unavailable',
+          itemId: tradingData.listing_id || legacyId,
+          legacyItemId: tradingData.listing_id || legacyId,
+          title: tradingData.title || '',
+          price: priceNum,
+          price_formatted: priceNum != null ? `$${priceNum.toFixed(2)}` : null,
+          condition: tradingData.condition || tradingData.raw_status || null,
+          conditionDescription: tradingData.condition_description || null,
+          categoryId: tradingData.category_id ? String(tradingData.category_id) : null,
+          categoryPath: tradingData.category_path || tradingData.category_name || null,
+          localizedAspects: Array.isArray(tradingData.localized_aspects) ? tradingData.localized_aspects : [],
+          shortDescription: null,
+          image_url: tradingData.image_url || images[0] || null,
+          images,
+          is_free_shipping: Boolean(tradingData.is_free_shipping),
+          buyer_shipping_cost: tradingData.buyer_shipping_cost != null ? Number(tradingData.buyer_shipping_cost) : null,
+          shipping_service: tradingData.shipping_service || null,
+          item_url: tradingData.listing_url || `https://www.ebay.com/itm/${legacyId}`,
+          status: tradingData.status || null,
+          raw_status: tradingData.raw_status || null,
+          sku: tradingData.sku || null
+        };
+      }
+    } catch (tradingErr) {
+      if (tradingErr?.statusCode === 429 || tradingErr?.isTimeout || tradingErr?.statusCode === 504) {
+        throw tradingErr;
+      }
+      if (/not connected|expired/i.test(tradingErr?.message || '')) {
+        userTokenMissing = true;
+      }
+    }
+  }
+
+  if (browseStatus === 404) {
+    const hint = userTokenMissing
+      ? ' Connect your eBay account in Settings to pull ended or draft seller listings via Trading API.'
+      : '';
+    throw Object.assign(
+      new Error(`eBay listing #${legacyId || targetLookupId} was not found or has ended.${hint}`),
+      { statusCode: 404 }
+    );
+  }
+
+  throw Object.assign(
+    new Error(`Failed to fetch eBay listing snapshot (${browseStatus || 'error'}): ${browseErrMsg || 'unavailable'}`),
+    { statusCode: browseStatus && browseStatus >= 400 ? browseStatus : 502 }
+  );
 }
 
 

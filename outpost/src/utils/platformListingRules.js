@@ -1245,7 +1245,7 @@ function scrubGuitarBrandsSafe(text, signerName = '') {
 /**
  * Sanitizes text to prevent protected brand/league names from leaking onto custom items.
  */
-function scrubProtectedBrandsFromCopy(text, flags) {
+export function scrubProtectedBrandsFromCopy(text, flags) {
   let out = sanitizeNoEmDash(text || '');
   if (flags.isCustomJersey) {
     for (const token of PROTECTED_JERSEY_BRANDS) {

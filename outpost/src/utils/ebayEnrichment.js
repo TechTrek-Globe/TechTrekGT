@@ -1,0 +1,296 @@
+import { stripInternalTrackingNotes } from './ebayTemplate.js';
+
+/**
+ * Resolves the highest-priority 12-digit eBay listing ID or REST ItemID for an item.
+ * Always prioritizes item.ebay_listing_id before falling back to notes, invoice_ref,
+ * manual lookup inputs, or item URLs.
+ *
+ * @param {object|null} item
+ * @param {string} [manualOrAsinInput='']
+ * @returns {string}
+ */
+export function resolveLiveEbayListingId(item, manualOrAsinInput = '') {
+  const directId = String(item?.ebay_listing_id || '').trim();
+  if (directId) {
+    const directMatch = directId.match(/(\d{12})/);
+    return directMatch ? directMatch[1] : directId;
+  }
+
+  const candidates = [
+    manualOrAsinInput,
+    item?.ebay_url,
+    item?.notes,
+    item?.invoice_ref
+  ];
+  for (const cand of candidates) {
+    const text = String(cand || '').trim();
+    if (!text) continue;
+    const m = text.match(/(?:itm\/|item=|v1\||[/?&=]|^)(\d{12})(?:\||$|\b)/) || text.match(/\b(\d{12})\b/);
+    if (m) return m[1];
+  }
+  return '';
+}
+
+/**
+ * Parses `Key: Value` text lines into a normalized array while preserving order.
+ */
+export function parseSpecsLines(specsText) {
+  const lines = String(specsText || '').split('\n');
+  const entries = [];
+  for (const line of lines) {
+    const idx = line.indexOf(':');
+    if (idx === -1) continue;
+    const key = line.slice(0, idx).trim();
+    const val = line.slice(idx + 1).trim();
+    if (key) {
+      entries.push({ key, val });
+    }
+  }
+  return entries;
+}
+
+/**
+ * Updates or appends a `Key: Value` line inside the Item Specifications text block
+ * without duplicating keys (case-insensitive match).
+ */
+export function upsertSpecLine(specsText, key, value) {
+  const cleanKey = String(key || '').trim();
+  const cleanVal = String(value || '').trim();
+  if (!cleanKey || !cleanVal) return String(specsText || '');
+
+  const lines = String(specsText || '').split('\n').filter(l => l.trim() !== '');
+  const targetLower = cleanKey.toLowerCase();
+  let replaced = false;
+  const nextLines = lines.map(line => {
+    const idx = line.indexOf(':');
+    if (idx !== -1 && line.slice(0, idx).trim().toLowerCase() === targetLower) {
+      replaced = true;
+      return `${cleanKey}: ${cleanVal}`;
+    }
+    return line;
+  });
+  if (!replaced) {
+    nextLines.push(`${cleanKey}: ${cleanVal}`);
+  }
+  return nextLines.join('\n');
+}
+
+/**
+ * Merges eBay localizedAspects into `Key: Value` specs text cleanly.
+ */
+export function mergeAspectsIntoSpecs(specsText, localizedAspects = []) {
+  let next = String(specsText || '');
+  for (const asp of (Array.isArray(localizedAspects) ? localizedAspects : [])) {
+    if (!asp?.name || !asp?.value) continue;
+    next = upsertSpecLine(next, asp.name, asp.value);
+  }
+  return next;
+}
+
+/**
+ * Maps Outpost listing form fields + existing `Key: Value` specs onto eBay Commerce
+ * Taxonomy required & recommended aspects, identifying satisfied vs. missing specifics.
+ *
+ * @param {Array} requiredAspects
+ * @param {Array} recommendedAspects
+ * @param {object} itemState
+ * @returns {{ mappedRequired: Array, missingRequired: Array, mappedRecommended: Array }}
+ */
+export function mapOutpostItemToTaxonomyAspects(requiredAspects = [], recommendedAspects = [], itemState = {}) {
+  const specMap = new Map();
+  for (const { key, val } of parseSpecsLines(itemState.specs || '')) {
+    if (key && val) specMap.set(key.toLowerCase(), val);
+  }
+
+  const effectiveBrand = (itemState.isCustomJersey || itemState.isPickguardSignedGuitar)
+    ? 'Unbranded'
+    : String(itemState.brand || '').trim();
+
+  const resolveValueForAspect = (aspectName) => {
+    const lower = String(aspectName || '').toLowerCase().trim();
+    if (!lower) return '';
+
+    if (specMap.has(lower)) return specMap.get(lower);
+
+    if (lower === 'player' || lower === 'athlete' || lower === 'player/athlete' || lower === 'signer') {
+      return String(itemState.athlete || '').trim();
+    }
+    if (lower === 'autograph authentication' || lower === 'authentication' || lower === 'authenticator' || lower === 'professional grader') {
+      return String(itemState.authenticator || '').trim();
+    }
+    if (lower === 'authentication number' || lower === 'cert number' || lower === 'certification number') {
+      return String(itemState.certNumber || '').trim();
+    }
+    if (lower === 'team' || lower === 'sports team' || lower === 'band' || lower === 'franchise') {
+      return String(itemState.teamOrBand || '').trim();
+    }
+    if (lower === 'sport') {
+      return String(itemState.sportOrGenre || '').trim();
+    }
+    if (lower === 'brand') {
+      return effectiveBrand;
+    }
+    if (lower === 'size' || lower === 'apparel size') {
+      return itemState.isWearable ? String(itemState.size || '').trim() : '';
+    }
+    if (lower === 'inscription') {
+      return String(itemState.inscription || '').trim();
+    }
+    if (lower === 'signed' || lower === 'autographed') {
+      return (itemState.athlete || itemState.authenticator) ? 'Yes' : '';
+    }
+    if (lower === 'original/reproduction' || lower === 'original/licensed reprint') {
+      return (itemState.athlete || itemState.authenticator) ? 'Original' : '';
+    }
+    if (lower === 'country/region of manufacture') {
+      return specMap.get('country/region of manufacture') || '';
+    }
+    return '';
+  };
+
+  const evaluateList = (list) => (Array.isArray(list) ? list : []).map(a => {
+    const suggestedValue = resolveValueForAspect(a.name);
+    return {
+      ...a,
+      mappedValue: suggestedValue,
+      isSatisfied: Boolean(suggestedValue)
+    };
+  });
+
+  const mappedRequired = evaluateList(requiredAspects);
+  const mappedRecommended = evaluateList(recommendedAspects);
+  const missingRequired = mappedRequired.filter(a => !a.isSatisfied);
+
+  return {
+    mappedRequired,
+    missingRequired,
+    mappedRecommended
+  };
+}
+
+/**
+ * Builds selective diff candidates from an eBay item snapshot so users can review
+ * and check individual fields before applying live/ended eBay data into their draft.
+ *
+ * @param {object} snapshot
+ * @param {object} currentState
+ * @returns {object}
+ */
+export function buildLiveEbayDiffFields(snapshot, currentState = {}) {
+  if (!snapshot) return null;
+
+  const currentSpecsCount = parseSpecsLines(currentState.specs || '').length;
+  const incomingAspects = Array.isArray(snapshot.localizedAspects) ? snapshot.localizedAspects : [];
+  const cleanSnapDesc = stripInternalTrackingNotes(snapshot.conditionDescription || snapshot.shortDescription || '');
+
+  return {
+    source: snapshot.source || 'browse',
+    itemId: snapshot.legacyItemId || snapshot.itemId || '',
+    itemUrl: snapshot.item_url || null,
+    status: snapshot.status || null,
+    rawStatus: snapshot.raw_status || null,
+    fields: {
+      title: {
+        label: 'Listing Title',
+        incoming: String(snapshot.title || '').trim(),
+        current: String(currentState.title || '').trim(),
+        hasValue: Boolean(snapshot.title && String(snapshot.title).trim()),
+        changed: Boolean(snapshot.title && String(snapshot.title).trim() !== String(currentState.title || '').trim())
+      },
+      price: {
+        label: 'List / Target Price',
+        incoming: snapshot.price != null && Number.isFinite(Number(snapshot.price)) ? Number(snapshot.price).toFixed(2) : '',
+        current: currentState.targetNet ? String(currentState.targetNet) : '',
+        hasValue: snapshot.price != null && Number(snapshot.price) > 0,
+        changed: snapshot.price != null && Number(snapshot.price) > 0 && Number(snapshot.price) !== Number(currentState.targetNet || 0)
+      },
+      condition: {
+        label: 'Condition & Details',
+        incoming: [snapshot.condition, cleanSnapDesc].filter(Boolean).join(' - '),
+        conditionName: snapshot.condition || '',
+        conditionDescription: cleanSnapDesc,
+        current: String(currentState.conditionHeader || currentState.condition || '').trim(),
+        hasValue: Boolean(snapshot.condition || cleanSnapDesc),
+        changed: Boolean(snapshot.condition || cleanSnapDesc)
+      },
+      category: {
+        label: 'eBay Category ID',
+        incoming: snapshot.categoryId ? `${snapshot.categoryId}${snapshot.categoryPath ? ` (${snapshot.categoryPath})` : ''}` : '',
+        categoryId: snapshot.categoryId ? String(snapshot.categoryId) : '',
+        categoryPath: snapshot.categoryPath || '',
+        current: String(currentState.categoryId || '').trim(),
+        hasValue: Boolean(snapshot.categoryId),
+        changed: Boolean(snapshot.categoryId && String(snapshot.categoryId) !== String(currentState.categoryId || '').trim())
+      },
+      aspects: {
+        label: 'Item Specifics',
+        incomingCount: incomingAspects.length,
+        incomingPreview: incomingAspects.slice(0, 6).map(a => `${a.name}: ${a.value}`).join(' | '),
+        aspects: incomingAspects,
+        currentCount: currentSpecsCount,
+        hasValue: incomingAspects.length > 0,
+        changed: incomingAspects.length > 0
+      },
+      images: {
+        label: 'Gallery Photos',
+        incomingCount: Array.isArray(snapshot.images) ? snapshot.images.length : (snapshot.image_url ? 1 : 0),
+        imageUrl: snapshot.image_url || (Array.isArray(snapshot.images) ? snapshot.images[0] : null) || '',
+        images: Array.isArray(snapshot.images) ? snapshot.images : (snapshot.image_url ? [snapshot.image_url] : []),
+        hasValue: Boolean(snapshot.image_url || (Array.isArray(snapshot.images) && snapshot.images.length > 0)),
+        changed: Boolean(snapshot.image_url)
+      }
+    }
+  };
+}
+
+/**
+ * Normalizes Gateway /api/ebay/comps output into summary metrics and samples
+ * for the Live Comps & Margin drawer.
+ */
+export function computeCompsSummary(data) {
+  if (!data || typeof data !== 'object') return null;
+
+  const soldItems = Array.isArray(data.sold_comps) ? data.sold_comps : [];
+  const activeItems = Array.isArray(data.active_comps) ? data.active_comps : [];
+
+  const toNum = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : null;
+  };
+
+  const soldPrices = soldItems.map(i => toNum(i?.price)).filter(Boolean);
+  const activePrices = activeItems.map(i => toNum(i?.price)).filter(Boolean);
+  const allPrices = soldPrices.length > 0 ? soldPrices : activePrices;
+
+  const sorted = [...allPrices].sort((a, b) => a - b);
+  const computedMedian = sorted.length > 0
+    ? (sorted.length % 2 === 1
+      ? sorted[(sorted.length - 1) / 2]
+      : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2)
+    : null;
+
+  const computedAvg = allPrices.length > 0
+    ? allPrices.reduce((sum, p) => sum + p, 0) / allPrices.length
+    : null;
+
+  const soldAvg = toNum(data.sold_avg) ?? (soldPrices.length > 0 ? soldPrices.reduce((s, p) => s + p, 0) / soldPrices.length : null);
+  const activeAvg = toNum(data.active_avg) ?? (activePrices.length > 0 ? activePrices.reduce((s, p) => s + p, 0) / activePrices.length : null);
+  const median = toNum(data.median) ?? computedMedian;
+  const recommended = toNum(data.recommended_list_price) ?? toNum(data.live_avg) ?? median ?? computedAvg;
+
+  return {
+    query: data.query || '',
+    soldCount: Number(data.sold_count ?? soldItems.length ?? 0),
+    activeCount: Number(data.active_count ?? activeItems.length ?? 0),
+    soldAvg: soldAvg != null ? Math.round(soldAvg * 100) / 100 : null,
+    activeAvg: activeAvg != null ? Math.round(activeAvg * 100) / 100 : null,
+    median: median != null ? Math.round(median * 100) / 100 : null,
+    recommendedPrice: recommended != null ? Math.round(recommended * 100) / 100 : null,
+    minPrice: sorted.length > 0 ? sorted[0] : toNum(data.min_comp),
+    maxPrice: sorted.length > 0 ? sorted[sorted.length - 1] : toNum(data.max_comp),
+    ebaySearchUrl: data.ebay_search_url || null,
+    sampleSold: soldItems.slice(0, 4),
+    sampleActive: activeItems.slice(0, 4),
+    notice: data.notice || null
+  };
+}

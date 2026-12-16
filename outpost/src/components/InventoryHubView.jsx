@@ -113,6 +113,9 @@ export function InventoryHubView({ onNavigate }) {
   const [editModalItem, setEditModalItem] = useState(null);
   const [editModalTab, setEditModalTab] = useState('financial');
   const [copyModalItem, setCopyModalItem] = useState(null);
+  const [copyModalFromEdit, setCopyModalFromEdit] = useState(false);
+  const [copyModalHasDraft, setCopyModalHasDraft] = useState(false);
+  const [editSyncVersion, setEditSyncVersion] = useState(0);
   const [queryEditModal, setQueryEditModal] = useState(null);
   const [deleting, setDeleting] = useState(null);
   const [pendingDeleteId, setPendingDeleteId] = useState(null);
@@ -484,7 +487,11 @@ export function InventoryHubView({ onNavigate }) {
             onDelete={handleDelete}
             onOpenEditModal={(it) => { setEditModalTab('financial'); setEditModalItem(it); }}
             onOpenQuickEdit={(it) => { setEditModalTab('financial'); setEditModalItem(it); }}
-            onOpenCopyModal={setCopyModalItem}
+            onOpenCopyModal={(it) => {
+              setCopyModalFromEdit(false);
+              setCopyModalHasDraft(false);
+              setCopyModalItem(it);
+            }}
             onOpenSaleModal={handleMarkSold}
             onOpenListingIdModal={(it) => { setEditModalTab('financial'); setEditModalItem(it); }}
             onMarkSold={handleMarkSold}
@@ -504,7 +511,11 @@ export function InventoryHubView({ onNavigate }) {
             items={displayItems}
             pagination={pagination}
             onPageChange={fetchItems}
-            onOpenCopyModal={setCopyModalItem}
+            onOpenCopyModal={(it) => {
+              setCopyModalFromEdit(false);
+              setCopyModalHasDraft(false);
+              setCopyModalItem(it);
+            }}
             onOpenQueryEdit={handleOpenQueryEdit}
             onItemUpdated={handleItemLocalUpdate}
             onOpenQuickEdit={(it) => { setEditModalTab('financial'); setEditModalItem(it); }}
@@ -538,25 +549,47 @@ export function InventoryHubView({ onNavigate }) {
         onClose={() => setImporterOpen(false)}
         onImportSuccess={() => fetchItems(1)}
       />
-      <ListingCopyModal
-        isOpen={Boolean(copyModalItem)}
-        item={copyModalItem}
-        onClose={() => setCopyModalItem(null)}
-        onListingCreated={() => fetchItems()}
-        onItemUpdated={(updated) => {
-          handleModalItemUpdated(updated.id, updated);
-          setCopyModalItem(prev => (prev?.id === updated.id ? { ...prev, ...updated } : prev));
-        }}
-      />
       <EditItemModal
         isOpen={Boolean(editModalItem)}
         item={editModalItem}
         initialTab={editModalTab}
         categoryOptions={categoryOptions}
         platformOptions={platformOptions}
+        externalSyncVersion={editSyncVersion}
+        suppressEscape={Boolean(copyModalItem)}
         onClose={() => setEditModalItem(null)}
-        onOpenCopyModal={() => setCopyModalItem(editModalItem)}
+        onOpenCopyModal={(draftItem, hasUnsaved) => {
+          setCopyModalFromEdit(true);
+          setCopyModalHasDraft(Boolean(hasUnsaved));
+          setCopyModalItem(draftItem || editModalItem);
+        }}
         onUpdated={handleModalItemUpdated}
+      />
+      <ListingCopyModal
+        isOpen={Boolean(copyModalItem)}
+        item={copyModalItem}
+        launchedFromEdit={copyModalFromEdit}
+        hasUnsavedDraft={copyModalHasDraft}
+        onClose={() => {
+          setCopyModalItem(null);
+          setCopyModalFromEdit(false);
+          setCopyModalHasDraft(false);
+        }}
+        onListingCreated={(createdItem) => {
+          fetchItems();
+          if (createdItem?.id) {
+            handleModalItemUpdated(createdItem.id, createdItem);
+            setCopyModalItem(prev => (prev?.id === createdItem.id ? { ...prev, ...createdItem } : prev));
+            setCopyModalHasDraft(false);
+            setEditSyncVersion(v => v + 1);
+          }
+        }}
+        onItemUpdated={(updated) => {
+          handleModalItemUpdated(updated.id, updated);
+          setCopyModalItem(prev => (prev?.id === updated.id ? { ...prev, ...updated } : prev));
+          setCopyModalHasDraft(false);
+          setEditSyncVersion(v => v + 1);
+        }}
       />
       <QueryEditModal
         queryEditModal={queryEditModal}

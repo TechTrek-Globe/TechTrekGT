@@ -503,6 +503,22 @@ export const generateAiPlatformListingApi = (payload) =>
     body: JSON.stringify({ ...payload, mode: 'platform_listing' })
   });
 
+export const interpretListingPhotosApi = (images, context = {}, options = {}) =>
+  apiFetch('/api/ai/generate-ebay-details', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 30000,
+    signal: options.signal,
+    body: JSON.stringify({
+      mode: 'extract_from_photos',
+      images: (Array.isArray(images) ? images : []).map(img => ({
+        mimeType: img.mimeType,
+        data: img.data
+      })),
+      ...context
+    })
+  });
+
 // --- Import History & Source File Archive ---
 export const getImportBatches = (page = 1, limit = 25) =>
   apiFetch(`/api/import/batches?page=${encodeURIComponent(page)}&limit=${encodeURIComponent(limit)}`);
@@ -556,6 +572,24 @@ export const bulkUpdateItems = (itemIds, patch) =>
     method: 'POST',
     body: JSON.stringify({ item_ids: itemIds, patch })
   });
+
+// --- Phase 3: eBay Live Snapshot, Taxonomy & Business Policies (Worker Subpath) ---
+export const fetchEbayItemSnapshot = (idOrUrl, options = {}) => {
+  const clean = String(idOrUrl || '').trim();
+  const m = clean.match(/(?:itm\/|item=|v1\||[/?&=]|^)(\d{12})(?:\||$|\b)/);
+  const targetId = m ? m[1] : clean;
+  return apiFetch(`/api/ebay/item-snapshot?listing_id=${encodeURIComponent(targetId)}`, options);
+};
+
+export const fetchEbayTaxonomySuggest = (query, options = {}) =>
+  apiFetch(`/api/ebay/taxonomy/suggest?q=${encodeURIComponent(String(query || '').trim())}`, options);
+
+export const fetchEbayTaxonomyAspects = (categoryId, options = {}) =>
+  apiFetch(`/api/ebay/taxonomy/aspects?category_id=${encodeURIComponent(String(categoryId || '').trim())}`, options);
+
+export const fetchEbayAccountPolicies = (force = false, options = {}) =>
+  apiFetch(`/api/ebay/account-policies${force ? '?force=1' : ''}`, options);
+
 
 
 

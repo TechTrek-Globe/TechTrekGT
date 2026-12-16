@@ -56,8 +56,8 @@ function createMockD1() {
 }
 
 describe('Phase 2: itemTypeSchema Registry & Helpers', () => {
-  test('all 8 item type profiles resolve categories, fields, and shipping defaults', () => {
-    assert.equal(ITEM_TYPE_IDS.length, 8);
+  test('all 26 item type profiles resolve categories, fields, and shipping defaults', () => {
+    assert.equal(ITEM_TYPE_IDS.length, 26);
     for (const id of ITEM_TYPE_IDS) {
       assert.ok(ITEM_TYPE_PROFILES[id], `missing profile ${id}`);
       const groups = getSchemaFieldsForType(id);
@@ -65,13 +65,18 @@ describe('Phase 2: itemTypeSchema Registry & Helpers', () => {
     }
 
     assert.equal(resolveItemType('Jersey', 'Signed Jersey'), ITEM_TYPES.AUTOGRAPHED_APPAREL);
-    assert.equal(resolveItemType('Hat / Cap', 'Plain Nike Cap'), ITEM_TYPES.GENERAL_RESALE);
+    assert.equal(resolveItemType('Hat / Cap', 'Plain Nike Cap'), ITEM_TYPES.RETAIL_CLOTHING_FOOTWEAR);
     assert.equal(resolveItemType('Hat / Cap', 'Signed Masters Cap (JSA)'), ITEM_TYPES.AUTOGRAPHED_APPAREL);
     assert.equal(resolveItemType('Mini Helmet', 'Signed Mini Helmet'), ITEM_TYPES.AUTOGRAPHED_SPORTS_EQUIPMENT);
     assert.equal(resolveItemType('Guitar', 'Signed Guitar'), ITEM_TYPES.AUTOGRAPHED_MUSIC_INSTRUMENT);
     assert.equal(resolveItemType('CD / Vinyl', 'Signed Vinyl LP'), ITEM_TYPES.AUTOGRAPHED_MUSIC_MEDIA);
     assert.equal(resolveItemType('Photo', '8x10 Photo'), ITEM_TYPES.AUTOGRAPHED_PHOTO_PRINT);
     assert.equal(resolveItemType('Card', 'PSA 10 Rookie'), ITEM_TYPES.TRADING_CARD_SLAB);
+    assert.equal(resolveItemType('Funko Pop', 'Signed Pop JSA'), ITEM_TYPES.SIGNED_FUNKO_COLLECTIBLE);
+    assert.equal(resolveItemType('Comic Book', 'CGC 9.8 Signed'), ITEM_TYPES.SIGNED_COMIC_BOOK);
+    assert.equal(resolveItemType('Electronics', 'Sony Headphones'), ITEM_TYPES.RETAIL_ELECTRONICS);
+    assert.equal(resolveItemType('Automotive', 'UTV Windshield'), ITEM_TYPES.RETAIL_AUTOMOTIVE);
+    assert.equal(resolveItemType('Power Tools', 'DeWalt Impact Driver'), ITEM_TYPES.RETAIL_TOOLS_HARDWARE);
     assert.equal(resolveItemType('Electronics', 'Sony Headphones', true), ITEM_TYPES.AMAZON_VINE_RETAIL);
 
     assert.deepEqual(getSmartShippingDefault(ITEM_TYPES.TRADING_CARD_SLAB, 'Card'), { est_shipping_cost: 6.95, weight_oz: 4 });

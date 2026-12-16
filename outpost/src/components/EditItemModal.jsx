@@ -132,6 +132,11 @@ const EMPTY_FORM = {
   parallel_serial: '',
   card_grade: '',
   auto_grade: '',
+  specs: '',
+  features: '',
+  condition_header: '',
+  condition_subheader: '',
+  compatibility: '',
   // VineScout / Amazon Vine Link
   is_vinescout: false,
   asin: '',
@@ -139,6 +144,267 @@ const EMPTY_FORM = {
   etv: '',
   tax_cost: ''
 };
+
+function buildFormFromItem(item) {
+  let parsedAttrs = {};
+  if (item.attributes) {
+    try {
+      parsedAttrs = typeof item.attributes === 'string' ? JSON.parse(item.attributes) : (item.attributes || {});
+    } catch (_) {}
+  }
+
+  const combinedText = `${item.item_name || ''} ${item.category || ''} ${item.notes || ''}`.toLowerCase();
+  const detectedWearable = /\b(jersey|shirt|t-shirt|hoodie|jacket|hat|cap)\b/.test(combinedText);
+  const detectedCustomJersey = /\bcustom\b/.test(combinedText) && /\bjersey\b/.test(combinedText);
+  const detectedPickguard = /\b(pickguard|pick guard)\b/.test(combinedText) && /\bguitar\b/.test(combinedText);
+
+  return {
+    item_name: item.item_name || '',
+    sku: item.sku || '',
+    category: item.category || '',
+    item_subtype: item.item_subtype || '',
+    sport_genre: item.sport_genre || parsedAttrs.sport_genre || '',
+    athlete_person: item.athlete_person || parsedAttrs.athlete_person || '',
+    quantity: item.quantity != null ? item.quantity : 1,
+    best_listing_window: item.best_listing_window || '',
+    notes: item.notes || '',
+
+    // Condition, Prep, Framing & Sourcing
+    item_condition: item.item_condition || item.condition || parsedAttrs.condition || '',
+    condition_notes: item.condition_notes || '',
+    auth_type: item.auth_type || parsedAttrs.auth_type || '',
+    prep_status: item.prep_status || 'Ready',
+    framing_status: item.framing_status || '',
+    source_vendor: item.source_vendor || '',
+    source_lot_ref: item.source_lot_ref || parsedAttrs.source_lot_ref || '',
+    storage_location: item.storage_location || '',
+
+    unit_price: item.unit_price != null ? Number(item.unit_price).toFixed(2) : '',
+    true_total_cost: item.true_total_cost != null ? Number(item.true_total_cost).toFixed(2) : '',
+
+    status: item.status || 'Available',
+    listing_format: item.listing_format || 'Fixed Price',
+    listing_status: item.listing_status || (item.status === 'Listed' ? 'Active' : item.status === 'Sold' ? 'Sold' : 'Draft'),
+    platform: item.platform || 'eBay',
+    platform_fee_pct: item.platform_fee_pct != null
+      ? String(parseFloat((Number(item.platform_fee_pct) * 100).toFixed(2)))
+      : String(DEFAULT_PLATFORM_FEE_PCT * 100),
+    platform_flat_fee: item.platform_flat_fee != null
+      ? Number(item.platform_flat_fee).toFixed(2)
+      : DEFAULT_PLATFORM_FLAT_FEE.toFixed(2),
+    est_shipping_cost: item.est_shipping_cost != null
+      ? Number(item.est_shipping_cost).toFixed(2)
+      : '0.00',
+    buyer_shipping_cost: item.buyer_shipping_cost != null
+      ? Number(item.buyer_shipping_cost).toFixed(2)
+      : (item.shipping_charged != null ? Number(item.shipping_charged).toFixed(2) : '0.00'),
+
+    current_list_price: item.current_list_price != null ? Number(item.current_list_price).toFixed(2) : '',
+    buy_it_now_price: item.buy_it_now_price != null ? Number(item.buy_it_now_price).toFixed(2) : '',
+    floor_price: item.floor_price != null ? Number(item.floor_price).toFixed(2) : '',
+    actual_sell_price: item.actual_sell_price != null ? Number(item.actual_sell_price).toFixed(2) : '',
+    target_margin_pct: item.target_margin_pct != null
+      ? String(parseFloat((Number(item.target_margin_pct) * 100).toFixed(2)))
+      : String(DEFAULT_TARGET_MARGIN_PCT * 100),
+    ebay_promoted_rate: (item.ebay_promoted_rate != null && Number(item.ebay_promoted_rate) > 0)
+      ? String(item.ebay_promoted_rate)
+      : (item.boost_pct != null && Number(item.boost_pct) > 0 ? String(parseFloat((Number(item.boost_pct) * 100).toFixed(2))) : ''),
+
+    purchase_date: item.purchase_date || item.date_acquired || '',
+    date_acquired: item.date_acquired || item.purchase_date || '',
+    date_listed: item.date_listed || '',
+    date_sold: item.date_sold || '',
+
+    authenticator: (item.authenticator || parsedAttrs.authenticator) ? String(item.authenticator || parsedAttrs.authenticator).replace(/#.*$/, '').trim() : '',
+    cert_number: item.cert_number || parsedAttrs.cert_number || '',
+    cert_verification_url: item.cert_verification_url || parsedAttrs.cert_verification_url || '',
+    cert_verified: Boolean(item.cert_verified || (item.attributes && (typeof item.attributes === 'string' ? item.attributes.includes('"cert_verified":true') : item.attributes?.cert_verified))),
+    ebay_listing_id: item.ebay_listing_id || '',
+
+    // Memorabilia, Sizing & Platform Guardrails
+    brand: item.brand || parsedAttrs.brand || '',
+    model: item.model || parsedAttrs.model || '',
+    included_in_sale: item.included_in_sale || parsedAttrs.included_in_sale || '',
+    team_or_band: item.team_or_band || parsedAttrs.team_or_band || '',
+    inscription: item.inscription || parsedAttrs.inscription || '',
+    size: item.size || parsedAttrs.size || '',
+    is_wearable: Boolean(item.is_wearable ?? parsedAttrs.is_wearable ?? detectedWearable),
+    is_custom_jersey: Boolean(item.is_custom_jersey ?? parsedAttrs.is_custom_jersey ?? detectedCustomJersey),
+    is_pickguard_guitar: Boolean(item.is_pickguard_guitar ?? parsedAttrs.is_pickguard_guitar ?? detectedPickguard),
+    target_net: item.target_net != null ? String(item.target_net) : (parsedAttrs.target_net != null ? String(parsedAttrs.target_net) : ''),
+
+    // Category-specific memorabilia & product attributes
+    color: item.color || parsedAttrs.color || '',
+    ink_color: item.ink_color || parsedAttrs.ink_color || '',
+    signed_surface: item.signed_surface || parsedAttrs.signed_surface || '',
+    signature_location: item.signature_location || parsedAttrs.signature_location || '',
+    dimensions: item.dimensions || parsedAttrs.dimensions || '',
+    frame_dimensions: item.frame_dimensions || parsedAttrs.frame_dimensions || '',
+    jersey_style: item.jersey_style || parsedAttrs.jersey_style || (detectedCustomJersey ? 'Custom Stitched' : ''),
+    colorway: item.colorway || parsedAttrs.colorway || '',
+    jersey_number: item.jersey_number || parsedAttrs.jersey_number || '',
+    equipment_model: item.equipment_model || parsedAttrs.equipment_model || '',
+    case_included: Boolean(item.case_included ?? parsedAttrs.case_included ?? false),
+    guitar_type: item.guitar_type || parsedAttrs.guitar_type || (detectedPickguard ? 'Display Acoustic (38")' : ''),
+    instrument_finish: item.instrument_finish || parsedAttrs.instrument_finish || '',
+    media_format: item.media_format || parsedAttrs.media_format || '',
+    album_title: item.album_title || parsedAttrs.album_title || '',
+    media_included: (item.media_included ?? parsedAttrs.media_included) !== undefined ? Boolean(item.media_included ?? parsedAttrs.media_included) : true,
+    photo_finish: item.photo_finish || parsedAttrs.photo_finish || '',
+    card_year: item.card_year || parsedAttrs.card_year || '',
+    card_set: item.card_set || parsedAttrs.card_set || '',
+    card_number: item.card_number || parsedAttrs.card_number || '',
+    parallel_serial: item.parallel_serial || parsedAttrs.parallel_serial || '',
+    card_grade: item.card_grade || parsedAttrs.card_grade || '',
+    auto_grade: item.auto_grade || parsedAttrs.auto_grade || '',
+    specs: typeof parsedAttrs.specs === 'object' && parsedAttrs.specs
+      ? Object.entries(parsedAttrs.specs).map(([k, v]) => `${k}: ${v}`).join('\n')
+      : (parsedAttrs.specs || ''),
+    features: Array.isArray(parsedAttrs.features) ? parsedAttrs.features.join('\n') : (parsedAttrs.features || ''),
+    condition_header: parsedAttrs.condition_header || '',
+    condition_subheader: parsedAttrs.condition_subheader || '',
+    compatibility: parsedAttrs.compatibility || '',
+
+    // VineScout / Amazon Vine
+    is_vinescout: Boolean(item.is_vinescout || item.is_amazon || (item.invoice_ref && item.invoice_ref.startsWith('AMAZON-')) || item.asin),
+    asin: item.asin || '',
+    order_id: item.order_id || '',
+    etv: item.etv != null ? String(item.etv) : '',
+    tax_cost: item.tax_cost != null ? String(item.tax_cost) : '',
+
+    // Phase 2: item_type, add-on costs & package dimensions
+    item_type: item.item_type || '',
+    addon_cost: Number(item.addon_cost) || 0,
+    upc: item.upc || parsedAttrs.upc || '',
+    weight_oz: (item.weight_oz ?? parsedAttrs.weight_oz) != null ? String(item.weight_oz ?? parsedAttrs.weight_oz) : '',
+    pkg_length_in: (item.pkg_length_in ?? parsedAttrs.pkg_length_in) != null ? String(item.pkg_length_in ?? parsedAttrs.pkg_length_in) : '',
+    pkg_width_in: (item.pkg_width_in ?? parsedAttrs.pkg_width_in) != null ? String(item.pkg_width_in ?? parsedAttrs.pkg_width_in) : '',
+    pkg_height_in: (item.pkg_height_in ?? parsedAttrs.pkg_height_in) != null ? String(item.pkg_height_in ?? parsedAttrs.pkg_height_in) : '',
+    addon_auth_cost: (item.addon_auth_cost ?? parsedAttrs.addon_auth_cost) != null ? String(item.addon_auth_cost ?? parsedAttrs.addon_auth_cost) : '',
+    addon_framing_cost: (item.addon_framing_cost ?? parsedAttrs.addon_framing_cost) != null ? String(item.addon_framing_cost ?? parsedAttrs.addon_framing_cost) : '',
+    addon_case_cost: (item.addon_case_cost ?? parsedAttrs.addon_case_cost) != null ? String(item.addon_case_cost ?? parsedAttrs.addon_case_cost) : '',
+    addon_notes: item.addon_notes || parsedAttrs.addon_notes || ''
+  };
+}
+
+function buildItemPayloadFromForm(form) {
+  return {
+    item_name: form.item_name.trim(),
+    sku: form.sku?.trim() || null,
+    category: form.category || null,
+    item_subtype: form.item_subtype?.trim() || null,
+    sport_genre: form.sport_genre?.trim() || null,
+    athlete_person: form.athlete_person?.trim() || null,
+    quantity: parseInt(form.quantity, 10) || 1,
+    best_listing_window: form.best_listing_window?.trim() || null,
+    notes: form.notes?.trim() || null,
+
+    // Condition, Prep, Framing & Sourcing
+    item_condition: form.item_condition?.trim() || null,
+    condition_notes: form.condition_notes?.trim() || null,
+    auth_type: form.auth_type?.trim() || null,
+    prep_status: form.prep_status?.trim() || 'Ready',
+    framing_status: form.framing_status?.trim() || null,
+    source_vendor: form.source_vendor?.trim() || null,
+    source_lot_ref: form.source_lot_ref?.trim() || null,
+    storage_location: form.storage_location?.trim() || null,
+
+    unit_price: form.unit_price !== '' ? round2(form.unit_price) : 0,
+    true_total_cost: form.true_total_cost !== '' && form.true_total_cost != null ? round2(form.true_total_cost) : undefined,
+
+    status: form.status,
+    listing_format: form.listing_format || null,
+    listing_status: form.listing_status || null,
+    platform: form.platform || null,
+    platform_fee_pct: form.platform_fee_pct !== '' ? parseFloat(form.platform_fee_pct) / 100 : DEFAULT_PLATFORM_FEE_PCT,
+    platform_flat_fee: form.platform_flat_fee !== '' ? parseFloat(form.platform_flat_fee) : DEFAULT_PLATFORM_FLAT_FEE,
+    est_shipping_cost: form.est_shipping_cost !== '' ? round2(form.est_shipping_cost) : 0,
+    buyer_shipping_cost: form.buyer_shipping_cost !== '' ? round2(form.buyer_shipping_cost) : 0,
+
+    current_list_price: form.current_list_price !== '' ? round2(form.current_list_price) : null,
+    buy_it_now_price: form.buy_it_now_price !== '' ? round2(form.buy_it_now_price) : null,
+    floor_price: form.floor_price !== '' ? round2(form.floor_price) : null,
+    actual_sell_price: form.actual_sell_price !== '' ? round2(form.actual_sell_price) : null,
+    target_margin_pct: form.target_margin_pct !== '' ? parseFloat(form.target_margin_pct) / 100 : DEFAULT_TARGET_MARGIN_PCT,
+
+    ebay_promoted_rate: form.ebay_promoted_rate !== '' ? parseFloat(form.ebay_promoted_rate) : null,
+    boost_pct: form.ebay_promoted_rate !== '' ? (parseFloat(form.ebay_promoted_rate) / 100) : 0,
+
+    purchase_date: form.purchase_date || form.date_acquired || null,
+    date_acquired: form.date_acquired || form.purchase_date || null,
+    date_listed: form.date_listed || null,
+    date_sold: form.date_sold || null,
+
+    authenticator: form.authenticator || null,
+    cert_number: form.cert_number?.trim() || null,
+    cert_verification_url: form.cert_verification_url || null,
+    cert_verified: Boolean(form.cert_verified),
+    ebay_listing_id: form.ebay_listing_id?.trim() || null,
+    image_url: form.image_url?.trim() || undefined,
+    image_urls: Array.isArray(form.image_urls) ? form.image_urls : undefined,
+
+    // Platform Guardrails & Memorabilia metadata
+    brand: form.brand?.trim() || null,
+    model: form.model?.trim() || null,
+    included_in_sale: form.included_in_sale?.trim() || null,
+    team_or_band: form.team_or_band?.trim() || null,
+    inscription: form.inscription?.trim() || null,
+    size: form.size?.trim() || null,
+    is_wearable: Boolean(form.is_wearable),
+    is_custom_jersey: Boolean(form.is_custom_jersey),
+    is_pickguard_guitar: Boolean(form.is_pickguard_guitar),
+    target_net: (form.target_net !== '' && form.target_net != null) ? parseFloat(form.target_net) : null,
+
+    // Category-specific memorabilia & product attributes
+    color: form.color?.trim() || null,
+    ink_color: form.ink_color?.trim() || null,
+    signed_surface: form.signed_surface?.trim() || null,
+    signature_location: form.signature_location?.trim() || null,
+    dimensions: form.dimensions?.trim() || null,
+    frame_dimensions: form.frame_dimensions?.trim() || null,
+    jersey_style: form.jersey_style?.trim() || null,
+    colorway: form.colorway?.trim() || null,
+    jersey_number: form.jersey_number?.trim() || null,
+    equipment_model: form.equipment_model?.trim() || null,
+    case_included: Boolean(form.case_included),
+    guitar_type: form.guitar_type?.trim() || null,
+    instrument_finish: form.instrument_finish?.trim() || null,
+    media_format: form.media_format?.trim() || null,
+    album_title: form.album_title?.trim() || null,
+    media_included: Boolean(form.media_included),
+    photo_finish: form.photo_finish?.trim() || null,
+    card_year: form.card_year?.trim() || null,
+    card_set: form.card_set?.trim() || null,
+    card_number: form.card_number?.trim() || null,
+    parallel_serial: form.parallel_serial?.trim() || null,
+    card_grade: form.card_grade?.trim() || null,
+    auto_grade: form.auto_grade?.trim() || null,
+
+    // VineScout / Amazon Vine fields
+    is_vinescout: Boolean(form.is_vinescout),
+    asin: form.asin?.trim() || null,
+    order_id: form.order_id?.trim() || null,
+    etv: form.etv !== '' && form.etv != null ? parseFloat(form.etv) : null,
+    tax_cost: form.tax_cost !== '' && form.tax_cost != null ? parseFloat(form.tax_cost) : null,
+
+    // Phase 2: item_type, add-on costs & package dimensions
+    item_type: form.item_type || undefined,
+    upc: form.upc?.trim() || null,
+    weight_oz: form.weight_oz !== '' && form.weight_oz != null ? parseFloat(form.weight_oz) : null,
+    pkg_length_in: form.pkg_length_in !== '' && form.pkg_length_in != null ? parseFloat(form.pkg_length_in) : null,
+    pkg_width_in: form.pkg_width_in !== '' && form.pkg_width_in != null ? parseFloat(form.pkg_width_in) : null,
+    pkg_height_in: form.pkg_height_in !== '' && form.pkg_height_in != null ? parseFloat(form.pkg_height_in) : null,
+    addon_auth_cost: form.addon_auth_cost !== '' && form.addon_auth_cost != null ? parseFloat(form.addon_auth_cost) : null,
+    addon_framing_cost: form.addon_framing_cost !== '' && form.addon_framing_cost != null ? parseFloat(form.addon_framing_cost) : null,
+    addon_case_cost: form.addon_case_cost !== '' && form.addon_case_cost != null ? parseFloat(form.addon_case_cost) : null,
+    addon_notes: form.addon_notes?.trim() || null,
+    ...(form.specs?.trim() ? { specs: form.specs.trim() } : {}),
+    ...(form.features?.trim() ? { features: form.features.trim() } : {}),
+    ...(form.condition_header?.trim() ? { condition_header: form.condition_header.trim() } : {}),
+    ...(form.condition_subheader?.trim() ? { condition_subheader: form.condition_subheader.trim() } : {}),
+    ...(form.compatibility?.trim() ? { compatibility: form.compatibility.trim() } : {})
+  };
+}
 
 export function EditItemModal({
   isOpen,
@@ -148,7 +414,9 @@ export function EditItemModal({
   onClose,
   onUpdated,
   onOpenCopyModal,
-  initialTab = 'financial'
+  initialTab = 'financial',
+  externalSyncVersion = 0,
+  suppressEscape = false
 }) {
   const [activeTab, setActiveTab] = useState(initialTab === 'listing_pricing' ? 'financial' : (initialTab || 'financial'));
   const [saving, setSaving] = useState(false);
@@ -291,138 +559,7 @@ export function EditItemModal({
     if (item.id !== lastItemIdRef.current) {
       lastItemIdRef.current = item.id;
 
-      let parsedAttrs = {};
-      if (item.attributes) {
-        try {
-          parsedAttrs = typeof item.attributes === 'string' ? JSON.parse(item.attributes) : (item.attributes || {});
-        } catch (_) {}
-      }
-
-      const combinedText = `${item.item_name || ''} ${item.category || ''} ${item.notes || ''}`.toLowerCase();
-      const detectedWearable = /\b(jersey|shirt|t-shirt|hoodie|jacket|hat|cap)\b/.test(combinedText);
-      const detectedCustomJersey = /\bcustom\b/.test(combinedText) && /\bjersey\b/.test(combinedText);
-      const detectedPickguard = /\b(pickguard|pick guard)\b/.test(combinedText) && /\bguitar\b/.test(combinedText);
-
-      const populated = {
-        item_name: item.item_name || '',
-        sku: item.sku || '',
-        category: item.category || '',
-        item_subtype: item.item_subtype || '',
-        sport_genre: item.sport_genre || parsedAttrs.sport_genre || '',
-        athlete_person: item.athlete_person || parsedAttrs.athlete_person || '',
-        quantity: item.quantity != null ? item.quantity : 1,
-        best_listing_window: item.best_listing_window || '',
-        notes: item.notes || '',
-
-        // Condition, Prep, Framing & Sourcing
-        item_condition: item.item_condition || item.condition || parsedAttrs.condition || '',
-        condition_notes: item.condition_notes || '',
-        auth_type: item.auth_type || parsedAttrs.auth_type || '',
-        prep_status: item.prep_status || 'Ready',
-        framing_status: item.framing_status || '',
-        source_vendor: item.source_vendor || '',
-        source_lot_ref: item.source_lot_ref || parsedAttrs.source_lot_ref || '',
-        storage_location: item.storage_location || '',
-
-        unit_price: item.unit_price != null ? Number(item.unit_price).toFixed(2) : '',
-        true_total_cost: item.true_total_cost != null ? Number(item.true_total_cost).toFixed(2) : '',
-
-        status: item.status || 'Available',
-        listing_format: item.listing_format || 'Fixed Price',
-        listing_status: item.listing_status || (item.status === 'Listed' ? 'Active' : item.status === 'Sold' ? 'Sold' : 'Draft'),
-        platform: item.platform || 'eBay',
-        platform_fee_pct: item.platform_fee_pct != null
-          ? String(parseFloat((Number(item.platform_fee_pct) * 100).toFixed(2)))
-          : String(DEFAULT_PLATFORM_FEE_PCT * 100),
-        platform_flat_fee: item.platform_flat_fee != null
-          ? Number(item.platform_flat_fee).toFixed(2)
-          : DEFAULT_PLATFORM_FLAT_FEE.toFixed(2),
-        est_shipping_cost: item.est_shipping_cost != null
-          ? Number(item.est_shipping_cost).toFixed(2)
-          : '0.00',
-        buyer_shipping_cost: item.buyer_shipping_cost != null
-          ? Number(item.buyer_shipping_cost).toFixed(2)
-          : (item.shipping_charged != null ? Number(item.shipping_charged).toFixed(2) : '0.00'),
-
-        current_list_price: item.current_list_price != null ? Number(item.current_list_price).toFixed(2) : '',
-        buy_it_now_price: item.buy_it_now_price != null ? Number(item.buy_it_now_price).toFixed(2) : '',
-        floor_price: item.floor_price != null ? Number(item.floor_price).toFixed(2) : '',
-        actual_sell_price: item.actual_sell_price != null ? Number(item.actual_sell_price).toFixed(2) : '',
-        target_margin_pct: item.target_margin_pct != null
-          ? String(parseFloat((Number(item.target_margin_pct) * 100).toFixed(2)))
-          : String(DEFAULT_TARGET_MARGIN_PCT * 100),
-        ebay_promoted_rate: (item.ebay_promoted_rate != null && Number(item.ebay_promoted_rate) > 0)
-          ? String(item.ebay_promoted_rate)
-          : (item.boost_pct != null && Number(item.boost_pct) > 0 ? String(parseFloat((Number(item.boost_pct) * 100).toFixed(2))) : ''),
-
-        purchase_date: item.purchase_date || item.date_acquired || '',
-        date_acquired: item.date_acquired || item.purchase_date || '',
-        date_listed: item.date_listed || '',
-        date_sold: item.date_sold || '',
-
-        authenticator: (item.authenticator || parsedAttrs.authenticator) ? String(item.authenticator || parsedAttrs.authenticator).replace(/#.*$/, '').trim() : '',
-        cert_number: item.cert_number || parsedAttrs.cert_number || '',
-        cert_verification_url: item.cert_verification_url || parsedAttrs.cert_verification_url || '',
-        cert_verified: Boolean(item.cert_verified || (item.attributes && (typeof item.attributes === 'string' ? item.attributes.includes('"cert_verified":true') : item.attributes?.cert_verified))),
-        ebay_listing_id: item.ebay_listing_id || '',
-
-        // Memorabilia, Sizing & Platform Guardrails
-        brand: item.brand || parsedAttrs.brand || '',
-        model: item.model || parsedAttrs.model || '',
-        included_in_sale: item.included_in_sale || parsedAttrs.included_in_sale || '',
-        team_or_band: item.team_or_band || parsedAttrs.team_or_band || '',
-        inscription: item.inscription || parsedAttrs.inscription || '',
-        size: item.size || parsedAttrs.size || '',
-        is_wearable: Boolean(item.is_wearable ?? parsedAttrs.is_wearable ?? detectedWearable),
-        is_custom_jersey: Boolean(item.is_custom_jersey ?? parsedAttrs.is_custom_jersey ?? detectedCustomJersey),
-        is_pickguard_guitar: Boolean(item.is_pickguard_guitar ?? parsedAttrs.is_pickguard_guitar ?? detectedPickguard),
-        target_net: item.target_net != null ? String(item.target_net) : (parsedAttrs.target_net != null ? String(parsedAttrs.target_net) : ''),
-
-        // Category-specific memorabilia & product attributes
-        color: item.color || parsedAttrs.color || '',
-        ink_color: item.ink_color || parsedAttrs.ink_color || '',
-        signed_surface: item.signed_surface || parsedAttrs.signed_surface || '',
-        signature_location: item.signature_location || parsedAttrs.signature_location || '',
-        dimensions: item.dimensions || parsedAttrs.dimensions || '',
-        frame_dimensions: item.frame_dimensions || parsedAttrs.frame_dimensions || '',
-        jersey_style: item.jersey_style || parsedAttrs.jersey_style || (detectedCustomJersey ? 'Custom Stitched' : ''),
-        colorway: item.colorway || parsedAttrs.colorway || '',
-        jersey_number: item.jersey_number || parsedAttrs.jersey_number || '',
-        equipment_model: item.equipment_model || parsedAttrs.equipment_model || '',
-        case_included: Boolean(item.case_included ?? parsedAttrs.case_included ?? false),
-        guitar_type: item.guitar_type || parsedAttrs.guitar_type || (detectedPickguard ? 'Display Acoustic (38")' : ''),
-        instrument_finish: item.instrument_finish || parsedAttrs.instrument_finish || '',
-        media_format: item.media_format || parsedAttrs.media_format || '',
-        album_title: item.album_title || parsedAttrs.album_title || '',
-        media_included: (item.media_included ?? parsedAttrs.media_included) !== undefined ? Boolean(item.media_included ?? parsedAttrs.media_included) : true,
-        photo_finish: item.photo_finish || parsedAttrs.photo_finish || '',
-        card_year: item.card_year || parsedAttrs.card_year || '',
-        card_set: item.card_set || parsedAttrs.card_set || '',
-        card_number: item.card_number || parsedAttrs.card_number || '',
-        parallel_serial: item.parallel_serial || parsedAttrs.parallel_serial || '',
-        card_grade: item.card_grade || parsedAttrs.card_grade || '',
-        auto_grade: item.auto_grade || parsedAttrs.auto_grade || '',
-
-        // VineScout / Amazon Vine
-        is_vinescout: Boolean(item.is_vinescout || item.is_amazon || (item.invoice_ref && item.invoice_ref.startsWith('AMAZON-')) || item.asin),
-        asin: item.asin || '',
-        order_id: item.order_id || '',
-        etv: item.etv != null ? String(item.etv) : '',
-        tax_cost: item.tax_cost != null ? String(item.tax_cost) : '',
-
-        // Phase 2: item_type, add-on costs & package dimensions
-        item_type: item.item_type || '',
-        addon_cost: Number(item.addon_cost) || 0,
-        upc: item.upc || parsedAttrs.upc || '',
-        weight_oz: (item.weight_oz ?? parsedAttrs.weight_oz) != null ? String(item.weight_oz ?? parsedAttrs.weight_oz) : '',
-        pkg_length_in: (item.pkg_length_in ?? parsedAttrs.pkg_length_in) != null ? String(item.pkg_length_in ?? parsedAttrs.pkg_length_in) : '',
-        pkg_width_in: (item.pkg_width_in ?? parsedAttrs.pkg_width_in) != null ? String(item.pkg_width_in ?? parsedAttrs.pkg_width_in) : '',
-        pkg_height_in: (item.pkg_height_in ?? parsedAttrs.pkg_height_in) != null ? String(item.pkg_height_in ?? parsedAttrs.pkg_height_in) : '',
-        addon_auth_cost: (item.addon_auth_cost ?? parsedAttrs.addon_auth_cost) != null ? String(item.addon_auth_cost ?? parsedAttrs.addon_auth_cost) : '',
-        addon_framing_cost: (item.addon_framing_cost ?? parsedAttrs.addon_framing_cost) != null ? String(item.addon_framing_cost ?? parsedAttrs.addon_framing_cost) : '',
-        addon_case_cost: (item.addon_case_cost ?? parsedAttrs.addon_case_cost) != null ? String(item.addon_case_cost ?? parsedAttrs.addon_case_cost) : '',
-        addon_notes: item.addon_notes || parsedAttrs.addon_notes || ''
-      };
+      const populated = buildFormFromItem(item);
 
       setForm(populated);
       setInitialForm(populated);
@@ -539,10 +676,105 @@ export function EditItemModal({
     return () => { cancelled = true; };
   }, [isOpen, item?.id]);
 
+  const lastExternalSyncRef = useRef(externalSyncVersion);
+  useEffect(() => {
+    if (!isOpen || !item) return;
+    if (externalSyncVersion !== lastExternalSyncRef.current) {
+      lastExternalSyncRef.current = externalSyncVersion;
+      if (item.id === lastItemIdRef.current) {
+        const synced = buildFormFromItem(item);
+        setForm(synced);
+        setInitialForm(synced);
+      }
+    }
+  }, [externalSyncVersion, isOpen, item]);
+
   // Dirty state calculation
   const isDirty = useMemo(() => {
     return JSON.stringify(form) !== JSON.stringify(initialForm);
   }, [form, initialForm]);
+
+  const handleOpenCopyModal = useCallback(() => {
+    if (!onOpenCopyModal || !item) return;
+    const draftPayload = buildItemPayloadFromForm(form);
+    let existingAttrs = {};
+    if (item.attributes) {
+      try {
+        existingAttrs = typeof item.attributes === 'string'
+          ? JSON.parse(item.attributes)
+          : (item.attributes || {});
+      } catch (_) {}
+    }
+    const mergedAttributes = {
+      ...existingAttrs,
+      brand: draftPayload.brand,
+      model: draftPayload.model,
+      included_in_sale: draftPayload.included_in_sale,
+      team_or_band: draftPayload.team_or_band,
+      inscription: draftPayload.inscription,
+      size: draftPayload.size,
+      is_wearable: draftPayload.is_wearable,
+      is_custom_jersey: draftPayload.is_custom_jersey,
+      is_pickguard_guitar: draftPayload.is_pickguard_guitar,
+      target_net: draftPayload.target_net,
+      condition: draftPayload.item_condition,
+      auth_type: draftPayload.auth_type,
+      color: draftPayload.color,
+      ink_color: draftPayload.ink_color,
+      signed_surface: draftPayload.signed_surface,
+      signature_location: draftPayload.signature_location,
+      dimensions: draftPayload.dimensions,
+      frame_dimensions: draftPayload.frame_dimensions,
+      source_lot_ref: draftPayload.source_lot_ref,
+      jersey_style: draftPayload.jersey_style,
+      colorway: draftPayload.colorway,
+      jersey_number: draftPayload.jersey_number,
+      equipment_model: draftPayload.equipment_model,
+      case_included: draftPayload.case_included,
+      guitar_type: draftPayload.guitar_type,
+      instrument_finish: draftPayload.instrument_finish,
+      media_format: draftPayload.media_format,
+      album_title: draftPayload.album_title,
+      media_included: draftPayload.media_included,
+      photo_finish: draftPayload.photo_finish,
+      card_year: draftPayload.card_year,
+      card_set: draftPayload.card_set,
+      card_number: draftPayload.card_number,
+      parallel_serial: draftPayload.parallel_serial,
+      card_grade: draftPayload.card_grade,
+      auto_grade: draftPayload.auto_grade,
+      asin: draftPayload.asin,
+      order_id: draftPayload.order_id,
+      is_vinescout: draftPayload.is_vinescout,
+      etv: draftPayload.etv,
+      tax_cost: draftPayload.tax_cost,
+      cert_verified: draftPayload.cert_verified,
+      upc: draftPayload.upc,
+      weight_oz: draftPayload.weight_oz,
+      pkg_length_in: draftPayload.pkg_length_in,
+      pkg_width_in: draftPayload.pkg_width_in,
+      pkg_height_in: draftPayload.pkg_height_in,
+      addon_auth_cost: draftPayload.addon_auth_cost,
+      addon_framing_cost: draftPayload.addon_framing_cost,
+      addon_case_cost: draftPayload.addon_case_cost,
+      addon_notes: draftPayload.addon_notes,
+      ...(draftPayload.specs ? { specs: draftPayload.specs } : {}),
+      ...(draftPayload.features ? { features: draftPayload.features } : {}),
+      ...(draftPayload.condition_header ? { condition_header: draftPayload.condition_header } : {}),
+      ...(draftPayload.condition_subheader ? { condition_subheader: draftPayload.condition_subheader } : {}),
+      ...(draftPayload.compatibility ? { compatibility: draftPayload.compatibility } : {}),
+      ...(draftPayload.image_url ? { image_url: draftPayload.image_url } : {}),
+      ...(Array.isArray(draftPayload.image_urls) ? { image_urls: draftPayload.image_urls } : {})
+    };
+    const cleanPayload = Object.fromEntries(
+      Object.entries(draftPayload).filter(([, v]) => v !== undefined)
+    );
+    onOpenCopyModal({
+      ...item,
+      ...cleanPayload,
+      attributes: mergedAttributes
+    }, isDirty);
+  }, [onOpenCopyModal, item, form, isDirty]);
 
   // Handle escape key
   const handleClose = useCallback(() => {
@@ -555,13 +787,13 @@ export function EditItemModal({
 
   useEffect(() => {
     const handleKeyDown = (e) => {
-      if (e.key === 'Escape' && isOpen) {
+      if (e.key === 'Escape' && isOpen && !suppressEscape) {
         handleClose();
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isOpen, handleClose]);
+  }, [isOpen, suppressEscape, handleClose]);
 
   const fetchActiveListings = async () => {
     setLoadingEbayListings(true);
@@ -938,117 +1170,24 @@ export function EditItemModal({
     setSuccess('');
 
     try {
-      const payload = {
-        item_name: form.item_name.trim(),
-        sku: form.sku?.trim() || null,
-        category: form.category || null,
-        item_subtype: form.item_subtype?.trim() || null,
-        sport_genre: form.sport_genre?.trim() || null,
-        athlete_person: form.athlete_person?.trim() || null,
-        quantity: parseInt(form.quantity, 10) || 1,
-        best_listing_window: form.best_listing_window?.trim() || null,
-        notes: form.notes?.trim() || null,
-
-        // Condition, Prep, Framing & Sourcing
-        item_condition: form.item_condition?.trim() || null,
-        condition_notes: form.condition_notes?.trim() || null,
-        auth_type: form.auth_type?.trim() || null,
-        prep_status: form.prep_status?.trim() || 'Ready',
-        framing_status: form.framing_status?.trim() || null,
-        source_vendor: form.source_vendor?.trim() || null,
-        source_lot_ref: form.source_lot_ref?.trim() || null,
-        storage_location: form.storage_location?.trim() || null,
-
-        unit_price: form.unit_price !== '' ? round2(form.unit_price) : 0,
-        true_total_cost: form.true_total_cost !== '' && form.true_total_cost != null ? round2(form.true_total_cost) : undefined,
-
-        status: form.status,
-        listing_format: form.listing_format || null,
-        listing_status: form.listing_status || null,
-        platform: form.platform || null,
-        platform_fee_pct: form.platform_fee_pct !== '' ? parseFloat(form.platform_fee_pct) / 100 : DEFAULT_PLATFORM_FEE_PCT,
-        platform_flat_fee: form.platform_flat_fee !== '' ? parseFloat(form.platform_flat_fee) : DEFAULT_PLATFORM_FLAT_FEE,
-        est_shipping_cost: form.est_shipping_cost !== '' ? round2(form.est_shipping_cost) : 0,
-        buyer_shipping_cost: form.buyer_shipping_cost !== '' ? round2(form.buyer_shipping_cost) : 0,
-
-        current_list_price: form.current_list_price !== '' ? round2(form.current_list_price) : null,
-        buy_it_now_price: form.buy_it_now_price !== '' ? round2(form.buy_it_now_price) : null,
-        floor_price: form.floor_price !== '' ? round2(form.floor_price) : null,
-        actual_sell_price: form.actual_sell_price !== '' ? round2(form.actual_sell_price) : null,
-        target_margin_pct: form.target_margin_pct !== '' ? parseFloat(form.target_margin_pct) / 100 : DEFAULT_TARGET_MARGIN_PCT,
-
-        ebay_promoted_rate: form.ebay_promoted_rate !== '' ? parseFloat(form.ebay_promoted_rate) : null,
-        boost_pct: form.ebay_promoted_rate !== '' ? (parseFloat(form.ebay_promoted_rate) / 100) : 0,
-
-        purchase_date: form.purchase_date || form.date_acquired || null,
-        date_acquired: form.date_acquired || form.purchase_date || null,
-        date_listed: form.date_listed || null,
-        date_sold: form.date_sold || null,
-
-        authenticator: form.authenticator || null,
-        cert_number: form.cert_number?.trim() || null,
-        cert_verification_url: form.cert_verification_url || null,
-        cert_verified: Boolean(form.cert_verified),
-        ebay_listing_id: form.ebay_listing_id?.trim() || null,
-        image_url: form.image_url?.trim() || undefined,
-        image_urls: Array.isArray(form.image_urls) ? form.image_urls : undefined,
-
-        // Platform Guardrails & Memorabilia metadata
-        brand: form.brand?.trim() || null,
-        model: form.model?.trim() || null,
-        included_in_sale: form.included_in_sale?.trim() || null,
-        team_or_band: form.team_or_band?.trim() || null,
-        inscription: form.inscription?.trim() || null,
-        size: form.size?.trim() || null,
-        is_wearable: Boolean(form.is_wearable),
-        is_custom_jersey: Boolean(form.is_custom_jersey),
-        is_pickguard_guitar: Boolean(form.is_pickguard_guitar),
-        target_net: (form.target_net !== '' && form.target_net != null) ? parseFloat(form.target_net) : null,
-
-        // Category-specific memorabilia & product attributes
-        color: form.color?.trim() || null,
-        ink_color: form.ink_color?.trim() || null,
-        signed_surface: form.signed_surface?.trim() || null,
-        signature_location: form.signature_location?.trim() || null,
-        dimensions: form.dimensions?.trim() || null,
-        frame_dimensions: form.frame_dimensions?.trim() || null,
-        jersey_style: form.jersey_style?.trim() || null,
-        colorway: form.colorway?.trim() || null,
-        jersey_number: form.jersey_number?.trim() || null,
-        equipment_model: form.equipment_model?.trim() || null,
-        case_included: Boolean(form.case_included),
-        guitar_type: form.guitar_type?.trim() || null,
-        instrument_finish: form.instrument_finish?.trim() || null,
-        media_format: form.media_format?.trim() || null,
-        album_title: form.album_title?.trim() || null,
-        media_included: Boolean(form.media_included),
-        photo_finish: form.photo_finish?.trim() || null,
-        card_year: form.card_year?.trim() || null,
-        card_set: form.card_set?.trim() || null,
-        card_number: form.card_number?.trim() || null,
-        parallel_serial: form.parallel_serial?.trim() || null,
-        card_grade: form.card_grade?.trim() || null,
-        auto_grade: form.auto_grade?.trim() || null,
-
-        // VineScout / Amazon Vine fields
-        is_vinescout: Boolean(form.is_vinescout),
-        asin: form.asin?.trim() || null,
-        order_id: form.order_id?.trim() || null,
-        etv: form.etv !== '' && form.etv != null ? parseFloat(form.etv) : null,
-        tax_cost: form.tax_cost !== '' && form.tax_cost != null ? parseFloat(form.tax_cost) : null,
-
-        // Phase 2: item_type, add-on costs & package dimensions
-        item_type: form.item_type || undefined,
-        upc: form.upc?.trim() || null,
-        weight_oz: form.weight_oz !== '' && form.weight_oz != null ? parseFloat(form.weight_oz) : null,
-        pkg_length_in: form.pkg_length_in !== '' && form.pkg_length_in != null ? parseFloat(form.pkg_length_in) : null,
-        pkg_width_in: form.pkg_width_in !== '' && form.pkg_width_in != null ? parseFloat(form.pkg_width_in) : null,
-        pkg_height_in: form.pkg_height_in !== '' && form.pkg_height_in != null ? parseFloat(form.pkg_height_in) : null,
-        addon_auth_cost: form.addon_auth_cost !== '' && form.addon_auth_cost != null ? parseFloat(form.addon_auth_cost) : null,
-        addon_framing_cost: form.addon_framing_cost !== '' && form.addon_framing_cost != null ? parseFloat(form.addon_framing_cost) : null,
-        addon_case_cost: form.addon_case_cost !== '' && form.addon_case_cost != null ? parseFloat(form.addon_case_cost) : null,
-        addon_notes: form.addon_notes?.trim() || null
-      };
+      const payload = buildItemPayloadFromForm(form);
+      let existingAttrs = {};
+      if (item.attributes) {
+        try {
+          existingAttrs = typeof item.attributes === 'string'
+            ? JSON.parse(item.attributes)
+            : (item.attributes || {});
+        } catch (_) {}
+      }
+      const attrOverrides = {};
+      if (form.specs?.trim()) attrOverrides.specs = form.specs.trim();
+      if (form.features?.trim()) attrOverrides.features = form.features.trim();
+      if (form.condition_header?.trim()) attrOverrides.condition_header = form.condition_header.trim();
+      if (form.condition_subheader?.trim()) attrOverrides.condition_subheader = form.condition_subheader.trim();
+      if (form.compatibility?.trim()) attrOverrides.compatibility = form.compatibility.trim();
+      if (Object.keys(attrOverrides).length > 0) {
+        payload.attributes = { ...existingAttrs, ...attrOverrides };
+      }
 
       // Auto-save comps if any comp value exists in draft
       const hasCompsData = [
@@ -1134,6 +1273,7 @@ export function EditItemModal({
           autoSavedTime={autoSavedTime}
           autoSaveError={autoSaveError}
           updateField={updateField}
+          onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
           onClose={handleClose}
         />
 
@@ -1185,6 +1325,7 @@ export function EditItemModal({
             <EditTabDetails
               form={form}
               updateField={updateField}
+              onApplyFields={(patch) => setForm(prev => ({ ...prev, ...patch }))}
               allCategories={allCategories}
               item={item}
               onSwitchTab={setActiveTab}
@@ -1233,7 +1374,7 @@ export function EditItemModal({
           error={error}
           success={success}
           onClose={handleClose}
-          onOpenCopyModal={onOpenCopyModal}
+          onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
         />
       </div>
 

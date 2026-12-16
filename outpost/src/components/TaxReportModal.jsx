@@ -5,12 +5,14 @@ import {
 } from 'lucide-react';
 import { getTaxReport } from '../utils/auctionApi';
 import { escapeCsvCell } from '../utils/csvExport';
+import { SuppliesLedgerModal } from './SuppliesLedgerModal';
 
 export function TaxReportModal({ isOpen, onClose }) {
   const [selectedYear, setSelectedYear] = useState(String(new Date().getFullYear()));
   const [reportData, setReportData] = useState(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [suppliesModalOpen, setSuppliesModalOpen] = useState(false);
 
   const loadReport = async (year) => {
     setLoading(true);
@@ -260,7 +262,16 @@ export function TaxReportModal({ isOpen, onClose }) {
                       <span className="font-mono text-slate-300">- ${(sc.line10_commissionsAndFees || 0).toFixed(2)}</span>
                     </div>
                     <div className="flex justify-between items-center pt-1.5">
-                      <span className="text-slate-300">Line 22: Supplies (Mailers, Slab Sleeves, Boxes)</span>
+                      <span className="text-slate-300 flex items-center gap-2">
+                        Line 22: Supplies (Mailers, Slab Sleeves, Boxes)
+                        <button
+                          type="button"
+                          onClick={() => setSuppliesModalOpen(true)}
+                          className="text-[10px] font-bold text-amber-400 hover:text-amber-300 underline"
+                        >
+                          Manage Supplies
+                        </button>
+                      </span>
                       <span className="font-mono text-slate-300">- ${(sc.line22_supplies || 0).toFixed(2)}</span>
                     </div>
                     <div className="flex justify-between items-center pt-1.5">
@@ -376,6 +387,12 @@ export function TaxReportModal({ isOpen, onClose }) {
           ) : null}
         </div>
       </div>
+      <SuppliesLedgerModal
+        isOpen={suppliesModalOpen}
+        onClose={() => setSuppliesModalOpen(false)}
+        initialYear={selectedYear}
+        onChanged={() => loadReport(selectedYear)}
+      />
     </div>
   );
 }

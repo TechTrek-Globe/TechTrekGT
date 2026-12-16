@@ -152,22 +152,28 @@ export function computeItemProration(item, invoice, itemCount = 0) {
   const invDiscount = invoice.discount || 0;
   const invShipping = invoice.shipping || 0;
   const invTax      = invoice.tax || 0;
+  const invPremium  = invoice.buyers_premium || 0;
 
-  const prorated_discount = round2(weight * invDiscount);
-  const prorated_shipping = round2(weight * invShipping);
-  const prorated_tax      = round2(weight * invTax);
+  const prorated_discount       = round2(weight * invDiscount);
+  const prorated_shipping       = round2(weight * invShipping);
+  const prorated_tax            = round2(weight * invTax);
+  const prorated_buyers_premium = round2(weight * invPremium);
+  const addon_cost              = round2(item.addon_cost || 0);
 
-  // True Total Cost = Unit Price - Prorated Discount + Prorated Shipping + Prorated Tax
+  // True Total Cost = Unit Price - Prorated Discount + Prorated Shipping + Prorated Tax + Prorated Buyer's Premium + Add-on Cost
   const true_total_cost = round2((item.unit_price || 0)
                         - prorated_discount
                         + prorated_shipping
-                        + prorated_tax);
+                        + prorated_tax
+                        + prorated_buyers_premium
+                        + addon_cost);
 
   return {
     proration_weight:  weight,
     prorated_discount,
     prorated_shipping,
     prorated_tax,
+    prorated_buyers_premium,
     true_total_cost
   };
 }
@@ -219,18 +225,22 @@ export function reprorateBatch(items, invoice) {
   const discounts = distributeCents(invoice.discount || 0, weights);
   const shippings = distributeCents(invoice.shipping || 0, weights);
   const taxes = distributeCents(invoice.tax || 0, weights);
+  const premiums = distributeCents(invoice.buyers_premium || 0, weights);
 
   return items.map((item, idx) => {
     const prorated_discount = discounts[idx];
     const prorated_shipping = shippings[idx];
     const prorated_tax = taxes[idx];
-    const true_total_cost = round2((item.unit_price || 0) - prorated_discount + prorated_shipping + prorated_tax);
+    const prorated_buyers_premium = premiums[idx];
+    const addon_cost = round2(item.addon_cost || 0);
+    const true_total_cost = round2((item.unit_price || 0) - prorated_discount + prorated_shipping + prorated_tax + prorated_buyers_premium + addon_cost);
     return {
       ...item,
       proration_weight: weights[idx],
       prorated_discount,
       prorated_shipping,
       prorated_tax,
+      prorated_buyers_premium,
       true_total_cost
     };
   });
@@ -498,6 +508,12 @@ export async function markItemSold(env, userId, item, saleFields = {}) {
     await env.DB.prepare(
       `UPDATE auction_items SET status = 'Sold', date_sold = ?, actual_sell_price = 0, updated_at = datetime('now') WHERE bundle_parent_id = ? AND user_id = ?`
     ).bind(record.sale_date, itemId, userId).run().catch(() => {});
+  }
+  if (env?.DB && itemId) {
+    await env.DB.prepare(
+      `UPDATE auction_item_platform_listings SET status = 'Needs Delist', synced_at = datetime('now')
+       WHERE item_id = ? AND user_id = ? AND status = 'Listed' AND LOWER(platform_name) != LOWER(?)`
+    ).bind(itemId, userId, record.platform || 'eBay').run().catch(() => {});
   }
   return saved;
 }

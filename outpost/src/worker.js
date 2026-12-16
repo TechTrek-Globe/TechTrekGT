@@ -17,6 +17,7 @@ import { onRequestGet as itemsEnrichedHandler } from '../functions/api/items/enr
 import { onRequestPost as itemsAutoSkuHandler } from '../functions/api/items/auto-sku.js';
 import { onRequestGet as itemImagePreviewHandler } from '../functions/api/items/image-preview.js';
 import { onRequestGet as itemGetHandler, onRequestPut as itemPutHandler, onRequestDelete as itemDeleteHandler } from '../functions/api/items/[id].js';
+import { onRequestGet as itemPlatformListingsGetHandler, onRequestPost as itemPlatformListingsPostHandler, onRequestPut as itemPlatformListingsPutHandler, onRequestDelete as itemPlatformListingsDeleteHandler } from '../functions/api/items/[id]/platform-listings.js';
 import { onRequestGet as repriceCandidatesHandler } from '../functions/api/items/reprice-candidates.js';
 import { onRequestPost as repriceApplyHandler } from '../functions/api/items/reprice-apply.js';
 import { onRequestGet as salesListHandler, onRequestPost as salesCreateHandler } from '../functions/api/sales/index.js';
@@ -37,6 +38,8 @@ import { onRequestGet as amazonTokenGetHandler, onRequestPost as amazonTokenPost
 import { onRequestGet as syncFinanceGetHandler, onRequestPost as syncFinancePostHandler } from '../functions/api/sync/finance.js';
 import { onRequestGet as taxReportGetHandler } from '../functions/api/reports/tax.js';
 import { onRequestGet as nonVinePnlGetHandler } from '../functions/api/reports/non-vine-pnl.js';
+import { onRequestGet as suppliesListHandler, onRequestPost as suppliesCreateHandler } from '../functions/api/supplies/index.js';
+import { onRequestPut as supplyPutHandler, onRequestDelete as supplyDeleteHandler } from '../functions/api/supplies/[id].js';
 import { onRequestGet as marketAlertsGetHandler, onRequestPut as marketAlertsPutHandler, onRequestPost as marketAlertsPostHandler } from '../functions/api/market-alerts.js';
 import { onRequestGet as adminStatsGetHandler } from '../functions/api/admin/stats.js';
 import { onRequestGet as ebayOAuthStatusHandler } from '../functions/api/ebay/oauth-status.js';
@@ -217,6 +220,10 @@ export const ROUTES = [
   { method: 'GET',    pattern: '/api/items/:id',              handler: itemGetHandler,            auth: 'session' },
   { method: 'PUT',    pattern: '/api/items/:id',              handler: itemPutHandler,            auth: 'session' },
   { method: 'DELETE', pattern: '/api/items/:id',              handler: itemDeleteHandler,         auth: 'session' },
+  { method: 'GET',    pattern: '/api/items/:id/platform-listings',    handler: itemPlatformListingsGetHandler,    auth: 'session' },
+  { method: 'POST',   pattern: '/api/items/:id/platform-listings',    handler: itemPlatformListingsPostHandler,   auth: 'session' },
+  { method: 'PUT',    pattern: '/api/items/:id/platform-listings',    handler: itemPlatformListingsPutHandler,    auth: 'session' },
+  { method: 'DELETE', pattern: '/api/items/:id/platform-listings',    handler: itemPlatformListingsDeleteHandler, auth: 'session' },
 
   // Sales (5 routes)
   { method: 'GET',    pattern: '/api/sales',                  handler: salesListHandler,          auth: 'session' },
@@ -261,6 +268,10 @@ export const ROUTES = [
   { method: 'POST',   pattern: '/api/sync/finance',           handler: syncFinancePostHandler,    auth: 'session' },
   { method: 'GET',    pattern: '/api/reports/tax',            handler: taxReportGetHandler,       auth: 'session' },
   { method: 'GET',    pattern: '/api/reports/non-vine-pnl',   handler: nonVinePnlGetHandler,      auth: 'session' },
+  { method: 'GET',    pattern: '/api/supplies',               handler: suppliesListHandler,       auth: 'session' },
+  { method: 'POST',   pattern: '/api/supplies',               handler: suppliesCreateHandler,     auth: 'session' },
+  { method: 'PUT',    pattern: '/api/supplies/:id',           handler: supplyPutHandler,          auth: 'session' },
+  { method: 'DELETE', pattern: '/api/supplies/:id',           handler: supplyDeleteHandler,       auth: 'session' },
   { method: 'GET',    pattern: '/api/market-alerts',          handler: marketAlertsGetHandler,    auth: 'session' },
   { method: 'POST',   pattern: '/api/market-alerts/refresh-all', handler: marketAlertsPostHandler, auth: 'session' },
   { method: 'PUT',    pattern: '/api/market-alerts/:id',      handler: marketAlertsPutHandler,    auth: 'session' },

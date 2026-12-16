@@ -1615,13 +1615,25 @@ export async function createEbayListing(env, accessToken, listingData = {}) {
   const cleanSku = String(listingData.sku || '').trim().slice(0, 50);
   const conditionId = resolveEbayConditionId(listingData.conditionId, listingData.condition);
 
-  // Category ID resolution
+  // Category ID resolution (leaf categories for sports & entertainment memorabilia)
   let categoryId = String(listingData.categoryId || listingData.category_id || '').trim();
   if (!categoryId) {
     const cat = String(listingData.category || '').toLowerCase();
     const ttl = title.toLowerCase();
     if (cat.includes('card') || ttl.includes('card') || ttl.includes('psa') || ttl.includes('bgs') || ttl.includes('beckett')) {
       categoryId = '213';
+    } else if (cat.includes('jersey') || ttl.includes('jersey')) {
+      categoryId = '27276';
+    } else if (cat.includes('baseball') || ttl.includes('baseball')) {
+      categoryId = '27260';
+    } else if (cat.includes('bat') || ttl.includes(' bat')) {
+      categoryId = '27261';
+    } else if (cat.includes('helmet') || ttl.includes('helmet')) {
+      categoryId = '27272';
+    } else if (cat.includes('photo') || ttl.includes('8x10') || ttl.includes('16x20') || ttl.includes('photo')) {
+      categoryId = '27279';
+    } else if (cat.includes('guitar') || cat.includes('pickguard') || ttl.includes('guitar') || ttl.includes('pickguard')) {
+      categoryId = '104999';
     } else if (cat.includes('media') || cat.includes('book') || cat.includes('dvd')) {
       categoryId = '267';
     } else if (cat.includes('electronic') || cat.includes('computer')) {

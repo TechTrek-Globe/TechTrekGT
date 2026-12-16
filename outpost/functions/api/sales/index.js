@@ -16,6 +16,11 @@ export async function onRequestGet(context) {
     const url = new URL(request.url);
     const platform = url.searchParams.get('platform') || '';
     const q = url.searchParams.get('q') || '';
+    const fromDate = (url.searchParams.get('from') || '').trim();
+    const toDate = (url.searchParams.get('to') || '').trim();
+    const category = (url.searchParams.get('category') || '').trim();
+    const excludeVine = url.searchParams.get('exclude_vine') === '1';
+    const reconciledOnly = url.searchParams.get('reconciled_only') === '1';
     const page = Math.max(1, parseInt(url.searchParams.get('page') || '1'));
     const limit = Math.min(200, Math.max(1, parseInt(url.searchParams.get('limit') || '50')));
     const offset = (page - 1) * limit;
@@ -26,6 +31,24 @@ export async function onRequestGet(context) {
     if (platform) {
       conditions.push('s.platform = ?');
       bindings.push(platform);
+    }
+    if (fromDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate)) {
+      conditions.push('s.sale_date >= ?');
+      bindings.push(fromDate);
+    }
+    if (toDate && /^\d{4}-\d{2}-\d{2}$/.test(toDate)) {
+      conditions.push('s.sale_date <= ?');
+      bindings.push(toDate);
+    }
+    if (category && category !== 'All') {
+      conditions.push('i.category = ?');
+      bindings.push(category);
+    }
+    if (excludeVine) {
+      conditions.push("NOT (i.is_vinescout = 1 OR (i.attributes IS NOT NULL AND json_valid(i.attributes) AND (json_extract(i.attributes, '$.is_vinescout') = 1 OR json_extract(i.attributes, '$.source') = 'amazon_vinescout')))");
+    }
+    if (reconciledOnly) {
+      conditions.push('s.fee_reconciled_at IS NOT NULL');
     }
     if (q) {
       conditions.push('(i.item_name LIKE ? OR i.athlete_person LIKE ? OR s.buyer_handle LIKE ?)');

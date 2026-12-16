@@ -28,6 +28,9 @@ export async function onRequestGet(context) {
       agingSummaryRes,
       stagnantListingsRes,
       unlistedQueueRes,
+      attrCatRes,
+      attrAuthRes,
+      attrVendorRes,
       nonVineSpendRes,
       nonVineSalesRes,
       vineContextRes
@@ -222,7 +225,56 @@ export async function onRequestGet(context) {
         LIMIT 5
       `).bind(userId),
 
-      // 13-15. Non-Vine Invoice Spend vs. Sold Net Standing
+      // 13-15. Attribution: Category, Authenticator, Source Vendor
+      db.prepare(`
+        SELECT
+          COALESCE(NULLIF(TRIM(i.category), ''), 'Unspecified') AS label,
+          COUNT(DISTINCT i.id) AS item_count,
+          SUM(CASE WHEN i.status = 'Sold' THEN 1 ELSE 0 END) AS sold_count,
+          COALESCE(SUM(s.net_profit), 0) AS net_profit,
+          COALESCE(SUM(s.true_total_cost), 0) AS sold_cost,
+          COALESCE(AVG(s.days_to_sell), 0) AS avg_days_to_sell
+        FROM auction_items i
+        LEFT JOIN auction_sales s ON s.item_id = i.id AND s.user_id = i.user_id
+        WHERE i.user_id = ?
+        GROUP BY label
+        ORDER BY net_profit DESC, item_count DESC
+        LIMIT 12
+      `).bind(userId),
+
+      db.prepare(`
+        SELECT
+          COALESCE(NULLIF(TRIM(i.authenticator), ''), 'None / Unauthenticated') AS label,
+          COUNT(DISTINCT i.id) AS item_count,
+          SUM(CASE WHEN i.status = 'Sold' THEN 1 ELSE 0 END) AS sold_count,
+          COALESCE(SUM(s.net_profit), 0) AS net_profit,
+          COALESCE(SUM(s.true_total_cost), 0) AS sold_cost,
+          COALESCE(AVG(s.days_to_sell), 0) AS avg_days_to_sell
+        FROM auction_items i
+        LEFT JOIN auction_sales s ON s.item_id = i.id AND s.user_id = i.user_id
+        WHERE i.user_id = ?
+        GROUP BY label
+        ORDER BY net_profit DESC, item_count DESC
+        LIMIT 10
+      `).bind(userId),
+
+      db.prepare(`
+        SELECT
+          COALESCE(NULLIF(TRIM(i.source_vendor), ''), 'Unspecified') AS label,
+          COUNT(DISTINCT i.id) AS item_count,
+          SUM(CASE WHEN i.status = 'Sold' THEN 1 ELSE 0 END) AS sold_count,
+          COALESCE(SUM(s.net_profit), 0) AS net_profit,
+          COALESCE(SUM(s.true_total_cost), 0) AS sold_cost,
+          COALESCE(AVG(s.days_to_sell), 0) AS avg_days_to_sell
+        FROM auction_items i
+        LEFT JOIN auction_sales s ON s.item_id = i.id AND s.user_id = i.user_id
+        WHERE i.user_id = ?
+        GROUP BY label
+        ORDER BY net_profit DESC, item_count DESC
+        LIMIT 10
+      `).bind(userId),
+
+      // 16-18. Non-Vine Invoice Spend vs. Sold Net Standing
       ...buildNonVinePnlStatements(db, userId, null)
     ]);
 
@@ -296,7 +348,54 @@ export async function onRequestGet(context) {
       monthly_trend: monthlyTrendRes?.results || [],
       recent_sales: recentSalesRes?.results || [],
       recent_acquisitions: recentAcquisitionsRes?.results || [],
-      non_vine_pnl: nonVinePnl
+      non_vine_pnl: nonVinePnl,
+      attribution: {
+        by_category: (attrCatRes?.results || []).map(r => {
+          const ic = Number(r.item_count) || 0;
+          const sc = Number(r.sold_count) || 0;
+          const np = round2(r.net_profit);
+          const cost = round2(r.sold_cost);
+          return {
+            label: r.label,
+            item_count: ic,
+            sold_count: sc,
+            sell_through_rate: ic > 0 ? round2((sc / ic) * 100) : 0,
+            net_profit: np,
+            blended_roi: cost > 0 ? np / cost : 0,
+            avg_days_to_sell: Math.round((Number(r.avg_days_to_sell) || 0) * 10) / 10
+          };
+        }),
+        by_authenticator: (attrAuthRes?.results || []).map(r => {
+          const ic = Number(r.item_count) || 0;
+          const sc = Number(r.sold_count) || 0;
+          const np = round2(r.net_profit);
+          const cost = round2(r.sold_cost);
+          return {
+            label: r.label,
+            item_count: ic,
+            sold_count: sc,
+            sell_through_rate: ic > 0 ? round2((sc / ic) * 100) : 0,
+            net_profit: np,
+            blended_roi: cost > 0 ? np / cost : 0,
+            avg_days_to_sell: Math.round((Number(r.avg_days_to_sell) || 0) * 10) / 10
+          };
+        }),
+        by_source_vendor: (attrVendorRes?.results || []).map(r => {
+          const ic = Number(r.item_count) || 0;
+          const sc = Number(r.sold_count) || 0;
+          const np = round2(r.net_profit);
+          const cost = round2(r.sold_cost);
+          return {
+            label: r.label,
+            item_count: ic,
+            sold_count: sc,
+            sell_through_rate: ic > 0 ? round2((sc / ic) * 100) : 0,
+            net_profit: np,
+            blended_roi: cost > 0 ? np / cost : 0,
+            avg_days_to_sell: Math.round((Number(r.avg_days_to_sell) || 0) * 10) / 10
+          };
+        })
+      }
     });
   });
 }

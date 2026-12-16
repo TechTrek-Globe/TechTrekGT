@@ -762,12 +762,31 @@ export async function onRequestPut(context) {
       ).run();
 
       const primaryImg = nextAttrs.image_url || nextAttrs.ebay_image_url || body.image_url || null;
+      if (Array.isArray(body.image_urls)) {
+        nextAttrs.image_urls = body.image_urls
+          .map(u => String(u || '').trim())
+          .filter(u => /^https?:\/\//i.test(u))
+          .slice(0, 24);
+      }
       if (primaryImg) {
         await env.DB.prepare(
           `INSERT INTO auction_item_images (item_id, user_id, sort_order, image_url, is_primary)
            VALUES (?, ?, 0, ?, 1)
            ON CONFLICT(item_id, sort_order) DO UPDATE SET image_url = excluded.image_url, is_primary = 1`
         ).bind(id, payload.userId, primaryImg).run().catch(() => {});
+      }
+      if (Array.isArray(nextAttrs.image_urls)) {
+        await env.DB.prepare(
+          'DELETE FROM auction_item_images WHERE item_id = ? AND user_id = ? AND sort_order > 0'
+        ).bind(id, payload.userId).run().catch(() => {});
+        const galleryExtras = nextAttrs.image_urls.filter(u => u !== primaryImg).slice(0, 23);
+        for (let idx = 0; idx < galleryExtras.length; idx++) {
+          await env.DB.prepare(
+            `INSERT INTO auction_item_images (item_id, user_id, sort_order, image_url, is_primary)
+             VALUES (?, ?, ?, ?, 0)
+             ON CONFLICT(item_id, sort_order) DO UPDATE SET image_url = excluded.image_url, is_primary = 0`
+          ).bind(id, payload.userId, idx + 1, galleryExtras[idx]).run().catch(() => {});
+        }
       }
 
       if (updated.status !== 'Sold' && updated.status !== item.status) {

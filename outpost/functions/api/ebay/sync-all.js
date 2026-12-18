@@ -11,7 +11,8 @@ import {
   normalizeHttps
 } from './tokenHelper.js';
 import { computePricingFloors } from '../../utils/auction.js';
-import { DEFAULT_TARGET_MARGIN_PCT, MAX_SINGLE_ENRICH, ANALYTICS_CACHE_TTL_HOURS, CHUNK_SIZE } from '../../utils/constants.js';
+import { DEFAULT_TARGET_MARGIN_PCT, MAX_SINGLE_ENRICH, ANALYTICS_CACHE_TTL_HOURS, CHUNK_SIZE, enforceMinShippingCost } from '../../utils/constants.js';
+import { getSmartShippingDefault } from '../../utils/itemTypeSchema.js';
 import { setCachedEbayListings } from './listingsCache.js';
 import { recordSyncRun } from '../../utils/syncLogger.js';
 import { ingestListingTraffic } from './analytics.js';
@@ -272,12 +273,10 @@ export async function onRequestPost(context) {
             const platformFeePct = feeStructure.fee_pct;
             const platformFlatFee = feeStructure.flat_fee;
 
-            let estShippingCost = item.est_shipping_cost || 0;
-            if (match.is_free_shipping === false) {
-              estShippingCost = 0.00;
-            } else if (match.is_free_shipping === true && (!estShippingCost || estShippingCost === 0)) {
-              estShippingCost = 4.50;
-            }
+            const estShippingCost = enforceMinShippingCost(
+              item.est_shipping_cost,
+              getSmartShippingDefault(item.item_type, item.category, item.framing_status).est_shipping_cost
+            );
 
             const pricing = computePricingFloors({
               true_total_cost: targetCost,

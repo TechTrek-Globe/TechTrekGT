@@ -882,7 +882,6 @@ export function InventoryGridRow({
                 platform_fee_pct: resolved.feePctFraction,
                 platform_flat_fee: Number(resolved.platformFlatFee),
                 ...(resolved.isLocal ? {
-                  est_shipping_cost: 0,
                   buyer_shipping_cost: 0,
                   ebay_promoted_rate: null
                 } : {})

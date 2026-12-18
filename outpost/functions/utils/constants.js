@@ -36,11 +36,38 @@ export const DEFAULT_PLATFORM_FEE_PCT = 0.136;
 export const DEFAULT_PLATFORM_FLAT_FEE = 0.40;
 
 /**
- * Default outbound shipping estimate in dollars ($6.50).
+ * Default outbound shipping estimate in dollars ($6.95).
  * Rationale: USPS Ground Advantage / eBay standard label rate for a 1-2 lb
  * parcel with tracking, rounded up to cover the common padded-mailer case.
  */
 export const DEFAULT_EST_SHIPPING_COST = 6.95;
+
+/**
+ * Global minimum estimated outbound shipping cost floor in dollars ($6.95).
+ */
+export const MIN_EST_SHIPPING_COST = DEFAULT_EST_SHIPPING_COST;
+
+/**
+ * Enforces the global $6.95 minimum estimated outbound shipping cost.
+ * Missing, empty, NaN, or <= 0 inputs resolve to fallback (clamped >= 6.95).
+ * Any positive estimate below $6.95 is raised to $6.95.
+ *
+ * @param {number|string|null|undefined} value
+ * @param {number} [fallback=DEFAULT_EST_SHIPPING_COST]
+ * @returns {number}
+ */
+export function enforceMinShippingCost(value, fallback = DEFAULT_EST_SHIPPING_COST) {
+  const numFallback = Number(fallback);
+  const safeFallback = Number.isFinite(numFallback)
+    ? Math.max(MIN_EST_SHIPPING_COST, Math.round(numFallback * 100) / 100)
+    : MIN_EST_SHIPPING_COST;
+  const parsed = (value !== undefined && value !== null && value !== '') ? Number(value) : NaN;
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return safeFallback;
+  }
+  const rounded = Math.round(parsed * 100) / 100;
+  return rounded < MIN_EST_SHIPPING_COST ? MIN_EST_SHIPPING_COST : rounded;
+}
 
 // ---------------------------------------------------------------------------
 // MARGIN
@@ -191,3 +218,37 @@ export const FALLBACK_GATEWAY_ORIGIN = 'https://techtrekgt.com';
  * Local wrangler dev origin, used only when the request host is localhost.
  */
 export const LOCAL_DEV_ORIGIN = 'http://localhost:8787';
+
+// ---------------------------------------------------------------------------
+// CANONICAL MARKETPLACE PLATFORMS
+// ---------------------------------------------------------------------------
+
+/**
+ * Canonical marketplace platform identifiers shared across UI and Workers.
+ */
+export const CANONICAL_PLATFORMS = Object.freeze([
+  'eBay',
+  'Mercari',
+  'Poshmark',
+  'Whatnot',
+  'Facebook Marketplace',
+  'Etsy',
+  'Goldin',
+  'Heritage',
+  'Pristine Auction',
+  'Local / Direct',
+  'Other'
+]);
+
+/**
+ * Primary cross-listing platforms shown in PlatformListingsCard and channel sync.
+ */
+export const CROSS_LISTING_PLATFORMS = Object.freeze([
+  'eBay',
+  'Mercari',
+  'Poshmark',
+  'Whatnot',
+  'Facebook Marketplace',
+  'Etsy',
+  'Other'
+]);

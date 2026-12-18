@@ -184,7 +184,7 @@ export async function onRequestPost(context) {
     // 8. Shipping details
     const isFreeShipping = body.free_shipping !== undefined
       ? Boolean(body.free_shipping)
-      : (item.buyer_shipping_cost === 0 || item.est_shipping_cost === 0);
+      : (item.buyer_shipping_cost == null || item.buyer_shipping_cost === 0);
 
     const buyerShippingCost = body.shipping_cost !== undefined
       ? Number(body.shipping_cost)

@@ -7,14 +7,24 @@ import { createInvoice, fetchAmazonProduct } from '../utils/auctionApi';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
-  DEFAULT_TARGET_MARGIN_PCT
+  DEFAULT_TARGET_MARGIN_PCT,
+  enforceMinShippingCost
 } from '../../functions/utils/constants.js';
 import { parseAmazonProductContent } from '../utils/amazonParser';
-import { ALL_ITEM_CATEGORIES, ITEM_CONDITIONS, resolveItemType } from '../utils/itemCategories';
+import {
+  ALL_ITEM_CATEGORIES,
+  MEMORABILIA_CATEGORIES,
+  GENERAL_CATEGORIES,
+  ITEM_CONDITIONS,
+  ITEM_TYPE_PROFILES,
+  normalizeConditionLabel,
+  resolveItemType
+} from '../utils/itemCategories';
 import { getCategoryShippingDefault } from '../utils/listingReadiness';
 import { DynamicItemFields } from './forms/DynamicItemFields';
 
-const CATEGORIES = ALL_ITEM_CATEGORIES;
+const MEMORABILIA_PROFILES = Object.values(ITEM_TYPE_PROFILES).filter(p => p.group === 'memorabilia');
+const RETAIL_PROFILES = Object.values(ITEM_TYPE_PROFILES).filter(p => p.group !== 'memorabilia');
 
 /**
  * Extracts Order ID or ASIN from an input string or Amazon URL.
@@ -76,6 +86,8 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
   const [smartPasteText, setSmartPasteText] = useState('');
   const [upc, setUpc] = useState('');
   const [weightOz, setWeightOz] = useState('');
+  const [size, setSize] = useState('');
+  const [itemType, setItemType] = useState('');
 
   const defaultPlatform = (platforms || []).find(p => p.is_default)
     || (platforms || [])[0]
@@ -94,7 +106,7 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
     setIsVineItem(false); setEtv(''); setTaxCost('');
     setItemCondition('New / Unopened'); setBrand(''); setModel('');
     setStorageLocation(''); setEstShippingCost('6.95'); setShippingTouched(false);
-    setUpc(''); setWeightOz('');
+    setUpc(''); setWeightOz(''); setSize(''); setItemType('');
     setFetching(false); setError(''); setFetchMsg(''); setSuccess(false);
     setShowSmartPaste(false); setSmartPasteText('');
   };
@@ -231,7 +243,10 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
       if (brand.trim()) structuredAttrs.brand = brand.trim();
       if (model.trim()) structuredAttrs.model = model.trim();
       if (upc.trim()) structuredAttrs.upc = upc.trim();
+      if (size.trim()) structuredAttrs.size = size.trim();
       if (weightOz !== '' && Number.isFinite(parseFloat(weightOz))) structuredAttrs.weight_oz = parseFloat(weightOz);
+      const effectiveItemType = itemType || resolveItemType(category, itemName, isVineItem);
+      const normalizedCondition = itemCondition ? normalizeConditionLabel(itemCondition) : undefined;
       if (isVineItem) {
         structuredAttrs.is_vinescout = true;
         if (parsedEtv != null) structuredAttrs.etv = parsedEtv;
@@ -249,11 +264,11 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
         items: [{
           item_name: itemName.trim(),
           category,
-          item_type: resolveItemType(category, itemName, isVineItem),
+          item_type: effectiveItemType,
           athlete_person: '',
           authenticator: '',
           cert_number: '',
-          item_condition: itemCondition || undefined,
+          item_condition: normalizedCondition,
           storage_location: storageLocation.trim() || undefined,
           source_vendor: isVineItem ? 'Amazon Vine' : 'Amazon',
           asin: asin || undefined,
@@ -264,6 +279,7 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
           tax_cost: isVineItem && parsedTaxCost != null ? parsedTaxCost : undefined,
           brand: brand.trim() || undefined,
           model: model.trim() || undefined,
+          size: size.trim() || undefined,
           upc: upc.trim() || undefined,
           weight_oz: weightOz !== '' ? parseFloat(weightOz) : undefined,
           attributes: Object.keys(structuredAttrs).length > 0 ? structuredAttrs : undefined,
@@ -271,7 +287,7 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
           platform: defaultPlatform.name,
           platform_fee_pct: defaultPlatform.fee_pct || 0,
           platform_flat_fee: defaultPlatform.flat_fee || 0,
-          est_shipping_cost: parseFloat(estShippingCost) || 0,
+          est_shipping_cost: enforceMinShippingCost(estShippingCost, getCategoryShippingDefault(category)),
           boost_pct: 0,
           target_margin_pct: DEFAULT_TARGET_MARGIN_PCT,
           status: 'Available',
@@ -475,7 +491,12 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
                   }
                 }}
               >
-                {CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                <optgroup label="General &amp; Retail">
+                  {GENERAL_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                </optgroup>
+                <optgroup label="Memorabilia &amp; Collectibles">
+                  {MEMORABILIA_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                </optgroup>
               </select>
             </div>
             <div>
@@ -496,6 +517,28 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
                 />
               </div>
             </div>
+          </div>
+
+          {/* Item Profile Override */}
+          <div>
+            <label className="block text-[11px] font-semibold text-slate-400 mb-1.5 uppercase tracking-wide">
+              Item Profile (Schema) <span className="text-slate-600 font-normal normal-case">(optional override)</span>
+            </label>
+            <select
+              className="input-field text-sm"
+              value={itemType}
+              onChange={e => setItemType(e.target.value)}
+            >
+              <option value="">
+                Auto-match ({ITEM_TYPE_PROFILES[resolveItemType(category, itemName, isVineItem)]?.label || 'Amazon / Vine Retail'})
+              </option>
+              <optgroup label="Retail, Consumer &amp; Amazon / Vine">
+                {RETAIL_PROFILES.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+              </optgroup>
+              <optgroup label="Memorabilia &amp; Collectibles">
+                {MEMORABILIA_PROFILES.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+              </optgroup>
+            </select>
           </div>
 
           {/* Condition, Est. Shipping, Storage Bin */}
@@ -522,12 +565,17 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
                 <input
                   type="number"
                   step="0.01"
-                  min="0"
+                  min="6.95"
+                  placeholder="6.95"
                   className="input-field pl-8 text-sm font-mono"
                   value={estShippingCost}
                   onChange={e => {
                     setShippingTouched(true);
                     setEstShippingCost(e.target.value);
+                  }}
+                  onBlur={() => {
+                    const clamped = enforceMinShippingCost(estShippingCost, getCategoryShippingDefault(category)).toFixed(2);
+                    if (clamped !== String(estShippingCost)) setEstShippingCost(clamped);
                   }}
                 />
               </div>
@@ -576,11 +624,12 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
 
           <DynamicItemFields
             mode="intake"
-            itemType={resolveItemType(category, itemName, isVineItem)}
-            values={{ upc, weight_oz: weightOz }}
+            itemType={itemType || resolveItemType(category, itemName, isVineItem)}
+            values={{ upc, weight_oz: weightOz, size }}
             onChange={(key, val) => {
               if (key === 'upc') setUpc(val);
               else if (key === 'weight_oz') setWeightOz(val);
+              else if (key === 'size') setSize(val);
             }}
             excludeKeys={['framing_status', 'inscription', 'team_or_band']}
           />

@@ -4,8 +4,13 @@ import {
   ITEM_TYPES,
   ITEM_TYPE_IDS,
   ITEM_TYPE_PROFILES,
+  getExtractionPresetLists,
   resolveItemType
 } from '../../utils/itemTypeSchema.js';
+import {
+  normalizeExtractedItemPayload,
+  isAllowedPristineUrl
+} from '../../utils/extractionNormalizer.js';
 import { generateEbayListingHtml, wrapEbayFullTemplate, scrubCustomJerseyClaims, escapeHtml, stripInternalTrackingNotes, sanitizeListingHtml } from '../../../src/utils/ebayTemplate.js';
 import {
   SUPPORTED_PLATFORMS,
@@ -655,10 +660,83 @@ function sanitizeVisionValue(val) {
   return val;
 }
 
+const MAX_REMOTE_IMAGE_BYTES = 2600000;
+
+function isSafeHttpsImageUrl(rawUrl) {
+  try {
+    const u = new URL(String(rawUrl || '').trim());
+    if (u.protocol !== 'https:') return false;
+    const host = u.hostname.toLowerCase();
+    if (!host || host === 'localhost' || host.endsWith('.local') || host.endsWith('.internal')) return false;
+    if (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) || host.includes(':')) return false;
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
+function arrayBufferToBase64(buf) {
+  const bytes = new Uint8Array(buf);
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+/**
+ * Fetches public Pristine Auction lot HTML on a best-effort basis without
+ * bypassing any bot protection. Fails closed immediately on 403/503 or
+ * Cloudflare challenge pages so the client falls back cleanly to Smart Paste.
+ */
+export async function fetchPristineLotMetadata(rawUrl) {
+  const trimmed = String(rawUrl || '').trim();
+  if (!isAllowedPristineUrl(trimmed)) {
+    throw Object.assign(new Error('Only pristineauction.com URLs are allowed.'), { statusCode: 400 });
+  }
+  const canonicalUrl = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  try {
+    const res = await fetchWithTimeout(canonicalUrl, {
+      method: 'GET',
+      redirect: 'follow',
+      headers: {
+        'Accept': 'text/html,application/xhtml+xml'
+      }
+    }, 15000);
+    const html = await res.text().catch(() => '');
+    const isChallenge = !res.ok ||
+      /(?:just a moment\.\.\.|verify you are human|_cf_chl_opt|cf-turnstile|enable javascript and cookies)/i.test(html);
+    if (isChallenge || !html || html.length < 200) {
+      return {
+        success: true,
+        blocked: true,
+        status: res.status || 403,
+        url: canonicalUrl,
+        error: 'Pristine Auction requested human browser verification. Copy the open Pristine tab (Ctrl+A, Ctrl+C) into Smart Paste below to pull photos & Cert #.'
+      };
+    }
+    return {
+      success: true,
+      blocked: false,
+      url: canonicalUrl,
+      html: html.slice(0, 350000)
+    };
+  } catch (err) {
+    return {
+      success: true,
+      blocked: true,
+      url: canonicalUrl,
+      error: err?.isTimeout
+        ? 'Pristine Auction lookup timed out after 15s. Use Smart Paste (Ctrl+A, Ctrl+C, Ctrl+V) from your open Pristine tab.'
+        : 'Could not read Pristine page directly. Use Smart Paste (Ctrl+A, Ctrl+C, Ctrl+V) from your open Pristine tab.'
+    };
+  }
+}
+
 /**
  * Uses Gemini multimodal vision to interpret 1 to 3 dropped item photos
- * (item front/back, COA sticker/hologram, label, or UPC barcode) into structured
- * Outpost listing fields.
+ * or safe HTTPS image URLs into structured Outpost listing fields.
  *
  * @param {object} env
  * @param {object} payload
@@ -671,7 +749,17 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
   }
 
   const rawImages = Array.isArray(payload?.images) ? payload.images : [];
-  if (rawImages.length === 0 || rawImages.length > MAX_VISION_IMAGES) {
+  const rawImageUrls = Array.isArray(payload?.imageUrls)
+    ? payload.imageUrls.map(u => String(u || '').trim()).filter(Boolean)
+    : [];
+
+  if (rawImages.length === 0 && rawImageUrls.length === 0) {
+    throw Object.assign(
+      new Error(`Please provide between 1 and ${MAX_VISION_IMAGES} photos to analyze.`),
+      { statusCode: 400 }
+    );
+  }
+  if (rawImages.length > MAX_VISION_IMAGES) {
     throw Object.assign(
       new Error(`Please provide between 1 and ${MAX_VISION_IMAGES} photos to analyze.`),
       { statusCode: 400 }
@@ -707,6 +795,38 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     });
   }
 
+  for (const imgUrl of rawImageUrls) {
+    if (validImages.length >= MAX_VISION_IMAGES) break;
+    if (!isSafeHttpsImageUrl(imgUrl)) continue;
+    try {
+      const res = await fetchWithTimeout(imgUrl, {
+        method: 'GET',
+        redirect: 'follow',
+        headers: { 'Accept': 'image/*' }
+      }, 10000);
+      if (!res.ok) continue;
+      let cType = String(res.headers.get('content-type') || '').split(';')[0].toLowerCase().trim();
+      if (cType === 'image/jpg') cType = 'image/jpeg';
+      if (!ALLOWED_VISION_MIME_TYPES.has(cType)) continue;
+      const buf = await res.arrayBuffer();
+      if (!buf || buf.byteLength === 0 || buf.byteLength > MAX_REMOTE_IMAGE_BYTES) continue;
+      validImages.push({
+        mimeType: cType,
+        data: arrayBufferToBase64(buf)
+      });
+    } catch (_) {
+      // Skip unreadable CDN URL cleanly
+    }
+  }
+
+  if (validImages.length === 0) {
+    throw Object.assign(
+      new Error('Could not read photo bytes from that URL (CDN blocked direct fetch). Download or copy/paste the image into the dropzone above.'),
+      { statusCode: 422 }
+    );
+  }
+
+  const presets = getExtractionPresetLists();
   const profileCatalogText = ITEM_TYPE_IDS
     .map(id => {
       const prof = ITEM_TYPE_PROFILES[id];
@@ -715,38 +835,87 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     })
     .join('\n');
 
+  const presetCatalogText = [
+    `Allowed categories: ${presets.categories.join(' | ')}`,
+    `Allowed ink_color: ${presets.inkColors.join(' | ')}`,
+    `Allowed signature_location / signed_surface: ${presets.signatureLocations.join(' | ')}`,
+    `Allowed color: ${presets.itemColors.join(' | ')}`,
+    `Allowed authenticators: ${presets.authenticators.join(' | ')}`,
+    `Allowed auth_type: ${presets.authTypes.join(' | ')}`,
+    `Allowed jersey_style: ${presets.jerseyStyles.join(' | ')}`,
+    `Allowed photo dimensions: ${presets.photoDimensions.join(' | ')}`,
+    `Allowed photo_finish: ${presets.photoFinishes.join(' | ')}`,
+    `Allowed guitar_type: ${presets.guitarTypes.join(' | ')}`,
+    `Allowed framing_status: ${presets.framingStatuses.join(' | ')}`,
+    `Allowed condition: ${presets.itemConditions.join(' | ')}`
+  ].join('\n');
+
   const systemInstruction = [
     'You are an expert resale inventory appraiser and cataloging specialist for TechTrek Outpost.',
     'Analyze the provided 1 to 3 item photographs carefully and extract accurate, grounded product details strictly from visual evidence.',
     'Rules:',
     '1. Do NOT invent cert numbers, brands, sizes, or vehicle fitments unless clearly visible in the photos or existing seller hint.',
     '2. Choose the single best matching "item_type" ID from this exact catalog:\n' + profileCatalogText,
-    '3. Strict Punctuation Rule: NEVER use em dashes or en dashes anywhere. Use hyphens (-), colons (:), or parentheses () only.',
-    '4. Custom Jersey Anti-Spoofing: If a jersey has no official Nike/Adidas/Mitchell & Ness/Fanatics/NFL/NBA/MLB brand tag visible, set brand to "Unbranded" and is_custom_jersey to true.',
-    '5. Set "is_wearable" true ONLY for wearable apparel/footwear items (never for mini helmets, balls, guitars, cards, Funko Pops, or photos).',
-    '6. Set "compatibility" ONLY for automotive/powersports parts with visible fitment text/charts; leave empty string "" for all other items.',
-    '7. Return ONLY valid JSON matching this schema:',
+    '3. Snap dropdown values to these canonical Outpost presets whenever applicable:\n' + presetCatalogText,
+    '4. Strict Punctuation Rule: NEVER use em dashes or en dashes anywhere. Use hyphens (-), colons (:), or parentheses () only.',
+    '5. Custom Jersey Anti-Spoofing: If a jersey has no official Nike/Adidas/Mitchell & Ness/Fanatics/NFL/NBA/MLB brand tag visible, set brand to "Unbranded", jersey_style to "Custom Stitched", and is_custom_jersey to true.',
+    '6. Set "is_wearable" true ONLY for wearable apparel/footwear items (never for mini helmets, balls, guitars, cards, Funko Pops, or photos).',
+    '7. Set "compatibility" ONLY for automotive/powersports parts with visible fitment text/charts; leave empty string "" for all other items.',
+    '8. If a signature or COA hologram is clearly visible on any item (even a hat, Funko Pop, or retail product), populate athlete, authenticator, cert_number, ink_color, and signature_location and set "is_signed_detected": true.',
+    '9. MANDATORY Visual Memorabilia Specifics: Whenever inspecting photos of a helmet, mini helmet, ball, jersey, hat, photo, Funko Pop, card, or instrument, inspect the item visually and populate:',
+    '   - "color": primary base color of the item shell/fabric/body from Allowed color (e.g. Navy, Black, White, Red, Chrome). Never leave blank when visible in the photo.',
+    '   - "ink_color": marker/pen color of any visible handwritten signature from Allowed ink_color (e.g. Silver Paint Pen, Gold Paint Pen, Black Sharpie, Blue Sharpie, White Paint Pen).',
+    '   - "signature_location" and "signed_surface": exact spot where the autograph is placed from Allowed signature_location (e.g. Side Panel, Crown, Front Panel, Sweet Spot, Number, Pickguard, Album Cover).',
+    '   - "inscription": carefully read and transcribe ALL visible handwritten inscription text near/below the signature(s) (e.g. "HOF 98", "SB XX", "#54", "MVP"); separate multiple inscriptions with " / " or use "" only if no inscription is present.',
+    '10. Return ONLY valid JSON matching this schema:',
     '{',
     '  "item_type": "string (exact ID from catalog)",',
     '  "title": "string (clean SEO title <= 80 chars, no emojis, no hype words)",',
+    '  "category": "string (exact match from Allowed categories)",',
+    '  "product_type": "string (same as category)",',
+    '  "item_subtype": "string (concise subtype, e.g. Riddell Speed Mini, Custom Stitched, 8x10 Photo)",',
     '  "brand": "string",',
     '  "model": "string",',
-    '  "product_type": "string (concise category name, e.g. Mini Helmet, Electronics, Power Tools)",',
-    '  "condition": "New / Unopened | Like New | Authentic Used / Game-Used | Mint | Near Mint | Excellent | Very Good | Good | Flawed / As-Is",',
+    '  "equipment_model": "string (for sports gear, e.g. OMLB, Riddell Speed Mini Helmet)",',
+    '  "condition": "exact value from Allowed condition",',
     '  "condition_header": "string (short uppercase banner, e.g. AUTHENTIC HAND-SIGNED COLLECTIBLE or BRAND NEW SEALED)",',
     '  "condition_subheader": "string (concise visible condition observations)",',
+    '  "condition_notes": "string (clear visible condition observations for buyers)",',
+    '  "is_signed_detected": boolean,',
     '  "athlete": "string (signer or athlete/artist name if signed/memorabilia, else empty)",',
     '  "team_or_band": "string (team, band, or franchise if applicable)",',
     '  "sport_genre": "string (sport, music genre, or domain)",',
-    '  "authenticator": "string (e.g. JSA, PSA/DNA, Beckett, Fanatics, CGC, or empty)",',
+    '  "authenticator": "string (exact value from Allowed authenticators, or empty)",',
+    '  "auth_type": "string (exact value from Allowed auth_type if visible on COA/sticker, else empty)",',
     '  "cert_number": "string (exact sticker/COA cert code if clearly readable, else empty)",',
     '  "inscription": "string (exact visible handwritten quote/inscription if any, else empty)",',
+    '  "ink_color": "string (exact value from Allowed ink_color if signature visible, else empty)",',
+    '  "signature_location": "string (exact value from Allowed signature_location if signature visible, else empty)",',
+    '  "signed_surface": "string (surface signed, e.g. Pickguard, Guitar Body, Number, Sweet Spot)",',
     '  "size": "string (garment/shoe size if clearly visible on tag, else empty)",',
+    '  "jersey_style": "string (exact value from Allowed jersey_style for jerseys, else empty)",',
+    '  "colorway": "string (jersey uniform variant, e.g. Home White, Black Alternate)",',
+    '  "jersey_number": "string (jersey number if visible, else empty)",',
+    '  "guitar_type": "string (exact value from Allowed guitar_type for instruments, else empty)",',
+    '  "instrument_finish": "string (e.g. Sunburst, Gloss Black)",',
+    '  "media_format": "string (for CD/vinyl/album flats, else empty)",',
+    '  "album_title": "string (for music media, else empty)",',
+    '  "media_included": boolean,',
+    '  "photo_finish": "string (exact value from Allowed photo_finish for photos, else empty)",',
+    '  "framing_status": "string (exact value from Allowed framing_status if framed/cased, else empty)",',
+    '  "frame_dimensions": "string (outer frame size if framed and visible, else empty)",',
+    '  "case_included": boolean,',
+    '  "card_year": "string",',
+    '  "card_set": "string",',
+    '  "card_number": "string",',
+    '  "parallel_serial": "string",',
+    '  "card_grade": "string",',
+    '  "auto_grade": "string",',
     '  "is_wearable": boolean,',
     '  "is_custom_jersey": boolean,',
     '  "is_pickguard_guitar": boolean,',
     '  "upc": "string (exact barcode digits if clearly readable, else empty)",',
-    '  "color": "string",',
+    '  "color": "string (exact value from Allowed color)",',
     '  "dimensions": "string",',
     '  "features": ["3 to 6 concise bullet highlights based on visible details"],',
     '  "specs": { "Key": "Value" },',
@@ -765,7 +934,7 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
   const userParts = [
     {
       text: [
-        `Inspect these ${validImages.length} item photo(s) thoroughly (look closely at labels, tags, barcodes, COA stickers, holograms, signatures, inscriptions, and condition).`,
+        `Inspect these ${validImages.length} item photo(s) thoroughly (look closely at the item base color, signature ink/pen color, exact signature placement, handwritten inscriptions, labels, tags, barcodes, COA stickers, holograms, and condition).`,
         existingHint || null,
         'Return only the extracted JSON object.'
       ].filter(Boolean).join('\n\n')
@@ -791,78 +960,22 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     );
   }
 
-  const rawCategory = sanitizeVisionValue(parsed.product_type || parsed.category || payload?.existingCategory || '');
-  const rawTitle = sanitizeVisionValue(parsed.title || '');
-  let resolvedType = String(parsed.item_type || '').trim();
-  if (!ITEM_TYPE_PROFILES[resolvedType]) {
-    resolvedType = resolveItemType(rawCategory, rawTitle, false);
-  }
-  const profile = ITEM_TYPE_PROFILES[resolvedType] || ITEM_TYPE_PROFILES[ITEM_TYPES.GENERAL_RESALE];
+  const rawCategory = sanitizeVisionValue(parsed.category || parsed.product_type || payload?.existingCategory || '');
+  const rawTitle = sanitizeVisionValue(parsed.title || '').slice(0, 80);
 
-  const isAutomotive = resolvedType === ITEM_TYPES.RETAIL_AUTOMOTIVE;
-  const allowsWearable = resolvedType === ITEM_TYPES.AUTOGRAPHED_APPAREL || resolvedType === ITEM_TYPES.RETAIL_CLOTHING_FOOTWEAR;
-  const allowsPickguard = resolvedType === ITEM_TYPES.AUTOGRAPHED_MUSIC_INSTRUMENT || resolvedType === ITEM_TYPES.RETAIL_MUSIC_PRO_AUDIO;
-
-  const normalizedSpecs = {};
-  if (parsed.specs && typeof parsed.specs === 'object' && !Array.isArray(parsed.specs)) {
-    for (const [k, v] of Object.entries(parsed.specs)) {
-      const cleanK = sanitizeVisionValue(String(k || '')).slice(0, 80);
-      const cleanV = sanitizeVisionValue(String(v || '')).slice(0, 240);
-      if (cleanK && cleanV && !/^(n\/a|none|unknown)$/i.test(cleanV)) {
-        normalizedSpecs[cleanK] = cleanV;
-      }
-    }
-  }
-  if (parsed.upc && !normalizedSpecs.UPC) {
-    normalizedSpecs.UPC = sanitizeVisionValue(String(parsed.upc));
-  }
-  if (parsed.color && !normalizedSpecs.Color) {
-    normalizedSpecs.Color = sanitizeVisionValue(String(parsed.color));
-  }
-  if (parsed.dimensions && !normalizedSpecs.Dimensions) {
-    normalizedSpecs.Dimensions = sanitizeVisionValue(String(parsed.dimensions));
-  }
-
-  const featuresList = Array.isArray(parsed.features)
-    ? parsed.features.map(f => sanitizeVisionValue(String(f || ''))).filter(Boolean).slice(0, 8)
-    : [];
-
-  const extracted = {
-    item_type: resolvedType,
-    item_type_label: profile.label,
-    title: rawTitle.slice(0, 80),
-    brand: sanitizeVisionValue(String(parsed.brand || '')),
-    model: sanitizeVisionValue(String(parsed.model || '')),
-    product_type: rawCategory || (profile.categories[0] || ''),
-    condition: sanitizeVisionValue(String(parsed.condition || (profile.isMemorabilia ? 'Like New' : 'New / Unopened'))),
-    condition_header: sanitizeVisionValue(String(parsed.condition_header || '')),
-    condition_subheader: sanitizeVisionValue(String(parsed.condition_subheader || '')),
-    athlete: profile.isMemorabilia ? sanitizeVisionValue(String(parsed.athlete || '')) : '',
-    team_or_band: profile.isMemorabilia ? sanitizeVisionValue(String(parsed.team_or_band || '')) : '',
-    sport_genre: sanitizeVisionValue(String(parsed.sport_genre || '')),
-    authenticator: profile.isMemorabilia ? sanitizeVisionValue(String(parsed.authenticator || '')) : '',
-    cert_number: profile.isMemorabilia ? sanitizeVisionValue(String(parsed.cert_number || '')) : '',
-    inscription: profile.isMemorabilia ? sanitizeVisionValue(String(parsed.inscription || '')) : '',
-    size: allowsWearable ? sanitizeVisionValue(String(parsed.size || '')) : '',
-    is_wearable: allowsWearable ? Boolean(parsed.is_wearable ?? true) : false,
-    is_custom_jersey: resolvedType === ITEM_TYPES.AUTOGRAPHED_APPAREL ? Boolean(parsed.is_custom_jersey) : false,
-    is_pickguard_guitar: allowsPickguard ? Boolean(parsed.is_pickguard_guitar) : false,
-    upc: sanitizeVisionValue(String(parsed.upc || '')),
-    color: sanitizeVisionValue(String(parsed.color || '')),
-    dimensions: sanitizeVisionValue(String(parsed.dimensions || '')),
-    features: featuresList,
-    specs: normalizedSpecs,
-    compatibility: isAutomotive ? sanitizeVisionValue(String(parsed.compatibility || '')) : '',
-    included_in_sale: sanitizeVisionValue(String(parsed.included_in_sale || '')),
-    description: sanitizeVisionValue(String(parsed.description || '')),
-    confidence_notes: sanitizeVisionValue(String(parsed.confidence_notes || ''))
-  };
+  const extracted = normalizeExtractedItemPayload({
+    ...parsed,
+    title: rawTitle,
+    category: rawCategory,
+    product_type: rawCategory,
+    condition_notes: sanitizeVisionValue(String(parsed.condition_notes || parsed.condition_subheader || ''))
+  });
 
   return {
     success: true,
     extracted,
     images_analyzed: validImages.length,
-    rules_version: '2026.1'
+    rules_version: '2026.2'
   };
 }
 
@@ -883,12 +996,21 @@ export async function onRequestPost(context) {
     // Authenticate user via JWT session cookie / token_version check
     await requireAuth(request, env);
 
+    const body = await request.json().catch(() => ({}));
+
+    if (body?.mode === 'fetch_pristine_meta') {
+      try {
+        const result = await fetchPristineLotMetadata(body?.url);
+        return ok(result);
+      } catch (e) {
+        return err(e.message, e.statusCode || 400);
+      }
+    }
+
     const keys = resolveGeminiApiKeys(env);
     if (keys.length === 0) {
       return err('AI generation service is not configured (missing GEMINI_API_KEY).', 503);
     }
-
-    const body = await request.json().catch(() => ({}));
 
     if (body?.mode === 'extract_from_photos') {
       try {

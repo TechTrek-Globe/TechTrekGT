@@ -194,7 +194,19 @@ export function EditTabVineScout({ form, updateField, item }) {
             <input
               type="checkbox"
               checked={Boolean(form.is_vinescout)}
-              onChange={e => updateField('is_vinescout', e.target.checked)}
+              onChange={e => {
+                const checked = e.target.checked;
+                updateField('is_vinescout', checked);
+                if (!checked) {
+                  updateField('asin', '');
+                  updateField('order_id', '');
+                  updateField('etv', '');
+                  updateField('tax_cost', '');
+                  if (form.item_type === 'amazon_vine_retail') {
+                    updateField('item_type', '');
+                  }
+                }
+              }}
               className="rounded border-slate-700 text-teal-500 focus:ring-teal-400 h-4 w-4"
             />
             <span className="text-xs font-bold text-teal-300">Assign as VScout Item</span>

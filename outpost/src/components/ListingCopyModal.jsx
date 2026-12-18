@@ -20,7 +20,8 @@ import {
   computeUtf16Length
 } from '../utils/platformListingRules';
 import { ITEM_TYPES, resolveItemType, resolveDefaultItemCondition, resolveDefaultConditionNotes } from '../utils/itemCategories';
-import { PHASE2_ATTR_KEYS } from '../../functions/utils/itemTypeSchema';
+import { CLIENT_SETTABLE_ATTR_SET, normalizeConditionLabel } from '../../functions/utils/itemTypeSchema';
+import { applyExtractionToForm } from '../utils/itemFormMapper';
 import { parseAmazonProductContent } from '../utils/amazonParser';
 import { getFbPickupArea, setFbPickupArea as persistFbPickupArea } from '../utils/userSettings';
 import {
@@ -62,19 +63,7 @@ function extractAsinFromItem(item) {
   return '';
 }
 
-const CLIENT_SETTABLE_ATTR_ALLOWLIST = new Set([
-  'asin', 'order_id', 'etv', 'tax_cost', 'cert_verified', 'is_vinescout', 'cert_verified_at',
-  'brand', 'team_or_band', 'inscription', 'size', 'is_wearable', 'is_custom_jersey',
-  'is_pickguard_guitar', 'target_net', 'condition_header', 'condition_subheader',
-  'features', 'specs', 'model', 'included_in_sale', 'ai_middle_section',
-  'color', 'ink_color', 'signed_surface', 'signature_location', 'dimensions', 'frame_dimensions',
-  'source_lot_ref', 'jersey_style', 'colorway', 'jersey_number', 'equipment_model',
-  'case_included', 'guitar_type', 'instrument_finish', 'media_format', 'album_title',
-  'media_included', 'photo_finish', 'card_year', 'card_set', 'card_number',
-  'parallel_serial', 'card_grade', 'auto_grade',
-  'category_id', 'category_path', 'shipping_policy', 'return_policy', 'channel_meta',
-  ...PHASE2_ATTR_KEYS
-]);
+const CLIENT_SETTABLE_ATTR_ALLOWLIST = CLIENT_SETTABLE_ATTR_SET;
 
 const DRAFT_PRESERVE_KEYS = [
   'sku', 'category', 'item_subtype', 'quantity', 'best_listing_window',
@@ -117,6 +106,7 @@ export function ListingCopyModal({
   const [saveError, setSaveError] = useState('');
   const [showUnsavedDraftBanner, setShowUnsavedDraftBanner] = useState(false);
   const lastSessionRef = useRef({ itemId: null, isOpen: false });
+  const extractedExtraRef = useRef({});
 
   // Form Fields State
   const [itemType, setItemType] = useState('');
@@ -125,7 +115,7 @@ export function ListingCopyModal({
   const [productType, setProductType] = useState('');
   const [conditionHeader, setConditionHeader] = useState('');
   const [conditionSubheader, setConditionSubheader] = useState('');
-  const [condition, setCondition] = useState('Brand New / Excellent');
+  const [condition, setCondition] = useState('Like New');
   const [features, setFeatures] = useState('');
   const [specs, setSpecs] = useState('');
   const [compatibility, setCompatibility] = useState('');
@@ -217,10 +207,13 @@ export function ListingCopyModal({
     setItemType(resolvedItemType);
     setAsinInput(initialAsin);
 
+    extractedExtraRef.current = {};
     setTitle(item.item_name || '');
     setBrand(item.brand || parsedAttrs.brand || '');
     setProductType(item.category && item.category !== 'General' ? item.category : (parsedAttrs.category || ''));
-    const resolvedCond = item.item_condition || item.condition || parsedAttrs.condition || resolveDefaultItemCondition(item) || 'Brand New / Excellent';
+    const resolvedCond = normalizeConditionLabel(
+      item.item_condition || item.condition || parsedAttrs.condition || resolveDefaultItemCondition(item) || 'Like New'
+    ) || 'Like New';
     const isStrictBrandNew = /^(?:new|brand new|new \/ unopened)$/i.test(resolvedCond.trim());
     setCondition(resolvedCond);
     setConditionHeader(parsedAttrs.condition_header || (isStrictBrandNew ? 'BRAND NEW IN ORIGINAL UNOPENED BOX' : ''));
@@ -429,7 +422,8 @@ export function ListingCopyModal({
         category_path: ebayCategoryPath?.trim() || null,
         shipping_policy: shippingPolicy?.trim() || null,
         return_policy: returnPolicy?.trim() || null,
-        channel_meta: Object.keys(channelMeta || {}).length > 0 ? channelMeta : null
+        channel_meta: Object.keys(channelMeta || {}).length > 0 ? channelMeta : null,
+        ...(extractedExtraRef.current || {})
       };
 
       const settableAttributes = {};
@@ -439,8 +433,16 @@ export function ListingCopyModal({
         }
       }
 
+      const extraTopLevel = {};
+      for (const topKey of ['item_subtype', 'auth_type', 'cert_verification_url', 'framing_status', 'source_vendor', 'best_listing_window']) {
+        if (extractedExtraRef.current?.[topKey]) {
+          extraTopLevel[topKey] = extractedExtraRef.current[topKey];
+        }
+      }
+
       const payload = {
         ...preservedDraftFields,
+        ...extraTopLevel,
         ...listingFields,
         attributes: settableAttributes
       };
@@ -661,64 +663,85 @@ export function ListingCopyModal({
 
   const handleApplyPhotoExtraction = (extracted, overwrite = false) => {
     if (!extracted) return;
-    const pick = (cur, next) => {
-      const cleanNext = String(next || '').trim();
-      if (!cleanNext) return cur;
-      return (overwrite || !String(cur || '').trim()) ? cleanNext : cur;
+    const currentSnapshot = {
+      item_name: title,
+      item_type: itemType,
+      category: productType,
+      brand,
+      item_condition: condition,
+      condition_header: conditionHeader,
+      condition_subheader: conditionSubheader,
+      athlete_person: athlete,
+      team_or_band: teamOrBand,
+      sport_genre: sportOrGenre,
+      authenticator,
+      cert_number: certNumber,
+      inscription,
+      size,
+      is_wearable: isWearable,
+      is_custom_jersey: isCustomJersey,
+      is_pickguard_guitar: isPickguardSignedGuitar,
+      features,
+      specs,
+      compatibility,
+      included_in_sale: includedInSale,
+      image_url: pulledImageUrl,
+      image_urls: pulledImages,
+      ...(extractedExtraRef.current || {})
     };
+    const { patch } = applyExtractionToForm(currentSnapshot, extracted, {
+      overwrite,
+      mergeAspectsIntoSpecs
+    });
 
-    if (extracted.item_type && (overwrite || !itemType)) {
-      handleChangeItemType(extracted.item_type);
-    }
-    if (extracted.title) {
-      const nextTitle = pick(title, extracted.title);
-      setTitle(nextTitle);
+    if (patch.item_type) handleChangeItemType(patch.item_type);
+    if (patch.item_name) {
+      setTitle(patch.item_name);
       if (overwrite || !customEbayTitle.trim()) {
-        setCustomEbayTitle(String(extracted.title).slice(0, 80));
+        setCustomEbayTitle(String(patch.item_name).slice(0, 80));
       }
     }
-    setBrand(prev => pick(prev, extracted.brand));
-    setProductType(prev => pick(prev, extracted.product_type));
-    if (extracted.condition && (overwrite || !condition)) {
-      setCondition(extracted.condition);
+    if (patch.brand !== undefined) setBrand(patch.brand);
+    if (patch.category !== undefined) setProductType(patch.category);
+    if (patch.item_condition !== undefined) setCondition(patch.item_condition);
+    if (patch.condition_header !== undefined) setConditionHeader(patch.condition_header);
+    if (patch.condition_subheader !== undefined) setConditionSubheader(patch.condition_subheader);
+    if (patch.athlete_person !== undefined) setAthlete(patch.athlete_person);
+    if (patch.team_or_band !== undefined) setTeamOrBand(patch.team_or_band);
+    if (patch.sport_genre !== undefined) setSportOrGenre(patch.sport_genre);
+    if (patch.authenticator !== undefined) setAuthenticator(patch.authenticator);
+    if (patch.cert_number !== undefined) setCertNumber(patch.cert_number);
+    if (patch.inscription !== undefined) setInscription(patch.inscription);
+    if (patch.size !== undefined) setSize(patch.size);
+    if (patch.is_wearable !== undefined) setIsWearable(Boolean(patch.is_wearable));
+    if (patch.is_custom_jersey !== undefined) setIsCustomJersey(Boolean(patch.is_custom_jersey));
+    if (patch.is_pickguard_guitar !== undefined) setIsPickguardSignedGuitar(Boolean(patch.is_pickguard_guitar));
+    if (patch.features !== undefined) setFeatures(patch.features);
+    if (patch.specs !== undefined) setSpecs(patch.specs);
+    if (patch.compatibility !== undefined) setCompatibility(patch.compatibility);
+    if (patch.included_in_sale !== undefined) setIncludedInSale(patch.included_in_sale);
+    if (extracted.description && (overwrite || !String(description || '').trim())) {
+      setDescription(extracted.description);
     }
-    setConditionHeader(prev => pick(prev, extracted.condition_header));
-    setConditionSubheader(prev => pick(prev, extracted.condition_subheader));
-    setAthlete(prev => pick(prev, extracted.athlete));
-    setTeamOrBand(prev => pick(prev, extracted.team_or_band));
-    setSportOrGenre(prev => pick(prev, extracted.sport_genre));
-    setAuthenticator(prev => pick(prev, extracted.authenticator));
-    setCertNumber(prev => pick(prev, extracted.cert_number));
-    setInscription(prev => pick(prev, extracted.inscription));
-    setSize(prev => pick(prev, extracted.size));
-    if (overwrite) {
-      setIsWearable(Boolean(extracted.is_wearable));
-      setIsCustomJersey(Boolean(extracted.is_custom_jersey));
-      setIsPickguardSignedGuitar(Boolean(extracted.is_pickguard_guitar));
-    } else {
-      if (extracted.is_wearable) setIsWearable(true);
-      if (extracted.is_custom_jersey) setIsCustomJersey(true);
-      if (extracted.is_pickguard_guitar) setIsPickguardSignedGuitar(true);
+    if (patch.image_url) setPulledImageUrl(patch.image_url);
+    if (Array.isArray(patch.image_urls) && patch.image_urls.length > 0) {
+      setPulledImages(patch.image_urls);
     }
-    if (Array.isArray(extracted.features) && extracted.features.length > 0) {
-      const featText = extracted.features.join('\n');
-      setFeatures(prev => (overwrite || !prev.trim()) ? featText : prev);
+
+    // Preserve extra extracted attributes (color, dimensions, upc, ink_color, signature_location, etc.) for save sync
+    const extraKeys = [
+      'color', 'colorway', 'dimensions', 'upc', 'item_subtype', 'auth_type', 'cert_verification_url',
+      'ink_color', 'signature_location', 'signed_surface', 'jersey_style', 'jersey_number',
+      'equipment_model', 'framing_status', 'frame_dimensions', 'photo_finish', 'guitar_type',
+      'instrument_finish', 'media_format', 'album_title', 'case_included', 'media_included',
+      'card_year', 'card_set', 'card_number', 'parallel_serial', 'card_grade', 'auto_grade',
+      'source_vendor', 'source_lot_ref', 'best_listing_window'
+    ];
+    const nextExtra = { ...(extractedExtraRef.current || {}) };
+    for (const k of extraKeys) {
+      if (patch[k] !== undefined) nextExtra[k] = patch[k];
     }
-    if (extracted.specs && typeof extracted.specs === 'object' && Object.keys(extracted.specs).length > 0) {
-      const aspectArr = Object.entries(extracted.specs).map(([name, value]) => ({ name, value }));
-      setSpecs(prev => (overwrite || !prev.trim())
-        ? aspectArr.map(a => `${a.name}: ${a.value}`).join('\n')
-        : mergeAspectsIntoSpecs(prev, aspectArr));
-    }
-    setCompatibility(prev => pick(prev, extracted.compatibility));
-    setIncludedInSale(prev => pick(prev, extracted.included_in_sale));
-    setDescription(prev => pick(prev, extracted.description));
-    if (extracted.image_url) {
-      setPulledImageUrl(prev => pick(prev, extracted.image_url));
-    }
-    if (Array.isArray(extracted.image_urls) && extracted.image_urls.length > 0) {
-      setPulledImages(prev => (overwrite || !Array.isArray(prev) || prev.length === 0) ? extracted.image_urls : prev);
-    }
+    extractedExtraRef.current = nextExtra;
   };
 
   const handleUpsertChannelStatus = async ({ platformKey, platformName, externalListingId, listingUrl, status, metaPatch }) => {

@@ -4,7 +4,8 @@ import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
   DEFAULT_EST_SHIPPING_COST,
-  DEFAULT_TARGET_MARGIN_PCT
+  DEFAULT_TARGET_MARGIN_PCT,
+  enforceMinShippingCost
 } from '../../functions/utils/constants.js';
 
 /**
@@ -230,11 +231,15 @@ export function extractMetadataFromTitle(title) {
   }
 
   // 2. Category inference (specific tokens checked before broader parent categories)
-  if (/\b(jersey|uniform)\b/i.test(t)) result.category = 'Jersey';
+  if (/\b(custom\s+(?:stitched\s+)?jersey)\b/i.test(t)) result.category = 'Custom Jersey';
+  else if (/\b(jersey|uniform)\b/i.test(t)) result.category = 'Jersey';
+  else if (/\b(trunks|fight\s+shorts|boxing\s+shorts|mma\s+shorts)\b/i.test(t)) result.category = 'Trunks / Shorts';
   else if (/\b(framed\s*photo)\b/i.test(t)) result.category = 'Framed Photo';
   else if (/\b(album\s*flat|12x12)\b/i.test(t)) result.category = 'Album Flat';
   else if (/\b(cd\b|vinyl|lp\b|record\s+album)\b/i.test(t)) result.category = 'CD / Vinyl';
   else if (/\b(photo|8x10|11x14|16x20|picture|print|lithograph|litho)\b/i.test(t)) result.category = 'Photo';
+  else if (/\b(sealed\s+wax|hobby\s+box|blaster\s+box|mega\s+box)\b/i.test(t)) result.category = 'Sealed Wax / Box';
+  else if (/\b(comic\s*book|cgc\s+\d|cbcs\s+\d)\b/i.test(t)) result.category = 'Comic Book';
   else if (/\b(card|rc|rookie|prizm|optic|hoops|topps|bowman|panini|fleer|slab|gem|graded)\b/i.test(t)) result.category = 'Card';
   else if (/\b(basketball|spalding\s+basketball|wilson\s+basketball)\b/i.test(t)) result.category = 'Basketball';
   else if (/\b(baseball|rawlings|official\s+league|omlb)\b/i.test(t)) result.category = 'Baseball';
@@ -250,7 +255,9 @@ export function extractMetadataFromTitle(title) {
   else if (/\b(guitar|stratocaster|telecaster|les\s+paul|acoustic)\b/i.test(t)) result.category = 'Guitar';
   else if (/\b(drumhead|drum\s*head)\b/i.test(t)) result.category = 'Drumhead';
   else if (/\b(drum\s*stick|drumstick)\b/i.test(t)) result.category = 'Drum Stick';
-  else if (/\b(funko|pop)\b/i.test(t)) result.category = 'Other';
+  else if (/\b(funko|pop!|pop\s+#?\d)\b/i.test(t)) result.category = 'Funko Pop';
+  else if (/\b(diecast|die-cast|1:24\s+car)\b/i.test(t)) result.category = 'Diecast';
+  else if (/\b(hat|cap|snapback|fitted)\b/i.test(t)) result.category = 'Hat / Cap';
   else result.category = 'Other Memorabilia';
 
   // 3. Sport / Genre inference
@@ -491,7 +498,10 @@ export async function parseAuctionWorkbook(buffer, onProgress = null) {
         platform: String(rawPlatform || 'eBay').trim(),
         platform_fee_pct: parseCleanNumber(getRowValue(row, invHeaderMap, ['platformfeepct', 'platformfee']), DEFAULT_PLATFORM_FEE_PCT),
         platform_flat_fee: parseCleanNumber(getRowValue(row, invHeaderMap, ['platformflatfee']), DEFAULT_PLATFORM_FLAT_FEE),
-        est_shipping_cost: parseCleanNumber(getRowValue(row, invHeaderMap, ['estshippingcost', 'estshipping']), DEFAULT_EST_SHIPPING_COST),
+        est_shipping_cost: enforceMinShippingCost(
+          parseCleanNumber(getRowValue(row, invHeaderMap, ['estshippingcost', 'estshipping']), DEFAULT_EST_SHIPPING_COST),
+          DEFAULT_EST_SHIPPING_COST
+        ),
         boost_pct: parseCleanNumber(getRowValue(row, invHeaderMap, ['boostpct', 'boost']), 0),
         min_sell_price: parseCleanNumber(getRowValue(row, invHeaderMap, ['minsellprice']), 0),
         suggested_list_price: parseCleanNumber(getRowValue(row, invHeaderMap, ['suggestedlistprice']), 0),
@@ -534,7 +544,7 @@ export async function parseAuctionWorkbook(buffer, onProgress = null) {
     if (item.min_sell_price === 0) {
       const floors = computePricingFloors({
         true_total_cost: item.true_total_cost || 0,
-        est_shipping_cost: item.est_shipping_cost || 0,
+        est_shipping_cost: enforceMinShippingCost(item.est_shipping_cost, DEFAULT_EST_SHIPPING_COST),
         platform_flat_fee: item.platform_flat_fee || 0,
         platform_fee_pct: item.platform_fee_pct || 0,
         boost_pct: item.boost_pct || 0,

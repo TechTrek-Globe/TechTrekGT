@@ -1,6 +1,7 @@
 import { requireAuth, withAuth, ok, err, isValidPrefixedId } from '../../utils/guard.js';
 import { computeItemProration, computePricingFloors, validateNonNegativeMoney } from '../../utils/auction.js';
-import { CHUNK_SIZE } from '../../utils/constants.js';
+import { CHUNK_SIZE, enforceMinShippingCost } from '../../utils/constants.js';
+import { getSmartShippingDefault } from '../../utils/itemTypeSchema.js';
 
 // ============================================================
 // GET    /api/invoices/:id  - get single invoice with items
@@ -108,9 +109,13 @@ export async function onRequestPut(context) {
     const itemsList = existing.results || [];
     for (const item of itemsList) {
       const proration = computeItemProration({ unit_price: item.unit_price }, updatedInvoice, itemsList.length);
+      const effectiveEstShip = enforceMinShippingCost(
+        item.est_shipping_cost,
+        getSmartShippingDefault(item.item_type, item.category, item.framing_status).est_shipping_cost
+      );
       const pricing   = computePricingFloors({
         true_total_cost:  proration.true_total_cost,
-        est_shipping_cost: item.est_shipping_cost || 0,
+        est_shipping_cost: effectiveEstShip,
         platform_flat_fee: item.platform_flat_fee || 0,
         platform_fee_pct:  item.platform_fee_pct  || 0,
         boost_pct:         item.boost_pct         || 0,
@@ -121,12 +126,13 @@ export async function onRequestPut(context) {
         env.DB.prepare(`
           UPDATE auction_items
           SET proration_weight = ?, prorated_discount = ?, prorated_shipping = ?,
-              prorated_tax = ?, true_total_cost = ?,
+              prorated_tax = ?, true_total_cost = ?, est_shipping_cost = ?,
               min_sell_price = ?, suggested_list_price = ?, updated_at = datetime('now')
           WHERE id = ? AND user_id = ?
         `).bind(
           proration.proration_weight, proration.prorated_discount,
           proration.prorated_shipping, proration.prorated_tax, proration.true_total_cost,
+          effectiveEstShip,
           pricing.min_sell_price, pricing.suggested_list_price,
           item.id, payload.userId
         )

@@ -9,7 +9,12 @@ import {
 import { ALL_STATUSES, LISTING_FORMATS, LISTING_STATUSES } from '../../utils/constants';
 import { fmtCurrency, formatPercent } from '../../utils/formulaPreview';
 import { computeTargetPriceFromMargin, compareChannelEconomics } from '../../utils/feeEngine';
-import { DEFAULT_PLATFORM_FEE_PCT, DEFAULT_PLATFORM_FLAT_FEE } from '../../../functions/utils/constants.js';
+import {
+  DEFAULT_PLATFORM_FEE_PCT,
+  DEFAULT_PLATFORM_FLAT_FEE,
+  DEFAULT_EST_SHIPPING_COST,
+  enforceMinShippingCost
+} from '../../../functions/utils/constants.js';
 import { MarginHealthBadge } from '../inventory/MarginHealthBadge';
 import { createEbayListingApi } from '../../utils/auctionApi';
 import { BundleTieCard } from './BundleTieCard';
@@ -140,7 +145,7 @@ export function EditTabFinancials({
   const isReconciled = Boolean(sale?.fee_reconciled_at || reconciliation?.id || item?.fee_reconciled_at);
 
   // Outbound fulfillment & platform assumptions (pre-sale listing)
-  const estShippingCost = parseFloat(form.est_shipping_cost) || 0;
+  const estShippingCost = enforceMinShippingCost(form.est_shipping_cost);
   const targetMarginPct = (parseFloat(form.target_margin_pct) || 15) / 100;
   const platformFeePct = (parseFloat(form.platform_fee_pct) || DEFAULT_PLATFORM_FEE_PCT * 100) / 100;
   const promotedRate = parseFloat(form.ebay_promoted_rate) || 0;
@@ -1291,12 +1296,12 @@ export function EditTabFinancials({
               <label className="block text-xs font-bold text-slate-300 flex items-center justify-between">
                 <span>Est. Outbound Label Cost ($)</span>
                 <span className="text-[10px] text-amber-400/90 font-mono">
-                  {estShippingCost > 0 ? `-$${Number(estShippingCost).toFixed(2)} Expense` : '$0.00 (No Label)'}
+                  {`-$${Number(estShippingCost).toFixed(2)} Expense (min $${DEFAULT_EST_SHIPPING_COST.toFixed(2)})`}
                 </span>
               </label>
 
               <div className="flex items-center gap-1.5 flex-wrap">
-                {['0.00', '4.50', '8.50', '15.95'].map(val => (
+                {['6.95', '9.95', '14.50', '18.00'].map(val => (
                   <button
                     key={val}
                     type="button"
@@ -1317,11 +1322,17 @@ export function EditTabFinancials({
                 <input
                   type="number"
                   step="0.01"
-                  min="0"
+                  min="6.95"
                   value={form.est_shipping_cost ?? ''}
                   onChange={e => updateField('est_shipping_cost', e.target.value)}
+                  onBlur={() => {
+                    const clamped = enforceMinShippingCost(form.est_shipping_cost).toFixed(2);
+                    if (clamped !== String(form.est_shipping_cost ?? '')) {
+                      updateField('est_shipping_cost', clamped, true);
+                    }
+                  }}
                   className="input-field text-xs pl-8 font-mono text-slate-200 bg-slate-950"
-                  placeholder="0.00"
+                  placeholder="6.95"
                 />
               </div>
             </div>

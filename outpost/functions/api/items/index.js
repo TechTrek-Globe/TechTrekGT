@@ -1,5 +1,7 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { cleanItemName, cleanAthleteName } from '../../utils/auction.js';
+import { enforceMinShippingCost } from '../../utils/constants.js';
+import { resolveItemType, getSmartShippingDefault } from '../../utils/itemTypeSchema.js';
 
 // ============================================================
 // GET /api/items  - list all items for authenticated user
@@ -77,11 +79,16 @@ export async function onRequestGet(context) {
 
     const cleanedItems = (rows.results || []).map(rawRow => {
       const { _inv_json, _sale_json, _recon_json, ...row } = rawRow;
+      const effType = row.item_type || resolveItemType(row.category, row.item_name, Boolean(row.is_vinescout));
       return {
         ...row,
         ...parseJsonSafe(_inv_json),
         ...parseJsonSafe(_sale_json),
         ...parseJsonSafe(_recon_json),
+        est_shipping_cost: enforceMinShippingCost(
+          row.est_shipping_cost,
+          getSmartShippingDefault(effType, row.category, row.framing_status).est_shipping_cost
+        ),
         item_name: cleanItemName(row.item_name),
         athlete_person: cleanAthleteName(row.athlete_person)
       };

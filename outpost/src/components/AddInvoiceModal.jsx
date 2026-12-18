@@ -7,17 +7,22 @@ import { createInvoice } from '../utils/auctionApi';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
-  DEFAULT_TARGET_MARGIN_PCT
+  DEFAULT_TARGET_MARGIN_PCT,
+  enforceMinShippingCost
 } from '../../functions/utils/constants.js';
 import { computeItemProration, computePricingFloors } from '../utils/formulaPreview';
 import { CatalogSearchDropdown } from './inventory/CatalogSearchDropdown';
 import {
   ALL_ITEM_CATEGORIES,
+  MEMORABILIA_CATEGORIES,
+  GENERAL_CATEGORIES,
   ITEM_CONDITIONS,
+  ITEM_TYPE_PROFILES,
   PREP_STATUSES,
   SOURCE_VENDORS,
   isMemorabiliaCategory,
   isPristineAuctionItem,
+  normalizeConditionLabel,
   resolveDefaultItemCondition,
   resolveItemType,
   getSmartShippingDefault
@@ -28,19 +33,22 @@ import { DynamicItemFields } from './forms/DynamicItemFields';
 const CATEGORIES = ALL_ITEM_CATEGORIES;
 const AUTHENTICATORS = ['', ...CANONICAL_AUTHENTICATORS.map(a => a.id)];
 const STATUSES = ['Available', 'Listed', 'Kept for Self', 'Returned'];
+const MEMORABILIA_PROFILES = Object.values(ITEM_TYPE_PROFILES).filter(p => p.group === 'memorabilia');
+const RETAIL_PROFILES = Object.values(ITEM_TYPE_PROFILES).filter(p => p.group !== 'memorabilia');
 
 const emptyItem = () => ({
   _key: crypto.randomUUID(),
-  item_name: '', category: 'Jersey', sport_genre: '', athlete_person: '',
+  item_name: '', category: 'Jersey', item_type: '', sport_genre: '', athlete_person: '',
   authenticator: 'JSA', cert_number: '', unit_price: '',
   item_condition: '', prep_status: 'Ready', storage_location: '', image_url: '',
-  framing_status: '', inscription: '', upc: '', weight_oz: '',
+  framing_status: '', inscription: '', size: '', jersey_style: '', upc: '', weight_oz: '',
   platform: 'eBay', boost_pct: 0, est_shipping_cost: 6.95,
   target_margin_pct: DEFAULT_TARGET_MARGIN_PCT, status: 'Available',
   notes: '', best_listing_window: '',
   _shippingTouched: false,
   _conditionTouched: false,
   _forceMemorabilia: false,
+  _itemTypeTouched: false,
   // preview-only (computed client-side)
   _preview: null
 });
@@ -96,7 +104,10 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
       const proration = computeItemProration({ unit_price: price }, inv);
       const pricing   = computePricingFloors({
         true_total_cost:   proration.true_total_cost,
-        est_shipping_cost: parseFloat(it.est_shipping_cost) || 0,
+        est_shipping_cost: enforceMinShippingCost(
+          it.est_shipping_cost,
+          getSmartShippingDefault(it.item_type || resolveItemType(it.category, it.item_name), it.category, it.framing_status).est_shipping_cost
+        ),
         platform_flat_fee: plat.flat_fee || 0,
         platform_fee_pct:  plat.fee_pct  || 0,
         boost_pct:         parseFloat(it.boost_pct) || 0,
@@ -139,6 +150,19 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
         return { ...i, item_name: val, item_condition: autoCond || i.item_condition };
       }
     }
+    if (field === 'item_type') {
+      const resolvedNext = val || resolveItemType(i.category, i.item_name);
+      const isMemProfile = Boolean(ITEM_TYPE_PROFILES[resolvedNext]?.isMemorabilia);
+      const smartDefaults = getSmartShippingDefault(resolvedNext, i.category, i.framing_status);
+      return {
+        ...i,
+        item_type: val,
+        _itemTypeTouched: Boolean(val),
+        est_shipping_cost: i._shippingTouched ? i.est_shipping_cost : smartDefaults.est_shipping_cost,
+        weight_oz: i.weight_oz === '' ? smartDefaults.weight_oz : i.weight_oz,
+        authenticator: isMemProfile && !i.authenticator ? 'JSA' : i.authenticator
+      };
+    }
     return { ...i, [field]: val };
   }));
 
@@ -146,7 +170,7 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
     setItems(prev => prev.map(i => {
       if (i._key !== key) return i;
       const isMem = isMemorabiliaCategory(newCat, i.item_name) || i._forceMemorabilia;
-      const nextType = resolveItemType(newCat, i.item_name);
+      const nextType = i._itemTypeTouched && i.item_type ? i.item_type : resolveItemType(newCat, i.item_name);
       const smartDefaults = getSmartShippingDefault(nextType, newCat, i.framing_status);
       const nextShip = i._shippingTouched ? i.est_shipping_cost : smartDefaults.est_shipping_cost;
       const nextWeight = i.weight_oz === '' ? smartDefaults.weight_oz : i.weight_oz;
@@ -159,6 +183,7 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
       return {
         ...i,
         category: newCat,
+        item_type: i._itemTypeTouched ? i.item_type : '',
         est_shipping_cost: nextShip,
         weight_oz: nextWeight,
         authenticator: nextAuth
@@ -235,15 +260,17 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
           return {
             item_name:         it.item_name.trim(),
             category:          it.category,
-            item_type:         resolveItemType(it.category, it.item_name),
+            item_type:         it.item_type || resolveItemType(it.category, it.item_name),
             sport_genre:       it.sport_genre || undefined,
             athlete_person:    it.athlete_person || undefined,
             authenticator:     it.authenticator || undefined,
             cert_number:       it.cert_number || undefined,
-            item_condition:    it.item_condition || undefined,
+            item_condition:    it.item_condition ? normalizeConditionLabel(it.item_condition) : undefined,
             prep_status:       it.prep_status || 'Ready',
             framing_status:    it.framing_status || undefined,
             inscription:       it.inscription?.trim() || undefined,
+            size:              it.size?.trim() || undefined,
+            jersey_style:      it.jersey_style || undefined,
             upc:               it.upc?.trim() || undefined,
             weight_oz:         it.weight_oz !== '' ? parseFloat(it.weight_oz) : undefined,
             storage_location:  it.storage_location?.trim() || undefined,
@@ -253,7 +280,10 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
             platform:          it.platform,
             platform_fee_pct:  plat.fee_pct,
             platform_flat_fee: plat.flat_fee,
-            est_shipping_cost: parseFloat(it.est_shipping_cost) || 0,
+            est_shipping_cost: enforceMinShippingCost(
+              it.est_shipping_cost,
+              getSmartShippingDefault(it.item_type || resolveItemType(it.category, it.item_name), it.category, it.framing_status).est_shipping_cost
+            ),
             boost_pct:         parseFloat(it.boost_pct) || 0,
             target_margin_pct: parseFloat(it.target_margin_pct) || 0,
             status:            it.status,
@@ -383,7 +413,8 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
           <div className="p-6">
             <div className="space-y-4 max-h-[60vh] overflow-y-auto pr-1">
               {items.map((it, idx) => {
-                const showMemFields = isMemorabiliaCategory(it.category, it.item_name) || it._forceMemorabilia || Boolean(it.athlete_person || it.cert_number);
+                const effectiveItemType = it.item_type || resolveItemType(it.category, it.item_name);
+                const showMemFields = Boolean(ITEM_TYPE_PROFILES[effectiveItemType]?.isMemorabilia) || isMemorabiliaCategory(it.category, it.item_name) || it._forceMemorabilia || Boolean(it.athlete_person || it.cert_number);
                 return (
                 <div key={it._key} className="glass-card-light rounded-xl p-4 relative hover-border-amber">
                   <div className="flex items-center justify-between mb-3 flex-wrap gap-2">
@@ -442,7 +473,33 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
                     {/* Category */}
                     <div className="col-span-12 sm:col-span-4">
                       <select id={`item-cat-${idx}`} className="input-field text-sm" value={it.category} onChange={e => handleCategoryChange(it._key, e.target.value)}>
-                        {CATEGORIES.map(c => <option key={c}>{c}</option>)}
+                        <optgroup label="Memorabilia &amp; Collectibles">
+                          {MEMORABILIA_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                        </optgroup>
+                        <optgroup label="General &amp; Retail">
+                          {GENERAL_CATEGORIES.map(c => <option key={c} value={c}>{c}</option>)}
+                        </optgroup>
+                      </select>
+                    </div>
+
+                    {/* Item Profile Override */}
+                    <div className="col-span-12 sm:col-span-4">
+                      <select
+                        id={`item-type-${idx}`}
+                        className="input-field text-sm"
+                        value={it.item_type || ''}
+                        onChange={e => updateItem(it._key, 'item_type', e.target.value)}
+                        title="Schema profile (auto-matched from category unless overridden)"
+                      >
+                        <option value="">
+                          Auto Profile ({ITEM_TYPE_PROFILES[resolveItemType(it.category, it.item_name)]?.label || 'General'})
+                        </option>
+                        <optgroup label="Memorabilia &amp; Collectibles">
+                          {MEMORABILIA_PROFILES.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+                        </optgroup>
+                        <optgroup label="Retail &amp; Amazon">
+                          {RETAIL_PROFILES.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
+                        </optgroup>
                       </select>
                     </div>
 
@@ -519,7 +576,25 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
                     <div className="col-span-12 sm:col-span-4">
                       <div className="relative">
                         <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-sm font-bold pointer-events-none">$</span>
-                        <input id={`item-ship-${idx}`} type="number" step="0.01" min="0" className="input-field text-sm pl-8" placeholder="Est. shipping" value={it.est_shipping_cost} onChange={e => updateItem(it._key, 'est_shipping_cost', e.target.value)} />
+                        <input
+                          id={`item-ship-${idx}`}
+                          type="number"
+                          step="0.01"
+                          min="6.95"
+                          className="input-field text-sm pl-8"
+                          placeholder="6.95"
+                          value={it.est_shipping_cost}
+                          onChange={e => updateItem(it._key, 'est_shipping_cost', e.target.value)}
+                          onBlur={e => {
+                            const clamped = enforceMinShippingCost(
+                              e.target.value,
+                              getSmartShippingDefault(it.item_type || resolveItemType(it.category, it.item_name), it.category, it.framing_status).est_shipping_cost
+                            );
+                            if (String(it.est_shipping_cost) !== clamped.toFixed(2)) {
+                              updateItem(it._key, 'est_shipping_cost', clamped.toFixed(2));
+                            }
+                          }}
+                        />
                       </div>
                     </div>
 
@@ -571,7 +646,7 @@ export function AddInvoiceModal({ open, isOpen, platforms = [], onClose, onCreat
                     {/* Schema-driven intake fields */}
                     <DynamicItemFields
                       mode="intake"
-                      itemType={resolveItemType(it.category, it.item_name)}
+                      itemType={effectiveItemType}
                       values={it}
                       onChange={(field, val) => updateItem(it._key, field, val)}
                       excludeKeys={['team_or_band']}

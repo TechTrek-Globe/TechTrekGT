@@ -6,18 +6,20 @@ import {
   DEFAULT_PLATFORM_FLAT_FEE,
   DEFAULT_EST_SHIPPING_COST,
   DEFAULT_TARGET_MARGIN_PCT,
-  CHUNK_SIZE
+  CHUNK_SIZE,
+  enforceMinShippingCost
 } from '../../utils/constants.js';
 import { generateSku } from '../utils/sku.js';
 import { prepareImportFileArchive } from '../../utils/importBatches.js';
-import { CLIENT_SETTABLE_ATTR_KEYS } from '../items/[id].js';
 import { isPristineAuctionItem, resolveDefaultItemCondition } from '../../../src/utils/itemCategories.js';
 import {
+  CLIENT_SETTABLE_ATTR_KEYS,
   PHASE2_ATTR_KEYS,
   ITEM_TYPE_IDS,
   resolveItemType,
   computeAddonCost,
-  sanitizeItemAttributes
+  sanitizeItemAttributes,
+  getSmartShippingDefault
 } from '../../utils/itemTypeSchema.js';
 
 const MAX_RECORDS_PER_COLLECTION = 500;
@@ -349,7 +351,8 @@ export async function onRequestPost(context) {
 
         const exFeePct = Number.isFinite(Number(matchedExisting.platform_fee_pct)) ? Number(matchedExisting.platform_fee_pct) : DEFAULT_PLATFORM_FEE_PCT;
         const exFlatFee = Number.isFinite(Number(matchedExisting.platform_flat_fee)) ? Number(matchedExisting.platform_flat_fee) : DEFAULT_PLATFORM_FLAT_FEE;
-        const exEstShip = Number.isFinite(Number(matchedExisting.est_shipping_cost)) ? Number(matchedExisting.est_shipping_cost) : DEFAULT_EST_SHIPPING_COST;
+        const exSmartShip = getSmartShippingDefault(matchedExisting.item_type, matchedExisting.category, matchedExisting.framing_status).est_shipping_cost;
+        const exEstShip = enforceMinShippingCost(matchedExisting.est_shipping_cost, exSmartShip);
         const exBoost = Number(matchedExisting.boost_pct) || 0;
         const exTargetMargin = Number.isFinite(Number(matchedExisting.target_margin_pct)) ? Number(matchedExisting.target_margin_pct) : DEFAULT_TARGET_MARGIN_PCT;
         const floors = computePricingFloors({
@@ -367,13 +370,13 @@ export async function onRequestPost(context) {
           `UPDATE auction_items
            SET unit_price = ?, item_base_total = ?, proration_weight = ?,
                prorated_discount = ?, prorated_shipping = ?, prorated_tax = ?,
-               true_total_cost = ?, min_sell_price = ?, suggested_list_price = ?,
+               true_total_cost = ?, est_shipping_cost = ?, min_sell_price = ?, suggested_list_price = ?,
                updated_at = datetime('now'), import_batch_id = ?
            WHERE id = ? AND user_id = ?`
         ).bind(
           up, bt, prorationWeight,
           proratedDiscount, proratedShipping, proratedTax,
-          tc, newMinSell, newSugList,
+          tc, exEstShip, newMinSell, newSugList,
           importBatchId, itemId, userId
         ));
         continue;
@@ -383,9 +386,16 @@ export async function onRequestPost(context) {
       const itemSku=skuMap.get(i)||null;
       if(it.item_name)itemMap.set(it.item_name,itemId);
       itemMap.set(itemId,itemId);
+      const rawCat = it.category ? String(it.category).trim() : '';
+      const normalizedCategory = (!rawCat || rawCat === 'Memorabilia') ? 'Other Memorabilia' : rawCat;
+      const preVineFlag = Boolean(it.is_vinescout || it.attributes?.is_vinescout);
+      const itemTypeVal = (it.item_type && ITEM_TYPE_IDS.includes(it.item_type))
+        ? it.item_type
+        : resolveItemType(normalizedCategory, it.item_name || it.title || '', preVineFlag);
       const feePct = Number.isFinite(Number(it.platform_fee_pct)) ? Number(it.platform_fee_pct) : DEFAULT_PLATFORM_FEE_PCT;
       const flatFee = Number.isFinite(Number(it.platform_flat_fee)) ? Number(it.platform_flat_fee) : DEFAULT_PLATFORM_FLAT_FEE;
-      const estShip = Number.isFinite(Number(it.est_shipping_cost)) ? Number(it.est_shipping_cost) : DEFAULT_EST_SHIPPING_COST;
+      const smartShipDef = getSmartShippingDefault(itemTypeVal, normalizedCategory, it.framing_status).est_shipping_cost;
+      const estShip = enforceMinShippingCost(it.est_shipping_cost, smartShipDef);
       const boost = Number(it.boost_pct) || 0;
       const targetMargin = Number.isFinite(Number(it.target_margin_pct)) ? Number(it.target_margin_pct) : DEFAULT_TARGET_MARGIN_PCT;
       let minSell = Number(it.min_sell_price) || 0;
@@ -402,8 +412,6 @@ export async function onRequestPost(context) {
         minSell = floors.min_sell_price || 0;
         sugList = floors.suggested_list_price || 0;
       }
-      const rawCat = it.category ? String(it.category).trim() : '';
-      const normalizedCategory = (!rawCat || rawCat === 'Memorabilia') ? 'Other Memorabilia' : rawCat;
       const attrObj = (it.attributes && typeof it.attributes === 'object' && !Array.isArray(it.attributes))
         ? { ...it.attributes }
         : {};
@@ -435,12 +443,9 @@ export async function onRequestPost(context) {
         { ...it, source_vendor: effectiveVendor, is_vinescout: isVineVal, attributes: attrObj },
         invCtx
       ) || null;
-      const itemTypeVal = (it.item_type && ITEM_TYPE_IDS.includes(it.item_type))
-        ? it.item_type
-        : resolveItemType(normalizedCategory, it.item_name || it.title || '', Boolean(isVineVal));
       const addonCostVal = finiteOrNull(it.addon_cost) ?? computeAddonCost(attrObj);
 
-      statements.push(env.DB.prepare(`INSERT INTO auction_items (id,user_id,invoice_id,item_name,category,sport_genre,athlete_person,authenticator,cert_number,unit_price,item_base_total,proration_weight,prorated_discount,prorated_shipping,prorated_tax,true_total_cost,status,platform,platform_fee_pct,platform_flat_fee,est_shipping_cost,boost_pct,min_sell_price,suggested_list_price,current_list_price,actual_sell_price,target_margin_pct,date_acquired,notes,sku,quantity,item_subtype,item_condition,condition_notes,auth_type,prep_status,framing_status,source_vendor,storage_location,asin,order_id,image_url,is_vinescout,etv,tax_cost,attributes,item_type,addon_cost,created_at,updated_at,import_batch_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'),?) ON CONFLICT(id) DO UPDATE SET item_name=excluded.item_name,category=excluded.category,unit_price=excluded.unit_price,item_base_total=excluded.item_base_total,proration_weight=excluded.proration_weight,prorated_discount=excluded.prorated_discount,prorated_shipping=excluded.prorated_shipping,prorated_tax=excluded.prorated_tax,true_total_cost=excluded.true_total_cost,min_sell_price=excluded.min_sell_price,suggested_list_price=excluded.suggested_list_price,status=excluded.status,item_condition=COALESCE(excluded.item_condition,auction_items.item_condition),source_vendor=COALESCE(excluded.source_vendor,auction_items.source_vendor),item_type=COALESCE(auction_items.item_type,excluded.item_type),addon_cost=CASE WHEN auction_items.addon_cost > 0 THEN auction_items.addon_cost ELSE excluded.addon_cost END,asin=COALESCE(excluded.asin,auction_items.asin),order_id=COALESCE(excluded.order_id,auction_items.order_id),image_url=COALESCE(excluded.image_url,auction_items.image_url),is_vinescout=MAX(excluded.is_vinescout,auction_items.is_vinescout),etv=COALESCE(excluded.etv,auction_items.etv),tax_cost=COALESCE(excluded.tax_cost,auction_items.tax_cost),attributes=COALESCE(excluded.attributes,auction_items.attributes),updated_at=datetime('now'),import_batch_id=excluded.import_batch_id`).bind(itemId,userId,invId,it.item_name||it.title||'Unknown',normalizedCategory,it.sport_genre||null,it.athlete_person||null,it.authenticator||null,it.cert_number||null,up,bt,prorationWeight,proratedDiscount,proratedShipping,proratedTax,tc,it.status||'Available',it.platform||'eBay',feePct,flatFee,estShip,boost,minSell,sugList,it.current_list_price!==undefined&&it.current_list_price!==null?Number(it.current_list_price):null,it.actual_sell_price!==undefined&&it.actual_sell_price!==null?Number(it.actual_sell_price):null,targetMargin,it.date_acquired||null,it.notes||null,itemSku,Number(it.quantity)||1,it.item_subtype||null,effectiveCondition,it.condition_notes||null,it.auth_type||null,it.prep_status||'Ready',it.framing_status||null,effectiveVendor,it.storage_location||null,asinVal,orderIdVal,imageUrlVal,isVineVal,etvVal,taxCostVal,attributesJson,itemTypeVal,addonCostVal,importBatchId));
+      statements.push(env.DB.prepare(`INSERT INTO auction_items (id,user_id,invoice_id,item_name,category,sport_genre,athlete_person,authenticator,cert_number,unit_price,item_base_total,proration_weight,prorated_discount,prorated_shipping,prorated_tax,true_total_cost,status,platform,platform_fee_pct,platform_flat_fee,est_shipping_cost,boost_pct,min_sell_price,suggested_list_price,current_list_price,actual_sell_price,target_margin_pct,date_acquired,notes,sku,quantity,item_subtype,item_condition,condition_notes,auth_type,prep_status,framing_status,source_vendor,storage_location,asin,order_id,image_url,is_vinescout,etv,tax_cost,attributes,item_type,addon_cost,created_at,updated_at,import_batch_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,datetime('now'),datetime('now'),?) ON CONFLICT(id) DO UPDATE SET item_name=excluded.item_name,category=excluded.category,unit_price=excluded.unit_price,item_base_total=excluded.item_base_total,proration_weight=excluded.proration_weight,prorated_discount=excluded.prorated_discount,prorated_shipping=excluded.prorated_shipping,prorated_tax=excluded.prorated_tax,true_total_cost=excluded.true_total_cost,est_shipping_cost=MAX(COALESCE(auction_items.est_shipping_cost,0),excluded.est_shipping_cost),min_sell_price=excluded.min_sell_price,suggested_list_price=excluded.suggested_list_price,status=excluded.status,item_condition=COALESCE(excluded.item_condition,auction_items.item_condition),source_vendor=COALESCE(excluded.source_vendor,auction_items.source_vendor),item_type=COALESCE(auction_items.item_type,excluded.item_type),addon_cost=CASE WHEN auction_items.addon_cost > 0 THEN auction_items.addon_cost ELSE excluded.addon_cost END,asin=COALESCE(excluded.asin,auction_items.asin),order_id=COALESCE(excluded.order_id,auction_items.order_id),image_url=COALESCE(excluded.image_url,auction_items.image_url),is_vinescout=MAX(excluded.is_vinescout,auction_items.is_vinescout),etv=COALESCE(excluded.etv,auction_items.etv),tax_cost=COALESCE(excluded.tax_cost,auction_items.tax_cost),attributes=COALESCE(excluded.attributes,auction_items.attributes),updated_at=datetime('now'),import_batch_id=excluded.import_batch_id`).bind(itemId,userId,invId,it.item_name||it.title||'Unknown',normalizedCategory,it.sport_genre||null,it.athlete_person||null,it.authenticator||null,it.cert_number||null,up,bt,prorationWeight,proratedDiscount,proratedShipping,proratedTax,tc,it.status||'Available',it.platform||'eBay',feePct,flatFee,estShip,boost,minSell,sugList,it.current_list_price!==undefined&&it.current_list_price!==null?Number(it.current_list_price):null,it.actual_sell_price!==undefined&&it.actual_sell_price!==null?Number(it.actual_sell_price):null,targetMargin,it.date_acquired||null,it.notes||null,itemSku,Number(it.quantity)||1,it.item_subtype||null,effectiveCondition,it.condition_notes||null,it.auth_type||null,it.prep_status||'Ready',it.framing_status||null,effectiveVendor,it.storage_location||null,asinVal,orderIdVal,imageUrlVal,isVineVal,etvVal,taxCostVal,attributesJson,itemTypeVal,addonCostVal,importBatchId));
     }
 
     for(const sale of sales){

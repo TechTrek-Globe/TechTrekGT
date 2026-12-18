@@ -78,13 +78,20 @@ export async function onRequestGet(context) {
       WHERE i.user_id = ?
         AND (
           i.is_vinescout = 1
-          OR i.asin IS NOT NULL
+          OR (i.asin IS NOT NULL AND i.asin != '')
           OR inv.invoice_ref LIKE 'AMAZON-%'
           OR i.notes LIKE '%ASIN:%'
-          OR i.notes LIKE '%B0%'
-          OR i.attributes LIKE '%asin%'
-          OR i.attributes LIKE '%amazon%'
-          OR i.attributes LIKE '%vinescout%'
+          OR i.notes LIKE '%amazon.com/dp/%'
+          OR (
+            i.attributes IS NOT NULL
+            AND json_valid(i.attributes)
+            AND (
+              json_extract(i.attributes, '$.is_vinescout') = 1
+              OR json_extract(i.attributes, '$.source') = 'amazon_vinescout'
+              OR json_extract(i.attributes, '$.vine_program') = 1
+              OR (json_extract(i.attributes, '$.asin') IS NOT NULL AND json_extract(i.attributes, '$.asin') != '')
+            )
+          )
         )
       ORDER BY i.created_at DESC
       LIMIT 300

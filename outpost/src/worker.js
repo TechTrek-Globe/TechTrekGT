@@ -128,7 +128,7 @@ function addSecurityHeaders(response, isLocalhostOrOptions = false, maybeRequest
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       scriptSrc,
       "connect-src 'self' https://techtrekgt.com https://challenges.cloudflare.com",
-      "img-src 'self' data: blob: https://challenges.cloudflare.com https://*.ebayimg.com https://i.ebayimg.com https://*.ebaystatic.com https://*.media-amazon.com https://m.media-amazon.com https://images-na.ssl-images-amazon.com https://*.ssl-images-amazon.com https://*.pristineauction.com https://pristineauction.com https://*.cloudfront.net",
+      "img-src 'self' data: blob: https://challenges.cloudflare.com https://*.ebayimg.com https://i.ebayimg.com https://*.ebaystatic.com https://*.media-amazon.com https://m.media-amazon.com https://images-na.ssl-images-amazon.com https://*.ssl-images-amazon.com https://*.pristineauction.com https://pristineauction.com https://*.cloudfront.net https://*.amazonaws.com https://*.imgix.net",
       "font-src 'self' data: https://fonts.gstatic.com",
       "frame-src 'self' https://challenges.cloudflare.com blob:",
       "child-src 'self' https://challenges.cloudflare.com blob:",

@@ -1,10 +1,17 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { computeItemProration, computePricingFloors, validateNonNegativeMoney, validatePercentage, round2 } from '../../utils/auction.js';
 import { generateSku, generateUniqueSku } from '../utils/sku.js';
-import { CHUNK_SIZE, DEFAULT_TARGET_MARGIN_PCT, normalizeItemStatus } from '../../utils/constants.js';
-import { CLIENT_SETTABLE_ATTR_KEYS } from '../items/[id].js';
+import { CHUNK_SIZE, DEFAULT_TARGET_MARGIN_PCT, normalizeItemStatus, enforceMinShippingCost } from '../../utils/constants.js';
 import { isPristineAuctionItem, resolveDefaultItemCondition } from '../../../src/utils/itemCategories.js';
-import { resolveItemType, computeAddonCost, sanitizeItemAttributes, PHASE2_ATTR_KEYS, ITEM_TYPE_IDS } from '../../utils/itemTypeSchema.js';
+import {
+  CLIENT_SETTABLE_ATTR_KEYS,
+  resolveItemType,
+  computeAddonCost,
+  sanitizeItemAttributes,
+  PHASE2_ATTR_KEYS,
+  ITEM_TYPE_IDS,
+  getSmartShippingDefault
+} from '../../utils/itemTypeSchema.js';
 
 // ============================================================
 // GET /api/invoices  - list all invoices for authenticated user
@@ -174,7 +181,10 @@ export async function onRequestPost(context) {
       }
       const addonCostVal = computeAddonCost(addonProbe);
       const landedCost = Math.round((proration.true_total_cost + addonCostVal) * 100) / 100;
-      const itemTypeVal = resolveItemType(it.category, it.item_name, Boolean(it.is_vinescout || (it.attributes && it.attributes.is_vinescout)));
+      const requestedType = it.item_type && ITEM_TYPE_IDS.includes(String(it.item_type).trim())
+        ? String(it.item_type).trim()
+        : null;
+      const itemTypeVal = requestedType || resolveItemType(it.category, it.item_name, Boolean(it.is_vinescout || (it.attributes && it.attributes.is_vinescout)));
 
       // Fetch platform fee defaults if platform name provided
       let feePct = it.platform_fee_pct != null ? it.platform_fee_pct : 0;
@@ -185,7 +195,8 @@ export async function onRequestPost(context) {
       }
 
       const boostPct        = it.boost_pct || 0;
-      const estShipping     = it.est_shipping_cost || 0;
+      const smartShipDef    = getSmartShippingDefault(itemTypeVal, it.category, it.framing_status).est_shipping_cost;
+      const estShipping     = enforceMinShippingCost(it.est_shipping_cost, smartShipDef);
       const targetMarginPct = it.target_margin_pct ?? DEFAULT_TARGET_MARGIN_PCT;
 
       const pricing = computePricingFloors({

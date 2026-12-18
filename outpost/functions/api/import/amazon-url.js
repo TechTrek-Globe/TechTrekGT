@@ -3,9 +3,16 @@ import { computePricingFloors, computeItemProration, validateNonNegativeMoney } 
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
-  DEFAULT_TARGET_MARGIN_PCT
+  DEFAULT_TARGET_MARGIN_PCT,
+  enforceMinShippingCost
 } from '../../utils/constants.js';
 import { fetchWithTimeout } from '../ebay/tokenHelper.js';
+import {
+  ALL_ITEM_CATEGORIES,
+  resolveItemType,
+  normalizeConditionLabel,
+  getSmartShippingDefault
+} from '../../utils/itemTypeSchema.js';
 
 /**
  * POST /api/import/amazon-url
@@ -111,6 +118,13 @@ export async function onRequestPost(context) {
       }
     }
 
+    const matchedCategory = ALL_ITEM_CATEGORIES.find(
+      c => c.toLowerCase() === String(gatewayCategory || '').trim().toLowerCase()
+    ) || 'Other';
+    gatewayCategory = matchedCategory;
+    const normalizedCondition = normalizeConditionLabel('New / Unopened');
+    const resolvedItemType = resolveItemType(gatewayCategory, gatewayTitle, false);
+
     // --- Build attributes JSON blob ---
     const attributes = JSON.stringify({
       source:         'amazon_url',
@@ -122,7 +136,7 @@ export async function onRequestPost(context) {
       tax_charged:    taxAmt,
       order_id:       null,
       vine_program:   false,
-      condition:      'New',
+      condition:      normalizedCondition,
       condition_note: ''
     });
 
@@ -143,6 +157,11 @@ export async function onRequestPost(context) {
       unitPrice, taxAmt, today
     ).run();
 
+    const estShippingCost = enforceMinShippingCost(
+      null,
+      getSmartShippingDefault(resolvedItemType, gatewayCategory).est_shipping_cost
+    );
+
     // --- Compute proration + pricing ---
     const proration = computeItemProration(
       { unit_price: unitPrice },
@@ -150,7 +169,7 @@ export async function onRequestPost(context) {
     );
     const pricing = computePricingFloors({
       true_total_cost:   proration.true_total_cost,
-      est_shipping_cost: 0,
+      est_shipping_cost: estShippingCost,
       platform_flat_fee: plat.flat_fee || 0,
       platform_fee_pct:  plat.fee_pct  || 0,
       boost_pct:         0,
@@ -175,13 +194,15 @@ export async function onRequestPost(context) {
           proration_weight, prorated_discount, prorated_shipping, prorated_tax, true_total_cost,
           status, platform, platform_fee_pct, platform_flat_fee,
           est_shipping_cost, boost_pct, min_sell_price, suggested_list_price,
-          current_list_price, target_margin_pct, date_acquired, notes, attributes
+          current_list_price, target_margin_pct, date_acquired, notes, attributes,
+          asin, image_url, source_vendor, item_condition, item_type
         ) VALUES (
           ?,?,?,?,?,?,
           ?,?,?,?,
           ?,?,?,?,?,
           ?,?,?,?,
           ?,?,?,?,
+          ?,?,?,?,?,
           ?,?,?,?,?
         )
       `).bind(
@@ -192,9 +213,10 @@ export async function onRequestPost(context) {
         proration.prorated_shipping, proration.prorated_tax,
         proration.true_total_cost,
         'Available', plat.name, plat.fee_pct, plat.flat_fee,
-        0, 0,
+        estShippingCost, 0,
         pricing.min_sell_price, pricing.suggested_list_price,
-        null, DEFAULT_TARGET_MARGIN_PCT, today, itemNotes, attributes
+        null, DEFAULT_TARGET_MARGIN_PCT, today, itemNotes, attributes,
+        cleanAsin, gatewayImages[0] || null, 'Amazon', normalizedCondition, resolvedItemType
       ).run();
     } catch (itemErr) {
       console.error('[amazon-url] Failed to insert item, cleaning up invoice:', itemErr);

@@ -2,156 +2,75 @@
  * Canonical Item Categories, Product Groups & Domain Presets for TechTrek Outpost.
  * Pure ESM module shared by modals, grid views, and listing/comps utilities.
  */
+import {
+  ITEM_TYPES,
+  ITEM_TYPE_IDS,
+  ITEM_TYPE_PROFILES,
+  FIELD_DEFS,
+  PHASE2_ATTR_KEYS,
+  CLIENT_SETTABLE_ATTR_KEYS,
+  CLIENT_SETTABLE_ATTR_SET,
+  MEMORABILIA_CATEGORIES,
+  GENERAL_CATEGORIES,
+  ALL_ITEM_CATEGORIES,
+  ITEM_CONDITIONS,
+  AUTH_TYPES,
+  AUTHENTICATORS,
+  PREP_STATUSES,
+  FRAMING_STATUSES,
+  INK_COLORS,
+  ITEM_COLOR_PRESETS,
+  JERSEY_STYLES,
+  WEARABLE_SIZE_PRESETS,
+  PHOTO_DIMENSIONS,
+  PHOTO_FINISHES,
+  GUITAR_TYPES,
+  MEDIA_FORMATS,
+  SIGNATURE_LOCATIONS,
+  OPTION_LISTS_BY_KEY,
+  normalizeConditionLabel,
+  getExtractionPresetLists,
+  resolveItemType,
+  getSchemaFieldsForType,
+  getSmartShippingDefault,
+  getSmartListingWindow,
+  computeAddonCost
+} from '../../functions/utils/itemTypeSchema.js';
+
 export {
   ITEM_TYPES,
   ITEM_TYPE_IDS,
   ITEM_TYPE_PROFILES,
+  FIELD_DEFS,
   PHASE2_ATTR_KEYS,
+  CLIENT_SETTABLE_ATTR_KEYS,
+  CLIENT_SETTABLE_ATTR_SET,
+  MEMORABILIA_CATEGORIES,
+  GENERAL_CATEGORIES,
+  ALL_ITEM_CATEGORIES,
+  ITEM_CONDITIONS,
+  AUTH_TYPES,
+  AUTHENTICATORS,
+  PREP_STATUSES,
+  FRAMING_STATUSES,
+  INK_COLORS,
+  ITEM_COLOR_PRESETS,
+  JERSEY_STYLES,
+  WEARABLE_SIZE_PRESETS,
+  PHOTO_DIMENSIONS,
+  PHOTO_FINISHES,
+  GUITAR_TYPES,
+  MEDIA_FORMATS,
+  SIGNATURE_LOCATIONS,
+  OPTION_LISTS_BY_KEY,
+  normalizeConditionLabel,
+  getExtractionPresetLists,
   resolveItemType,
   getSchemaFieldsForType,
   getSmartShippingDefault,
+  getSmartListingWindow,
   computeAddonCost
-} from '../../functions/utils/itemTypeSchema.js';
-
-export const MEMORABILIA_CATEGORIES = Object.freeze([
-  'Jersey',
-  'Baseball',
-  'Football',
-  'Basketball',
-  'Helmet',
-  'Mini Helmet',
-  'Bat',
-  'Puck',
-  'Glove',
-  'Mask',
-  'Guitar',
-  'Pickguard',
-  'CD / Vinyl',
-  'Album Flat',
-  'Drumhead',
-  'Drum Stick',
-  'Photo',
-  'Framed Photo',
-  'Poster',
-  'Card',
-  'Other Memorabilia',
-  'Custom Jersey',
-  'Trunks / Shorts',
-  'Funko Pop',
-  'Diecast',
-  'Bobblehead / Figurine',
-  'Comic Book',
-  'Magazine / Program',
-  'Sealed Wax / Box',
-  'Game-Used Gear',
-  'Ticket Stub / Credentials'
-]);
-
-export const GENERAL_CATEGORIES = Object.freeze([
-  'Electronics',
-  'Tools',
-  'Home & Kitchen',
-  'Toys & Games',
-  'Clothing',
-  'Hat / Cap',
-  'Books',
-  'Automotive',
-  'Office',
-  'Health',
-  'Beauty',
-  'Pet Supplies',
-  'Sports',
-  'Other',
-  'Audio & Headphones',
-  'Cameras & Drones',
-  'Smart Home',
-  'Gaming Consoles & Gear',
-  'PC Components & Accessories',
-  'Motorcycle & ATV/UTV Parts',
-  'Car Electronics',
-  'Marine & Boat',
-  'Power Tools',
-  'Hand Tools',
-  'Hardware & Fasteners',
-  'Small Appliances',
-  'Furniture & Decor',
-  'Lighting',
-  'Bedding & Bath',
-  'Lawn & Garden',
-  'Patio & Grill',
-  'Pool & Spa',
-  'Outdoor Gear',
-  'Shoes & Sneakers',
-  'Handbags & Wallets',
-  'Sunglasses',
-  'LEGO & Building Sets',
-  'Board Games & Puzzles',
-  'RC & Hobby',
-  'Collectible Figures',
-  'Action Figures',
-  'Model Kits',
-  'Golf',
-  'Fitness & Weights',
-  'Cycling & Camping',
-  'Pro Audio & Studio',
-  'Guitars & Amps (Non-Signed)',
-  'DJ & PA Gear',
-  'Video Games',
-  'Movies & Blu-ray',
-  'Vinyl & CDs (Unsigned)',
-  'Networking & Printers',
-  'Point of Sale / Labels',
-  'Grooming & Fragrances',
-  'Baby & Nursery',
-  'Pet Tech',
-  'Watches',
-  'Jewelry',
-  'Coins & Bullion'
-]);
-
-export const ALL_ITEM_CATEGORIES = Object.freeze([
-  ...MEMORABILIA_CATEGORIES,
-  ...GENERAL_CATEGORIES
-]);
-
-export const ITEM_CONDITIONS = Object.freeze([
-  'New / Unopened',
-  'Like New',
-  'Authentic Used / Game-Used',
-  'Mint',
-  'Near Mint',
-  'Excellent',
-  'Very Good',
-  'Good',
-  'Flawed / As-Is'
-]);
-
-export const AUTH_TYPES = Object.freeze([
-  'Witnessed',
-  'Basic Cert',
-  'Full LOA',
-  'Graded Slab',
-  'Team / League Holo',
-  'Uncertified'
-]);
-
-export const PREP_STATUSES = Object.freeze([
-  'Ready',
-  'Needs Auth',
-  'At Authenticator',
-  'Needs Framing',
-  'At Framer',
-  'Needs Case/Clean'
-]);
-
-export const FRAMING_STATUSES = Object.freeze([
-  'Unframed',
-  'Framed',
-  'Framed + Matted',
-  'UV Acrylic Case',
-  'Ball Cube',
-  'Slab / Top Loader'
-]);
+};
 
 export const SOURCE_VENDORS = Object.freeze([
   'Pristine Auction',
@@ -163,104 +82,6 @@ export const SOURCE_VENDORS = Object.freeze([
   'Amazon Vine',
   'Retail',
   'Other'
-]);
-
-export const INK_COLORS = Object.freeze([
-  'Blue Ballpoint',
-  'Black Sharpie',
-  'Blue Sharpie',
-  'Silver Paint Pen',
-  'Gold Paint Pen',
-  'White Paint Pen',
-  'Red Paint Pen',
-  'Other'
-]);
-
-export const ITEM_COLOR_PRESETS = Object.freeze([
-  'Black',
-  'White',
-  'Red',
-  'Blue',
-  'Navy',
-  'Royal Blue',
-  'Green',
-  'Forest Green',
-  'Gold',
-  'Yellow',
-  'Orange',
-  'Purple',
-  'Silver',
-  'Gray',
-  'Maroon',
-  'Teal',
-  'Pink',
-  'Brown',
-  'Natural / Wood',
-  'Sunburst',
-  'Chrome',
-  'Camo',
-  'Multi-Color'
-]);
-
-export const JERSEY_STYLES = Object.freeze([
-  'Custom Stitched',
-  'Replica / Swingman',
-  'Authentic / On-Field',
-  'Game-Used / Team-Issued'
-]);
-
-export const WEARABLE_SIZE_PRESETS = Object.freeze([
-  'S', 'M', 'L', 'XL', '2XL', '3XL', '48', '50', '52', '54', '56'
-]);
-
-export const PHOTO_DIMENSIONS = Object.freeze([
-  '8x10',
-  '11x14',
-  '16x20',
-  '18x24',
-  '24x36',
-  'Custom'
-]);
-
-export const PHOTO_FINISHES = Object.freeze([
-  'Glossy',
-  'Matte',
-  'Canvas',
-  'Lithograph / Print'
-]);
-
-export const GUITAR_TYPES = Object.freeze([
-  'Display Acoustic (38")',
-  'Full-Size Acoustic',
-  'Electric Guitar',
-  'Pickguard Only',
-  'Drumhead (14")',
-  'Drum Stick Pair'
-]);
-
-export const MEDIA_FORMATS = Object.freeze([
-  'CD Booklet',
-  'Jewel Case + CD',
-  '12x12 Album Flat',
-  'Vinyl LP Jacket',
-  'Vinyl LP + Disc',
-  'Concert Poster'
-]);
-
-export const SIGNATURE_LOCATIONS = Object.freeze([
-  'Sweet Spot',
-  'Side Panel',
-  'Crown',
-  'Front Panel',
-  'Barrel',
-  'Number',
-  'Pickguard',
-  'Guitar Body',
-  'Headstock',
-  'Front Booklet',
-  'Album Cover',
-  'On-Card',
-  'Sticker Auto'
 ]);
 
 export const SUBTYPE_PRESETS_BY_GROUP = Object.freeze({
@@ -283,45 +104,62 @@ export const CATEGORY_GROUP_LABELS = Object.freeze({
   general: 'Product & Retail Specifics'
 });
 
+export const SUBTYPE_PRESETS_BY_TYPE = Object.freeze({
+  autographed_apparel: SUBTYPE_PRESETS_BY_GROUP.jersey_apparel,
+  autographed_sports_equipment: SUBTYPE_PRESETS_BY_GROUP.sports_gear,
+  autographed_music_instrument: SUBTYPE_PRESETS_BY_GROUP.music_instrument,
+  autographed_music_media: SUBTYPE_PRESETS_BY_GROUP.music_media,
+  autographed_photo_print: SUBTYPE_PRESETS_BY_GROUP.photo_print,
+  trading_card_slab: SUBTYPE_PRESETS_BY_GROUP.trading_card,
+  signed_funko_collectible: ['Signed Funko Pop', 'Chase / Exclusive Pop', 'Signed 1:24 Diecast', 'Signed Bobblehead / Figurine'],
+  signed_comic_book: ['CGC Signature Series Slab', 'CBCS Verified Signature', 'Raw Signed Comic', 'Signed Magazine / Program'],
+  game_used_ephemera: ['Game-Used Jersey / Gear', 'Event-Worn Memorabilia', 'Signed Ticket Stub', 'Press / VIP Credentials']
+});
+
 /**
- * Resolves a category + optional item title into one of 7 product groups
- * driving conditional inputs in EditTabDetails.
+ * Returns subtype presets for a given item_type (falling back to general presets).
+ */
+export function getSubtypePresetsForType(itemType = '') {
+  return SUBTYPE_PRESETS_BY_TYPE[itemType] || SUBTYPE_PRESETS_BY_GROUP.general;
+}
+
+/**
+ * Backwards-compatible wrapper mapping item_type / category to legacy 7-group keys.
+ * Fixes prior Clothing -> jersey_apparel and Trunks / Shorts -> sports_gear drift.
  *
  * @param {string} category
  * @param {string} [itemName]
  * @returns {'jersey_apparel'|'sports_gear'|'music_instrument'|'music_media'|'photo_print'|'trading_card'|'general'}
  */
 export function resolveCategoryGroup(category = '', itemName = '') {
-  const cat = String(category || '').toLowerCase().trim();
-  const text = `${cat} ${String(itemName || '').toLowerCase()}`.trim();
-
-  if (cat) {
-    if (['jersey', 'custom jersey', 'clothing', 'hat / cap'].includes(cat)) return 'jersey_apparel';
-    if (['baseball', 'football', 'basketball', 'helmet', 'mini helmet', 'bat', 'puck', 'glove', 'mask', 'trunks / shorts', 'game-used gear'].includes(cat)) return 'sports_gear';
-    if (['guitar', 'pickguard', 'drumhead', 'drum stick'].includes(cat)) return 'music_instrument';
-    if (['cd / vinyl', 'album flat'].includes(cat)) return 'music_media';
-    if (['photo', 'framed photo', 'poster', 'funko pop', 'diecast', 'bobblehead / figurine', 'ticket stub / credentials', 'comic book', 'magazine / program'].includes(cat)) return 'photo_print';
-    if (['card', 'trading card', 'sports cards', 'sealed wax / box'].includes(cat)) return 'trading_card';
-    if (GENERAL_CATEGORIES.some(g => g.toLowerCase() === cat)) return 'general';
+  const itemType = resolveItemType(category, itemName, false);
+  switch (itemType) {
+    case ITEM_TYPES.AUTOGRAPHED_APPAREL:
+      return 'jersey_apparel';
+    case ITEM_TYPES.AUTOGRAPHED_SPORTS_EQUIPMENT:
+    case ITEM_TYPES.GAME_USED_EPHEMERA:
+      return 'sports_gear';
+    case ITEM_TYPES.AUTOGRAPHED_MUSIC_INSTRUMENT:
+      return 'music_instrument';
+    case ITEM_TYPES.AUTOGRAPHED_MUSIC_MEDIA:
+      return 'music_media';
+    case ITEM_TYPES.AUTOGRAPHED_PHOTO_PRINT:
+    case ITEM_TYPES.SIGNED_FUNKO_COLLECTIBLE:
+    case ITEM_TYPES.SIGNED_COMIC_BOOK:
+      return 'photo_print';
+    case ITEM_TYPES.TRADING_CARD_SLAB:
+      return 'trading_card';
+    default:
+      return 'general';
   }
-
-  // Fallback heuristics when category is blank or "Memorabilia" / "Other Memorabilia"
-  if (/\b(jersey|shirt|hoodie|jacket|hat|cap)\b/.test(text)) return 'jersey_apparel';
-  if (/\b(guitar|pickguard|pick guard|drumhead|drum head|drum stick|drumstick)\b/.test(text)) return 'music_instrument';
-  if (/\b(cd|vinyl|lp|album flat|record sleeve|booklet)\b/.test(text)) return 'music_media';
-  if (/\b(photo|8x10|11x14|16x20|poster|print|lithograph)\b/.test(text)) return 'photo_print';
-  if (/\b(trading card|rookie card|panini|prizm|topps|bowman|psa 10|bgs 9|sgc 10|\bcard\b)\b/.test(text)) return 'trading_card';
-  if (/\b(baseball|football|basketball|helmet|bat|puck|glove|mask|omlb|rawlings|riddell)\b/.test(text)) return 'sports_gear';
-
-  return 'general';
 }
 
 /**
  * Returns true when the category belongs to the memorabilia domain (auto-expands Subject/Auth cards).
  */
 export function isMemorabiliaCategory(category = '', itemName = '') {
-  const group = resolveCategoryGroup(category, itemName);
-  if (group !== 'general') return true;
+  const itemType = resolveItemType(category, itemName, false);
+  if (ITEM_TYPE_PROFILES[itemType]?.isMemorabilia) return true;
   const cat = String(category || '').toLowerCase().trim();
   if (cat === 'other memorabilia' || cat === 'memorabilia') return true;
   return /\b(signed|autograph|autographed|jsa|beckett|psa\/dna|coa)\b/i.test(String(itemName || ''));

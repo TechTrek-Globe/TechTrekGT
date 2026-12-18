@@ -4,15 +4,20 @@ import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
   normalizeItemStatus,
-  invalidStatusError
+  invalidStatusError,
+  enforceMinShippingCost
 } from '../../utils/constants.js';
 import {
   PHASE2_ATTR_KEYS,
+  CLIENT_SETTABLE_ATTR_KEYS,
   ITEM_TYPE_IDS,
   resolveItemType,
   computeAddonCost,
-  sanitizeItemAttributes
+  sanitizeItemAttributes,
+  getSmartShippingDefault
 } from '../../utils/itemTypeSchema.js';
+
+export { CLIENT_SETTABLE_ATTR_KEYS };
 
 // ============================================================
 // GET    /api/items/:id  - get single item
@@ -26,63 +31,7 @@ function getItemId(url) {
   return isValidPrefixedId(candidate, 'item') ? candidate : null;
 }
 
-export const CLIENT_SETTABLE_ATTR_KEYS = Object.freeze([
-  'asin',
-  'order_id',
-  'etv',
-  'tax_cost',
-  'cert_verified',
-  'is_vinescout',
-  'cert_verified_at',
-  'brand',
-  'team_or_band',
-  'inscription',
-  'size',
-  'is_wearable',
-  'is_custom_jersey',
-  'is_pickguard_guitar',
-  'target_net',
-  'condition_header',
-  'condition_subheader',
-  'features',
-  'specs',
-  'compatibility',
-  'model',
-  'included_in_sale',
-  'ai_middle_section',
-  // Product-specific memorabilia & prep attributes
-  'color',
-  'ink_color',
-  'signed_surface',
-  'signature_location',
-  'dimensions',
-  'frame_dimensions',
-  'source_lot_ref',
-  'jersey_style',
-  'colorway',
-  'jersey_number',
-  'equipment_model',
-  'case_included',
-  'guitar_type',
-  'instrument_finish',
-  'media_format',
-  'album_title',
-  'media_included',
-  'photo_finish',
-  'card_year',
-  'card_set',
-  'card_number',
-  'parallel_serial',
-  'card_grade',
-  'auto_grade',
-  'category_id',
-  'category_path',
-  'shipping_policy',
-  'return_policy',
-  'channel_meta',
-  // Phase 2: shipping logistics, UPC, and post-acquisition add-on cost keys
-  ...PHASE2_ATTR_KEYS
-]);
+// CLIENT_SETTABLE_ATTR_KEYS is imported & re-exported from ../../utils/itemTypeSchema.js above.
 
 export async function onRequestGet(context) {
   const { request, env } = context;
@@ -186,13 +135,20 @@ export async function onRequestGet(context) {
       }
     } catch (_) {}
 
+    const smartShipGetFallback = getSmartShippingDefault(
+      unpackedItem.item_type || resolveItemType(unpackedItem.category, unpackedItem.item_name, Boolean(unpackedItem.is_vinescout)),
+      unpackedItem.category,
+      unpackedItem.framing_status
+    ).est_shipping_cost;
+    unpackedItem.est_shipping_cost = enforceMinShippingCost(unpackedItem.est_shipping_cost, smartShipGetFallback);
+
     const childrenCost = bundleChildren.reduce((s, c) => s + (Number(c.true_total_cost) || 0), 0);
     const bundleLandedCost = Math.round(((Number(unpackedItem.true_total_cost) || 0) + childrenCost) * 100) / 100;
     let bundleFloorPrice = unpackedItem.floor_price || unpackedItem.min_sell_price || null;
     if (bundleChildren.length > 0) {
       const bundlePricing = computePricingFloors({
         true_total_cost: bundleLandedCost,
-        est_shipping_cost: unpackedItem.est_shipping_cost || 0,
+        est_shipping_cost: unpackedItem.est_shipping_cost,
         buyer_shipping_cost: unpackedItem.buyer_shipping_cost || 0,
         platform_flat_fee: unpackedItem.platform_flat_fee ?? 0,
         platform_fee_pct: unpackedItem.platform_fee_pct ?? DEFAULT_PLATFORM_FEE_PCT,
@@ -358,7 +314,22 @@ export async function onRequestPut(context) {
       platform:           body.platform           !== undefined ? (body.platform || null) : (body.ebay_listing_id && (item.status === 'Available' || item.status === 'Draft') ? 'eBay' : item.platform),
       platform_fee_pct:   body.platform_fee_pct   !== undefined && body.platform_fee_pct !== null ? body.platform_fee_pct : item.platform_fee_pct,
       platform_flat_fee:  body.platform_flat_fee  !== undefined && body.platform_flat_fee !== null ? body.platform_flat_fee : item.platform_flat_fee,
-      est_shipping_cost:  body.est_shipping_cost  !== undefined ? round2Nullable(body.est_shipping_cost) : round2Nullable(item.est_shipping_cost),
+      est_shipping_cost:  (() => {
+        const incomingEstShip = body.est_shipping_cost !== undefined
+          ? round2Nullable(body.est_shipping_cost)
+          : round2Nullable(item.est_shipping_cost);
+        if (body.est_shipping_cost === undefined && normalizedStatus === 'Sold' && Number(item.est_shipping_cost) > 0) {
+          return incomingEstShip;
+        }
+        return enforceMinShippingCost(
+          incomingEstShip,
+          getSmartShippingDefault(
+            nextItemType || item.item_type || resolveItemType(body.category !== undefined ? (body.category || null) : item.category, body.item_name || item.item_name, Boolean(item.is_vinescout)),
+            body.category !== undefined ? (body.category || null) : item.category,
+            body.framing_status !== undefined ? body.framing_status : item.framing_status
+          ).est_shipping_cost
+        );
+      })(),
       boost_pct:          body.boost_pct          !== undefined && body.boost_pct !== null ? body.boost_pct : item.boost_pct,
       target_margin_pct:  body.target_margin_pct  !== undefined && body.target_margin_pct !== null ? body.target_margin_pct : item.target_margin_pct,
       current_list_price: body.current_list_price !== undefined ? round2Nullable(body.current_list_price) : round2Nullable(item.current_list_price),
@@ -580,6 +551,9 @@ export async function onRequestPut(context) {
       nextAttrs.is_vinescout = Boolean(body.is_vinescout);
       if (body.is_vinescout) {
         nextAttrs.source = 'amazon_vinescout';
+      } else {
+        if (nextAttrs.source === 'amazon_vinescout') delete nextAttrs.source;
+        if (nextAttrs.vine_program !== undefined) delete nextAttrs.vine_program;
       }
     }
     if (body.etv !== undefined) {
@@ -632,6 +606,9 @@ export async function onRequestPut(context) {
     if (body.specs !== undefined) {
       nextAttrs.specs = body.specs ? (typeof body.specs === 'string' ? body.specs.trim() : body.specs) : null;
     }
+    if (body.compatibility !== undefined) {
+      nextAttrs.compatibility = body.compatibility ? String(body.compatibility).trim() : null;
+    }
     if (body.included_in_sale !== undefined) {
       nextAttrs.included_in_sale = body.included_in_sale ? String(body.included_in_sale).trim() : null;
     }
@@ -678,6 +655,9 @@ export async function onRequestPut(context) {
           nextAttrs.is_vinescout = Boolean(val);
           if (nextAttrs.is_vinescout) {
             nextAttrs.source = 'amazon_vinescout';
+          } else {
+            if (nextAttrs.source === 'amazon_vinescout') delete nextAttrs.source;
+            if (nextAttrs.vine_program !== undefined) delete nextAttrs.vine_program;
           }
         } else if (key === 'etv') {
           nextAttrs.etv = validateNonNegativeMoney(val, 'etv');
@@ -703,6 +683,23 @@ export async function onRequestPut(context) {
       nextAttrs[key] = phase2Result.attributes[key] ?? null;
     }
 
+    // Persist top-level image_url and image_urls cleanly inside both auction_items and attributesJson
+    if (body.image_url !== undefined) {
+      const cleanImg = body.image_url ? String(body.image_url).trim() : null;
+      nextAttrs.image_url = (cleanImg && /^https?:\/\//i.test(cleanImg)) ? cleanImg : null;
+    }
+    if (Array.isArray(body.image_urls)) {
+      nextAttrs.image_urls = Array.from(new Set(
+        body.image_urls
+          .map(u => String(u || '').trim())
+          .filter(u => /^https?:\/\//i.test(u))
+      )).slice(0, 24);
+      if (!nextAttrs.image_url && nextAttrs.image_urls.length > 0) {
+        nextAttrs.image_url = nextAttrs.image_urls[0];
+      }
+    }
+
+    const primaryImg = nextAttrs.image_url || nextAttrs.ebay_image_url || null;
     const attributesJson = JSON.stringify(nextAttrs);
 
     try {
@@ -748,7 +745,7 @@ export async function onRequestPut(context) {
         nextAttrs.asin || null,
         nextAttrs.order_id || null,
         nextAttrs.image_url || nextAttrs.ebay_image_url || null,
-        (nextAttrs.is_vinescout || nextAttrs.source === 'amazon_vinescout' || nextAttrs.vine_program === true) ? 1 : 0,
+        (nextAttrs.is_vinescout === true || (nextAttrs.is_vinescout !== false && (nextAttrs.source === 'amazon_vinescout' || nextAttrs.vine_program === true))) ? 1 : 0,
         nextAttrs.etv != null ? Number(nextAttrs.etv) : null,
         nextAttrs.tax_cost != null ? Number(nextAttrs.tax_cost) : null,
         nextAttrs.cert_verified ? 1 : 0,
@@ -768,13 +765,6 @@ export async function onRequestPut(context) {
         id, payload.userId
       ).run();
 
-      const primaryImg = nextAttrs.image_url || nextAttrs.ebay_image_url || body.image_url || null;
-      if (Array.isArray(body.image_urls)) {
-        nextAttrs.image_urls = body.image_urls
-          .map(u => String(u || '').trim())
-          .filter(u => /^https?:\/\//i.test(u))
-          .slice(0, 24);
-      }
       if (primaryImg) {
         await env.DB.prepare(
           `INSERT INTO auction_item_images (item_id, user_id, sort_order, image_url, is_primary)

@@ -15,6 +15,10 @@ import {
   PRISTINE_DEFAULT_CONDITION_NOTE
 } from './itemCategories.js';
 import { TEAM_MASCOT_MAP } from './platformListingRules.js';
+import {
+  normalizeExtractedItemPayload,
+  isAllowedPristineUrl
+} from '../../functions/utils/extractionNormalizer.js';
 
 const UPPERCASE_TOKENS = new Set([
   'JSA', 'PSA', 'DNA', 'BAS', 'BGS', 'COA', 'LOA', 'HOF', 'MVP', 'NFL', 'MLB',
@@ -291,20 +295,67 @@ function buildMemorabiliaExtras(title, rawText = '', existing = {}) {
   }
 
   let authTier = '';
-  if (/\bwitnessed\b|\bwitness\s+protection\b/i.test(lower)) {
+  if (/\bwitnessed\b|\bwitness\s+protection\b|\bitp\b|\bin\s+the\s+presence\b/i.test(lower)) {
     authTier = 'Witnessed';
     if (!specs['Authentication Tier']) specs['Authentication Tier'] = 'Witnessed';
-  } else if (/\bitp\b|\bin\s+the\s+presence\b/i.test(lower)) {
-    authTier = 'In The Presence';
-    if (!specs['Authentication Tier']) specs['Authentication Tier'] = 'In The Presence';
+  } else if (/\bfull\s+loa\b|\bletter\s+of\s+authenticity\b/i.test(lower)) {
+    authTier = 'Full LOA';
+    if (!specs['Authentication Tier']) specs['Authentication Tier'] = 'Full LOA';
+  } else if (/\bbasic\s+cert\b|\bcoa\s+card\b/i.test(lower)) {
+    authTier = 'Basic Cert';
   }
 
   let signatureLocation = '';
-  const sigLocMatch = combined.match(/signature\s+location\s*[:\-]\s*([^\n\r|.]{2,40})/i);
+  const sigLocMatch = combined.match(/(?:signature\s+location|signed\s+location)\s*[:\-]\s*([^\n\r|.]{2,40})/i)
+    || combined.match(/\bsigned\s+(?:on\s+)?(?:the\s+)?(side\s+panel|front\s+panel|sweet\s+spot|back\s+number|pick\s*guard|guitar\s+body|album\s+cover|front\s+booklet|crown|visor|bill|brim|barrel|on[- ]?card|side|front|top|back)\b/i);
   if (sigLocMatch) {
     signatureLocation = noEmDash(sigLocMatch[1]);
     specs['Signature Location'] = signatureLocation;
+  } else if (/\bsweet\s*spot\b/i.test(lower)) {
+    signatureLocation = 'Sweet Spot';
+  } else if (/\bpick\s*guard\b/i.test(lower)) {
+    signatureLocation = 'Pickguard';
+  } else if (/\bon[- ]?card\b/i.test(lower)) {
+    signatureLocation = 'On-Card';
   }
+
+  let inkColor = '';
+  const inkMatch = combined.match(/(?:ink\s*\/\s*pen\s*color|ink\s*color|pen\s*color)\s*[:\-]\s*([^\n\r|.]{2,35})/i)
+    || combined.match(/\b((?:silver|gold|white|red|blue|black|green|orange|purple)\s+(?:paint\s+pen|paint|sharpie|felt[- ]?tip(?:\s+(?:pen|marker))?|marker|ink|ballpoint))\b/i)
+    || combined.match(/\bsigned\s+in\s+(silver|gold|white|red|blue|black)\b/i);
+  if (inkMatch) {
+    inkColor = noEmDash(inkMatch[1]);
+  }
+
+  let color = '';
+  const colorMatch = combined.match(/\b(?:item\s+|helmet\s+|jersey\s+)?color\s*[:\-]\s*([^\n\r|.]{2,30})/i)
+    || combined.match(/\b(royal\s+blue|forest\s+green|matte\s+black|navy\s+blue|navy|black|white|red|blue|green|gold|yellow|orange|purple|silver|gray|grey|maroon|teal|pink|brown|sunburst|chrome|camo|slate)\s+(?:[A-Za-z0-9&'-]+\s+){0,5}(?:jersey|mini\s+helmet|helmet|cap|hat|guitar|glove|trunks|shorts|baseball|football|basketball)\b/i)
+    || combined.match(/\b(?:mini[- ]?helmet|helmet|jersey)\s+(?:in\s+|\()(navy|black|white|red|royal\s+blue|blue|green|gold|silver|chrome|camo|matte\s+black)\b/i);
+  if (colorMatch) {
+    color = noEmDash(colorMatch[1]);
+  } else if (/\bchrome\b/i.test(lower) && /\bhelmet\b/i.test(lower)) {
+    color = 'Chrome';
+  } else if (/\bslate\b/i.test(lower) && /\bhelmet\b/i.test(lower)) {
+    color = 'Gray';
+  }
+
+  let jerseyStyle = '';
+  if (/\bcustom\s+(?:stitched\s+)?jersey\b/i.test(lower)) jerseyStyle = 'Custom Stitched';
+  else if (/\bgame[- ]?used\b|\bteam[- ]?issued\b/i.test(lower) && /\bjersey\b/i.test(lower)) jerseyStyle = 'Game-Used / Team-Issued';
+  else if (/\bauthentic\b|\bon[- ]?field\b/i.test(lower) && /\bjersey\b/i.test(lower)) jerseyStyle = 'Authentic / On-Field';
+  else if (/\breplica\b|\bswingman\b/i.test(lower) && /\bjersey\b/i.test(lower)) jerseyStyle = 'Replica / Swingman';
+
+  let photoFinish = '';
+  if (/\bglossy\b/i.test(lower)) photoFinish = 'Glossy';
+  else if (/\bmatte\b/i.test(lower)) photoFinish = 'Matte';
+  else if (/\bcanvas\b/i.test(lower)) photoFinish = 'Canvas';
+  else if (/\blithograph\b/i.test(lower)) photoFinish = 'Lithograph / Print';
+
+  let guitarType = '';
+  if (/\bpick\s*guard\b/i.test(lower) && !/\bguitar\b/i.test(lower)) guitarType = 'Pickguard Only';
+  else if (/\belectric\s+guitar\b|\bstratocaster\b|\btelecaster\b|\bles\s+paul\b/i.test(lower)) guitarType = 'Electric Guitar';
+  else if (/\b38["']?\s*(?:acoustic|display)\b|\bdisplay\s+acoustic\b/i.test(lower)) guitarType = 'Display Acoustic (38")';
+  else if (/\bacoustic\s+guitar\b/i.test(lower)) guitarType = 'Full-Size Acoustic';
 
   const framingStatus = existing.framing_status || '';
   if (framingStatus && !specs['Display / Framing']) {
@@ -313,7 +364,25 @@ function buildMemorabiliaExtras(title, rawText = '', existing = {}) {
     specs['Display / Framing'] = 'Unframed';
   }
 
-  return { brand, equipmentModel, authTier, signatureLocation, specs };
+  let frameDimensions = '';
+  const frameDimMatch = combined.match(/frame(?:d)?\s+(?:size|dimensions|measures?)\s*[:\-]?\s*(\d{1,2}\s*x\s*\d{1,2}(?:\s*in(?:ches)?)?)/i);
+  if (frameDimMatch) {
+    frameDimensions = noEmDash(frameDimMatch[1]);
+  }
+
+  return {
+    brand,
+    equipmentModel,
+    authTier,
+    signatureLocation,
+    inkColor,
+    color,
+    jerseyStyle,
+    photoFinish,
+    guitarType,
+    frameDimensions,
+    specs
+  };
 }
 
 function buildExtractedPayload({
@@ -389,21 +458,32 @@ function buildExtractedPayload({
     (imageUrls || []).map(u => String(u || '').trim()).filter(u => /^https?:\/\//i.test(u))
   ));
 
-  return {
+  return normalizeExtractedItemPayload({
     title: cleanTitle,
     item_type: resolvedType,
     item_type_label: resolvedTypeLabel,
+    category: resolvedCategory,
     product_type: resolvedCategory,
+    item_subtype: extras.equipmentModel || extras.jerseyStyle || extras.guitarType || '',
     brand: extras.brand,
     equipment_model: extras.equipmentModel,
     signature_location: extras.signatureLocation,
+    signed_surface: extras.signatureLocation,
+    ink_color: extras.inkColor,
+    color: extras.color,
+    jersey_style: extras.jerseyStyle,
+    photo_finish: extras.photoFinish,
+    guitar_type: extras.guitarType,
+    frame_dimensions: extras.frameDimensions,
     condition,
     condition_header: condition,
     condition_subheader: conditionSubheader,
+    condition_notes: conditionSubheader,
     athlete: resolvedAthlete,
     team_or_band: resolvedTeam,
     sport_genre: resolvedSport,
     authenticator: resolvedAuth,
+    auth_type: extras.authTier,
     cert_number: resolvedCert,
     inscription: resolvedInscription,
     framing_status: resolvedFraming,
@@ -421,7 +501,7 @@ function buildExtractedPayload({
     features,
     specs: extras.specs,
     confidence_notes: noEmDash(confidenceNote)
-  };
+  });
 }
 
 /**
@@ -433,7 +513,7 @@ function buildExtractedPayload({
  */
 export function parsePristineAuctionUrl(rawUrl) {
   const normalized = normalizeUrlInput(rawUrl);
-  if (!isPristineAuctionUrl(normalized)) {
+  if (!isAllowedPristineUrl(normalized) || !isPristineAuctionUrl(normalized)) {
     return {
       ok: false,
       error: 'Enter a valid pristineauction.com item URL (for example: https://www.pristineauction.com/a13638692-... ).'
@@ -490,16 +570,32 @@ export function parsePristineAuctionUrl(rawUrl) {
   };
 }
 
+function normalizeExtractedImageUrl(raw) {
+  let u = decodeHtmlEntities(String(raw || '').trim());
+  if (!u) return '';
+  if (u.startsWith('//')) u = `https:${u}`;
+  else if (u.startsWith('/_next/image')) {
+    try {
+      const parsed = new URL(`https://www.pristineauction.com${u}`);
+      const inner = parsed.searchParams.get('url');
+      if (inner) return normalizeExtractedImageUrl(inner);
+    } catch (_) {}
+  } else if (u.startsWith('/')) {
+    u = `https://www.pristineauction.com${u}`;
+  }
+  return u;
+}
+
 function isUsefulPristineImageUrl(url) {
-  const u = String(url || '').trim();
+  const u = normalizeExtractedImageUrl(url);
   if (!/^https?:\/\//i.test(u)) return false;
   const lower = u.toLowerCase();
   if (/\.(?:svg|ico)(?:\?|$)/i.test(lower)) return false;
-  if (/(?:logo|icon|avatar|favicon|sprite|badge|placeholder|spinner|pixel|analytics|cloudflare)/i.test(lower)) {
+  if (/(?:^|[/_-])(?:logo|avatar|favicon|sprite|placeholder|spinner|pixel|analytics|cloudflare|visa|mastercard|amex|discover|paypal|apple-pay|facebook|instagram|twitter|tiktok|youtube)(?:[/_.-]|$)/i.test(lower)) {
     return false;
   }
   return /\.(?:jpe?g|png|webp|avif)(?:\?|$)/i.test(lower)
-    || /pristineauction\.com\/.*(?:uploads|images|lot|media|catalog|products)/i.test(lower)
+    || /pristineauction\.com\/.*(?:uploads|images|lot|media|catalog|products|auction)/i.test(lower)
     || /cloudfront\.net|amazonaws\.com|imgix\.net/i.test(lower);
 }
 
@@ -507,19 +603,40 @@ function extractImagesFromHtml(html) {
   const found = [];
   if (!html) return found;
 
-  const ogMatches = html.matchAll(/<meta[^>]+(?:property|name)=["'](?:og:image|twitter:image)["'][^>]+content=["']([^"']+)["']/gi);
+  const pushIfUseful = (raw) => {
+    const norm = normalizeExtractedImageUrl(raw);
+    if (norm && isUsefulPristineImageUrl(norm)) found.push(norm);
+  };
+
+  const ogMatches = html.matchAll(/<meta[^>]+(?:property|name)=["'](?:og:image(?::secure_url)?|twitter:image)["'][^>]+content=["']([^"']+)["']/gi);
   for (const m of ogMatches) {
-    if (isUsefulPristineImageUrl(m[1])) found.push(decodeHtmlEntities(m[1]));
+    pushIfUseful(m[1]);
   }
 
-  const imgMatches = html.matchAll(/<(?:img|source)[^>]+(?:src|data-src|data-zoom-image|data-large|href)=["'](https?:\/\/[^"']+)["']/gi);
+  const imgMatches = html.matchAll(/<(?:img|source|a)[^>]+(?:src|data-src|data-original|data-full-src|data-zoom-image|data-large|href)=["']([^"']+)["']/gi);
   for (const m of imgMatches) {
-    if (isUsefulPristineImageUrl(m[1])) found.push(decodeHtmlEntities(m[1]));
+    pushIfUseful(m[1]);
   }
 
-  const jsonUrlMatches = html.matchAll(/["'](https?:\/\/[^"'\s\\]+\.(?:jpe?g|png|webp)(?:\?[^"'\s\\]*)?)["']/gi);
+  const srcsetMatches = html.matchAll(/srcset=["']([^"']+)["']/gi);
+  for (const m of srcsetMatches) {
+    const candidates = String(m[1] || '')
+      .split(',')
+      .map(part => part.trim().split(/\s+/)[0])
+      .filter(Boolean);
+    if (candidates.length > 0) {
+      pushIfUseful(candidates[candidates.length - 1]);
+    }
+  }
+
+  const bgMatches = html.matchAll(/background(?:-image)?\s*:\s*url\(["']?([^"')]+)["']?\)/gi);
+  for (const m of bgMatches) {
+    pushIfUseful(m[1]);
+  }
+
+  const jsonUrlMatches = html.matchAll(/["'](https?:\/\/[^"'\s\\]+\.(?:jpe?g|png|webp|avif)(?:\?[^"'\s\\]*)?)["']/gi);
   for (const m of jsonUrlMatches) {
-    if (isUsefulPristineImageUrl(m[1])) found.push(decodeHtmlEntities(m[1]));
+    pushIfUseful(m[1]);
   }
 
   return Array.from(new Set(found)).slice(0, 12);
@@ -633,16 +750,45 @@ export function parsePristineAuctionHtmlOrText(rawInput, urlHint = '') {
   );
   const certNumber = certMatch ? certMatch[1].trim() : '';
 
-  const inscMatch = plainText.match(
-    /\b(?:Inscription|Inscribed)\s*[:\-]?\s*(?:"([^"\n\r]{1,60})"|'([^'\n\r]{1,60})'|([A-Za-z0-9#!?&.,\s]{2,40}))/i
-  );
-  let inscription = '';
-  if (inscMatch) {
-    const rawInsc = (inscMatch[1] || inscMatch[2] || inscMatch[3] || '').trim();
-    if (rawInsc && !/^(?:by|with|in|on|yes|none|no|n\/a)\b/i.test(rawInsc)) {
-      inscription = rawInsc.replace(/\s+(?:and|with)\s+(?:the|a|an).*$/i, '').trim();
+  const extractInscriptions = (text = '') => {
+    const srcText = String(text || '');
+    // 1. Quotes directly preceding "inscription(s)" (e.g. with "HOF 98" and "HOF 02" inscriptions)
+    const preMatch = srcText.match(
+      /(?:["'][^"'\n\r]{1,40}["'](?:\s*(?:,|&|and|\/)\s*)?){1,4}\s*inscriptions?\b/i
+    );
+    if (preMatch) {
+      const quotes = [...preMatch[0].matchAll(/"([^"\n\r]{1,40})"|'([^'\n\r]{1,40})'/g)]
+        .map(m => (m[1] || m[2] || '').trim())
+        .filter(Boolean);
+      if (quotes.length > 0) return quotes.join(' / ');
     }
-  }
+
+    // 2. Quotes following "Inscribed" / "Inscription:" / "adding the inscription"
+    const inscContextMatch = srcText.match(
+      /\b(?:inscriptions?|inscribed|adding(?:\s+the\s+inscription)?)\s*(?::|-|\s+(?=["']))([^\n\r.]{2,120})/i
+    );
+    if (inscContextMatch) {
+      const clause = inscContextMatch[1];
+      const quotes = [...clause.matchAll(/"([^"\n\r]{1,40})"|'([^'\n\r]{1,40})'/g)]
+        .map(m => (m[1] || m[2] || '').trim())
+        .filter(Boolean);
+      if (quotes.length > 0) return quotes.join(' / ');
+    }
+
+    // 3. Unquoted fallback after Inscription: or Inscribed
+    const singleMatch = srcText.match(
+      /\b(?:inscription|inscribed)\s*[:\-]?\s*(?:"([^"\n\r]{1,60})"|'([^'\n\r]{1,60})'|([A-Za-z0-9#!?&,'/\-\s]{2,50}))/i
+    );
+    if (singleMatch) {
+      const rawInsc = (singleMatch[1] || singleMatch[2] || singleMatch[3] || '').trim();
+      if (rawInsc && !/^(?:by|with|in|on|yes|none|no|n\/a)\b/i.test(rawInsc)) {
+        return rawInsc.replace(/\s+(?:and|with)\s+(?:the|a|an|jsa|beckett|psa).*$/i, '').trim();
+      }
+    }
+    return '';
+  };
+
+  const inscription = extractInscriptions(plainText) || extractInscriptions(candidateTitle);
 
   const sizeMatch = plainText.match(/\bSize\s*[:\-]\s*([A-Za-z0-9/.-]{1,12})\b/i);
   const size = sizeMatch ? sizeMatch[1].trim() : '';

@@ -1,10 +1,11 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { Package, DollarSign, Layers } from 'lucide-react';
 import {
   ITEM_TYPE_PROFILES,
   PREP_STATUSES,
   SOURCE_VENDORS,
   FRAMING_STATUSES,
+  OPTION_LISTS_BY_KEY,
   getSchemaFieldsForType,
   computeAddonCost
 } from '../../utils/itemCategories';
@@ -12,9 +13,24 @@ import {
 const INTAKE_FIELD_KEYS = new Set([
   'upc',
   'weight_oz',
+  'size',
+  'jersey_style',
   'framing_status',
   'inscription',
   'team_or_band'
+]);
+
+const PROFILE_SPECIFIC_GROUP_IDS = new Set([
+  'apparel',
+  'gear',
+  'instrument',
+  'media',
+  'photo',
+  'card',
+  'comic',
+  'provenance',
+  'collectible',
+  'retail'
 ]);
 
 /**
@@ -22,11 +38,13 @@ const INTAKE_FIELD_KEYS = new Set([
  * and full item detail forms.
  *
  * @param {{
- *   mode?: 'intake' | 'full' | 'batch_defaults',
+ *   mode?: 'intake' | 'profile' | 'full' | 'batch_defaults',
  *   itemType?: string,
  *   values?: object,
  *   onChange: (key: string, value: any) => void,
- *   excludeKeys?: string[]
+ *   excludeKeys?: string[],
+ *   highlightedKeys?: Set<string> | string[],
+ *   forceShowAddons?: boolean
  * }} props
  */
 export function DynamicItemFields({
@@ -34,9 +52,15 @@ export function DynamicItemFields({
   itemType = 'general_resale_merchandise',
   values = {},
   onChange,
-  excludeKeys = []
+  excludeKeys = [],
+  highlightedKeys,
+  forceShowAddons = false
 }) {
+  const uid = useId();
   const excluded = new Set(excludeKeys);
+  const highlighted = highlightedKeys instanceof Set
+    ? highlightedKeys
+    : new Set(Array.isArray(highlightedKeys) ? highlightedKeys : []);
 
   if (mode === 'batch_defaults') {
     return (
@@ -85,6 +109,120 @@ export function DynamicItemFields({
   const groups = getSchemaFieldsForType(itemType);
   const profile = ITEM_TYPE_PROFILES[itemType] || ITEM_TYPE_PROFILES.general_resale_merchandise;
 
+  const ringClass = (key) => (
+    highlighted.has(key)
+      ? 'ring-2 ring-amber-400/70 border-amber-400/70 bg-amber-500/5 transition-all'
+      : ''
+  );
+
+  if (mode === 'profile') {
+    const profileGroups = groups.filter(g => PROFILE_SPECIFIC_GROUP_IDS.has(g.id));
+    if (profileGroups.length === 0) return null;
+
+    return (
+      <div className="space-y-3">
+        {profileGroups.map(group => {
+          const visibleFields = group.fields.filter(f => !excluded.has(f.key));
+          if (visibleFields.length === 0) return null;
+
+          return (
+            <div key={group.id} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {visibleFields.map(f => {
+                const options = f.optionsKey ? (OPTION_LISTS_BY_KEY[f.optionsKey] || []) : [];
+                const isFull = f.colSpan === 'full' || f.input === 'textarea';
+                const colClass = isFull ? 'sm:col-span-2 lg:col-span-3' : '';
+
+                if (f.input === 'checkbox') {
+                  return (
+                    <div key={f.key} className={`flex items-end pb-1 ${colClass}`}>
+                      <label className={`inline-flex items-center gap-2 text-xs text-slate-300 cursor-pointer min-h-[36px] px-2.5 rounded-lg border border-slate-800 bg-slate-950/60 w-full ${ringClass(f.key)}`}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(values[f.key])}
+                          onChange={e => onChange(f.key, e.target.checked)}
+                          className="rounded border-slate-700 bg-slate-900 text-amber-500 focus:ring-amber-500"
+                        />
+                        <span className="font-medium">{f.label}</span>
+                        {highlighted.has(f.key) && (
+                          <span className="ml-auto text-[9px] font-bold uppercase text-amber-300">Auto</span>
+                        )}
+                      </label>
+                    </div>
+                  );
+                }
+
+                if (f.input === 'select' && options.length > 0) {
+                  return (
+                    <div key={f.key} className={colClass}>
+                      <label className="flex items-center justify-between text-[11px] font-semibold text-slate-300 mb-1">
+                        <span>{f.label}</span>
+                        {highlighted.has(f.key) && <span className="text-[9px] font-bold uppercase text-amber-400">Auto-filled</span>}
+                      </label>
+                      <select
+                        value={values[f.key] || ''}
+                        onChange={e => onChange(f.key, e.target.value)}
+                        className={`input-field text-xs text-slate-200 ${ringClass(f.key)}`}
+                      >
+                        <option value="">Select {f.label}...</option>
+                        {options.map(opt => <option key={opt} value={opt}>{opt}</option>)}
+                        {values[f.key] && !options.includes(values[f.key]) && (
+                          <option value={values[f.key]}>{values[f.key]}</option>
+                        )}
+                      </select>
+                    </div>
+                  );
+                }
+
+                if (f.input === 'textarea') {
+                  return (
+                    <div key={f.key} className={colClass}>
+                      <label className="flex items-center justify-between text-[11px] font-semibold text-slate-300 mb-1">
+                        <span>{f.label}</span>
+                        {highlighted.has(f.key) && <span className="text-[9px] font-bold uppercase text-amber-400">Auto-filled</span>}
+                      </label>
+                      <textarea
+                        rows={2}
+                        value={values[f.key] ?? ''}
+                        onChange={e => onChange(f.key, e.target.value)}
+                        className={`input-field text-xs font-mono ${ringClass(f.key)}`}
+                        placeholder={f.placeholder || f.label}
+                      />
+                    </div>
+                  );
+                }
+
+                const listId = (f.input === 'datalist' && options.length > 0) ? `${uid}-${f.key}` : undefined;
+                return (
+                  <div key={f.key} className={colClass}>
+                    <label className="flex items-center justify-between text-[11px] font-semibold text-slate-300 mb-1">
+                      <span>{f.label}</span>
+                      {highlighted.has(f.key) && <span className="text-[9px] font-bold uppercase text-amber-400">Auto-filled</span>}
+                    </label>
+                    <input
+                      type={f.input === 'number' ? 'number' : 'text'}
+                      step={f.input === 'number' ? '0.01' : undefined}
+                      min={f.input === 'number' ? '0' : undefined}
+                      list={listId}
+                      value={values[f.key] ?? ''}
+                      onChange={e => onChange(f.key, e.target.value)}
+                      className={`input-field text-xs ${f.key === 'upc' ? 'font-mono' : ''} ${ringClass(f.key)}`}
+                      placeholder={f.placeholder || f.label}
+                    />
+                    {listId && (
+                      <datalist id={listId}>
+                        {options.map(opt => <option key={opt} value={opt} />)}
+                      </datalist>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          );
+        })}
+      </div>
+    );
+  }
+
   if (mode === 'intake') {
     const intakeFields = [];
     const seen = new Set();
@@ -104,7 +242,7 @@ export function DynamicItemFields({
           <span>{profile.label} Details</span>
         </div>
         <div className="grid grid-cols-12 gap-2.5">
-          {intakeFields.map(f => {
+          {intakeFields.slice(0, 3).map(f => {
             if (f.key === 'framing_status') {
               return (
                 <div key={f.key} className="col-span-12 sm:col-span-4">
@@ -115,6 +253,21 @@ export function DynamicItemFields({
                   >
                     <option value="">Display / Framing (optional)</option>
                     {FRAMING_STATUSES.map(fs => <option key={fs} value={fs}>{fs}</option>)}
+                  </select>
+                </div>
+              );
+            }
+            if (f.optionsKey && f.input === 'select') {
+              const opts = OPTION_LISTS_BY_KEY[f.optionsKey] || [];
+              return (
+                <div key={f.key} className="col-span-12 sm:col-span-4">
+                  <select
+                    className="input-field text-sm"
+                    value={values[f.key] || ''}
+                    onChange={e => onChange(f.key, e.target.value)}
+                  >
+                    <option value="">{f.label} (optional)</option>
+                    {opts.map(opt => <option key={opt} value={opt}>{opt}</option>)}
                   </select>
                 </div>
               );
@@ -138,10 +291,10 @@ export function DynamicItemFields({
     );
   }
 
-  // mode === 'full'
-  const showUpc = !profile.isMemorabilia;
-  const showAddons = profile.isMemorabilia;
+  // mode === 'full' (Package Dimensions & Post-Acquisition Add-On Costs)
+  const showUpc = !profile.isMemorabilia && !excluded.has('upc');
   const addonTotal = computeAddonCost(values);
+  const showAddons = profile.isMemorabilia || forceShowAddons || addonTotal > 0;
 
   return (
     <div className="space-y-4">
@@ -166,7 +319,7 @@ export function DynamicItemFields({
                 type="text"
                 value={values.upc || ''}
                 onChange={e => onChange('upc', e.target.value)}
-                className="input-field text-xs font-mono"
+                className={`input-field text-xs font-mono ${ringClass('upc')}`}
                 placeholder="e.g. 012345678905"
               />
             </div>

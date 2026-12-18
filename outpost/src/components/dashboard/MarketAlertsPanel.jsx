@@ -15,11 +15,11 @@ export function MarketAlertsPanel() {
     const active = (items || []).filter(it => it.status !== 'Sold');
     const needsDelist = active.filter(it => it.status === 'delist_pending').length;
     const missingCert = active.filter(it => it.authenticator && it.authenticator !== 'None' && !it.cert_number).length;
-    const zeroShipping = active.filter(it => it.status === 'Listed' && (!it.est_shipping_cost || Number(it.est_shipping_cost) <= 0)).length;
+    const zeroShipping = active.filter(it => it.status === 'Listed' && (!it.est_shipping_cost || Number(it.est_shipping_cost) < 6.95)).length;
     const list = [];
     if (needsDelist > 0) list.push({ id: 'h-delist', title: `${needsDelist} item(s) require cross-platform delist`, tone: 'amber' });
     if (missingCert > 0) list.push({ id: 'h-cert', title: `${missingCert} authenticated item(s) missing Cert #`, tone: 'cyan' });
-    if (zeroShipping > 0) list.push({ id: 'h-ship', title: `${zeroShipping} active listing(s) have $0 est. shipping`, tone: 'rose' });
+    if (zeroShipping > 0) list.push({ id: 'h-ship', title: `${zeroShipping} active listing(s) below $6.95 min shipping`, tone: 'rose' });
     return list;
   }, [items]);
   

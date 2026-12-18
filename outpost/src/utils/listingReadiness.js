@@ -89,11 +89,11 @@ export function computeListingReadiness(item = {}) {
   if (cost) passed.push('Cost basis set');
   else missing.push('Missing cost basis');
 
-  // 3. Outbound shipping > $0 (exempt for local pickup channels)
+  // 3. Outbound shipping >= $6.95 minimum (exempt for local pickup channels)
   const isLocal = isLocalPickupPlatform(item?.platform || '');
-  const shipping = isLocal || (Number(item?.est_shipping_cost) > 0);
-  if (shipping) passed.push(isLocal ? 'Local pickup ($0 ship)' : 'Outbound shipping set');
-  else missing.push('Zero est. shipping');
+  const shipping = isLocal || (Number(item?.est_shipping_cost) >= 6.95);
+  if (shipping) passed.push(isLocal ? 'Local pickup ($0 ship)' : 'Outbound shipping >= $6.95');
+  else missing.push('Shipping estimate below $6.95');
 
   // 4. Condition assigned
   const condition = Boolean(String(item?.item_condition || item?.condition || attrs?.condition || '').trim());

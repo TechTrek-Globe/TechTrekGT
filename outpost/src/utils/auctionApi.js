@@ -515,7 +515,20 @@ export const interpretListingPhotosApi = (images, context = {}, options = {}) =>
         mimeType: img.mimeType,
         data: img.data
       })),
+      ...(Array.isArray(context.imageUrls) && context.imageUrls.length > 0 ? { imageUrls: context.imageUrls } : {}),
       ...context
+    })
+  });
+
+export const fetchPristineMetadataApi = (url, options = {}) =>
+  apiFetch('/api/ai/generate-ebay-details', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 18000,
+    signal: options.signal,
+    body: JSON.stringify({
+      mode: 'fetch_pristine_meta',
+      url
     })
   });
 

@@ -1,21 +1,79 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   Camera, Upload, Sparkles, X, Loader2, CheckCircle2, AlertCircle, Check,
   Link, ExternalLink, ClipboardPaste, ChevronDown, ChevronUp
 } from 'lucide-react';
 import { MAX_VISION_PHOTOS, preparePhotoForVision } from '../../utils/imageResize';
-import { interpretListingPhotosApi } from '../../utils/auctionApi';
+import { interpretListingPhotosApi, fetchPristineMetadataApi } from '../../utils/auctionApi';
 import {
   isPristineAuctionUrl,
   parsePristineAuctionUrl,
   parsePristineAuctionHtmlOrText
 } from '../../utils/pristineParser';
+import { mergeExtractionSources } from '../../utils/extractionMerge';
+
+const PREVIEW_GROUPS = [
+  {
+    id: 'identity',
+    label: 'Identity & Routing',
+    fields: [
+      { key: 'title', formKey: 'item_name', label: 'Title' },
+      { key: 'category', formKey: 'category', label: 'Category' },
+      { key: 'item_subtype', formKey: 'item_subtype', label: 'Subtype' },
+      { key: 'sport_genre', formKey: 'sport_genre', label: 'Sport / Genre' }
+    ]
+  },
+  {
+    id: 'visual',
+    label: 'Visual & Memorabilia',
+    fields: [
+      { key: 'athlete_person', formKey: 'athlete_person', label: 'Signer' },
+      { key: 'team_or_band', formKey: 'team_or_band', label: 'Team / Band' },
+      { key: 'inscription', formKey: 'inscription', label: 'Inscription' },
+      { key: 'ink_color', formKey: 'ink_color', label: 'Ink Color' },
+      { key: 'signature_location', formKey: 'signature_location', label: 'Sig Location' },
+      { key: 'color', formKey: 'color', label: 'Color' },
+      { key: 'brand', formKey: 'brand', label: 'Brand' },
+      { key: 'size', formKey: 'size', label: 'Size' },
+      { key: 'jersey_style', formKey: 'jersey_style', label: 'Jersey Style' },
+      { key: 'dimensions', formKey: 'dimensions', label: 'Dimensions' },
+      { key: 'photo_finish', formKey: 'photo_finish', label: 'Finish' },
+      { key: 'guitar_type', formKey: 'guitar_type', label: 'Instrument' },
+      { key: 'framing_status', formKey: 'framing_status', label: 'Framing' },
+      { key: 'frame_dimensions', formKey: 'frame_dimensions', label: 'Frame Size' }
+    ]
+  },
+  {
+    id: 'auth',
+    label: 'Authentication & Source',
+    fields: [
+      { key: 'authenticator', formKey: 'authenticator', label: 'Authenticator' },
+      { key: 'auth_type', formKey: 'auth_type', label: 'Auth Type' },
+      { key: 'cert_number', formKey: 'cert_number', label: 'Cert #' },
+      { key: 'source_vendor', formKey: 'source_vendor', label: 'Vendor' },
+      { key: 'source_lot_ref', formKey: 'source_lot_ref', label: 'Lot #' }
+    ]
+  },
+  {
+    id: 'ebay',
+    label: 'eBay Listing Readiness',
+    fields: [
+      { key: 'item_condition', formKey: 'item_condition', label: 'Condition' },
+      { key: 'upc', formKey: 'upc', label: 'UPC' },
+      { key: 'included_in_sale', formKey: 'included_in_sale', label: 'Included' },
+      { key: 'best_listing_window', formKey: 'best_listing_window', label: 'Listing Window' },
+      { key: 'compatibility', formKey: 'compatibility', label: 'Fitment' }
+    ]
+  }
+];
 
 export function PhotoDropExtractor({
   itemId,
   title,
   productType,
   itemCategory,
+  currentForm = null,
+  attachedImageUrls = [],
   onApplyExtracted
 }) {
   const [photos, setPhotos] = useState([]);
@@ -23,23 +81,71 @@ export function PhotoDropExtractor({
   const [preparing, setPreparing] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [msg, setMsg] = useState(null);
-  const [extracted, setExtracted] = useState(null);
+  const [pristineExtracted, setPristineExtracted] = useState(null);
+  const [visionExtracted, setVisionExtracted] = useState(null);
   const [pristineUrl, setPristineUrl] = useState('');
   const [showPristinePaste, setShowPristinePaste] = useState(false);
   const [pristinePasteText, setPristinePasteText] = useState('');
+  const [pristinePasteHtml, setPristinePasteHtml] = useState('');
+  const [fetchingPristine, setFetchingPristine] = useState(false);
 
   const fileInputRef = useRef(null);
   const visionReqIdRef = useRef(0);
+  const pristineReqIdRef = useRef(0);
+
+  const candidateRemoteUrls = useMemo(() => {
+    const raw = [
+      ...(Array.isArray(pristineExtracted?.image_urls) ? pristineExtracted.image_urls : []),
+      ...(Array.isArray(attachedImageUrls) ? attachedImageUrls : [])
+    ];
+    return Array.from(new Set(
+      raw.map(u => String(u || '').trim()).filter(u => /^https:\/\//i.test(u))
+    )).slice(0, MAX_VISION_PHOTOS);
+  }, [pristineExtracted, attachedImageUrls]);
+
+  const { merged: extracted, fieldSources } = useMemo(
+    () => mergeExtractionSources(pristineExtracted, visionExtracted),
+    [pristineExtracted, visionExtracted]
+  );
+
+  const previewSummary = useMemo(() => {
+    if (!extracted) return { groups: [], blankCount: 0, totalCount: 0 };
+    let blankCount = 0;
+    let totalCount = 0;
+    const groups = PREVIEW_GROUPS.map(g => {
+      const items = g.fields
+        .map(f => {
+          const val = String(extracted[f.key] || '').trim();
+          if (!val) return null;
+          totalCount++;
+          const cur = currentForm ? String(currentForm[f.formKey] || '').trim() : '';
+          const status = !cur ? 'new' : (cur.toLowerCase() === val.toLowerCase() ? 'same' : 'replace');
+          if (status === 'new') blankCount++;
+          return {
+            ...f,
+            value: val,
+            status,
+            source: fieldSources[f.key] || (pristineExtracted ? 'pristine' : 'vision')
+          };
+        })
+        .filter(Boolean);
+      return { ...g, items };
+    }).filter(g => g.items.length > 0);
+    return { groups, blankCount, totalCount };
+  }, [extracted, currentForm, fieldSources, pristineExtracted]);
 
   useEffect(() => {
     setPhotos([]);
-    setExtracted(null);
+    setPristineExtracted(null);
+    setVisionExtracted(null);
     setMsg(null);
     setAnalyzing(false);
+    setFetchingPristine(false);
     setPreparing(false);
     setPristineUrl('');
     setShowPristinePaste(false);
     setPristinePasteText('');
+    setPristinePasteHtml('');
   }, [itemId]);
 
   const ingestFiles = async (fileList) => {
@@ -62,7 +168,7 @@ export function PhotoDropExtractor({
         processed.push(prepared);
       }
       setPhotos(prev => [...prev, ...processed].slice(0, MAX_VISION_PHOTOS));
-      setExtracted(null);
+      setVisionExtracted(null);
       if (files.length > remainingSlots) {
         setMsg({ type: 'warning', text: `Added ${processed.length} photo(s); max ${MAX_VISION_PHOTOS} photos per analysis.` });
       }
@@ -74,7 +180,47 @@ export function PhotoDropExtractor({
     }
   };
 
-  const handleParsePristineUrl = (overrideUrl) => {
+  const analyzeRemoteUrls = async (urlList, existingTitleHint = '', existingCatHint = '', sourceLabel = 'Pristine') => {
+    const cleanUrls = (Array.isArray(urlList) ? urlList : [])
+      .map(u => String(u || '').trim())
+      .filter(u => /^https:\/\//i.test(u))
+      .slice(0, MAX_VISION_PHOTOS);
+    if (cleanUrls.length === 0) return;
+
+    const reqId = ++visionReqIdRef.current;
+    setAnalyzing(true);
+    setMsg({
+      type: 'info',
+      text: `Found ${cleanUrls.length} ${sourceLabel} photo(s). Interpreting ink color, shell color, signature location & inscription with AI...`
+    });
+    try {
+      const res = await interpretListingPhotosApi([], {
+        imageUrls: cleanUrls,
+        existingTitle: existingTitleHint || title || '',
+        existingCategory: existingCatHint || productType || itemCategory || ''
+      });
+      if (reqId !== visionReqIdRef.current) return;
+      if (res?.extracted) {
+        setVisionExtracted(res.extracted);
+        setMsg({
+          type: 'success',
+          text: `Combined ${sourceLabel} details + AI Vision from ${res.images_analyzed || cleanUrls.length} photo(s) ("${res.extracted.item_type_label}"). Review & apply below.`
+        });
+      }
+    } catch (e) {
+      if (reqId !== visionReqIdRef.current) return;
+      setMsg({
+        type: 'warning',
+        text: `${sourceLabel} metadata & photo URL(s) extracted, but Photo AI could not read the image bytes (${e?.message || 'CDN restricted'}). Click Fill Blank Fields for details/photos or drop a local photo above.`
+      });
+    } finally {
+      if (reqId === visionReqIdRef.current) {
+        setAnalyzing(false);
+      }
+    }
+  };
+
+  const handleParsePristineUrl = async (overrideUrl) => {
     const candidate = String(overrideUrl !== undefined ? overrideUrl : pristineUrl).trim();
     if (!candidate) {
       setMsg({
@@ -88,15 +234,66 @@ export function PhotoDropExtractor({
       setMsg({ type: 'error', text: parsed.error || 'Could not parse Pristine Auction URL.' });
       return;
     }
-    setExtracted(parsed.extracted);
+    setPristineExtracted(parsed.extracted);
+
+    const pReqId = ++pristineReqIdRef.current;
+    setFetchingPristine(true);
     setMsg({
-      type: 'success',
-      text: `Parsed Pristine${parsed.lotRef ? ` Lot #${parsed.lotRef}` : ''} (${parsed.extracted.item_type_label}). Review & click Fill Missing Fields or Overwrite & Apply All.`
+      type: 'info',
+      text: `Parsed Lot #${parsed.lotRef || 'URL'} slug. Checking Pristine lot page for Cert # & photos...`
     });
+
+    try {
+      const meta = await fetchPristineMetadataApi(parsed.url || candidate);
+      if (pReqId !== pristineReqIdRef.current) return;
+
+      if (!meta?.blocked && meta?.html) {
+        const htmlParsed = parsePristineAuctionHtmlOrText(meta.html, parsed.url || candidate);
+        if (htmlParsed.ok && htmlParsed.extracted) {
+          setPristineExtracted(htmlParsed.extracted);
+          if (htmlParsed.extracted.image_urls?.length > 0) {
+            setFetchingPristine(false);
+            await analyzeRemoteUrls(
+              htmlParsed.extracted.image_urls,
+              htmlParsed.extracted.title,
+              htmlParsed.extracted.category,
+              'Pristine'
+            );
+            return;
+          }
+          setMsg({
+            type: 'success',
+            text: `Loaded Pristine Lot #${parsed.lotRef || ''} details. Review & apply below.`
+          });
+          return;
+        }
+      }
+
+      // Pristine requested human verification or challenge HTML: fail closed & open Smart Paste
+      setShowPristinePaste(true);
+      setMsg({
+        type: 'warning',
+        text: `Parsed Lot #${parsed.lotRef || ''} title & team from URL. Pristine requested browser verification, so click "Open on Pristine" -> Ctrl+A -> Ctrl+C -> Ctrl+V into Smart Paste below to pull photos, Cert # & run Photo AI.`
+      });
+    } catch (_) {
+      if (pReqId !== pristineReqIdRef.current) return;
+      setShowPristinePaste(true);
+      setMsg({
+        type: 'warning',
+        text: `Parsed Lot #${parsed.lotRef || ''} from URL. Open Smart Paste below (Ctrl+A, Ctrl+C, Ctrl+V from your Pristine tab) to import photos & Cert #.`
+      });
+    } finally {
+      if (pReqId === pristineReqIdRef.current) {
+        setFetchingPristine(false);
+      }
+    }
   };
 
-  const handleExtractPristinePaste = () => {
-    const parsed = parsePristineAuctionHtmlOrText(pristinePasteText, pristineUrl);
+  const handleExtractPristinePaste = (overrideInput) => {
+    const payloadInput = overrideInput !== undefined
+      ? overrideInput
+      : (pristinePasteHtml || pristinePasteText);
+    const parsed = parsePristineAuctionHtmlOrText(payloadInput, pristineUrl);
     if (!parsed.ok) {
       setMsg({
         type: parsed.isChallengePage ? 'warning' : 'error',
@@ -104,14 +301,33 @@ export function PhotoDropExtractor({
       });
       return;
     }
-    setExtracted(parsed.extracted);
-    const imgNote = parsed.extracted.image_urls?.length
-      ? ` and ${parsed.extracted.image_urls.length} image URL(s)`
-      : '';
+    setPristineExtracted(parsed.extracted);
+    if (parsed.extracted.image_urls?.length > 0) {
+      void analyzeRemoteUrls(
+        parsed.extracted.image_urls,
+        parsed.extracted.title,
+        parsed.extracted.category,
+        'Pristine'
+      );
+      return;
+    }
     setMsg({
       type: 'success',
-      text: `Extracted Pristine details${parsed.lotRef ? ` (Lot #${parsed.lotRef})` : ''}${imgNote}. Review & apply below.`
+      text: `Extracted Pristine details${parsed.lotRef ? ` (Lot #${parsed.lotRef})` : ''} (no <img> tags found in paste - use Ctrl+A & Ctrl+C inside the open Pristine tab or View Source)${visionExtracted ? ' (merged with Photo AI)' : ''}. Review & apply below.`
     });
+  };
+
+  const handleSmartAreaPaste = (e) => {
+    const html = e.clipboardData?.getData('text/html') || '';
+    const plain = e.clipboardData?.getData('text/plain') || '';
+    if (html && /<img\b|cloudfront\.net|pristineauction\.com/i.test(html)) {
+      e.preventDefault();
+      setPristinePasteHtml(html);
+      setPristinePasteText(plain || html);
+      handleExtractPristinePaste(html);
+    } else if (plain) {
+      setPristinePasteHtml('');
+    }
   };
 
   const handleDrop = (e) => {
@@ -157,7 +373,7 @@ export function PhotoDropExtractor({
 
   const handleRemovePhoto = (id) => {
     setPhotos(prev => prev.filter(p => p.id !== id));
-    setExtracted(null);
+    setVisionExtracted(null);
     setMsg(null);
   };
 
@@ -176,10 +392,10 @@ export function PhotoDropExtractor({
       if (!res?.extracted) {
         throw new Error('No item details could be extracted from the photo(s).');
       }
-      setExtracted(res.extracted);
+      setVisionExtracted(res.extracted);
       setMsg({
         type: 'success',
-        text: `Interpreted ${res.images_analyzed || photos.length} photo(s) as "${res.extracted.item_type_label}". Review and apply below.`
+        text: `Interpreted ${res.images_analyzed || photos.length} photo(s) as "${res.extracted.item_type_label}"${pristineExtracted ? ' and merged with Pristine metadata' : ''}. Review and apply below.`
       });
     } catch (e) {
       if (reqId !== visionReqIdRef.current) return;
@@ -278,7 +494,7 @@ export function PhotoDropExtractor({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => { setPhotos([]); setExtracted(null); setMsg(null); }}
+              onClick={() => { setPhotos([]); setVisionExtracted(null); setMsg(null); }}
               disabled={analyzing}
               className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 border border-slate-700 disabled:opacity-50 cursor-pointer"
             >
@@ -360,37 +576,60 @@ export function PhotoDropExtractor({
           />
           <button
             type="button"
+            disabled={fetchingPristine || analyzing}
             onClick={() => handleParsePristineUrl()}
-            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-300 border border-amber-500/40 shrink-0 cursor-pointer"
+            className="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 disabled:opacity-50 text-amber-300 border border-amber-500/40 shrink-0 inline-flex items-center gap-1 cursor-pointer"
           >
-            Parse Link
+            {fetchingPristine ? <Loader2 className="w-3 h-3 animate-spin" /> : null}
+            <span>{fetchingPristine ? 'Loading...' : 'Parse Link'}</span>
           </button>
         </div>
+
+        {photos.length === 0 && candidateRemoteUrls.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <span className="text-[11px] text-slate-400">
+              {candidateRemoteUrls.length} item photo URL(s) available for AI visual inspection (ink, color, signature location &amp; inscription).
+            </span>
+            <button
+              type="button"
+              disabled={analyzing || fetchingPristine}
+              onClick={() => analyzeRemoteUrls(candidateRemoteUrls, extracted?.title, extracted?.category, pristineExtracted ? 'Pristine' : 'Attached')}
+              className="px-3 py-1 rounded-lg text-[11px] font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 inline-flex items-center gap-1 cursor-pointer"
+            >
+              {analyzing ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+              <span>{analyzing ? 'Reading Photos...' : `Interpret ${candidateRemoteUrls.length} Photo(s) with AI`}</span>
+            </button>
+          </div>
+        )}
 
         {showPristinePaste && (
           <div className="p-2.5 rounded-lg bg-slate-900/80 border border-sky-500/25 space-y-2">
             <p className="text-[10px] text-slate-400 leading-relaxed">
-              Copy the lot text or page HTML (Ctrl+A / View Source) from your open Pristine Auction tab and paste below to also pull Cert #, description, and photo URLs.
+              Open the Pristine lot page, press <strong className="text-slate-200">Ctrl+A, Ctrl+C</strong>, and paste below: Outpost reads the rich clipboard HTML to pull photos, Cert #, inscription, ink color, and description automatically.
             </p>
             <textarea
               rows={3}
               value={pristinePasteText}
-              onChange={e => setPristinePasteText(e.target.value)}
-              placeholder="Paste Pristine Auction page text or HTML here..."
+              onPaste={handleSmartAreaPaste}
+              onChange={e => {
+                setPristinePasteText(e.target.value);
+                setPristinePasteHtml('');
+              }}
+              placeholder="Paste copied Pristine Auction page (Ctrl+A, Ctrl+C) or HTML source here..."
               aria-label="Pristine Auction Smart Paste text or HTML"
               className="w-full px-2.5 py-1.5 rounded-lg bg-slate-950 border border-slate-700 text-xs text-slate-200 placeholder-slate-600 focus:outline-none focus:border-sky-500 resize-y"
             />
             <div className="flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
-                onClick={() => setPristinePasteText('')}
+                onClick={() => { setPristinePasteText(''); setPristinePasteHtml(''); }}
                 className="px-2 py-1 rounded text-[11px] font-semibold text-slate-400 hover:text-slate-200 cursor-pointer"
               >
                 Clear Text
               </button>
               <button
                 type="button"
-                onClick={handleExtractPristinePaste}
+                onClick={() => handleExtractPristinePaste()}
                 className="px-3 py-1 rounded-lg text-[11px] font-bold bg-sky-500/20 hover:bg-sky-500/30 text-sky-200 border border-sky-500/40 flex items-center gap-1 cursor-pointer"
               >
                 <ClipboardPaste className="w-3 h-3" />
@@ -410,9 +649,11 @@ export function PhotoDropExtractor({
         <div className={`p-2 rounded-lg text-xs flex items-center gap-2 border ${
           msg.type === 'success'
             ? 'bg-emerald-950/40 text-emerald-300 border-emerald-800'
-            : msg.type === 'warning'
-              ? 'bg-amber-950/40 text-amber-300 border-amber-800'
-              : 'bg-rose-950/40 text-rose-300 border-rose-800'
+            : msg.type === 'info'
+              ? 'bg-sky-950/40 text-sky-300 border-sky-800'
+              : msg.type === 'warning'
+                ? 'bg-amber-950/40 text-amber-300 border-amber-800'
+                : 'bg-rose-950/40 text-rose-300 border-rose-800'
         }`}>
           {msg.type === 'success'
             ? <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
@@ -425,25 +666,35 @@ export function PhotoDropExtractor({
       {extracted && (
         <div className="p-3 rounded-xl bg-slate-900/90 border border-emerald-500/35 space-y-2.5 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
               <span className="font-bold text-emerald-300">Extracted Item Interpretation</span>
               <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">
                 {extracted.item_type_label}
               </span>
+              {pristineExtracted && (
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-cyan-500/15 text-cyan-300 border border-cyan-500/30">
+                  Pristine
+                </span>
+              )}
+              {visionExtracted && (
+                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-violet-500/15 text-violet-300 border border-violet-500/30">
+                  Photo AI
+                </span>
+              )}
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => handleApply(false)}
-                className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-emerald-200 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 flex items-center gap-1 cursor-pointer"
+                className="min-h-[36px] sm:min-h-0 px-2.5 py-1 rounded-lg text-[11px] font-bold text-emerald-200 bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 flex items-center gap-1 cursor-pointer"
               >
                 <Check className="w-3 h-3" />
-                <span>Fill Missing Fields</span>
+                <span>Fill Blank Fields{currentForm ? ` (${previewSummary.blankCount})` : ''}</span>
               </button>
               <button
                 type="button"
                 onClick={() => handleApply(true)}
-                className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 flex items-center gap-1 cursor-pointer"
+                className="min-h-[36px] sm:min-h-0 px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 flex items-center gap-1 cursor-pointer"
               >
                 <Sparkles className="w-3 h-3" />
                 <span>Overwrite &amp; Apply All</span>
@@ -451,61 +702,60 @@ export function PhotoDropExtractor({
             </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px] text-slate-300">
-            {extracted.title && (
-              <div className="sm:col-span-2 truncate">
-                <span className="text-slate-500 font-bold">Title: </span>{extracted.title}
+          <div className="space-y-2 text-[11px] text-slate-300">
+            {previewSummary.groups.map(group => (
+              <div key={group.id} className="space-y-1">
+                <div className="text-[10px] font-bold uppercase tracking-wider text-slate-500">
+                  {group.label}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {group.items.map(item => (
+                    <span
+                      key={item.key}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md border text-[10px] max-w-full ${
+                        item.status === 'new'
+                          ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                          : item.status === 'replace'
+                            ? 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+                            : 'bg-slate-800/80 border-slate-700 text-slate-400'
+                      }`}
+                    >
+                      <span className="text-slate-400 font-semibold shrink-0">{item.label}:</span>
+                      <span className="truncate max-w-[180px] sm:max-w-[260px]">{item.value}</span>
+                      {currentForm && item.status === 'new' && (
+                        <span className="text-[9px] font-bold uppercase text-emerald-400 shrink-0">New</span>
+                      )}
+                      {currentForm && item.status === 'replace' && (
+                        <span className="text-[9px] font-bold uppercase text-amber-400 shrink-0">Differs</span>
+                      )}
+                    </span>
+                  ))}
+                </div>
               </div>
-            )}
-            {extracted.brand && (
-              <div><span className="text-slate-500 font-bold">Brand: </span>{extracted.brand}</div>
-            )}
-            {extracted.condition && (
-              <div><span className="text-slate-500 font-bold">Condition: </span>{extracted.condition}</div>
-            )}
-            {extracted.athlete && (
-              <div><span className="text-slate-500 font-bold">Signer: </span>{extracted.athlete}</div>
-            )}
-            {extracted.team_or_band && (
-              <div><span className="text-slate-500 font-bold">Team / Band: </span>{extracted.team_or_band}</div>
-            )}
-            {(extracted.authenticator || extracted.cert_number) && (
-              <div>
-                <span className="text-slate-500 font-bold">COA: </span>
-                {[extracted.authenticator, extracted.cert_number ? `#${extracted.cert_number}` : ''].filter(Boolean).join(' ')}
-              </div>
-            )}
-            {(extracted.source_vendor || extracted.source_lot_ref) && (
-              <div>
-                <span className="text-slate-500 font-bold">Source: </span>
-                {[extracted.source_vendor, extracted.source_lot_ref ? `Lot #${extracted.source_lot_ref}` : ''].filter(Boolean).join(' ')}
-              </div>
-            )}
-            {extracted.upc && (
-              <div><span className="text-slate-500 font-bold">UPC: </span>{extracted.upc}</div>
-            )}
+            ))}
+
             {extracted.image_urls?.length > 0 && (
-              <div className="sm:col-span-2 flex items-center gap-2 pt-1 overflow-x-auto">
+              <div className="flex items-center gap-2 pt-1 overflow-x-auto">
                 <span className="text-slate-500 font-bold shrink-0">Extracted Photos ({extracted.image_urls.length}):</span>
                 {extracted.image_urls.slice(0, 4).map((imgSrc, i) => (
                   <img
                     key={`${imgSrc}-${i}`}
                     src={imgSrc}
-                    alt={`Pristine extracted ${i + 1}`}
+                    alt={`Extracted ${i + 1}`}
                     className="w-9 h-9 rounded object-cover border border-slate-700 shrink-0"
                   />
                 ))}
               </div>
             )}
             {extracted.specs && Object.keys(extracted.specs).length > 0 && (
-              <div className="sm:col-span-2 text-slate-400">
+              <div className="text-slate-400">
                 <span className="text-slate-500 font-bold">Specs: </span>
-                {Object.entries(extracted.specs).slice(0, 5).map(([k, v]) => `${k}: ${v}`).join(' | ')}
+                {Object.entries(extracted.specs).slice(0, 6).map(([k, v]) => `${k}: ${v}`).join(' | ')}
               </div>
             )}
             {extracted.confidence_notes && (
-              <div className="sm:col-span-2 text-[10px] text-slate-400 italic">
-                AI Note: {extracted.confidence_notes}
+              <div className="text-[10px] text-slate-400 italic">
+                Note: {extracted.confidence_notes}
               </div>
             )}
           </div>

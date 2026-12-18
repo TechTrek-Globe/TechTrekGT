@@ -9,8 +9,9 @@ import {
 } from '../../utils/ebayUtils.js';
 import { checkRateLimit } from '../../utils/rateLimit.js';
 import { computePricingFloors } from '../../utils/auction.js';
+import { enforceMinShippingCost } from '../../utils/constants.js';
 import { resolveDefaultItemCondition } from '../../../src/utils/itemCategories.js';
-import { resolveItemType } from '../../utils/itemTypeSchema.js';
+import { resolveItemType, getSmartShippingDefault } from '../../utils/itemTypeSchema.js';
 
 // ============================================================
 // GET /api/items/enriched
@@ -28,6 +29,7 @@ export async function onRequestGet(context) {
     const status         = url.searchParams.get('status') || '';
     const includeSold    = url.searchParams.get('include_sold') === 'true' || url.searchParams.get('include_sold') === '1';
     const category       = url.searchParams.get('category') || '';
+    const itemType       = url.searchParams.get('item_type') || '';
     const listingFormat  = url.searchParams.get('listing_format') || '';
     const listingStatus  = url.searchParams.get('listing_status') || '';
     const prepStatus     = url.searchParams.get('prep_status') || '';
@@ -126,6 +128,10 @@ export async function onRequestGet(context) {
       conditions.push('i.category = ?');
       bindings.push(category);
     }
+    if (itemType && itemType !== 'All') {
+      conditions.push('i.item_type = ?');
+      bindings.push(itemType);
+    }
     if (listingFormat && listingFormat !== 'All') {
       conditions.push('i.listing_format = ?');
       bindings.push(listingFormat);
@@ -146,9 +152,9 @@ export async function onRequestGet(context) {
     }
     if (invoice_id) { conditions.push('i.invoice_id = ?'); bindings.push(invoice_id); }
     if (q) {
-      conditions.push('(i.item_name LIKE ? OR i.athlete_person LIKE ? OR i.category LIKE ? OR i.item_subtype LIKE ? OR i.cert_number LIKE ? OR i.authenticator LIKE ? OR i.sku LIKE ? OR i.storage_location LIKE ? OR i.source_vendor LIKE ?)');
+      conditions.push("(i.item_name LIKE ? OR i.athlete_person LIKE ? OR i.category LIKE ? OR i.item_type LIKE ? OR i.item_subtype LIKE ? OR i.cert_number LIKE ? OR i.authenticator LIKE ? OR i.sku LIKE ? OR i.storage_location LIKE ? OR i.source_vendor LIKE ? OR (i.attributes IS NOT NULL AND json_valid(i.attributes) AND (json_extract(i.attributes, '$.brand') LIKE ? OR json_extract(i.attributes, '$.model') LIKE ?)))");
       const like = `%${q}%`;
-      bindings.push(like, like, like, like, like, like, like, like, like);
+      bindings.push(like, like, like, like, like, like, like, like, like, like, like, like);
     }
 
     const whereClause = conditions.join(' AND ');
@@ -159,6 +165,10 @@ export async function onRequestGet(context) {
     if (category && category !== 'All') {
       statusConditions.push('i.category = ?');
       statusBindings.push(category);
+    }
+    if (itemType && itemType !== 'All') {
+      statusConditions.push('i.item_type = ?');
+      statusBindings.push(itemType);
     }
     if (listingFormat && listingFormat !== 'All') {
       statusConditions.push('i.listing_format = ?');
@@ -182,9 +192,9 @@ export async function onRequestGet(context) {
       statusBindings.push(invoice_id);
     }
     if (q) {
-      statusConditions.push('(i.item_name LIKE ? OR i.athlete_person LIKE ? OR i.category LIKE ? OR i.item_subtype LIKE ? OR i.cert_number LIKE ? OR i.authenticator LIKE ? OR i.sku LIKE ? OR i.storage_location LIKE ? OR i.source_vendor LIKE ?)');
+      statusConditions.push("(i.item_name LIKE ? OR i.athlete_person LIKE ? OR i.category LIKE ? OR i.item_type LIKE ? OR i.item_subtype LIKE ? OR i.cert_number LIKE ? OR i.authenticator LIKE ? OR i.sku LIKE ? OR i.storage_location LIKE ? OR i.source_vendor LIKE ? OR (i.attributes IS NOT NULL AND json_valid(i.attributes) AND (json_extract(i.attributes, '$.brand') LIKE ? OR json_extract(i.attributes, '$.model') LIKE ?)))");
       const like = `%${q}%`;
-      statusBindings.push(like, like, like, like, like, like, like, like, like);
+      statusBindings.push(like, like, like, like, like, like, like, like, like, like, like, like);
     }
 
     const statusCountsSql = 'SELECT i.status, COUNT(*) AS count FROM auction_items i WHERE ' + statusConditions.join(' AND ') + ' GROUP BY i.status';
@@ -373,11 +383,11 @@ export async function onRequestGet(context) {
         }
       }
 
-      if (!asin && row.notes) {
-        const mAsin = row.notes.match(/\b(B0[A-Z0-9]{8})\b/i);
+      if (!asin && row.notes && /(?:amazon|vscout|vinescout|asin\s*[:#])/i.test(row.notes)) {
+        const mAsin = row.notes.match(/\b(B0(?=[A-Z0-9]*\d)[A-Z0-9]{8})\b/i);
         if (mAsin) asin = mAsin[1].toUpperCase();
       }
-      if (!orderId && row.notes) {
+      if (!orderId && row.notes && /(?:order\s*id\s*[:#]?|amazon)/i.test(row.notes)) {
         const mOrder = row.notes.match(/\b(\d{3}-\d{7}-\d{7})\b/);
         if (mOrder) orderId = mOrder[1];
       }
@@ -386,9 +396,15 @@ export async function onRequestGet(context) {
         if (mInv) asin = mInv[1].toUpperCase();
       }
 
-      if (asin || orderId || isAmazon) {
+      if (isAmazon || ((asin || orderId) && parsedAttrs?.is_vinescout !== false)) {
         isVineScout = true;
       }
+
+      const effectiveItemType = row.item_type || resolveItemType(row.category, row.item_name, isVineScout);
+      const effectiveEstShip = enforceMinShippingCost(
+        row.est_shipping_cost,
+        getSmartShippingDefault(effectiveItemType, row.category, row.framing_status).est_shipping_cost
+      );
 
       return {
         ...parsedAttrs,
@@ -421,7 +437,8 @@ export async function onRequestGet(context) {
         framing_status: row.framing_status || null,
         source_vendor: row.source_vendor || null,
         storage_location: row.storage_location || null,
-        item_type: row.item_type || resolveItemType(row.category, row.item_name, isVineScout),
+        item_type: effectiveItemType,
+        est_shipping_cost: effectiveEstShip,
         addon_cost: Number(row.addon_cost) || 0,
         bundle_parent_id: row.bundle_parent_id || null,
         bundle_parent: row.bundle_parent_id ? (bundleParentsMap.get(row.bundle_parent_id) || null) : null,
@@ -438,7 +455,7 @@ export async function onRequestGet(context) {
           const totalCost = Math.round(((Number(row.true_total_cost) || 0) + kidCost) * 100) / 100;
           const p = computePricingFloors({
             true_total_cost: totalCost,
-            est_shipping_cost: row.est_shipping_cost || 0,
+            est_shipping_cost: effectiveEstShip,
             buyer_shipping_cost: row.buyer_shipping_cost || 0,
             platform_flat_fee: row.platform_flat_fee ?? 0,
             platform_fee_pct: row.platform_fee_pct ?? 0,

@@ -4,10 +4,17 @@ import { computePricingFloors, computeItemProration, validateNonNegativeMoney, v
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
-  DEFAULT_TARGET_MARGIN_PCT
+  DEFAULT_TARGET_MARGIN_PCT,
+  enforceMinShippingCost
 } from '../../utils/constants.js';
 import { generateSku, generateUniqueSku } from '../utils/sku.js';
 import { resolveIntegrationUserId, checkOutpostSecretKey } from '../../utils/apiIntegrations.js';
+import {
+  ALL_ITEM_CATEGORIES,
+  ITEM_TYPES,
+  normalizeConditionLabel,
+  getSmartShippingDefault
+} from '../../utils/itemTypeSchema.js';
 
 
 /**
@@ -91,7 +98,11 @@ export async function onRequestPost(context) {
     // Upstream validation guarantees non-negative bounds.
     const unitPrice   = taxCostAmt; // Outpost inventory item cost basis
     const taxAmt      = taxCostAmt;
-    const resolvedCat = sellingCategory || amazonCategory || category || 'Other';
+    const rawCat = sellingCategory || amazonCategory || category || 'Other';
+    const resolvedCat = ALL_ITEM_CATEGORIES.find(
+      c => c.toLowerCase() === String(rawCat).trim().toLowerCase()
+    ) || 'Other';
+    const normalizedCondition = normalizeConditionLabel(condition || 'New / Unopened') || 'New / Unopened';
     const today       = new Date().toISOString().split('T')[0];
     const rawOrderId = body.order_id ?? body.orderId ?? body.item?.order_id ?? body.item?.orderId;
     const cleanOrderId = (rawOrderId !== undefined && rawOrderId !== null)
@@ -156,9 +167,12 @@ export async function onRequestPost(context) {
     tax_charged:   taxCostAmt,
     order_id:      normalizedOrderId,
     vine_program:  true,
-    condition:     condition || existingAttrs.condition || 'New',
+    condition:     normalizedCondition,
     condition_note: existingAttrs.condition_note || ''
   });
+
+  const smartShippingFallback = getSmartShippingDefault(ITEM_TYPES.AMAZON_VINE_RETAIL, resolvedCat).est_shipping_cost;
+  const estShippingCost = enforceMinShippingCost(existingItem?.est_shipping_cost, smartShippingFallback);
 
   // Compute proration + pricing
   const proration = computeItemProration(
@@ -167,7 +181,7 @@ export async function onRequestPost(context) {
   );
   const pricing = computePricingFloors({
     true_total_cost:    proration.true_total_cost,
-    est_shipping_cost:  0,
+    est_shipping_cost:  estShippingCost,
     platform_flat_fee:  plat.flat_fee || 0,
     platform_fee_pct:   plat.fee_pct  || 0,
     boost_pct:          0,
@@ -201,6 +215,7 @@ export async function onRequestPost(context) {
         unit_price = ?,
         item_base_total = ?,
         true_total_cost = ?,
+        est_shipping_cost = ?,
         min_sell_price = ?,
         suggested_list_price = ?,
         attributes = ?,
@@ -211,11 +226,14 @@ export async function onRequestPost(context) {
         etv = ?,
         tax_cost = ?,
         notes = ?,
-        sku = COALESCE(sku, ?)
+        sku = COALESCE(sku, ?),
+        item_type = COALESCE(item_type, ?),
+        source_vendor = COALESCE(source_vendor, ?),
+        item_condition = COALESCE(item_condition, ?)
       WHERE id = ? AND user_id = ?
     `).bind(
       title.trim(),
-      unitPrice, unitPrice, proration.true_total_cost,
+      unitPrice, unitPrice, proration.true_total_cost, estShippingCost,
       pricing.min_sell_price, pricing.suggested_list_price,
       attributes,
       cleanAsin,
@@ -225,6 +243,9 @@ export async function onRequestPost(context) {
       taxAmt,
       itemNotes,
       existingSku,
+      ITEM_TYPES.AMAZON_VINE_RETAIL,
+      'Amazon Vine',
+      normalizedCondition,
       existingItem.id, userId
     ).run();
 
@@ -263,15 +284,17 @@ export async function onRequestPost(context) {
         status, platform, platform_fee_pct, platform_flat_fee,
         est_shipping_cost, boost_pct, min_sell_price, suggested_list_price,
         current_list_price, target_margin_pct, date_acquired, notes, attributes, sku,
-        asin, order_id, image_url, is_vinescout, etv, tax_cost
+        asin, order_id, image_url, is_vinescout, etv, tax_cost,
+        item_type, source_vendor, item_condition
       ) VALUES (
         ?,?,?,?,?,?,
         ?,?,?,?,
         ?,?,?,?,?,
         ?,?,?,?,
         ?,?,?,?,
-        ?,?,?,?,?,?
-        ,?,?,?,?,?,?
+        ?,?,?,?,?,?,
+        ?,?,?,?,?,?,
+        ?,?,?
       )
     `).bind(
       itemId, userId, invoiceId,
@@ -281,10 +304,11 @@ export async function onRequestPost(context) {
       proration.prorated_shipping, proration.prorated_tax,
       proration.true_total_cost,
       'Available', plat.name, plat.fee_pct, plat.flat_fee,
-      0, 0,
+      estShippingCost, 0,
       pricing.min_sell_price, pricing.suggested_list_price,
       null, DEFAULT_TARGET_MARGIN_PCT, today, itemNotes, attributes, itemSku,
-      cleanAsin, normalizedOrderId || null, resolvedImageUrls[0] || null, 1, etvAmt, taxAmt
+      cleanAsin, normalizedOrderId || null, resolvedImageUrls[0] || null, 1, etvAmt, taxAmt,
+      ITEM_TYPES.AMAZON_VINE_RETAIL, 'Amazon Vine', normalizedCondition
     ).run();
   } catch (itemErr) {
     console.error('[amazon-import] Failed to insert item, cleaning up invoice:', itemErr);

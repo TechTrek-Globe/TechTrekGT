@@ -11,8 +11,10 @@ import { computePricingFloors } from '../../utils/auction.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
-  DEFAULT_TARGET_MARGIN_PCT
+  DEFAULT_TARGET_MARGIN_PCT,
+  enforceMinShippingCost
 } from '../../utils/constants.js';
+import { getSmartShippingDefault } from '../../utils/itemTypeSchema.js';
 import { invalidateEbayListingsCache } from './listingsCache.js';
 
 /**
@@ -165,9 +167,10 @@ export async function onRequestPost(context) {
       ? liveListing.buyer_shipping_cost
       : (liveListing?.is_free_shipping ? 0.00 : (item.buyer_shipping_cost || 0.00));
 
-    const estShippingCost = (item.est_shipping_cost != null && !isNaN(Number(item.est_shipping_cost)))
-      ? Number(item.est_shipping_cost)
-      : (liveListing?.is_free_shipping ? 4.50 : 0.00);
+    const estShippingCost = enforceMinShippingCost(
+      item.est_shipping_cost,
+      getSmartShippingDefault(item.item_type, item.category, item.framing_status).est_shipping_cost
+    );
 
     const pricing = computePricingFloors({
       true_total_cost: targetCost,

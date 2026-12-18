@@ -51,6 +51,391 @@ export const PHASE2_ATTR_KEYS = Object.freeze([
   'addon_notes'
 ]);
 
+/** Canonical domain presets shared by Workers, AI Vision extraction, and React forms. */
+export const MEMORABILIA_CATEGORIES = Object.freeze([
+  'Jersey',
+  'Baseball',
+  'Football',
+  'Basketball',
+  'Helmet',
+  'Mini Helmet',
+  'Bat',
+  'Puck',
+  'Glove',
+  'Mask',
+  'Guitar',
+  'Pickguard',
+  'CD / Vinyl',
+  'Album Flat',
+  'Drumhead',
+  'Drum Stick',
+  'Photo',
+  'Framed Photo',
+  'Poster',
+  'Card',
+  'Other Memorabilia',
+  'Custom Jersey',
+  'Trunks / Shorts',
+  'Funko Pop',
+  'Diecast',
+  'Bobblehead / Figurine',
+  'Comic Book',
+  'Magazine / Program',
+  'Sealed Wax / Box',
+  'Game-Used Gear',
+  'Ticket Stub / Credentials'
+]);
+
+export const GENERAL_CATEGORIES = Object.freeze([
+  'Electronics',
+  'Tools',
+  'Home & Kitchen',
+  'Toys & Games',
+  'Clothing',
+  'Hat / Cap',
+  'Books',
+  'Automotive',
+  'Office',
+  'Health',
+  'Beauty',
+  'Pet Supplies',
+  'Sports',
+  'Other',
+  'Audio & Headphones',
+  'Cameras & Drones',
+  'Smart Home',
+  'Gaming Consoles & Gear',
+  'PC Components & Accessories',
+  'Motorcycle & ATV/UTV Parts',
+  'Car Electronics',
+  'Marine & Boat',
+  'Power Tools',
+  'Hand Tools',
+  'Hardware & Fasteners',
+  'Small Appliances',
+  'Furniture & Decor',
+  'Lighting',
+  'Bedding & Bath',
+  'Lawn & Garden',
+  'Patio & Grill',
+  'Pool & Spa',
+  'Outdoor Gear',
+  'Shoes & Sneakers',
+  'Handbags & Wallets',
+  'Sunglasses',
+  'LEGO & Building Sets',
+  'Board Games & Puzzles',
+  'RC & Hobby',
+  'Collectible Figures',
+  'Action Figures',
+  'Model Kits',
+  'Golf',
+  'Fitness & Weights',
+  'Cycling & Camping',
+  'Pro Audio & Studio',
+  'Guitars & Amps (Non-Signed)',
+  'DJ & PA Gear',
+  'Video Games',
+  'Movies & Blu-ray',
+  'Vinyl & CDs (Unsigned)',
+  'Networking & Printers',
+  'Point of Sale / Labels',
+  'Grooming & Fragrances',
+  'Baby & Nursery',
+  'Pet Tech',
+  'Watches',
+  'Jewelry',
+  'Coins & Bullion'
+]);
+
+export const ALL_ITEM_CATEGORIES = Object.freeze([
+  ...MEMORABILIA_CATEGORIES,
+  ...GENERAL_CATEGORIES
+]);
+
+export const ITEM_CONDITIONS = Object.freeze([
+  'New / Unopened',
+  'Like New',
+  'Authentic Used / Game-Used',
+  'Mint',
+  'Near Mint',
+  'Excellent',
+  'Very Good',
+  'Good',
+  'Flawed / As-Is'
+]);
+
+export const AUTH_TYPES = Object.freeze([
+  'Witnessed',
+  'Basic Cert',
+  'Full LOA',
+  'Graded Slab',
+  'Team / League Holo',
+  'Uncertified'
+]);
+
+export const AUTHENTICATORS = Object.freeze([
+  'JSA',
+  'Beckett',
+  'PSA',
+  'ACOA',
+  'SGC',
+  'CGC',
+  'Fanatics',
+  'Upper Deck',
+  'Tristar',
+  'Steiner',
+  'Schwartz',
+  'MeiGray',
+  'MLB Auth',
+  'NBA Auth',
+  'NFL Auth'
+]);
+
+export const PREP_STATUSES = Object.freeze([
+  'Ready',
+  'Needs Auth',
+  'At Authenticator',
+  'Needs Framing',
+  'At Framer',
+  'Needs Case/Clean'
+]);
+
+export const FRAMING_STATUSES = Object.freeze([
+  'Unframed',
+  'Framed',
+  'Framed + Matted',
+  'UV Acrylic Case',
+  'Ball Cube',
+  'Slab / Top Loader'
+]);
+
+export const INK_COLORS = Object.freeze([
+  'Blue Ballpoint',
+  'Black Sharpie',
+  'Blue Sharpie',
+  'Silver Paint Pen',
+  'Gold Paint Pen',
+  'White Paint Pen',
+  'Red Paint Pen',
+  'Other'
+]);
+
+export const ITEM_COLOR_PRESETS = Object.freeze([
+  'Black',
+  'White',
+  'Red',
+  'Blue',
+  'Navy',
+  'Royal Blue',
+  'Green',
+  'Forest Green',
+  'Gold',
+  'Yellow',
+  'Orange',
+  'Purple',
+  'Silver',
+  'Gray',
+  'Maroon',
+  'Teal',
+  'Pink',
+  'Brown',
+  'Natural / Wood',
+  'Sunburst',
+  'Chrome',
+  'Camo',
+  'Multi-Color'
+]);
+
+export const JERSEY_STYLES = Object.freeze([
+  'Custom Stitched',
+  'Replica / Swingman',
+  'Authentic / On-Field',
+  'Game-Used / Team-Issued'
+]);
+
+export const WEARABLE_SIZE_PRESETS = Object.freeze([
+  'S', 'M', 'L', 'XL', '2XL', '3XL', '48', '50', '52', '54', '56'
+]);
+
+export const PHOTO_DIMENSIONS = Object.freeze([
+  '8x10',
+  '11x14',
+  '16x20',
+  '18x24',
+  '24x36',
+  'Custom'
+]);
+
+export const PHOTO_FINISHES = Object.freeze([
+  'Glossy',
+  'Matte',
+  'Canvas',
+  'Lithograph / Print'
+]);
+
+export const GUITAR_TYPES = Object.freeze([
+  'Display Acoustic (38")',
+  'Full-Size Acoustic',
+  'Electric Guitar',
+  'Pickguard Only',
+  'Drumhead (14")',
+  'Drum Stick Pair'
+]);
+
+export const MEDIA_FORMATS = Object.freeze([
+  'CD Booklet',
+  'Jewel Case + CD',
+  '12x12 Album Flat',
+  'Vinyl LP Jacket',
+  'Vinyl LP + Disc',
+  'Concert Poster'
+]);
+
+export const SIGNATURE_LOCATIONS = Object.freeze([
+  'Sweet Spot',
+  'Side Panel',
+  'Crown',
+  'Front Panel',
+  'Barrel',
+  'Number',
+  'Pickguard',
+  'Guitar Body',
+  'Headstock',
+  'Front Booklet',
+  'Album Cover',
+  'On-Card',
+  'Sticker Auto'
+]);
+
+export const OPTION_LISTS_BY_KEY = Object.freeze({
+  ITEM_CONDITIONS,
+  AUTH_TYPES,
+  AUTHENTICATORS,
+  PREP_STATUSES,
+  FRAMING_STATUSES,
+  INK_COLORS,
+  ITEM_COLOR_PRESETS,
+  JERSEY_STYLES,
+  WEARABLE_SIZE_PRESETS,
+  PHOTO_DIMENSIONS,
+  PHOTO_FINISHES,
+  GUITAR_TYPES,
+  MEDIA_FORMATS,
+  SIGNATURE_LOCATIONS
+});
+
+/**
+ * Single source of truth for client-settable auction_items.attributes keys.
+ * Strictly excludes server/system-managed keys (source, outpost_liquidated,
+ * ebay_order_id, sale_price, sold_at).
+ */
+export const CLIENT_SETTABLE_ATTR_KEYS = Object.freeze([
+  'asin',
+  'order_id',
+  'etv',
+  'tax_cost',
+  'cert_verified',
+  'is_vinescout',
+  'cert_verified_at',
+  'brand',
+  'team_or_band',
+  'inscription',
+  'size',
+  'is_wearable',
+  'is_custom_jersey',
+  'is_pickguard_guitar',
+  'target_net',
+  'condition_header',
+  'condition_subheader',
+  'features',
+  'specs',
+  'compatibility',
+  'model',
+  'included_in_sale',
+  'ai_middle_section',
+  // Product-specific memorabilia & prep attributes (color is canonical across memorabilia & retail)
+  'color',
+  'ink_color',
+  'signed_surface',
+  'signature_location',
+  'dimensions',
+  'frame_dimensions',
+  'source_lot_ref',
+  'jersey_style',
+  'colorway',
+  'jersey_number',
+  'equipment_model',
+  'case_included',
+  'guitar_type',
+  'instrument_finish',
+  'media_format',
+  'album_title',
+  'media_included',
+  'photo_finish',
+  'card_year',
+  'card_set',
+  'card_number',
+  'parallel_serial',
+  'card_grade',
+  'auto_grade',
+  'category_id',
+  'category_path',
+  'shipping_policy',
+  'return_policy',
+  'channel_meta',
+  // Phase 2: shipping logistics, UPC, and post-acquisition add-on cost keys
+  ...PHASE2_ATTR_KEYS
+]);
+
+export const CLIENT_SETTABLE_ATTR_SET = Object.freeze(new Set(CLIENT_SETTABLE_ATTR_KEYS));
+
+/**
+ * Normalizes legacy condition labels into canonical ITEM_CONDITIONS values.
+ */
+export function normalizeConditionLabel(raw = '') {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const lower = s.toLowerCase();
+  const exact = ITEM_CONDITIONS.find(c => c.toLowerCase() === lower);
+  if (exact) return exact;
+  if (lower === 'new' || lower === 'brand new' || lower === 'sealed' || lower === 'new / sealed' || lower === 'new with tags') {
+    return 'New / Unopened';
+  }
+  if (lower === 'brand new / excellent' || lower === 'open box' || lower === 'like new / open box' || lower === 'mint / like new') {
+    return 'Like New';
+  }
+  if (lower.includes('game-used') || lower.includes('game used') || lower.includes('authentic used') || lower.includes('stage-played')) {
+    return 'Authentic Used / Game-Used';
+  }
+  if (lower === 'used' || lower === 'pre-owned') return 'Very Good';
+  if (lower === 'as-is' || lower === 'for parts' || lower === 'damaged' || lower === 'flawed') return 'Flawed / As-Is';
+  return s;
+}
+
+/**
+ * Returns canonical preset lists for AI Vision prompts and extraction normalizers.
+ */
+export function getExtractionPresetLists() {
+  return {
+    categories: ALL_ITEM_CATEGORIES,
+    itemTypes: ITEM_TYPE_IDS,
+    inkColors: INK_COLORS,
+    signatureLocations: SIGNATURE_LOCATIONS,
+    itemColors: ITEM_COLOR_PRESETS,
+    authTypes: AUTH_TYPES,
+    authenticators: AUTHENTICATORS,
+    jerseyStyles: JERSEY_STYLES,
+    wearableSizes: WEARABLE_SIZE_PRESETS,
+    photoDimensions: PHOTO_DIMENSIONS,
+    photoFinishes: PHOTO_FINISHES,
+    guitarTypes: GUITAR_TYPES,
+    framingStatuses: FRAMING_STATUSES,
+    itemConditions: ITEM_CONDITIONS,
+    mediaFormats: MEDIA_FORMATS
+  };
+}
+
 const NUMERIC_ATTR_KEYS = new Set([
   'weight_oz', 'pkg_length_in', 'pkg_width_in', 'pkg_height_in',
   'addon_auth_cost', 'addon_framing_cost', 'addon_case_cost'
@@ -58,50 +443,68 @@ const NUMERIC_ATTR_KEYS = new Set([
 const MAX_ATTR_STRING_LENGTH = 500;
 const MAX_NUMERIC_ATTR = 100000;
 
-/** Field definitions shared by every profile. */
+/** Field definitions shared by every profile. `color` is canonical across memorabilia & retail. */
 export const FIELD_DEFS = Object.freeze({
-  athlete_person: { label: 'Signer / Subject', input: 'text', scope: 'column' },
-  team_or_band: { label: 'Team / Band', input: 'text', scope: 'attr' },
-  sport_genre: { label: 'Sport / Genre', input: 'text', scope: 'column' },
-  inscription: { label: 'Inscription', input: 'text', scope: 'attr' },
-  jersey_style: { label: 'Jersey Style', input: 'text', scope: 'attr' },
-  size: { label: 'Size', input: 'text', scope: 'attr' },
-  colorway: { label: 'Colorway', input: 'text', scope: 'attr' },
-  jersey_number: { label: 'Jersey Number', input: 'text', scope: 'attr' },
-  brand: { label: 'Brand', input: 'text', scope: 'attr' },
-  model: { label: 'Model', input: 'text', scope: 'attr' },
-  upc: { label: 'UPC', input: 'text', scope: 'attr' },
-  color: { label: 'Color', input: 'text', scope: 'attr' },
-  dimensions: { label: 'Dimensions', input: 'text', scope: 'attr' },
-  equipment_model: { label: 'Equipment Model', input: 'text', scope: 'attr' },
-  signature_location: { label: 'Signature Location', input: 'text', scope: 'attr' },
-  ink_color: { label: 'Ink Color', input: 'text', scope: 'attr' },
-  case_included: { label: 'Case Included', input: 'text', scope: 'attr' },
-  guitar_type: { label: 'Instrument Type', input: 'text', scope: 'attr' },
-  signed_surface: { label: 'Signed Surface', input: 'text', scope: 'attr' },
-  instrument_finish: { label: 'Finish', input: 'text', scope: 'attr' },
-  media_format: { label: 'Media Format', input: 'text', scope: 'attr' },
-  album_title: { label: 'Album Title', input: 'text', scope: 'attr' },
-  photo_finish: { label: 'Photo Finish', input: 'text', scope: 'attr' },
-  card_year: { label: 'Card Year', input: 'text', scope: 'attr' },
-  card_set: { label: 'Card Set', input: 'text', scope: 'attr' },
-  card_number: { label: 'Card Number', input: 'text', scope: 'attr' },
-  parallel_serial: { label: 'Parallel / Serial', input: 'text', scope: 'attr' },
-  card_grade: { label: 'Card Grade', input: 'text', scope: 'attr' },
-  auto_grade: { label: 'Auto Grade', input: 'text', scope: 'attr' },
-  authenticator: { label: 'Authenticator', input: 'text', scope: 'column' },
-  auth_type: { label: 'Auth Type', input: 'text', scope: 'column' },
-  cert_number: { label: 'Cert #', input: 'text', scope: 'column' },
-  framing_status: { label: 'Framing / Display', input: 'text', scope: 'column' },
-  frame_dimensions: { label: 'Frame Dimensions', input: 'text', scope: 'attr' },
-  asin: { label: 'ASIN', input: 'text', scope: 'attr' },
-  order_id: { label: 'Order ID', input: 'text', scope: 'attr' },
+  athlete_person: { label: 'Signer / Subject', input: 'text', placeholder: 'e.g. Ken Griffey Jr., Taylor Swift', scope: 'column' },
+  team_or_band: { label: 'Team / Band', input: 'text', placeholder: 'e.g. Seattle Mariners, Metallica', scope: 'attr' },
+  sport_genre: { label: 'Sport / Genre', input: 'text', placeholder: 'e.g. Baseball, NFL, Rock Music, Movie', scope: 'column' },
+  inscription: { label: 'Inscription', input: 'text', placeholder: 'e.g. HOF 2016, SB MVP', scope: 'attr' },
+  jersey_style: { label: 'Jersey Style', input: 'select', optionsKey: 'JERSEY_STYLES', scope: 'attr' },
+  size: { label: 'Size', input: 'datalist', optionsKey: 'WEARABLE_SIZE_PRESETS', placeholder: 'XL, L, 52, OSFA', scope: 'attr' },
+  color: { label: 'Color', input: 'datalist', optionsKey: 'ITEM_COLOR_PRESETS', placeholder: 'Black, White, Navy, Red...', scope: 'attr' },
+  colorway: { label: 'Jersey Colorway / Variant', input: 'text', placeholder: 'e.g. Home White, Black Alternate', scope: 'attr' },
+  jersey_number: { label: 'Jersey Number', input: 'text', placeholder: 'e.g. 24, 99', scope: 'attr' },
+  brand: { label: 'Brand', input: 'text', placeholder: 'e.g. Nike, Rawlings, Riddell, Fender', scope: 'attr' },
+  model: { label: 'Model / Edition', input: 'text', placeholder: 'Model # or Edition', scope: 'attr' },
+  upc: { label: 'UPC / EAN', input: 'text', placeholder: '12-13 digit barcode', scope: 'attr' },
+  dimensions: { label: 'Dimensions', input: 'datalist', optionsKey: 'PHOTO_DIMENSIONS', placeholder: 'e.g. 8x10, 16x20, 12x8x4 in', scope: 'attr' },
+  equipment_model: { label: 'Equipment Model', input: 'text', placeholder: 'e.g. OMLB, Riddell Speed, Pro Stock', scope: 'attr' },
+  signature_location: { label: 'Signature Location', input: 'datalist', optionsKey: 'SIGNATURE_LOCATIONS', placeholder: 'Sweet Spot, Number, Crown...', scope: 'attr' },
+  ink_color: { label: 'Ink / Pen Color', input: 'datalist', optionsKey: 'INK_COLORS', placeholder: 'Black Sharpie, Silver Paint Pen...', scope: 'attr' },
+  case_included: { label: 'Display Case Included', input: 'checkbox', scope: 'attr' },
+  guitar_type: { label: 'Instrument Type', input: 'select', optionsKey: 'GUITAR_TYPES', scope: 'attr' },
+  signed_surface: { label: 'Signed Surface', input: 'datalist', optionsKey: 'SIGNATURE_LOCATIONS', placeholder: 'Pickguard, Guitar Body, Album Cover...', scope: 'attr' },
+  instrument_finish: { label: 'Instrument Finish', input: 'text', placeholder: 'e.g. Sunburst, Gloss Black, Natural', scope: 'attr' },
+  media_format: { label: 'Media Format', input: 'select', optionsKey: 'MEDIA_FORMATS', scope: 'attr' },
+  album_title: { label: 'Album / Release Title', input: 'text', placeholder: 'e.g. Master of Puppets', scope: 'attr' },
+  media_included: { label: 'Disc / Record Included', input: 'checkbox', scope: 'attr' },
+  photo_finish: { label: 'Photo Finish', input: 'select', optionsKey: 'PHOTO_FINISHES', scope: 'attr' },
+  card_year: { label: 'Year', input: 'text', placeholder: 'e.g. 2023', scope: 'attr' },
+  card_set: { label: 'Set / Publisher', input: 'text', placeholder: 'e.g. Panini Prizm, Marvel Comics', scope: 'attr' },
+  card_number: { label: 'Card / Issue #', input: 'text', placeholder: 'e.g. #101', scope: 'attr' },
+  parallel_serial: { label: 'Parallel / Serial', input: 'text', placeholder: 'e.g. Silver Prizm /99', scope: 'attr' },
+  card_grade: { label: 'Grade', input: 'text', placeholder: 'e.g. PSA 10, CGC 9.8', scope: 'attr' },
+  auto_grade: { label: 'Auto Grade', input: 'text', placeholder: 'e.g. Auto 10', scope: 'attr' },
+  authenticator: { label: 'Authenticator', input: 'datalist', optionsKey: 'AUTHENTICATORS', placeholder: 'JSA, Beckett, PSA...', scope: 'column' },
+  auth_type: { label: 'Auth Type', input: 'select', optionsKey: 'AUTH_TYPES', scope: 'column' },
+  cert_number: { label: 'Cert #', input: 'text', placeholder: 'e.g. WA123456', scope: 'column' },
+  framing_status: { label: 'Framing / Display', input: 'select', optionsKey: 'FRAMING_STATUSES', scope: 'column' },
+  frame_dimensions: { label: 'Frame Dimensions', input: 'text', placeholder: 'e.g. 22x26 in', scope: 'attr' },
+  asin: { label: 'ASIN', input: 'text', placeholder: 'B0XXXXXXXX', scope: 'attr' },
+  order_id: { label: 'Order ID', input: 'text', placeholder: '111-1234567-1234567', scope: 'attr' },
   etv: { label: 'ETV ($)', input: 'number', scope: 'attr' },
   tax_cost: { label: 'Tax Cost ($)', input: 'number', scope: 'attr' },
-  item_condition: { label: 'Condition', input: 'text', scope: 'column' },
-  condition_notes: { label: 'Condition Notes', input: 'text', scope: 'column' },
-  prep_status: { label: 'Prep Status', input: 'text', scope: 'column' },
-  storage_location: { label: 'Storage Location', input: 'text', scope: 'column' },
+  item_condition: { label: 'Condition', input: 'select', optionsKey: 'ITEM_CONDITIONS', scope: 'column' },
+  condition_notes: { label: 'Condition Notes', input: 'textarea', colSpan: 'full', scope: 'column' },
+  prep_status: { label: 'Prep Status', input: 'select', optionsKey: 'PREP_STATUSES', scope: 'column' },
+  storage_location: { label: 'Storage Location', input: 'text', placeholder: 'Bin A-4', scope: 'column' },
+  source_lot_ref: { label: 'Source Lot / Ref #', input: 'text', placeholder: 'Pristine Lot # or Ref', scope: 'attr' },
+  specs: { label: 'Listing Specs (Key: Value)', input: 'textarea', colSpan: 'full', placeholder: 'Key: Value (one per line)', scope: 'attr' },
+  features: { label: 'Listing Features (Bullets)', input: 'textarea', colSpan: 'full', placeholder: 'One bullet feature per line', scope: 'attr' },
+  compatibility: { label: 'Vehicle / Fitment Compatibility', input: 'textarea', colSpan: 'full', placeholder: 'Make: Polaris / Model: RZR XP 1000 (2019-2023)', scope: 'attr' },
+  condition_header: { label: 'Condition Header', input: 'text', placeholder: 'e.g. Like New - Display Ready', scope: 'attr' },
+  condition_subheader: { label: 'Condition Subheader', input: 'text', placeholder: 'e.g. Stored in smoke-free collection', scope: 'attr' },
+  included_in_sale: { label: 'Included in Sale', input: 'text', placeholder: 'e.g. Signed Jersey + JSA COA Card', scope: 'attr' },
+  is_wearable: { label: 'Wearable Item', input: 'checkbox', scope: 'attr' },
+  is_custom_jersey: { label: 'Custom Stitched Jersey', input: 'checkbox', scope: 'attr' },
+  is_pickguard_guitar: { label: 'Signed Pickguard Guitar', input: 'checkbox', scope: 'attr' },
+  target_net: { label: 'Target Net ($)', input: 'number', scope: 'attr' },
+  category_id: { label: 'eBay Category ID', input: 'text', scope: 'attr' },
+  category_path: { label: 'eBay Category Path', input: 'text', scope: 'attr' },
+  shipping_policy: { label: 'Shipping Policy', input: 'text', scope: 'attr' },
+  return_policy: { label: 'Return Policy', input: 'text', scope: 'attr' },
+  channel_meta: { label: 'Channel Metadata', input: 'text', scope: 'attr' },
+  ai_middle_section: { label: 'AI Description Body', input: 'textarea', colSpan: 'full', scope: 'attr' },
   weight_oz: { label: 'Weight (oz)', input: 'number', scope: 'attr' },
   pkg_length_in: { label: 'Pkg Length (in)', input: 'number', scope: 'attr' },
   pkg_width_in: { label: 'Pkg Width (in)', input: 'number', scope: 'attr' },
@@ -125,11 +528,11 @@ export const ITEM_TYPE_PROFILES = Object.freeze({
     group: 'memorabilia',
     label: 'Autographed Jersey / Apparel',
     isMemorabilia: true,
-    categories: ['Jersey', 'Custom Jersey', 'Hat / Cap'],
+    categories: ['Jersey', 'Custom Jersey', 'Trunks / Shorts', 'Hat / Cap'],
     defaultAuthenticator: 'JSA',
     groups: [
       SUBJECT,
-      { id: 'apparel', label: 'Apparel', fields: ['jersey_style', 'size', 'colorway', 'jersey_number', 'brand'] },
+      { id: 'apparel', label: 'Apparel', fields: ['jersey_style', 'size', 'color', 'colorway', 'jersey_number', 'brand', 'ink_color', 'signature_location'] },
       COA, DISPLAY, PREP, SHIPPING, ADDONS
     ]
   },
@@ -138,11 +541,11 @@ export const ITEM_TYPE_PROFILES = Object.freeze({
     group: 'memorabilia',
     label: 'Autographed Helmet / Ball / Sports Gear',
     isMemorabilia: true,
-    categories: ['Baseball', 'Football', 'Basketball', 'Helmet', 'Mini Helmet', 'Bat', 'Puck', 'Glove', 'Mask', 'Trunks / Shorts'],
+    categories: ['Baseball', 'Football', 'Basketball', 'Helmet', 'Mini Helmet', 'Bat', 'Puck', 'Glove', 'Mask'],
     defaultAuthenticator: 'JSA',
     groups: [
       SUBJECT,
-      { id: 'gear', label: 'Gear', fields: ['equipment_model', 'brand', 'signature_location', 'ink_color', 'case_included'] },
+      { id: 'gear', label: 'Gear', fields: ['equipment_model', 'brand', 'color', 'signature_location', 'ink_color', 'case_included'] },
       COA, DISPLAY, PREP, SHIPPING, ADDONS
     ]
   },
@@ -168,7 +571,7 @@ export const ITEM_TYPE_PROFILES = Object.freeze({
     defaultAuthenticator: 'JSA',
     groups: [
       SUBJECT,
-      { id: 'media', label: 'Media', fields: ['media_format', 'album_title', 'signed_surface', 'ink_color'] },
+      { id: 'media', label: 'Media', fields: ['media_format', 'album_title', 'signed_surface', 'ink_color', 'media_included'] },
       COA, DISPLAY, PREP, SHIPPING, ADDONS
     ]
   },
@@ -208,7 +611,7 @@ export const ITEM_TYPE_PROFILES = Object.freeze({
     defaultAuthenticator: 'JSA',
     groups: [
       SUBJECT,
-      { id: 'collectible', label: 'Collectible', fields: ['brand', 'model', 'signature_location', 'ink_color', 'case_included'] },
+      { id: 'collectible', label: 'Collectible', fields: ['brand', 'model', 'color', 'signature_location', 'ink_color', 'case_included'] },
       COA, DISPLAY, PREP, SHIPPING, ADDONS
     ]
   },
@@ -271,7 +674,7 @@ export const ITEM_TYPE_PROFILES = Object.freeze({
     categories: ['Automotive', 'Motorcycle & ATV/UTV Parts', 'Car Electronics', 'Marine & Boat'],
     defaultAuthenticator: '',
     groups: [
-      { id: 'retail', label: 'Auto / Part Specs', fields: ['brand', 'model', 'upc', 'color', 'dimensions'] },
+      { id: 'retail', label: 'Auto / Part Specs', fields: ['brand', 'model', 'upc', 'color', 'dimensions', 'compatibility'] },
       PREP, SHIPPING
     ]
   },
@@ -632,4 +1035,56 @@ export function computeAddonCost(attrs = {}) {
   const sum = ['addon_auth_cost', 'addon_framing_cost', 'addon_case_cost']
     .reduce((acc, k) => acc + (Number(attrs?.[k]) || 0), 0);
   return Math.round(sum * 100) / 100;
+}
+
+/**
+ * Derives a tailored Target Listing Window & Seasonality string from item_type,
+ * category, sport/genre, and title cues.
+ */
+export function getSmartListingWindow(itemType = '', category = '', sportGenre = '', itemName = '') {
+  const text = `${category} ${sportGenre} ${itemName}`.toLowerCase();
+
+  if (/\b(football|nfl|super\s*bowl|bears|chiefs|cowboys|packers|eagles|49ers|steelers|bills|ravens|lions|vikings|patriots|mini\s*helmet|helmet)\b/.test(text) && !/\b(baseball|batting|hockey|motorcycle|bike)\b/.test(text)) {
+    return 'NFL Draft (Apr), Kickoff (Aug-Sep) & Playoffs / Super Bowl (Dec-Feb)';
+  }
+  if (/\b(baseball|mlb|world\s*series|yankees|dodgers|cubs|red\s*sox|braves|omlb|bat)\b/.test(text)) {
+    return 'Spring Training & Opening Day (Feb-Apr), All-Star Break (Jul) & Postseason (Oct-Nov)';
+  }
+  if (/\b(basketball|nba|wnba|ncaa|march\s*madness|lakers|celtics|bulls|warriors|spalding)\b/.test(text)) {
+    return 'NBA Tip-Off (Oct), March Madness (Mar) & Playoffs / Finals (Apr-Jun)';
+  }
+  if (/\b(hockey|nhl|stanley\s*cup|puck|blackhawks|bruins|penguins|rangers|oilers|red\s*wings)\b/.test(text)) {
+    return 'NHL Opening Week (Oct), Trade Deadline & Stanley Cup Playoffs (Mar-Jun)';
+  }
+  if (/\b(ufc|mma|boxing|combat|wwe|wrestling|trunks|fight|glove|belt)\b/.test(text)) {
+    return 'Major PPV, Fight Week & WrestleMania Windows (Year-Round)';
+  }
+  if (/\b(golf|masters|pga|ryder)\b/.test(text)) {
+    return 'Masters Week (Apr) & PGA Major Championship Season (Apr-Aug)';
+  }
+  if (itemType === ITEM_TYPES.AUTOGRAPHED_MUSIC_INSTRUMENT || itemType === ITEM_TYPES.AUTOGRAPHED_MUSIC_MEDIA || itemType === ITEM_TYPES.RETAIL_MUSIC_PRO_AUDIO || /\b(music|band|rock|metal|country|pop|rap|guitar|pickguard|vinyl|cd|album|drum|concert|tour)\b/.test(text)) {
+    return 'Active Tour Dates, Album Anniversaries & Q4 Holiday Gifting (Oct-Dec)';
+  }
+  if (itemType === ITEM_TYPES.SIGNED_FUNKO_COLLECTIBLE || itemType === ITEM_TYPES.SIGNED_COMIC_BOOK || /\b(movie|film|horror|tv|disney|marvel|star\s*wars|comic|funko|diecast|figurine|bobblehead)\b/.test(text)) {
+    return 'Convention Season (Jul-Oct) & Q4 Collector Gifting (Oct-Dec)';
+  }
+  if (itemType === ITEM_TYPES.TRADING_CARD_SLAB || /\b(card|rookie|prizm|topps|bowman|panini|wax)\b/.test(text)) {
+    return 'Season Kickoff, Rookie Debuts & Award / Playoff Peaks (Year-Round)';
+  }
+  if (itemType === ITEM_TYPES.RETAIL_LAWN_GARDEN || itemType === ITEM_TYPES.RETAIL_SPORTS_FITNESS) {
+    return 'Spring & Summer Peak (Mar-Aug)';
+  }
+  if (itemType === ITEM_TYPES.RETAIL_AUTOMOTIVE) {
+    return 'Spring Riding & Summer Build Season (Mar-Sep)';
+  }
+  if (itemType === ITEM_TYPES.RETAIL_TOOLS_HARDWARE) {
+    return 'Spring DIY Season, Father\'s Day (Jun) & Q4 Gifting (Oct-Dec)';
+  }
+  if (itemType === ITEM_TYPES.RETAIL_CLOTHING_FOOTWEAR) {
+    return 'Seasonal Transitions, Back-to-School (Aug) & Q4 Holiday Peak';
+  }
+  if (ITEM_TYPE_PROFILES[itemType]?.isMemorabilia) {
+    return 'Season Openers, Playoffs, Inductions & Q4 Holiday Gifting';
+  }
+  return 'Year-Round & Q4 Holiday Peak (Oct-Dec)';
 }

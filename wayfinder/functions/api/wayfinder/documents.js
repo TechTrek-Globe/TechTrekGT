@@ -405,7 +405,13 @@ export async function handleDocuments(context, url, method) {
 
       const batchStmts = [];
 
-      // 1. Delete linked expense splits via subquery
+      // 1. Delete linked expense settlements & splits via subquery
+      batchStmts.push(
+        env.DB.prepare(
+          'DELETE FROM wayfinder_expense_settlements WHERE expense_id IN (SELECT id FROM wayfinder_expenses WHERE document_id = ?)'
+        ).bind(docId)
+      );
+
       batchStmts.push(
         env.DB.prepare(
           'DELETE FROM wayfinder_expense_splits WHERE expense_id IN (SELECT id FROM wayfinder_expenses WHERE document_id = ?)'
@@ -465,7 +471,7 @@ export async function handleDocuments(context, url, method) {
       );
 
       const batchResults = await env.DB.batch(batchStmts);
-      const purgedExpenses = batchResults[1]?.meta?.changes || 0;
+      const purgedExpenses = batchResults[2]?.meta?.changes || 0;
 
       return json({ 
         success: true, 

@@ -337,6 +337,8 @@ CREATE INDEX IF NOT EXISTS idx_wf_fields_job         ON wayfinder_extracted_fiel
 CREATE INDEX IF NOT EXISTS idx_wf_fields_doc         ON wayfinder_extracted_fields(document_id);
 CREATE INDEX IF NOT EXISTS idx_wf_expenses_journey   ON wayfinder_expenses(journey_id);
 CREATE INDEX IF NOT EXISTS idx_wf_expenses_doc       ON wayfinder_expenses(document_id);
+CREATE INDEX IF NOT EXISTS idx_wf_expenses_item      ON wayfinder_expenses(itinerary_item_id);
+CREATE INDEX IF NOT EXISTS idx_wf_expenses_payer     ON wayfinder_expenses(paid_by_user_id);
 CREATE INDEX IF NOT EXISTS idx_wf_splits_expense     ON wayfinder_expense_splits(expense_id);
 CREATE INDEX IF NOT EXISTS idx_wf_splits_user        ON wayfinder_expense_splits(user_id);
 CREATE INDEX IF NOT EXISTS idx_wf_audit_user         ON wayfinder_audit_events(user_id);
@@ -462,6 +464,8 @@ CREATE TABLE IF NOT EXISTS wayfinder_expense_settlements (
 );
 
 CREATE INDEX IF NOT EXISTS idx_wf_settle_journey ON wayfinder_expense_settlements(journey_id);
+CREATE INDEX IF NOT EXISTS idx_wf_settle_expense ON wayfinder_expense_settlements(expense_id);
+CREATE INDEX IF NOT EXISTS idx_wf_settle_split   ON wayfinder_expense_settlements(split_id);
 
 -- ============================================================
 -- SHARED AGENDA COLLABORATION (invites + shares)

@@ -952,6 +952,30 @@ Wayfinder dynamically adapts lodging base guidance depending on whether traveler
 - **Packing Unload Flush (`PackingManager.jsx`)**:
   - Binds `beforeunload` and `pagehide` alongside `visibilitychange` (`hidden`) to `flushPendingPuts(true)` and removes the stray unauthenticated preset `fetch` call.
 
+## 48. Shared Expense Ledger Audit Hardening, Per-Person Tabs & MVP Upgrades
+
+- **Shared Server FX Helper (`functions/utils/fx.js`)**:
+  - Uses NBP Table A (`api.nbp.pl`) with `open.er-api.com` secondary fallback, 4-hour isolate memory cache, and static fallback for `PLN`, `USD`, `EUR`, and `GBP`.
+  - Wired into `expenses.js`, `email-worker.js`, and `import-jobs.js` to populate `amount_usd`, `exchange_rate`, `exchange_rate_date`, `exchange_rate_source`, and `is_converted`.
+- **Ledger Integrity & Security (`functions/api/wayfinder/expenses.js`, `documents.js`, `deleteAccount.js`)**:
+  - Validates positive amounts, currency allowlists (`PLN`, `USD`, `EUR`, `GBP`), and integer-cent split sums on `POST`/`PUT`.
+  - Enforces journey scoping on all `UPDATE`/`DELETE` statements and cascades deletion of linked `wayfinder_expense_settlements` on expense deletion, document deletion, and account deletion.
+  - Settled-Split Edit Guard: `PUT /:id` upserts splits in place so `split_id` remains stable and returns HTTP `409` if an edit attempts to remove a traveler or modify `amount_owed` on a split with linked settlements.
+  - Partial Settlement Integrity: `POST /expenses/settle` sums existing settlements per `split_id` in integer cents, rejects `0`/negative amounts and overpayments (`400`/`409`), and marks `is_settled = 1` only when cumulative payments equal `amount_owed`.
+- **Per-Person Tab Architecture (`ExpenseLedger.jsx`, `PersonLedgerTab.jsx`, `SettleUpTab.jsx`)**:
+  - Replaces the stacked vertical view with horizontally scrollable tab pills (`overview` | `person:<userId>` | `settle`) synced to `?tab=` via `replaceState`/`popstate` under `/wayfinder/`.
+  - Each person tab shows **Total Paid**, **Fair Share**, and **Net Balance**, 1-click **Settle Up** / **+ Add Paid by** / **Share Card** actions, person-scoped **All / Paid by / Outstanding / Settled** filters, and mobile-collapsible category and payment-instrument breakdowns.
+  - Removed dead `PersonBreakdownPanel.jsx` after migrating its logic into `PersonLedgerTab.jsx`.
+  - Subscribes to live `useExchangeRate()` updates, emits `wayfinder:auth-expired` on mutation `401`s, displays an inline dismissible error banner with Retry, replaces native `alert()`/`window.confirm()` with toast + confirm modal, and upgrades dark-mode muted text contrast to `text-slate-400`+.
+- **Phase 3 MVP Upgrades (3A, 3B, 3D, 3E)**:
+  - **3A:** Direct vs. greedy minimum-transfer simplification summary and partial settlement input in Settle modals.
+  - **3B:** Dual-currency pills, optional manual FX rate override in Add/Edit modal, and live FX variance chip (`vs NBP`).
+  - **3D:** `LedgerInsightsStrip.jsx` with average spend per day, Prepaid vs. On-Trip split bar, full-width 2-column category share bars, RFC 4180 CSV export (`exportLedgerCsv` with UTF-8 BOM), and clean print styling.
+  - **3E:** `ShareSettleModal.jsx` with copyable per-person settle-up summary cards and optional `localStorage`-saved payment handles (`Venmo`, `PayPal`, `Zelle`, `Revolut`).
+  - **Prepaid vs. On-Trip Indicator (`getExpenseTiming`, `getCleanExpenseTitle`):** Classifies expenses prefixed with `Trip Expense -` or `Tip Expense -` as `On-Trip` (teal pill) vs. `Prepaid` (indigo pill) with zero D1 migration, strips the redundant prefix on card titles, adds `All / Prepaid / On-Trip` filter pills on Overview, adds a Prepaid vs. On-Trip split bar and on-trip avg/day metric to `LedgerInsightsStrip.jsx`, adds a 2-state timing toggle to the Add/Edit Expense modal, and includes a `Timing` column in CSV export.
+  - **Colored Settle-Up Summary Email (`POST /api/wayfinder/expenses/email-summary`, `functions/utils/settleUpEmail.js`):** Sends a dark-mode styled HTML + plain-text email via Cloudflare `SEND_EMAIL` (`noreply@techtrekgt.com`) to any active journey member, triggered from **Email [FirstName]** on `PersonLedgerTab.jsx` and **Email** on `SettleUpTab.jsx`. Includes the 4-card colored KPI strip, Prepaid vs. On-Trip split bar, colored Category Share bars, itemized per-person expense breakdown with status pills, and a direct link back to their ledger tab. Logs `send_settle_email` in `wayfinder_audit_events`.
+
+
 
 
 

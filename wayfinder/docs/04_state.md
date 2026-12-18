@@ -197,18 +197,14 @@ Tracks shared expedition costs, member split allocations, and debt settlements i
 - `expense_id`: optional foreign key referencing specific parent `wayfinder_expenses(id)` for item-by-item settlements.
 - `split_id`: optional foreign key referencing specific `wayfinder_expense_splits(id)` for item-by-item settlements.
 
-### 9.4 Person-by-Person Breakdown Client State (`PersonBreakdownPanel.jsx` & `expenseLedger.js`)
-- `userScopeFilter`: state in `ExpenseLedger.jsx` (`'all' | 'mine' | 'paid_by_me'`) filtering expenses cleanly between all trip items, bookings involving `currentUserId` (payer or split participant), and items paid directly by `currentUserId`, without losing full trip cost visibility.
-- `personFilter`: lifted state in `ExpenseLedger.jsx` (`null | 'paid_by' | 'owed_by' | 'settled'`) controlling whether the main ledger feed is filtered by a participant's out-of-pocket spend, unsettled fair share liability, or fully settled items.
-- `activePersonId`: lifted state in `ExpenseLedger.jsx` (`null | string`) designating the selected traveler ID for filtering.
-- `isExpanded`: component state in `PersonBreakdownPanel.jsx` toggling expansion of the top-level participant overview dashboard.
-- `activeTooltipId`: component state in `PersonBreakdownPanel.jsx` displaying the epsilon-safe mathematical formula popover for the active participant, constrained to `max-w-[calc(100vw-3rem)]` for mobile viewport compliance.
-- `activeFeedFilter`: local state in `PersonBreakdownPanel.jsx` (`{ personId, mode }`) highlighting active filter pill states and rendering the filter status banner.
-- `contributionPct` vs `fairSharePct`: dual progress bar computations comparing actual cash fronted (`bal.paid / totalExpeditionInDisplay`) vs. 50/50 liability fair share (`bal.owed / totalExpeditionInDisplay`), alongside surfaced **Total Trip Cost** (`totalExpeditionInDisplay`) in the panel header badge, summary banner, and Fair Share subtitles.
-- `sentToLabel`, `receivedAmount`, & `receivedFromLabel`: derived properties in `participantBalances` (`useMemo` over `settlements` + `expenses`) resolving exact reimbursement direction (who sent funds to whom) for each participant card.
-- `computePersonCategoryBreakdown(expenses, personId, displayCurrency)`: pure ESM utility in `expenseLedger.js` computing 2-decimal rounded out-of-pocket spend and fair share allocations across 7 canonical categories.
-- `computePersonPaymentMethods(expenses, personId, displayCurrency)`: pure ESM utility in `expenseLedger.js` summarizing amounts and counts per payment instrument.
-- `buildNetFormula(balance, displayCurrency)`: pure ESM utility in `expenseLedger.js` formatting exact string representations for the net balance formula tooltip.
+### 9.4 Tabbed Ledger & Per-Person Client State (`ExpenseLedger.jsx`, `PersonLedgerTab.jsx`, `SettleUpTab.jsx`, `expenseLedger.js`)
+- `activeTab`: URL-synced query param state (`?tab=overview`, `?tab=person:<userId>`, or `?tab=settle`) managed via `window.history.replaceState` and `popstate` strictly under `/wayfinder/`. Unknown `person:<id>` params fall back safely to `overview`.
+- `personItemFilter`: per-tab filter state (`'all' | 'paid_by' | 'outstanding' | 'settled'`) scoped strictly to the active traveler tab.
+- `timingFilter` & `formTiming`: client-side Prepaid vs. On-Trip classification (`'all' | 'prepaid' | 'on_trip'`) derived via `getExpenseTiming()` (`^(?:trip|tip)\s+expense\s*[-:]\s*/i`) with zero schema changes; Add/Edit modal writes `Trip Expense - <title>` when `on_trip` is selected.
+- Live FX reactivity: `ExpenseLedger` subscribes directly to `useExchangeRate()` and passes `plnPerUnit` explicitly to `calculateSettleUp`, `computeFxVariance`, `LedgerInsightsStrip`, `PersonLedgerTab`, `ShareSettleModal`, and `exportLedgerCsv`.
+- Client-side payment handles (`ShareSettleModal.jsx`): optional Venmo/PayPal/Zelle/Revolut handles persisted in `localStorage` under `wayfinder_payment_handles_v1`.
+- Additive migration `wayfinder/migrations/003_expense_ledger_indexes.sql` (mirrored in `wayfinder/schema-wayfinder.sql`, pending remote execution approval): adds `idx_wf_settle_expense`, `idx_wf_settle_split`, `idx_wf_expenses_item`, and `idx_wf_expenses_payer`.
+- Removed `PersonBreakdownPanel.jsx` (migrated into `PersonLedgerTab.jsx`, zero external references).
 
 ### 9.5 Trip-Persistent Payment Methods & Vendor Stores (`ExpenseLedger.jsx`)
 - `savedPaymentMethods`: component state in `ExpenseLedger.jsx` synced with `localStorage` key `wf_payment_methods_${journeyId}` holding traveler-added custom payment instruments (e.g. `US Bank VISA`).
@@ -314,7 +310,7 @@ Each queued mutation record comprises:
 ### 12.3 DOM Event Bus Contracts
 - `wayfinder:queue-updated`: Dispatched with `{ count, mutations }` when items are enqueued, removed, or state transitions occur.
 - `wayfinder:sync-start`: Dispatched when the background replay processor begins draining pending items.
-- `wayfinder:sync-complete`: Dispatched with `{ synced, failed, remaining }` upon queue drain completion, triggering automatic component data refreshes.
+- `wayfinder:sync-complete`: Dispatched with `{ syncedCount, failedCount, remainingCount }` upon queue drain completion, triggering automatic component data refreshes.
 - `wayfinder:mutation-synced`: Dispatched with `{ mutation, result }` when an individual mutation is successfully delivered to the Cloudflare edge.
 
 ---

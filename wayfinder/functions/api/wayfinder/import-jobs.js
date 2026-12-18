@@ -6,6 +6,7 @@
 import { generateId } from '../../utils/id.js';
 import { parseBookingDocument } from './gemini-parser.js';
 import { resolveAgendaAccess, canManage, canEdit, getAgendaMembers } from '../../utils/agendaAccess.js';
+import { computeUsdConversion, normalizeCurrency } from '../../utils/fx.js';
 
 // Fields that always require user confirmation before approval
 const CRITICAL_FIELDS = new Set([
@@ -452,12 +453,8 @@ export async function handleImportJobs(context, url, method) {
       ];
 
       if (parsedCost && parsedCost.amount > 0) {
-        let amountUsd = parsedCost.amount;
-        if (parsedCost.currency === 'PLN') {
-          amountUsd = Math.round((parsedCost.amount / 4.0) * 100) / 100;
-        } else if (parsedCost.currency === 'EUR') {
-          amountUsd = Math.round((parsedCost.amount * 1.08) * 100) / 100;
-        }
+        const normalizedCur = normalizeCurrency(parsedCost.currency);
+        const fx = await computeUsdConversion(parsedCost.amount, normalizedCur);
 
         const rawMembers = await getAgendaMembers(env, jAccess.journey);
         const members = rawMembers.length > 0
@@ -484,9 +481,10 @@ export async function handleImportJobs(context, url, method) {
             env.DB.prepare(
               `INSERT INTO wayfinder_expenses
                (id, journey_id, itinerary_item_id, document_id, user_id, paid_by_name, paid_by_user_id,
-                category, description, amount_original, currency_original, amount_usd, paid_status,
-                purchase_site, payment_method, verification_status, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, 'verified', ?)`
+                category, description, amount_original, currency_original, amount_usd,
+                exchange_rate, exchange_rate_date, exchange_rate_source, is_converted,
+                paid_status, purchase_site, payment_method, verification_status, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, 'verified', ?)`
             ).bind(
               expenseId,
               finalJourneyId,
@@ -498,8 +496,12 @@ export async function handleImportJobs(context, url, method) {
               expenseCat,
               title,
               parsedCost.amount,
-              parsedCost.currency,
-              amountUsd,
+              normalizedCur,
+              fx.amountUsd,
+              fx.exchangeRate,
+              fx.exchangeRateDate,
+              fx.exchangeRateSource,
+              fx.isConverted,
               purchaseSite,
               paymentMethod,
               nowIso
@@ -529,10 +531,28 @@ export async function handleImportJobs(context, url, method) {
           batchStmts.push(
             env.DB.prepare(
               `UPDATE wayfinder_expenses
-               SET amount_original = ?, currency_original = ?, amount_usd = ?, paid_by_name = ?, paid_by_user_id = ?,
+               SET amount_original = ?, currency_original = ?, amount_usd = ?,
+                   exchange_rate = ?, exchange_rate_date = ?, exchange_rate_source = ?, is_converted = ?,
+                   paid_by_name = ?, paid_by_user_id = ?,
                    description = ?, purchase_site = ?, payment_method = ?
-               WHERE id = ?`
-            ).bind(parsedCost.amount, parsedCost.currency, amountUsd, payerName, user.userId, title, purchaseSite, paymentMethod, existingExpense.id),
+               WHERE id = ? AND (journey_id = ? OR journey_id = ?)`
+            ).bind(
+              parsedCost.amount,
+              normalizedCur,
+              fx.amountUsd,
+              fx.exchangeRate,
+              fx.exchangeRateDate,
+              fx.exchangeRateSource,
+              fx.isConverted,
+              payerName,
+              user.userId,
+              title,
+              purchaseSite,
+              paymentMethod,
+              existingExpense.id,
+              jAccess.journey.id,
+              jAccess.journey.slug
+            ),
             env.DB.prepare('DELETE FROM wayfinder_expense_splits WHERE expense_id = ?').bind(existingExpense.id)
           );
           for (const split of memberSplits) {

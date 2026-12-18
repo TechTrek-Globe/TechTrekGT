@@ -30,7 +30,7 @@ function encodeSubject(subject) {
   return `=?UTF-8?B?${btoa(bin)}?=`;
 }
 
-async function dispatchEmail(env, { sender, to, subject, text, html }) {
+export async function dispatchEmail(env, { sender, to, subject, text, html }) {
   if (!env?.SEND_EMAIL || typeof env.SEND_EMAIL.send !== 'function') {
     console.warn('[email] SEND_EMAIL binding not configured on env');
     return { sent: false, error: 'SEND_EMAIL binding not configured' };

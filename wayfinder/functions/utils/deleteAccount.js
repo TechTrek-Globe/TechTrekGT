@@ -49,9 +49,9 @@ export async function deleteUserAccount(db, targetUserId, actorUserId) {
     db.prepare('DELETE FROM wayfinder_packing_items WHERE user_id = ?').bind(targetUserId),
     db.prepare('DELETE FROM wayfinder_bookmarks WHERE user_id = ?').bind(targetUserId),
 
-    // Clear expense splits and debt settlements
-    db.prepare('DELETE FROM wayfinder_expense_splits WHERE user_id = ?').bind(targetUserId),
-    db.prepare('DELETE FROM wayfinder_expense_settlements WHERE from_user_id = ? OR to_user_id = ?').bind(targetUserId, targetUserId),
+    // Clear expense splits and debt settlements (including rows linked to expenses created by this user)
+    db.prepare('DELETE FROM wayfinder_expense_settlements WHERE from_user_id = ? OR to_user_id = ? OR expense_id IN (SELECT id FROM wayfinder_expenses WHERE user_id = ?)').bind(targetUserId, targetUserId, targetUserId),
+    db.prepare('DELETE FROM wayfinder_expense_splits WHERE user_id = ? OR expense_id IN (SELECT id FROM wayfinder_expenses WHERE user_id = ?)').bind(targetUserId, targetUserId),
 
     // Clear email inboxes and Gmail connections
     db.prepare('DELETE FROM wayfinder_email_inboxes WHERE user_id = ?').bind(targetUserId),

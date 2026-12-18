@@ -11,6 +11,7 @@
 import { generateId } from '../../utils/id.js';
 import { parseBookingWithGemini, extractPdfText } from './gemini-parser.js';
 import { getAgendaMembers } from '../../utils/agendaAccess.js';
+import { computeUsdConversion, normalizeCurrency } from '../../utils/fx.js';
 import {
   ensureDocumentBlobsTable,
   buildBlobStatements,
@@ -919,10 +920,8 @@ export async function handleInboundEmail(message, env) {
     if (fields.cost && fields.cost.amount > 0) {
       const expenseId = generateId();
       const rawAmt = fields.cost.amount;
-      const cur = fields.cost.currency || 'USD';
-      let amountUsd = rawAmt;
-      if (cur === 'PLN') amountUsd = Math.round((rawAmt / 4.0) * 100) / 100;
-      else if (cur === 'EUR') amountUsd = Math.round((rawAmt * 1.08) * 100) / 100;
+      const cur = normalizeCurrency(fields.cost.currency || 'USD');
+      const fx = await computeUsdConversion(rawAmt, cur);
       const expenseCat = mapDocTypeToExpenseCategory(fields.item_type);
 
       const payerRow = await env.DB.prepare(
@@ -945,9 +944,10 @@ export async function handleInboundEmail(message, env) {
           `INSERT INTO wayfinder_expenses
            (id, journey_id, itinerary_item_id, document_id, user_id, paid_by_name, paid_by_user_id,
             category, description, amount_original, currency_original, amount_usd,
+            exchange_rate, exchange_rate_date, exchange_rate_source, is_converted,
             purchase_site, payment_method,
             paid_status, verification_status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', 'verified', ?)`
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', 'verified', ?)`
         ).bind(
           expenseId,
           inbox.journey_id,
@@ -960,7 +960,11 @@ export async function handleInboundEmail(message, env) {
           fields.title,
           rawAmt,
           cur,
-          amountUsd,
+          fx.amountUsd,
+          fx.exchangeRate,
+          fx.exchangeRateDate,
+          fx.exchangeRateSource,
+          fx.isConverted,
           purchaseSite,
           paymentMethod,
           nowIso

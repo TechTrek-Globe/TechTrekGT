@@ -6,8 +6,7 @@ import { fetchEbayItemSnapshot } from './tokenHelper.js';
  *
  * Pulls live or ended eBay listing snapshot metadata (title, price, condition,
  * categoryId, localizedAspects, images, shipping) via Browse API. When Browse returns
- * 404/400/403 the snapshot falls back to the Sell Inventory API (using the local SKU)
- * and only then to Trading GetItem while the temporary read fallback flag is enabled.
+ * 404/400/403 the snapshot falls back to the Sell Inventory API using the local SKU.
  *
  * Does NOT mutate last_ebay_sync_at.
  */

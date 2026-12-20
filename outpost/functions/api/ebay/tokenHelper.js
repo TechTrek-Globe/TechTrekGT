@@ -104,25 +104,6 @@ export function normalizeHttps(url) {
   return trimmed;
 }
 
-// --- XML Extraction Helper (eBay Trading API) ---
-
-/**
- * Shared XML tag extractor for eBay Trading API responses.
- * Extracts the inner text of <tag>...</tag> and unwraps CDATA if present.
- *
- * @param {string} xml - XML string or isolated XML block
- * @param {string} tag - Tag name to extract
- * @returns {string|null}
- */
-export function extractXmlTag(xml, tag) {
-  if (!xml || typeof xml !== 'string' || !tag) return null;
-  const m = xml.match(new RegExp(`<${tag}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tag}>`));
-  if (!m) return null;
-  const val = m[1].trim();
-  const cdata = val.match(/<!\[CDATA\[([\s\S]*?)\]\]>/);
-  return cdata ? cdata[1].trim() : val;
-}
-
 // --- eBay endpoint resolution ---
 
 function getCleanCredential(val) {
@@ -412,28 +393,13 @@ export async function getEbayUserToken(env, userId) {
   return newAccessToken;
 }
 
-// --- Phase 2A: eBay Sell Inventory read helpers and temporary Trading read fallback flag ---
+// --- Phase 2A: eBay Sell Inventory read helpers ---
 
 const INVENTORY_LISTING_PAGE_LIMIT = 100;
 const INVENTORY_LISTING_MAX_PAGES = 5;
 const INVENTORY_LISTING_MAX_ITEMS = 400;
 const INVENTORY_OFFER_LOOKUP_CONCURRENCY = 4;
 const INVENTORY_SUBREQUEST_BUDGET = 220;
-
-/**
- * Temporary Phase 2A flag. Legacy Trading API reads (GetMyeBaySelling and GetItem) stay
- * available as a fallback for listings that are not migrated to Sell Inventory offers yet.
- * Enabled by default; only an explicit 'false' value disables the fallback.
- *
- * @param {object} env
- * @returns {boolean}
- */
-export function isEbayTradingReadFallbackEnabled(env) {
-  const raw = env?.EBAY_TRADING_READ_FALLBACK;
-  if (raw === undefined || raw === null || raw === '') return true;
-  if (typeof raw === 'boolean') return raw;
-  return String(raw).trim().toLowerCase() !== 'false';
-}
 
 /**
  * GET a JSON eBay REST resource with the bearer header and a bounded timeout.
@@ -902,12 +868,17 @@ function mapInventoryListingStatus(offerStatus) {
   return offerStatus;
 }
 
-/** Builds the active-listing row shape shared with the legacy Trading reader. */
+/** Builds the active-listing row shape used by the Sell Inventory active listing read. */
 function buildActiveInventoryListing(inv, offer, listingId) {
   const priceValue = parseFloat(offer?.pricingSummary?.price?.value || '0') || 0;
   const availabilityQty = offer?.availableQuantity ?? inv?.availability?.shipToLocationAvailability?.quantity ?? 1;
   const quantitySold = parseInt(offer?.listing?.soldQuantity ?? 0, 10) || 0;
   const imageUrl = normalizeHttps(inv?.product?.imageUrls?.[0] || null);
+  const listingStatus = String(offer?.listing?.listingStatus || '').trim().toUpperCase();
+  let status = mapInventoryListingStatus(offer?.status);
+  if (listingStatus === 'COMPLETED' || listingStatus === 'ENDED' || listingStatus === 'OUT_OF_STOCK') {
+    status = quantitySold > 0 ? 'Sold' : 'Unsold';
+  }
   return {
     sku: inv?.sku || offer?.sku || null,
     listing_id: listingId || null,
@@ -918,7 +889,7 @@ function buildActiveInventoryListing(inv, offer, listingId) {
     buyer_shipping_cost: 0,
     is_free_shipping: true,
     condition: inv?.condition || 'Active',
-    status: mapInventoryListingStatus(offer?.status),
+    status,
     image_url: imageUrl,
     listing_url: listingId ? `https://www.ebay.com/itm/${listingId}` : null
   };
@@ -1003,127 +974,13 @@ async function mergeInventoryActiveListings(env, accessToken, listingsMap) {
 }
 
 /**
- * Legacy Trading API active listing read (GetMyeBaySelling) kept behind the temporary
- * EBAY_TRADING_READ_FALLBACK flag. Merges unmigrated legacy listings into listingsMap and
- * never overwrites rows already resolved from the Sell Inventory API.
- */
-async function mergeLegacyTradingActiveListings(env, accessToken, listingsMap) {
-  const isSandbox = isEbaySandbox(env);
-  const tradingBase = isSandbox
-    ? 'https://api.sandbox.ebay.com/ws/api.dll'
-    : 'https://api.ebay.com/ws/api.dll';
-
-  // Legacy Trading API (GetMyeBaySelling) - captures active web & app listings
-  try {
-    const xmlReq = `<?xml version="1.0" encoding="utf-8"?>
-<GetMyeBaySellingRequest xmlns="urn:ebay:apis:eBLBaseComponents">
-  <DetailLevel>ReturnAll</DetailLevel>
-  <ActiveList>
-    <Include>true</Include>
-    <Pagination>
-      <EntriesPerPage>200</EntriesPerPage>
-      <PageNumber>1</PageNumber>
-    </Pagination>
-  </ActiveList>
-</GetMyeBaySellingRequest>`;
-
-    const tradingRes = await fetchWithTimeout(tradingBase, {
-      method: 'POST',
-      headers: {
-        'X-EBAY-API-SITEID': '0',
-        'X-EBAY-API-COMPATIBILITY-LEVEL': '967',
-        'X-EBAY-API-CALL-NAME': 'GetMyeBaySelling',
-        'X-EBAY-API-IAF-TOKEN': accessToken,
-        'Content-Type': 'text/xml'
-      },
-      body: xmlReq
-    }, 15000);
-
-    if (tradingRes.ok) {
-      const xmlText = await tradingRes.text();
-      const itemBlocks = xmlText.match(/<Item[\s>][\s\S]*?<\/Item>/g) || [];
-
-      for (const block of itemBlocks) {
-        const listingId = extractXmlTag(block, 'ItemID');
-        const title = extractXmlTag(block, 'Title');
-        const currentPriceStr = extractXmlTag(block, 'CurrentPrice') || extractXmlTag(block, 'BuyItNowPrice') || '0';
-        const qtyStr = extractXmlTag(block, 'QuantityAvailable') || extractXmlTag(block, 'Quantity') || '1';
-        const qtySoldStr = extractXmlTag(block, 'QuantitySold') || '0';
-        const listingStatus = extractXmlTag(block, 'ListingStatus') || 'Active';
-        const sku = extractXmlTag(block, 'SKU') || null;
-
-        // Extract shipping from block
-        const freeShip = block.includes('<FreeShipping>true</FreeShipping>');
-        let shipCost = 0;
-        const scm = block.match(/<ShippingServiceCost[^>]*>([0-9.]+)<\/ShippingServiceCost>/i) ||
-                    block.match(/<ShippingCost[^>]*>([0-9.]+)<\/ShippingCost>/i);
-        if (scm) {
-          shipCost = parseFloat(scm[1]) || 0;
-        } else {
-          const spm = block.match(/<ShippingProfileName[^>]*>(.*?)<\/ShippingProfileName>/i);
-          if (spm) {
-            const dm = spm[1].match(/\$([0-9]+(?:\.[0-9]{2})?)/);
-            if (dm) shipCost = parseFloat(dm[1]) || 0;
-          }
-        }
-        // Extract gallery or picture image if present
-        const galleryMatch = block.match(/<GalleryURL[^>]*>(.*?)<\/GalleryURL>/i) ||
-                             block.match(/<PictureURL[^>]*>(.*?)<\/PictureURL>/i) ||
-                             block.match(/<PictureDetails>[\s\S]*?<PictureURL[^>]*>(.*?)<\/PictureURL>/i);
-        const galleryUrl = galleryMatch ? normalizeHttps(galleryMatch[1].trim()) : null;
-
-        if (listingId || title) {
-          const key = listingId || sku || title;
-          const existingByListing = listingId ? listingsMap.get(listingId) : null;
-          const existingBySku = sku ? listingsMap.get(sku) : null;
-          if (existingByListing || existingBySku) continue;
-          listingsMap.set(key, {
-            sku: sku || null,
-            listing_id: listingId || null,
-            title: title || '',
-            price: parseFloat(currentPriceStr) || 0,
-            quantity: parseInt(qtyStr, 10) || 1,
-            quantity_sold: parseInt(qtySoldStr, 10) || 0,
-            buyer_shipping_cost: shipCost,
-            is_free_shipping: freeShip || (shipCost === 0),
-            condition: 'Active',
-            status: (listingStatus === 'Completed' || listingStatus === 'Ended')
-              ? (parseInt(qtySoldStr, 10) > 0 ? 'Sold' : 'Unsold')
-              : (listingStatus === 'Active' ? 'Listed' : listingStatus),
-            image_url: galleryUrl,
-            listing_url: listingId ? `https://www.ebay.com/itm/${listingId}` : null
-          });
-        }
-      }
-    } else {
-      const errText = await tradingRes.text().catch(() => '');
-      console.warn(`[tokenHelper] Trading API GetMyeBaySelling error (${tradingRes.status}):`, errText.slice(0, 200));
-    }
-  } catch (e) {
-    console.warn('[tokenHelper] Trading API GetMyeBaySelling exception:', e.message || e);
-  }
-}
-
-/**
- * Fetches all active eBay listings for a seller.
- * Source order:
- * 1. eBay Sell Inventory API (paginated /sell/inventory/v1/inventory_item plus per-SKU offer
- *    lookups) is primary and covers listings already backed by inventory items and offers.
- * 2. eBay Trading API (GetMyeBaySelling) stays behind the temporary EBAY_TRADING_READ_FALLBACK
- *    flag to merge legacy listings that have no inventory offer yet.
+ * Fetches all active eBay listings for a seller from the eBay Sell Inventory API:
+ * paginated /sell/inventory/v1/inventory_item plus per-SKU offer lookups.
  * Results are merged and deduplicated by listing_id and sku in the same row shape.
  */
 export async function fetchEbayActiveSellerListings(env, accessToken) {
   const listingsMap = new Map();
-
-  // 1. Sell Inventory API first
   await mergeInventoryActiveListings(env, accessToken, listingsMap);
-
-  // 2. Legacy Trading API fallback while the temporary read flag is enabled (default on)
-  if (isEbayTradingReadFallbackEnabled(env)) {
-    await mergeLegacyTradingActiveListings(env, accessToken, listingsMap);
-  }
-
   return Array.from(listingsMap.values());
 }
 
@@ -1666,7 +1523,7 @@ async function fetchSingleListingFromInventory(env, accessToken, { listingId, sk
   };
 }
 
-/** Builds the single-listing detail object from Browse API data when Trading reads are disabled. */
+/** Builds the single-listing detail object from Browse API data. */
 async function buildSingleListingFromBrowse(env, accessToken, listingId, campaignCache = null) {
   const cleanId = String(listingId || '').trim();
   const browseData = await fetchBrowseListingDetails(env, accessToken, cleanId, 8000);
@@ -1748,10 +1605,10 @@ async function buildSingleListingFromBrowse(env, accessToken, listingId, campaig
 }
 
 /**
- * Single-listing read used when the temporary Trading read fallback is disabled: Browse API
- * details first, then the Inventory-first active listings collection.
+ * Single-listing read fallback: Browse API details first, then the Inventory-first active
+ * listings collection.
  */
-async function fetchSingleListingWithoutTrading(env, accessToken, listingId, campaignCache = null) {
+async function resolveSingleListingFromBrowseOrActive(env, accessToken, listingId, campaignCache = null) {
   const cleanId = String(listingId || '').trim();
   const browseListing = await buildSingleListingFromBrowse(env, accessToken, cleanId, campaignCache);
   if (browseListing) return browseListing;
@@ -1790,8 +1647,7 @@ async function fetchSingleListingWithoutTrading(env, accessToken, listingId, cam
 /**
  * Fetches expanded details for a single eBay listing by its 12-digit ItemID.
  * Source order: Sell Inventory API (offer plus inventory_item when a local SKU is known),
- * then the legacy Trading API GetItem path while the temporary EBAY_TRADING_READ_FALLBACK
- * flag is enabled, then Browse API details when Trading reads are disabled.
+ * then Browse API details and the Inventory-first active listings collection.
  *
  * @param {object} env
  * @param {string} accessToken
@@ -1803,10 +1659,6 @@ async function fetchSingleListingWithoutTrading(env, accessToken, listingId, cam
 export async function fetchSingleEbayListing(env, accessToken, listingId, campaignCache = null, skuHint = null) {
   if (!listingId) return null;
   const cleanId = String(listingId).trim();
-  const isSandbox = isEbaySandbox(env);
-  const tradingBase = isSandbox
-    ? 'https://api.sandbox.ebay.com/ws/api.dll'
-    : 'https://api.ebay.com/ws/api.dll';
 
   // Phase 2A: Sell Inventory API read first when a local SKU is known (passed in or in D1)
   try {
@@ -1820,427 +1672,14 @@ export async function fetchSingleEbayListing(env, accessToken, listingId, campai
     console.warn(`[tokenHelper] Sell Inventory read for ${cleanId} failed:`, invErr.message || invErr);
   }
 
-  // Legacy Trading GetItem XML stays behind the temporary read fallback flag (default on)
-  if (!isEbayTradingReadFallbackEnabled(env)) {
-    return await fetchSingleListingWithoutTrading(env, accessToken, cleanId, campaignCache);
-  }
-
-  try {
-    const xmlReq = `<?xml version="1.0" encoding="utf-8"?>
-<GetItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">
-  <ItemID>${cleanId}</ItemID>
-  <DetailLevel>ReturnAll</DetailLevel>
-</GetItemRequest>`;
-
-    const res = await fetchWithTimeout(tradingBase, {
-      method: 'POST',
-      headers: {
-        'X-EBAY-API-SITEID': '0',
-        'X-EBAY-API-COMPATIBILITY-LEVEL': '967',
-        'X-EBAY-API-CALL-NAME': 'GetItem',
-        'X-EBAY-API-IAF-TOKEN': accessToken,
-        'Content-Type': 'text/xml'
-      },
-      body: xmlReq
-    }, 10000);
-
-    if (res.ok) {
-      const xmlText = await res.text();
-      const itemId = extractXmlTag(xmlText, 'ItemID');
-      const title = extractXmlTag(xmlText, 'Title');
-      const currentPriceStr = extractXmlTag(xmlText, 'CurrentPrice') || extractXmlTag(xmlText, 'BuyItNowPrice') || '0';
-      const price = parseFloat(currentPriceStr) || 0;
-      const startTime = extractXmlTag(xmlText, 'StartTime');
-      const listingStatus = extractXmlTag(xmlText, 'ListingStatus') || 'Active';
-      const qtyStr = extractXmlTag(xmlText, 'QuantityAvailable') || extractXmlTag(xmlText, 'Quantity') || '1';
-      const qtySoldStr = extractXmlTag(xmlText, 'QuantitySold') || '0';
-      const sku = extractXmlTag(xmlText, 'SKU') || null;
-      const listingType = extractXmlTag(xmlText, 'ListingType') || 'FixedPriceItem';
-
-      // Picture / Image details
-      const galleryUrl = normalizeHttps(extractXmlTag(xmlText, 'GalleryURL'));
-      const pictureUrls = [];
-      const picRegex = /<PictureURL[^>]*>(.*?)<\/PictureURL>/g;
-      let pMatch;
-      while ((pMatch = picRegex.exec(xmlText)) !== null) {
-        if (pMatch[1] && pMatch[1].trim()) {
-          const norm = normalizeHttps(pMatch[1].trim());
-          if (norm) pictureUrls.push(norm);
-        }
-      }
-      const imageUrl = pictureUrls[0] || galleryUrl || null;
-
-      // Category & Condition details
-      const categoryId = extractXmlTag(xmlText, 'CategoryID');
-      const categoryName = extractXmlTag(xmlText, 'CategoryName');
-      const conditionDisplayName = extractXmlTag(xmlText, 'ConditionDisplayName') || null;
-      const conditionDescription = extractXmlTag(xmlText, 'ConditionDescription') || null;
-      const feeStructure = calculateEbayCategoryFees(categoryId, categoryName, price);
-
-      // Shipping details (Free shipping vs Buyer pays flat/calculated)
-      let isFreeShipping = false;
-      let buyerShippingCost = 0;
-      let shippingService = 'Standard Shipping';
-
-      // 1. Direct FreeShipping boolean tag
-      const freeShippingMatch = xmlText.match(/<FreeShipping[^>]*>(.*?)<\/FreeShipping>/i);
-      if (freeShippingMatch && freeShippingMatch[1].trim().toLowerCase() === 'true') {
-        isFreeShipping = true;
-      }
-
-      // 2. Direct ShippingServiceCost tags (e.g. <ShippingServiceCost currencyID="USD">15.95</ShippingServiceCost>)
-      const shippingCostMatch = xmlText.match(/<ShippingServiceCost[^>]*>([0-9.]+)<\/ShippingServiceCost>/i) ||
-                                xmlText.match(/<ShippingCost[^>]*>([0-9.]+)<\/ShippingCost>/i) ||
-                                xmlText.match(/<FlatShippingRate[^>]*>([0-9.]+)<\/FlatShippingRate>/i);
-      if (shippingCostMatch) {
-        const parsedCost = parseFloat(shippingCostMatch[1]);
-        if (parsedCost > 0) {
-          buyerShippingCost = parsedCost;
-          isFreeShipping = false;
-        } else if (parsedCost === 0) {
-          isFreeShipping = true;
-        }
-      }
-
-      // 3. Business Policies Shipping Profile Name (e.g. "Flat Rate $15.95 (2 listings)" or "$15.95 Flat")
-      const profileNameMatch = xmlText.match(/<ShippingProfileName[^>]*>(.*?)<\/ShippingProfileName>/i) ||
-                               xmlText.match(/<SellerShippingProfile[^>]*>[\s\S]*?<ShippingProfileName[^>]*>(.*?)<\/ShippingProfileName>/i);
-      if (profileNameMatch) {
-        const pName = profileNameMatch[1].trim();
-        if (pName.toLowerCase().includes('free')) {
-          isFreeShipping = true;
-          buyerShippingCost = 0;
-        } else {
-          const dollarMatch = pName.match(/\$([0-9]+(?:\.[0-9]{2})?)/) || pName.match(/(?:^|\s)([0-9]+(?:\.[0-9]{2}))(?:\s|$)/);
-          if (dollarMatch) {
-            const val = parseFloat(dollarMatch[1]);
-            if (val > 0) {
-              buyerShippingCost = val;
-              isFreeShipping = false;
-            }
-          }
-        }
-      }
-
-      // 4. Any ShippingDetails block containing currency/price
-      if (buyerShippingCost === 0 && !isFreeShipping) {
-        const shipBlockMatch = xmlText.match(/<ShippingDetails[\s>][\s\S]*?<\/ShippingDetails>/i);
-        if (shipBlockMatch) {
-          const block = shipBlockMatch[0];
-          const costInBlock = block.match(/<ShippingServiceCost[^>]*>([0-9.]+)<\/ShippingServiceCost>/i) ||
-                              block.match(/>\$?([0-9]+\.[0-9]{2})</);
-          if (costInBlock) {
-            const val = parseFloat(costInBlock[1]);
-            if (val > 0) {
-              buyerShippingCost = val;
-              isFreeShipping = false;
-            }
-          }
-        }
-      }
-
-      // 5. Try Browse API for exact buyer-facing shipping cost if not yet found
-      if (buyerShippingCost === 0 && !isFreeShipping) {
-        try {
-          const browseUrl = isSandbox
-            ? `https://api.sandbox.ebay.com/buy/browse/v1/item/v1|${cleanId}|0`
-            : `https://api.ebay.com/buy/browse/v1/item/v1|${cleanId}|0`;
-          const browseRes = await fetchWithTimeout(browseUrl, {
-            headers: {
-              Authorization: `Bearer ${accessToken}`,
-              'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US',
-              'Content-Type': 'application/json'
-            }
-          }, 8000);
-          if (browseRes.ok) {
-            const bData = await browseRes.json();
-            if (bData.shippingOptions && bData.shippingOptions.length > 0) {
-              const shipOpt = bData.shippingOptions[0];
-              if (shipOpt.shippingCost?.value) {
-                const sc = parseFloat(shipOpt.shippingCost.value);
-                if (sc > 0) {
-                  buyerShippingCost = sc;
-                  isFreeShipping = false;
-                } else if (sc === 0 || shipOpt.shippingCostType === 'FREE') {
-                  isFreeShipping = true;
-                }
-              }
-            }
-          }
-        } catch (_) {}
-      }
-
-      // 6. Try Sell Account Fulfillment Policy API if buyer shipping cost still 0
-      if (buyerShippingCost === 0 && !isFreeShipping) {
-        try {
-          const policyUrl = isSandbox
-            ? `https://api.sandbox.ebay.com/sell/account/v1/fulfillment_policy?marketplace_id=EBAY_US`
-            : `https://api.ebay.com/sell/account/v1/fulfillment_policy?marketplace_id=EBAY_US`;
-          const polRes = await fetchWithTimeout(policyUrl, {
-            headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' }
-          }, 8000);
-          if (polRes.ok) {
-            const polData = await polRes.json();
-            const policies = polData.fulfillmentPolicies || [];
-            const profileIdMatch = xmlText.match(/<ShippingProfileID[^>]*>([0-9]+)<\/ShippingProfileID>/i);
-            const profileId = profileIdMatch ? profileIdMatch[1] : null;
-
-            for (const pol of policies) {
-              if (profileId && pol.fulfillmentPolicyId === profileId) {
-                const costVal = pol.shippingOptions?.[0]?.shippingServices?.[0]?.shippingCost?.value;
-                if (costVal && parseFloat(costVal) > 0) {
-                  buyerShippingCost = parseFloat(costVal);
-                  isFreeShipping = false;
-                  break;
-                }
-              }
-              if (pol.name && (pol.name.includes('Flat Rate') || pol.name.includes('$'))) {
-                const dm = pol.name.match(/\$([0-9]+(?:\.[0-9]{2})?)/);
-                if (dm && parseFloat(dm[1]) > 0) {
-                  const costVal = pol.shippingOptions?.[0]?.shippingServices?.[0]?.shippingCost?.value || dm[1];
-                  if (costVal && parseFloat(costVal) > 0) {
-                    buyerShippingCost = parseFloat(costVal);
-                    isFreeShipping = false;
-                    break;
-                  }
-                }
-              }
-            }
-          }
-        } catch (_) {}
-      }
-
-      const serviceMatch = xmlText.match(/<ShippingService[^>]*>(.*?)<\/ShippingService>/i);
-      if (serviceMatch) {
-        shippingService = serviceMatch[1].trim();
-      }
-
-      // Item Specifics (Athlete, Cert Number, Grader/Authenticator, Sport)
-      const specifics = {};
-      const localizedAspects = [];
-      let athlete = null;
-      let certNumber = null;
-      let authenticator = null;
-      let sport = null;
-
-      const nvRegex = /<NameValueList>([\s\S]*?)<\/NameValueList>/g;
-      let nvMatch;
-      while ((nvMatch = nvRegex.exec(xmlText)) !== null) {
-        const block = nvMatch[1];
-        const n = extractXmlTag(block, 'Name');
-        const v = extractXmlTag(block, 'Value');
-        if (n && v) {
-          const cleanName = n.trim();
-          const cleanVal = v.trim();
-          const key = cleanName.toLowerCase();
-          specifics[key] = cleanVal;
-          localizedAspects.push({ name: cleanName, value: cleanVal });
-          
-          if (key === 'athlete' || key.includes('player')) athlete = cleanVal;
-          if (key.includes('cert') || key.includes('certification number')) certNumber = cleanVal;
-          if (key.includes('authenticator') || key.includes('professional grader')) authenticator = cleanVal;
-          if (key === 'sport') sport = cleanVal;
-        }
-      }
-
-      // Auto-detect active Promoted Listings ad rate (Trading API XML + Marketing API)
-      let autoPromotedRate = null;
-      let promotedRateSource = null;
-
-      // 1. Check Trading API response XML for any embedded ad rate / promoted rate tags
-      const xmlRateMatch = xmlText.match(/<(?:BidPercentage|AdRate|PromotedRate|AdPercentage)[^>]*>([0-9.]+)<\/(?:BidPercentage|AdRate|PromotedRate|AdPercentage)>/i) ||
-                           xmlText.match(/<PromotedListing[^>]*>[\s\S]*?<BidPercentage[^>]*>([0-9.]+)<\/BidPercentage>/i);
-      if (xmlRateMatch) {
-        const r = parseFloat(xmlRateMatch[1]);
-        if (r > 0) {
-          autoPromotedRate = r;
-          promotedRateSource = 'trading_xml';
-        }
-      }
-
-      // 2. Query eBay Marketing API (Promoted Listings Standard)
-      const marketingRate = await discoverPromotedRateViaMarketing(env, accessToken, cleanId, campaignCache);
-      if (autoPromotedRate == null && marketingRate.rate != null && marketingRate.rate > 0) {
-        autoPromotedRate = marketingRate.rate;
-        promotedRateSource = marketingRate.source;
-      }
-
-      if (itemId || title) {
-        return {
-          listing_id: itemId || cleanId,
-          title: title || '',
-          price: price,
-          date_listed: startTime ? startTime.slice(0, 10) : new Date().toISOString().split('T')[0],
-          status: (listingStatus === 'Completed' || listingStatus === 'Ended')
-            ? ((parseInt(qtySoldStr, 10) || 0) > 0 ? 'Sold' : 'Unsold')
-            : (listingStatus === 'Active' ? 'Listed' : 'Listed'),
-          raw_status: listingStatus,
-          quantity: parseInt(qtyStr, 10) || 1,
-          quantity_sold: parseInt(qtySoldStr, 10) || 0,
-          sku: sku,
-          listing_type: listingType,
-          promoted_rate: autoPromotedRate,
-          promoted_rate_source: promotedRateSource,
-          // Expanded Category & Fees
-          category_id: categoryId,
-          category_name: categoryName,
-          category_path: categoryName,
-          condition: conditionDisplayName,
-          condition_description: conditionDescription,
-          platform_fee_pct: feeStructure.fee_pct,
-          platform_flat_fee: feeStructure.flat_fee,
-          category_tier: feeStructure.category_tier,
-          // Expanded Shipping
-          is_free_shipping: isFreeShipping,
-          buyer_shipping_cost: buyerShippingCost,
-          shipping_service: shippingService,
-          // Expanded Specifics
-          specifics: {
-            athlete,
-            cert_number: certNumber,
-            authenticator,
-            sport
-          },
-          localized_aspects: localizedAspects,
-          image_url: imageUrl,
-          picture_urls: pictureUrls,
-          listing_url: `https://www.ebay.com/itm/${itemId || cleanId}`
-        };
-      }
-    }
-  } catch (e) {
-    console.warn(`[tokenHelper] GetItem for ${cleanId} failed:`, e);
-  }
-
-  // Fallback: Check if item is in the active listings collection
-  const allListings = await fetchEbayActiveSellerListings(env, accessToken);
-  const found = allListings.find(l => String(l.listing_id) === cleanId || String(l.sku) === cleanId);
-  if (found) {
-    const feeStructure = calculateEbayCategoryFees(null, found.title, found.price || 0);
-    return {
-      listing_id: found.listing_id || cleanId,
-      title: found.title || '',
-      price: found.price || 0,
-      date_listed: new Date().toISOString().split('T')[0],
-      status: (found.status === 'Completed' || found.status === 'Ended')
-        ? (found.quantity_sold > 0 ? 'Sold' : 'Unsold')
-        : (found.status === 'Active' ? 'Listed' : (found.status || 'Listed')),
-      quantity: found.quantity || 1,
-      quantity_sold: 0,
-      sku: found.sku,
-      listing_type: 'FixedPriceItem',
-      category_id: null,
-      category_name: null,
-      platform_fee_pct: feeStructure.fee_pct,
-      platform_flat_fee: feeStructure.flat_fee,
-      category_tier: feeStructure.category_tier,
-      is_free_shipping: true,
-      buyer_shipping_cost: 0,
-      shipping_service: 'Standard',
-      specifics: {},
-      listing_url: found.listing_url || `https://www.ebay.com/itm/${cleanId}`
-    };
-  }
-
-  return null;
-}
-
-export function xmlEscape(s) {
-  return String(s || '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&apos;');
-}
-
-/**
- * Updates the Custom Label (SKU) on an existing eBay listing using Trading API ReviseFixedPriceItem / ReviseItem.
- *
- * Sends a SKU-only <Item> payload (ItemID + SKU). Besides the updateEbayListingSku Trading fallback,
- * migrate-listings uses this to backfill missing SKUs on live legacy listings before
- * POST /sell/inventory/v1/bulk_migrate_listing, which accepts only listingId (no sku field) and
- * fails with errorId 25002 when the listing SKU is null or empty.
- *
- * @param {object} env - Cloudflare Worker env
- * @param {string} accessToken - eBay user OAuth access token
- * @param {string} listingId - eBay Item ID (12 digits)
- * @param {string} sku - Custom Label / SKU string (max 50 chars)
- * @returns {Promise<{ success: boolean, message?: string, ack?: string }>}
- */
-export async function updateEbayListingSkuViaTrading(env, accessToken, listingId, sku) {
-  const cleanId = String(listingId).replace(/[^0-9]/g, '');
-  if (!cleanId) throw new Error('Invalid eBay Listing ID');
-  const cleanSku = String(sku || '').trim().slice(0, 50);
-  if (!cleanSku) throw new Error('SKU cannot be empty');
-
-  const isSandbox = isEbaySandbox(env);
-  const tradingEndpoint = isSandbox
-    ? 'https://api.sandbox.ebay.com/ws/api.dll'
-    : 'https://api.ebay.com/ws/api.dll';
-
-  const makeXml = (callName) => `<?xml version="1.0" encoding="utf-8"?>
-<${callName}Request xmlns="urn:ebay:apis:eBLBaseComponents">
-  <RequesterCredentials>
-    <eBayAuthToken>${xmlEscape(accessToken)}</eBayAuthToken>
-  </RequesterCredentials>
-  <ErrorLanguage>en_US</ErrorLanguage>
-  <WarningLevel>High</WarningLevel>
-  <Item>
-    <ItemID>${xmlEscape(cleanId)}</ItemID>
-    <SKU>${xmlEscape(cleanSku)}</SKU>
-  </Item>
-</${callName}Request>`;
-
-  // 1. Try ReviseFixedPriceItem first
-  let res = await fetchWithTimeout(tradingEndpoint, {
-    method: 'POST',
-    headers: {
-      'X-EBAY-API-SITEID': '0',
-      'X-EBAY-API-COMPATIBILITY-LEVEL': '967',
-      'X-EBAY-API-CALL-NAME': 'ReviseFixedPriceItem',
-      'X-EBAY-API-IAF-TOKEN': accessToken,
-      'Content-Type': 'text/xml'
-    },
-    body: makeXml('ReviseFixedPriceItem')
-  }, 15000);
-
-  let text = await res.text();
-  let ack = extractXmlTag(text, 'Ack') || 'Failure';
-
-  // 2. If item is an Auction format, try ReviseItem
-  if (ack !== 'Success' && ack !== 'Warning') {
-    res = await fetchWithTimeout(tradingEndpoint, {
-      method: 'POST',
-      headers: {
-        'X-EBAY-API-SITEID': '0',
-        'X-EBAY-API-COMPATIBILITY-LEVEL': '967',
-        'X-EBAY-API-CALL-NAME': 'ReviseItem',
-        'X-EBAY-API-IAF-TOKEN': accessToken,
-        'Content-Type': 'text/xml'
-      },
-      body: makeXml('ReviseItem')
-    }, 15000);
-    text = await res.text();
-    ack = extractXmlTag(text, 'Ack') || 'Failure';
-  }
-
-  const errMsg = extractXmlTag(text, 'LongMessage') ||
-                 extractXmlTag(text, 'ShortMessage') || null;
-
-  if (ack === 'Success' || ack === 'Warning') {
-    return { success: true, message: `SKU '${cleanSku}' successfully pushed to eBay listing #${cleanId}`, ack };
-  } else {
-    throw new Error(errMsg || `eBay returned Ack=${ack} when updating SKU`);
-  }
+  return await resolveSingleListingFromBrowseOrActive(env, accessToken, cleanId, campaignCache);
 }
 
 /**
  * Updates the Custom Label (SKU) on an existing eBay listing through the Sell Inventory API.
  * Ensures a Sell Inventory offer exists (single-listing bulk migration when missing), blocks SKU
  * collisions with another listing or inventory item, copies the inventory item to the new SKU,
- * and reassigns the offer SKU. Falls back to Trading only for unmigrated/ineligible listings
- * while EBAY_TRADING_READ_FALLBACK is enabled.
+ * and reassigns the offer SKU.
  *
  * @returns {Promise<{ success: boolean, message?: string, ack?: string, inventory_sku?: string, offer_id?: string }>}
  */
@@ -2258,9 +1697,6 @@ export async function updateEbayListingSku(env, accessToken, listingId, sku, cur
       offer = await resolveOfferForListing(env, accessToken, cleanId, { skuHint: entry.sku || currentSkuHint || null });
     }
     if (!offer.offerId) {
-      if (isEbayTradingReadFallbackEnabled(env)) {
-        return updateEbayListingSkuViaTrading(env, accessToken, listingId, sku);
-      }
       const reason = entry?.message || 'no Sell Inventory offer exists and migration was rejected';
       const err = new Error(`Listing #${cleanId} cannot be updated through the eBay Sell Inventory API (${reason}). Auction, variation, or ineligible listings cannot be revised.`);
       err.statusCode = 409;
@@ -2323,9 +1759,6 @@ export async function updateEbayListingSku(env, accessToken, listingId, sku, cur
         headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }
       }, DEFAULT_EXTERNAL_TIMEOUT_MS);
     } catch (_) {}
-    if (isEbayTradingReadFallbackEnabled(env)) {
-      return updateEbayListingSkuViaTrading(env, accessToken, listingId, sku);
-    }
     throw e;
   }
 
@@ -2339,88 +1772,9 @@ export async function updateEbayListingSku(env, accessToken, listingId, sku, cur
 }
 
 /**
- * Updates the Buy-It-Now or Start Price on an active eBay listing via the eBay Trading API
- * (ReviseFixedPriceItem / ReviseItem).
- *
- * @param {object} env
- * @param {string} accessToken
- * @param {string} listingId - 12-digit numeric eBay Item ID
- * @param {number|string} newPrice - Target price in USD
- * @returns {Promise<{ success: boolean, message?: string, ack?: string, price: string }>}
- */
-async function updateEbayListingPriceViaTrading(env, accessToken, listingId, newPrice) {
-  const cleanId = String(listingId).replace(/[^0-9]/g, '');
-  if (!cleanId) throw new Error('Invalid eBay Listing ID');
-  const numPrice = Number(newPrice);
-  if (isNaN(numPrice) || numPrice <= 0) throw new Error('Price must be a positive number');
-  const formattedPrice = numPrice.toFixed(2);
-
-  const isSandbox = isEbaySandbox(env);
-  const tradingEndpoint = isSandbox
-    ? 'https://api.sandbox.ebay.com/ws/api.dll'
-    : 'https://api.ebay.com/ws/api.dll';
-
-  const makePriceXml = (callName) => `<?xml version="1.0" encoding="utf-8"?>
-<${callName}Request xmlns="urn:ebay:apis:eBLBaseComponents">
-  <RequesterCredentials>
-    <eBayAuthToken>${xmlEscape(accessToken)}</eBayAuthToken>
-  </RequesterCredentials>
-  <ErrorLanguage>en_US</ErrorLanguage>
-  <WarningLevel>High</WarningLevel>
-  <Item>
-    <ItemID>${xmlEscape(cleanId)}</ItemID>
-    <StartPrice currencyID="USD">${formattedPrice}</StartPrice>
-  </Item>
-</${callName}Request>`;
-
-  // 1. Try ReviseFixedPriceItem first
-  let res = await fetchWithTimeout(tradingEndpoint, {
-    method: 'POST',
-    headers: {
-      'X-EBAY-API-SITEID': '0',
-      'X-EBAY-API-COMPATIBILITY-LEVEL': '967',
-      'X-EBAY-API-CALL-NAME': 'ReviseFixedPriceItem',
-      'X-EBAY-API-IAF-TOKEN': accessToken,
-      'Content-Type': 'text/xml'
-    },
-    body: makePriceXml('ReviseFixedPriceItem')
-  }, 15000);
-
-  let text = await res.text();
-  let ack = extractXmlTag(text, 'Ack') || 'Failure';
-
-  // 2. Fallback to ReviseItem if listing format is auction
-  if (ack !== 'Success' && ack !== 'Warning') {
-    res = await fetchWithTimeout(tradingEndpoint, {
-      method: 'POST',
-      headers: {
-        'X-EBAY-API-SITEID': '0',
-        'X-EBAY-API-COMPATIBILITY-LEVEL': '967',
-        'X-EBAY-API-CALL-NAME': 'ReviseItem',
-        'X-EBAY-API-IAF-TOKEN': accessToken,
-        'Content-Type': 'text/xml'
-      },
-      body: makePriceXml('ReviseItem')
-    }, 15000);
-    text = await res.text();
-    ack = extractXmlTag(text, 'Ack') || 'Failure';
-  }
-
-  const errMsg = extractXmlTag(text, 'LongMessage') ||
-                 extractXmlTag(text, 'ShortMessage') || null;
-
-  if (ack === 'Success' || ack === 'Warning') {
-    return { success: true, message: `Price successfully updated to $${formattedPrice} on eBay listing #${cleanId}`, ack, price: formattedPrice };
-  } else {
-    throw new Error(errMsg || `eBay returned Ack=${ack} when revising price`);
-  }
-}
-
-/**
  * Updates the Buy-It-Now / listing price on an active eBay listing through the Sell Inventory API
  * by updating pricingSummary.price on the offer. Resolves the offer from D1 / getOffers by SKU,
- * migrating a single legacy listing when needed. Falls back to Trading only for unmigrated or
- * ineligible listings while EBAY_TRADING_READ_FALLBACK is enabled.
+ * migrating a single legacy listing when needed.
  *
  * @returns {Promise<{ success: boolean, message?: string, ack?: string, price: string, offer_id?: string }>}
  */
@@ -2439,9 +1793,6 @@ export async function updateEbayListingPrice(env, accessToken, listingId, newPri
       offer = await resolveOfferForListing(env, accessToken, cleanId, { skuHint: entry.sku || skuHint || null });
     }
     if (!offer.offerId) {
-      if (isEbayTradingReadFallbackEnabled(env)) {
-        return updateEbayListingPriceViaTrading(env, accessToken, listingId, newPrice);
-      }
       const reason = entry?.message || 'no Sell Inventory offer exists and migration was rejected';
       const err = new Error(`Listing #${cleanId} cannot be repriced through the eBay Sell Inventory API (${reason}). Auction, variation, or ineligible listings cannot be revised.`);
       err.statusCode = 409;
@@ -2464,31 +1815,9 @@ export async function updateEbayListingPrice(env, accessToken, listingId, newPri
 }
 
 /**
- * Creates a new fixed-price Buy-It-Now listing on eBay via Trading API (AddFixedPriceItem).
- *
- * @param {object} env - Cloudflare Worker env
- * @param {string} accessToken - eBay user OAuth access token
- * @param {object} listingData - Listing parameters:
- *   - title: string (max 80 chars)
- *   - descriptionHtml: string (HTML body)
- *   - price: number|string
- *   - sku?: string
- *   - categoryId?: string
- *   - conditionId?: string|number
- *   - condition?: string
- *   - imageUrl?: string (or pictureUrls?: string[])
- *   - isFreeShipping?: boolean
- *   - buyerShippingCost?: number
- *   - postalCode?: string
- *   - quantity?: number
- *   - brand?: string
- *   - specifics?: Array<{ name: string, value: string }> | object
- * @returns {Promise<{ success: boolean, listing_id: string, ebay_url: string, price: string, title: string, ack: string }>}
- */
-/**
  * Truncates a raw listing title to eBay's 80-character limit at word boundaries.
  */
-function normalizeTradingTitle(rawTitle) {
+function normalizeEbayListingTitle(rawTitle) {
   let title = String(rawTitle || '').trim();
   if (title.length > 80) {
     const truncated = title.substring(0, 80);
@@ -2625,30 +1954,6 @@ function buildEbayItemSpecificsList(listingData = {}, cleanSku = '') {
   return specificsList;
 }
 
-function buildEbayItemSpecificsXml(listingData = {}, cleanSku = '') {
-  const specificsList = buildEbayItemSpecificsList(listingData, cleanSku);
-  if (specificsList.length === 0) return '';
-  return `
-    <ItemSpecifics>
-      ${specificsList.map(s => `<NameValueList><Name>${xmlEscape(s.name)}</Name><Value>${xmlEscape(s.value)}</Value></NameValueList>`).join('\n      ')}
-    </ItemSpecifics>`;
-}
-
-/**
- * Extracts the highest-severity Trading API ErrorCode and LongMessage from XML response.
- */
-function extractTradingApiError(xmlText, fallbackMsg) {
-  const errBlocks = xmlText.match(/<Errors[\s>][\s\S]*?<\/Errors>/gi) || [];
-  let chosenBlock = errBlocks.find(b => /<SeverityCode>\s*Error\s*<\/SeverityCode>/i.test(b)) || errBlocks[0] || xmlText;
-  const errCode = extractXmlTag(chosenBlock, 'ErrorCode') || extractXmlTag(xmlText, 'ErrorCode');
-  const errMsg = extractXmlTag(chosenBlock, 'LongMessage') ||
-                 extractXmlTag(chosenBlock, 'ShortMessage') ||
-                 extractXmlTag(xmlText, 'LongMessage') ||
-                 extractXmlTag(xmlText, 'ShortMessage') ||
-                 fallbackMsg;
-  return { errCode, errMsg };
-}
-
 /**
  * Resolves Business Policies (Shipping, Return, Payment) via eBay Sell Account API.
  * Returns null if seller is not opted into Business Policies or policies are incomplete.
@@ -2767,175 +2072,6 @@ async function resolveSellerBusinessProfiles(env, accessToken, { isFreeShipping,
 }
 
 /**
- * Queries eBay Trading API GeteBayDetails for a currently active domestic Flat-rate ShippingService.
- */
-async function discoverTradingFlatShippingService(tradingEndpoint, accessToken) {
-  try {
-    const detailsXml = `<?xml version="1.0" encoding="utf-8"?>
-<GeteBayDetailsRequest xmlns="urn:ebay:apis:eBLBaseComponents">
-  <RequesterCredentials>
-    <eBayAuthToken>${xmlEscape(accessToken)}</eBayAuthToken>
-  </RequesterCredentials>
-  <DetailName>ShippingServiceDetails</DetailName>
-</GeteBayDetailsRequest>`;
-
-    const res = await fetchWithTimeout(tradingEndpoint, {
-      method: 'POST',
-      headers: {
-        'X-EBAY-API-SITEID': '0',
-        'X-EBAY-API-COMPATIBILITY-LEVEL': '967',
-        'X-EBAY-API-CALL-NAME': 'GeteBayDetails',
-        'X-EBAY-API-IAF-TOKEN': accessToken,
-        'Content-Type': 'text/xml'
-      },
-      body: detailsXml
-    }, 10000);
-
-    if (!res.ok) return null;
-    const xml = await res.text();
-    const blocks = xml.match(/<ShippingServiceDetails[\s>][\s\S]*?<\/ShippingServiceDetails>/gi) || [];
-    const candidates = [];
-    for (const b of blocks) {
-      const valid = /<ValidForSellingFlow>\s*true\s*<\/ValidForSellingFlow>/i.test(b);
-      const isIntl = /<InternationalService>\s*true\s*<\/InternationalService>/i.test(b);
-      const isFlat = /<ServiceType>\s*Flat\s*<\/ServiceType>/i.test(b);
-      if (!valid || isIntl || !isFlat) continue;
-      const code = extractXmlTag(b, 'ShippingService');
-      const desc = extractXmlTag(b, 'Description') || '';
-      if (code) candidates.push({ code, desc });
-    }
-    if (candidates.length === 0) return null;
-    const preferred =
-      candidates.find(c => /ground\s*advantage/i.test(c.desc) || c.code === 'USPSGroundAdvantage') ||
-      candidates.find(c => c.code === 'ShippingMethodStandard') ||
-      candidates.find(c => c.code === 'USPSPriority') ||
-      candidates.find(c => c.code === 'USPSParcel') ||
-      candidates[0];
-    return preferred.code;
-  } catch (_) {
-    return null;
-  }
-}
-
-/**
- * Revises an existing active eBay listing via Trading API (ReviseFixedPriceItem / ReviseItem).
- * Preserves existing live photos and shipping configuration unless explicitly requested.
- *
- * @param {object} env - Cloudflare Worker env
- * @param {string} accessToken - eBay user OAuth access token
- * @param {string} listingId - Existing 12-digit eBay ItemID
- * @param {object} listingData - Updated listing fields
- * @returns {Promise<{ success: boolean, action: string, listing_id: string, ebay_url: string, price: string, title: string, ack: string }>}
- */
-async function reviseEbayListingViaTrading(env, accessToken, listingId, listingData = {}) {
-  if (!accessToken) throw new Error('eBay access token is required');
-  const cleanId = String(listingId || '').replace(/[^0-9]/g, '');
-  if (!cleanId) throw new Error('Invalid eBay Listing ID');
-
-  const title = listingData.title ? normalizeTradingTitle(listingData.title) : '';
-  const numPrice = listingData.price != null ? Number(listingData.price) : null;
-  if (numPrice !== null && (isNaN(numPrice) || numPrice <= 0)) {
-    throw new Error('Listing price must be a positive number');
-  }
-  const formattedPrice = numPrice !== null ? numPrice.toFixed(2) : null;
-  const cleanSku = String(listingData.sku || '').trim().slice(0, 50);
-
-  const rawHtml = listingData.descriptionHtml || listingData.htmlBody || listingData.description || '';
-  const cleanCdataHtml = rawHtml ? String(rawHtml).replace(/\]\]>/g, ']]&gt;') : '';
-
-  const titleXml = title ? `<Title>${xmlEscape(title)}</Title>` : '';
-  const descXml = cleanCdataHtml ? `<Description><![CDATA[${cleanCdataHtml}]]></Description>` : '';
-  const priceXml = formattedPrice ? `<StartPrice currencyID="USD">${formattedPrice}</StartPrice>` : '';
-  const conditionXml = (listingData.conditionId || listingData.condition)
-    ? `<ConditionID>${resolveEbayConditionId(listingData.conditionId, listingData.condition)}</ConditionID>`
-    : '';
-  const explicitCategoryId = String(listingData.categoryId || listingData.category_id || '').trim();
-  const categoryXml = explicitCategoryId
-    ? `<PrimaryCategory><CategoryID>${xmlEscape(explicitCategoryId)}</CategoryID></PrimaryCategory>`
-    : '';
-  const skuXml = cleanSku ? `<SKU>${xmlEscape(cleanSku)}</SKU>` : '';
-  const specificsXml = buildEbayItemSpecificsXml(listingData, cleanSku);
-
-  const isSandbox = isEbaySandbox(env);
-  const tradingEndpoint = isSandbox
-    ? 'https://api.sandbox.ebay.com/ws/api.dll'
-    : 'https://api.ebay.com/ws/api.dll';
-
-  const buildReviseXml = (callName, includeSpecifics = true) => `<?xml version="1.0" encoding="utf-8"?>
-<${callName}Request xmlns="urn:ebay:apis:eBLBaseComponents">
-  <RequesterCredentials>
-    <eBayAuthToken>${xmlEscape(accessToken)}</eBayAuthToken>
-  </RequesterCredentials>
-  <ErrorLanguage>en_US</ErrorLanguage>
-  <WarningLevel>High</WarningLevel>
-  <Item>
-    <ItemID>${xmlEscape(cleanId)}</ItemID>
-    ${titleXml}
-    ${descXml}
-    ${priceXml}
-    ${conditionXml}
-    ${categoryXml}
-    ${skuXml}${includeSpecifics ? specificsXml : ''}
-  </Item>
-</${callName}Request>`;
-
-  const sendReviseCall = async (callName, includeSpecifics = true) => {
-    const r = await fetchWithTimeout(tradingEndpoint, {
-      method: 'POST',
-      headers: {
-        'X-EBAY-API-SITEID': '0',
-        'X-EBAY-API-COMPATIBILITY-LEVEL': '967',
-        'X-EBAY-API-CALL-NAME': callName,
-        'X-EBAY-API-IAF-TOKEN': accessToken,
-        'Content-Type': 'text/xml'
-      },
-      body: buildReviseXml(callName, includeSpecifics)
-    }, 20000);
-    const bodyText = await r.text();
-    return { text: bodyText, ack: extractXmlTag(bodyText, 'Ack') || 'Failure' };
-  };
-
-  let activeCallName = 'ReviseFixedPriceItem';
-  let { text, ack } = await sendReviseCall(activeCallName, true);
-
-  // Fallback to ReviseItem if existing listing is an Auction-format item
-  if (ack !== 'Success' && ack !== 'Warning') {
-    const firstErr = extractTradingApiError(text, '');
-    if (/auction|fixed\s*price|ReviseItem/i.test(firstErr.errMsg || '')) {
-      activeCallName = 'ReviseItem';
-      ({ text, ack } = await sendReviseCall(activeCallName, true));
-    }
-  }
-
-  // If a category-specific required ItemSpecific (e.g. 21919303) is still rejected,
-  // retry without <ItemSpecifics> so the existing live eBay specifics are preserved.
-  if (ack !== 'Success' && ack !== 'Warning' && specificsXml) {
-    const specErr = extractTradingApiError(text, '');
-    if (String(specErr.errCode) === '21919303') {
-      ({ text, ack } = await sendReviseCall(activeCallName, false));
-    }
-  }
-
-  if (ack === 'Success' || ack === 'Warning') {
-    const returnedId = extractXmlTag(text, 'ItemID') || cleanId;
-    return {
-      success: true,
-      action: 'revised',
-      listing_id: returnedId,
-      ebay_url: `https://www.ebay.com/itm/${returnedId}`,
-      price: formattedPrice || '',
-      title: title,
-      ack
-    };
-  }
-
-  const { errCode, errMsg } = extractTradingApiError(text, 'eBay returned an unknown error revising listing');
-  const err = new Error(`[eBay ${errCode || 'Error'}] ${errMsg}`);
-  err.ebayErrorCode = errCode;
-  throw err;
-}
-
-/**
  * Merges listing revisions into the existing Sell Inventory item and replaces it by SKU.
  * Retries without product.aspects when eBay rejects a category-specific aspect payload.
  */
@@ -2988,8 +2124,6 @@ async function updateInventoryItemForRevise(env, accessToken, inventorySku, { ti
  * Revises an existing active eBay listing through the Sell Inventory API: updates the inventory
  * item (title, description, aspects, condition, images, quantity) and the offer (price,
  * description, quantity, category). Migrates a single legacy listing when no offer exists.
- * Falls back to Trading only for unmigrated or ineligible listings while
- * EBAY_TRADING_READ_FALLBACK is enabled.
  *
  * @returns {Promise<{ success: boolean, action: string, listing_id: string, ebay_url: string, price: string, title: string, ack: string, offer_id?: string, inventory_sku?: string }>}
  */
@@ -2998,7 +2132,7 @@ export async function reviseEbayListing(env, accessToken, listingId, listingData
   const cleanId = String(listingId || '').replace(/[^0-9]/g, '');
   if (!cleanId) throw new Error('Invalid eBay Listing ID');
 
-  const title = listingData.title ? normalizeTradingTitle(listingData.title) : '';
+  const title = listingData.title ? normalizeEbayListingTitle(listingData.title) : '';
   const numPrice = listingData.price != null ? Number(listingData.price) : null;
   if (numPrice !== null && (isNaN(numPrice) || numPrice <= 0)) {
     throw new Error('Listing price must be a positive number');
@@ -3024,9 +2158,6 @@ export async function reviseEbayListing(env, accessToken, listingId, listingData
       offer = await resolveOfferForListing(env, accessToken, cleanId, { skuHint: entry.sku || cleanSku || null });
     }
     if (!offer.offerId) {
-      if (isEbayTradingReadFallbackEnabled(env)) {
-        return reviseEbayListingViaTrading(env, accessToken, listingId, listingData);
-      }
       const reason = entry?.message || 'no Sell Inventory offer exists and migration was rejected';
       const err = new Error(`Listing #${cleanId} cannot be revised through the eBay Sell Inventory API (${reason}). Auction, variation, or ineligible listings cannot be revised.`);
       err.statusCode = 409;
@@ -3080,7 +2211,7 @@ export async function reviseEbayListing(env, accessToken, listingId, listingData
   };
 }
 
-async function suggestEbayLeafCategory(tradingEndpoint, accessToken, query, isSandbox = false) {
+async function suggestEbayLeafCategory(env, accessToken, query) {
   const cleanQuery = String(query || '')
     .replace(/["'🖋️🏆🎸⚾🏈🏀🏒]/g, ' ')
     .replace(/\s+/g, ' ')
@@ -3088,10 +2219,9 @@ async function suggestEbayLeafCategory(tradingEndpoint, accessToken, query, isSa
     .slice(0, 100);
   if (!cleanQuery) return null;
 
-  // 1. Primary: eBay Commerce Taxonomy API (returns guaranteed leaf categories)
+  // eBay Commerce Taxonomy API (returns guaranteed leaf categories)
   try {
-    const taxonomyHost = isSandbox ? 'https://api.sandbox.ebay.com' : 'https://api.ebay.com';
-    const taxUrl = `${taxonomyHost}/commerce/taxonomy/v1/category_tree/0/get_category_suggestions?q=${encodeURIComponent(cleanQuery)}`;
+    const taxUrl = `${getEbayApiBase(env)}/commerce/taxonomy/v1/category_tree/0/get_category_suggestions?q=${encodeURIComponent(cleanQuery)}`;
     const taxRes = await fetchWithTimeout(taxUrl, {
       method: 'GET',
       headers: {
@@ -3111,35 +2241,6 @@ async function suggestEbayLeafCategory(tradingEndpoint, accessToken, query, isSa
     }
   } catch (_) {}
 
-  // 2. Fallback: Trading API GetSuggestedCategories
-  const xml = `<?xml version="1.0" encoding="utf-8"?>
-<GetSuggestedCategoriesRequest xmlns="urn:ebay:apis:eBLBaseComponents">
-  <RequesterCredentials>
-    <eBayAuthToken>${xmlEscape(accessToken)}</eBayAuthToken>
-  </RequesterCredentials>
-  <Query>${xmlEscape(cleanQuery)}</Query>
-</GetSuggestedCategoriesRequest>`;
-  try {
-    const res = await fetchWithTimeout(tradingEndpoint, {
-      method: 'POST',
-      headers: {
-        'X-EBAY-API-SITEID': '0',
-        'X-EBAY-API-COMPATIBILITY-LEVEL': '967',
-        'X-EBAY-API-CALL-NAME': 'GetSuggestedCategories',
-        'X-EBAY-API-IAF-TOKEN': accessToken,
-        'Content-Type': 'text/xml'
-      },
-      body: xml
-    }, 6000);
-    const text = await res.text();
-    const blockMatch = text.match(/<SuggestedCategory>([\s\S]*?)<\/SuggestedCategory>/i);
-    if (blockMatch) {
-      const catId = extractXmlTag(blockMatch[1], 'CategoryID');
-      if (catId && /^\d+$/.test(catId.trim())) {
-        return catId.trim();
-      }
-    }
-  } catch (_) {}
   return null;
 }
 
@@ -3159,7 +2260,7 @@ export async function createEbayListing(env, accessToken, listingData = {}) {
   const rawTitle = String(listingData.title || '').trim();
   if (!rawTitle) throw new Error('Listing title is required');
 
-  const title = normalizeTradingTitle(rawTitle);
+  const title = normalizeEbayListingTitle(rawTitle);
 
   const numPrice = Number(listingData.price);
   if (isNaN(numPrice) || numPrice <= 0) {
@@ -3189,9 +2290,7 @@ export async function createEbayListing(env, accessToken, listingData = {}) {
   // Category resolution: explicit id, else Taxonomy leaf suggestion, else local heuristics
   let categoryId = String(listingData.categoryId || listingData.category_id || '').trim();
   if (!categoryId) {
-    const isSandbox = isEbaySandbox(env);
-    const tradingEndpoint = isSandbox ? 'https://api.sandbox.ebay.com/ws/api.dll' : 'https://api.ebay.com/ws/api.dll';
-    categoryId = await suggestEbayLeafCategory(tradingEndpoint, accessToken, `${listingData.category || ''} ${title}`.trim(), isSandbox) || '';
+    categoryId = await suggestEbayLeafCategory(env, accessToken, `${listingData.category || ''} ${title}`.trim()) || '';
   }
   if (!categoryId) {
     const cat = String(listingData.category || '').toLowerCase();
@@ -3291,240 +2390,6 @@ export async function createEbayListing(env, accessToken, listingData = {}) {
   };
 }
 
-
-/**
- * Creates a new fixed-price Buy-It-Now listing on eBay via Trading API (AddFixedPriceItem).
- * Automatically resolves seller Business Policies (SellerProfiles) when opted in, or uses
- * compliant inline flat-rate shipping with GeteBayDetails fallback on Error 37.
- *
- * @param {object} env - Cloudflare Worker env
- * @param {string} accessToken - eBay user OAuth access token
- * @param {object} listingData - Listing parameters
- * @returns {Promise<{ success: boolean, action: string, listing_id: string, ebay_url: string, price: string, title: string, ack: string }>}
- */
-async function createEbayListingViaTrading(env, accessToken, listingData = {}) {
-  if (!accessToken) throw new Error('eBay access token is required');
-
-  const rawTitle = String(listingData.title || '').trim();
-  if (!rawTitle) throw new Error('Listing title is required');
-
-  const title = normalizeTradingTitle(rawTitle);
-
-  const numPrice = Number(listingData.price);
-  if (isNaN(numPrice) || numPrice <= 0) {
-    throw new Error('Listing price must be a positive number');
-  }
-  const formattedPrice = numPrice.toFixed(2);
-
-  const cleanSku = String(listingData.sku || '').trim().slice(0, 50);
-  const conditionId = resolveEbayConditionId(listingData.conditionId, listingData.condition);
-
-  const isSandbox = isEbaySandbox(env);
-  const tradingEndpoint = isSandbox
-    ? 'https://api.sandbox.ebay.com/ws/api.dll'
-    : 'https://api.ebay.com/ws/api.dll';
-
-  // Category ID resolution: local category heuristics first; if eBay rejects with Error 87
-  // (non-leaf), createEbayListing automatically queries GetSuggestedCategories and retries.
-  let categoryId = String(listingData.categoryId || listingData.category_id || '').trim();
-  if (!categoryId) {
-    const cat = String(listingData.category || '').toLowerCase();
-    const ttl = title.toLowerCase();
-    if (cat.includes('card') || ttl.includes('card') || ttl.includes('psa') || ttl.includes('bgs') || ttl.includes('beckett')) {
-      categoryId = '213';
-    } else if (cat.includes('media') || cat.includes('book') || cat.includes('dvd')) {
-      categoryId = '267';
-    } else if (cat.includes('electronic') || cat.includes('computer')) {
-      categoryId = '9355';
-    } else {
-      categoryId = '212';
-    }
-  }
-
-  // Picture handling - eBay requires at least one PictureURL
-  let pictureUrls = [];
-  if (Array.isArray(listingData.pictureUrls) && listingData.pictureUrls.length > 0) {
-    pictureUrls = listingData.pictureUrls.map(u => String(u).trim()).filter(Boolean);
-  } else if (listingData.imageUrl || listingData.image_url) {
-    pictureUrls = [String(listingData.imageUrl || listingData.image_url).trim()];
-  }
-  if (pictureUrls.length === 0) {
-    pictureUrls = ['https://i.ebayimg.com/images/g/fe4AAeSwSO1q8G1~/s-l1600.webp'];
-  }
-
-  // Description handling - CDATA with safe closing tag escaping
-  const rawHtml = listingData.descriptionHtml || listingData.htmlBody || listingData.description || `<p>${xmlEscape(title)}</p>`;
-  const cleanCdataHtml = String(rawHtml).replace(/\]\]>/g, ']]&gt;');
-
-  // Shipping & Policies
-  const parsedShippingCost = Number(listingData.buyerShippingCost);
-  const isFreeShipping = Boolean(
-    listingData.isFreeShipping ||
-    (Number.isFinite(parsedShippingCost) && parsedShippingCost <= 0)
-  );
-  const shippingCost = isFreeShipping
-    ? '0.00'
-    : (Number.isFinite(parsedShippingCost) && parsedShippingCost > 0 ? parsedShippingCost : 4.95).toFixed(2);
-  const postalCode = listingData.postalCode || '30033';
-  const itemLocation = listingData.location || 'Decatur, GA';
-  const quantity = Math.max(1, parseInt(listingData.quantity, 10) || 1);
-
-  const picturesXml = pictureUrls
-    .map(url => `<PictureURL>${xmlEscape(url)}</PictureURL>`)
-    .join('\n      ');
-
-  const specificsXml = buildEbayItemSpecificsXml(listingData, cleanSku);
-  const skuXml = cleanSku ? `<SKU>${xmlEscape(cleanSku)}</SKU>` : '';
-
-  // Detect seller Business Policies via Account API before building XML
-  const sellerProfiles = await resolveSellerBusinessProfiles(env, accessToken, {
-    isFreeShipping,
-    buyerShippingCost: Number(shippingCost)
-  });
-
-  const buildAddXml = ({ useProfiles = Boolean(sellerProfiles), shippingService = 'ShippingMethodStandard', overrideCategoryId = null } = {}) => {
-    const policySectionXml = useProfiles && sellerProfiles
-      ? `${sellerProfiles.shipping.isCalculated ? `
-    <ShippingPackageDetails>
-      <MeasurementUnit>English</MeasurementUnit>
-      <WeightMajor unit="lbs">1</WeightMajor>
-      <WeightMinor unit="oz">0</WeightMinor>
-      <PackageDepth>2</PackageDepth>
-      <PackageLength>12</PackageLength>
-      <PackageWidth>10</PackageWidth>
-      <ShippingPackage>PackageThickEnvelope</ShippingPackage>
-    </ShippingPackageDetails>` : ''}
-    <SellerProfiles>
-      <SellerShippingProfile>
-        <ShippingProfileID>${xmlEscape(sellerProfiles.shipping.id)}</ShippingProfileID>
-        <ShippingProfileName>${xmlEscape(sellerProfiles.shipping.name)}</ShippingProfileName>
-      </SellerShippingProfile>
-      <SellerReturnProfile>
-        <ReturnProfileID>${xmlEscape(sellerProfiles.returnPolicy.id)}</ReturnProfileID>
-        <ReturnProfileName>${xmlEscape(sellerProfiles.returnPolicy.name)}</ReturnProfileName>
-      </SellerReturnProfile>
-      <SellerPaymentProfile>
-        <PaymentProfileID>${xmlEscape(sellerProfiles.payment.id)}</PaymentProfileID>
-        <PaymentProfileName>${xmlEscape(sellerProfiles.payment.name)}</PaymentProfileName>
-      </SellerPaymentProfile>
-    </SellerProfiles>`
-      : `
-    <DispatchTimeMax>1</DispatchTimeMax>
-    <ReturnPolicy>
-      <ReturnsAcceptedOption>ReturnsAccepted</ReturnsAcceptedOption>
-      <RefundOption>MoneyBack</RefundOption>
-      <ReturnsWithinOption>Days_30</ReturnsWithinOption>
-      <ShippingCostPaidByOption>Buyer</ShippingCostPaidByOption>
-    </ReturnPolicy>
-    <ShippingDetails>
-      <ShippingType>Flat</ShippingType>
-      <ShippingServiceOptions>
-        <ShippingServicePriority>1</ShippingServicePriority>
-        <ShippingService>${xmlEscape(shippingService)}</ShippingService>
-        <ShippingServiceCost currencyID="USD">${shippingCost}</ShippingServiceCost>${isFreeShipping ? '\n        <FreeShipping>true</FreeShipping>' : ''}
-      </ShippingServiceOptions>
-    </ShippingDetails>`;
-
-    return `<?xml version="1.0" encoding="utf-8"?>
-<AddFixedPriceItemRequest xmlns="urn:ebay:apis:eBLBaseComponents">
-  <RequesterCredentials>
-    <eBayAuthToken>${xmlEscape(accessToken)}</eBayAuthToken>
-  </RequesterCredentials>
-  <ErrorLanguage>en_US</ErrorLanguage>
-  <WarningLevel>High</WarningLevel>
-  <Item>
-    <Title>${xmlEscape(title)}</Title>
-    <Description><![CDATA[${cleanCdataHtml}]]></Description>
-    <PrimaryCategory>
-      <CategoryID>${xmlEscape(overrideCategoryId || categoryId)}</CategoryID>
-    </PrimaryCategory>
-    <CategoryMappingAllowed>true</CategoryMappingAllowed>
-    <StartPrice currencyID="USD">${formattedPrice}</StartPrice>
-    <ConditionID>${conditionId}</ConditionID>
-    <Country>US</Country>
-    <Currency>USD</Currency>
-    <AutoPay>true</AutoPay>
-    <Location>${xmlEscape(itemLocation)}</Location>
-    <ListingDuration>GTC</ListingDuration>
-    <ListingType>FixedPriceItem</ListingType>
-    <Quantity>${quantity}</Quantity>
-    ${skuXml}
-    <PictureDetails>
-      ${picturesXml}
-    </PictureDetails>
-    <PostalCode>${xmlEscape(postalCode)}</PostalCode>${policySectionXml}${specificsXml}
-  </Item>
-</AddFixedPriceItemRequest>`;
-  };
-
-  const postAddRequest = async (xmlBody) => {
-    const res = await fetchWithTimeout(tradingEndpoint, {
-      method: 'POST',
-      headers: {
-        'X-EBAY-API-SITEID': '0',
-        'X-EBAY-API-COMPATIBILITY-LEVEL': '967',
-        'X-EBAY-API-CALL-NAME': 'AddFixedPriceItem',
-        'X-EBAY-API-IAF-TOKEN': accessToken,
-        'Content-Type': 'text/xml'
-      },
-      body: xmlBody
-    }, 20000);
-    return res.text();
-  };
-
-  let text = await postAddRequest(buildAddXml({ useProfiles: Boolean(sellerProfiles), shippingService: 'ShippingMethodStandard' }));
-  let ack = extractXmlTag(text, 'Ack') || 'Failure';
-  let itemId = extractXmlTag(text, 'ItemID');
-
-  // Automatic fallback if Error 87 occurs (non-leaf CategoryID)
-  if (ack !== 'Success' && ack !== 'Warning') {
-    const catErr = extractTradingApiError(text, '');
-    if (catErr.errCode === '87' || /not a leaf category/i.test(catErr.errMsg || '')) {
-      const suggestedCat = await suggestEbayLeafCategory(tradingEndpoint, accessToken, `${listingData.category || ''} ${title}`, isSandbox);
-      const retryCat = (suggestedCat && suggestedCat !== categoryId) ? suggestedCat : '212';
-      text = await postAddRequest(buildAddXml({ useProfiles: Boolean(sellerProfiles), shippingService: 'ShippingMethodStandard', overrideCategoryId: retryCat }));
-      ack = extractXmlTag(text, 'Ack') || 'Failure';
-      itemId = extractXmlTag(text, 'ItemID');
-    }
-  }
-
-  // Automatic fallback if Error 37 occurs on inline ShippingDetails / ShippingService
-  if (ack !== 'Success' && ack !== 'Warning' && !sellerProfiles) {
-    const firstErr = extractTradingApiError(text, '');
-    if (firstErr.errCode === '37' || /ShippingDetails|ShippingService/i.test(firstErr.errMsg || '')) {
-      const discoveredService = await discoverTradingFlatShippingService(tradingEndpoint, accessToken);
-      if (discoveredService && discoveredService !== 'ShippingMethodStandard') {
-        text = await postAddRequest(buildAddXml({ useProfiles: false, shippingService: discoveredService }));
-        ack = extractXmlTag(text, 'Ack') || 'Failure';
-        itemId = extractXmlTag(text, 'ItemID');
-      }
-    }
-  } else if (ack !== 'Success' && ack !== 'Warning' && sellerProfiles) {
-    const firstErr = extractTradingApiError(text, '');
-    if (/SellerProfiles|not opted into business policies/i.test(firstErr.errMsg || '')) {
-      text = await postAddRequest(buildAddXml({ useProfiles: false, shippingService: 'ShippingMethodStandard' }));
-      ack = extractXmlTag(text, 'Ack') || 'Failure';
-      itemId = extractXmlTag(text, 'ItemID');
-    }
-  }
-
-  if ((ack === 'Success' || ack === 'Warning') && itemId) {
-    return {
-      success: true,
-      action: 'created',
-      listing_id: itemId,
-      ebay_url: `https://www.ebay.com/itm/${itemId}`,
-      price: formattedPrice,
-      title: title,
-      ack: ack
-    };
-  }
-
-  const { errCode, errMsg } = extractTradingApiError(text, 'eBay returned an unknown error creating listing');
-  const err = new Error(`[eBay ${errCode || 'Error'}] ${errMsg}`);
-  err.ebayErrorCode = errCode;
-  throw err;
-}
 
 /**
  * Fetches recent seller orders from the eBay Fulfillment API (/sell/fulfillment/v1/order).
@@ -4272,8 +3137,7 @@ export function parseEbayListingIdentifier(rawInput) {
 /**
  * Fetches a normalized eBay listing snapshot using Browse API first. When Browse returns
  * 404/400/403 (e.g. ended, unsold, or seller draft listings) it falls back to the Sell
- * Inventory API using the local SKU, and only then to Trading API GetItem while the
- * temporary EBAY_TRADING_READ_FALLBACK flag is enabled.
+ * Inventory API using the local SKU.
  *
  * @param {object} env
  * @param {object} params
@@ -4375,9 +3239,8 @@ export async function fetchEbayItemSnapshot(env, { listingId, userId = null } = 
     browseErrMsg = err?.message || 'Browse lookup failed';
   }
 
-  // Fallback order after a Browse 404/400/403 (ended, draft, or private seller listing):
-  // 1. Sell Inventory API offer plus inventory_item lookup when a local SKU exists in D1.
-  // 2. Legacy Trading GetItem only while the temporary read fallback flag is enabled.
+  // Fallback after a Browse 404/400/403 (ended, draft, or private seller listing):
+  // Sell Inventory API offer plus inventory_item lookup when a local SKU exists in D1.
   const shouldFallbackToSellerApis =
     (browseStatus === 404 || browseStatus === 400 || browseStatus === 403 || browseStatus === null) &&
     Boolean(legacyId) &&
@@ -4438,52 +3301,12 @@ export async function fetchEbayItemSnapshot(env, { listingId, userId = null } = 
         }
       }
 
-      if (isEbayTradingReadFallbackEnabled(env)) {
-        try {
-          const tradingData = await fetchSingleEbayListing(env, userToken, legacyId);
-          if (tradingData) {
-            const priceNum = Number.isFinite(Number(tradingData.price)) ? Number(tradingData.price) : null;
-            const images = Array.isArray(tradingData.picture_urls) && tradingData.picture_urls.length > 0
-              ? tradingData.picture_urls
-              : (tradingData.image_url ? [tradingData.image_url] : []);
-            return {
-              success: true,
-              source: 'trading',
-              fallback_reason: browseStatus === 404 ? 'browse_404_ended_or_draft' : 'browse_unavailable',
-              itemId: tradingData.listing_id || legacyId,
-              legacyItemId: tradingData.listing_id || legacyId,
-              title: tradingData.title || '',
-              price: priceNum,
-              price_formatted: priceNum != null ? `$${priceNum.toFixed(2)}` : null,
-              condition: tradingData.condition || tradingData.raw_status || null,
-              conditionDescription: tradingData.condition_description || null,
-              categoryId: tradingData.category_id ? String(tradingData.category_id) : null,
-              categoryPath: tradingData.category_path || tradingData.category_name || null,
-              localizedAspects: Array.isArray(tradingData.localized_aspects) ? tradingData.localized_aspects : [],
-              shortDescription: null,
-              image_url: tradingData.image_url || images[0] || null,
-              images,
-              is_free_shipping: Boolean(tradingData.is_free_shipping),
-              buyer_shipping_cost: tradingData.buyer_shipping_cost != null ? Number(tradingData.buyer_shipping_cost) : null,
-              shipping_service: tradingData.shipping_service || null,
-              item_url: tradingData.listing_url || `https://www.ebay.com/itm/${legacyId}`,
-              status: tradingData.status || null,
-              raw_status: tradingData.raw_status || null,
-              sku: tradingData.sku || null
-            };
-          }
-        } catch (tradingErr) {
-          if (tradingErr?.statusCode === 429 || tradingErr?.isTimeout || tradingErr?.statusCode === 504) {
-            throw tradingErr;
-          }
-        }
-      }
     }
   }
 
   if (browseStatus === 404) {
     const hint = userTokenMissing
-      ? ' Connect your eBay account in Settings to pull ended or draft seller listings via Trading API.'
+      ? ' Connect your eBay account in Settings to pull ended or draft seller listings from the eBay Sell Inventory API.'
       : '';
     throw Object.assign(
       new Error(`eBay listing #${legacyId || targetLookupId} was not found or has ended.${hint}`),

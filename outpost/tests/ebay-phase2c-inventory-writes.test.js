@@ -563,13 +563,8 @@ describe('Phase 2C revise, price, and SKU Inventory flows', () => {
     }
   });
 
-  test('unmigrated listing revise falls back to Trading only while EBAY_TRADING_READ_FALLBACK is enabled', async () => {
+  test('unmigrated listing revise throws 409 EBAY_LISTING_NOT_MIGRATED with zero Trading calls', async () => {
     insertItem(db, { id: 'item-fallback', sku: 'OP-FALLBACK', listingId: '555000000009' });
-    const tradingXml = `<?xml version="1.0" encoding="utf-8"?>
-<ReviseFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Ack>Success</Ack>
-  <ItemID>555000000009</ItemID>
-</ReviseFixedPriceItemResponse>`;
     const stub = stubEbayRest({
       offersBySku: {},
       bulkMigrate: ({ listingIds }) => listingIds.map(listingId => ({
@@ -578,32 +573,24 @@ describe('Phase 2C revise, price, and SKU Inventory flows', () => {
         message: 'Auction format listings cannot be migrated',
         sku: null,
         offerId: null
-      })),
-      tradingXml: () => tradingXml
+      }))
     });
     try {
       await assert.rejects(
-        async () => reviseEbayListing({ ...env, EBAY_TRADING_READ_FALLBACK: 'false' }, 'token', '555000000009', { title: 'Auction Item', price: 10 }),
+        async () => reviseEbayListing(env, 'token', '555000000009', { title: 'Auction Item', price: 10 }),
         (err) => {
           assert.equal(err.statusCode, 409);
           assert.equal(err.code, 'EBAY_LISTING_NOT_MIGRATED');
           return true;
         }
       );
-      assert.equal(stub.calls.filter(c => c.url.includes('ws/api.dll')).length, 0, 'Fallback disabled must not call Trading');
-
-      const result = await reviseEbayListing(env, 'token', '555000000009', { title: 'Auction Item', price: 10 });
-      assert.equal(result.success, true);
-      assert.equal(result.action, 'revised');
-      const tradingCall = stub.calls.find(c => c.url.includes('ws/api.dll'));
-      assert.ok(tradingCall, 'Fallback enabled must defer to the Trading revise path');
-      assert.equal(tradingCall.headers['X-EBAY-API-CALL-NAME'], 'ReviseFixedPriceItem');
+      assert.equal(stub.calls.filter(c => c.url.includes('ws/api.dll')).length, 0, 'Trading XML must never be called');
     } finally {
       stub.restore();
     }
   });
 
-  test('unmigrated listing price update throws an actionable error when the Trading fallback is disabled', async () => {
+  test('unmigrated listing price update throws an actionable 409 when no Sell Inventory offer exists', async () => {
     insertItem(db, { id: 'item-price-unmigrated', sku: 'OP-PRICE-UNMIG', listingId: '555000000010' });
     const stub = stubEbayRest({
       offersBySku: {},
@@ -617,7 +604,7 @@ describe('Phase 2C revise, price, and SKU Inventory flows', () => {
     });
     try {
       await assert.rejects(
-        async () => updateEbayListingPrice({ ...env, EBAY_TRADING_READ_FALLBACK: 'false' }, 'token', '555000000010', 20),
+        async () => updateEbayListingPrice(env, 'token', '555000000010', 20),
         (err) => {
           assert.equal(err.statusCode, 409);
           assert.equal(err.code, 'EBAY_LISTING_NOT_MIGRATED');
@@ -625,6 +612,7 @@ describe('Phase 2C revise, price, and SKU Inventory flows', () => {
         }
       );
       assert.equal(stub.calls.filter(c => c.method === 'PUT').length, 0);
+      assert.equal(stub.calls.filter(c => c.url.includes('ws/api.dll')).length, 0, 'Trading XML must never be called');
     } finally {
       stub.restore();
     }
@@ -1287,20 +1275,15 @@ describe('POST /api/ebay/migrate-listings', () => {
     }
   });
 
-  test('live mode backfills a missing eBay SKU with a SKU-only ReviseFixedPriceItem before bulk_migrate_listing', async () => {
+  test('live mode sends a listing cached with no eBay SKU straight to bulk_migrate_listing with zero Trading calls', async () => {
     insertItem(db, { id: 'stamp-1', sku: 'OP-STAMP-1', listingId: '220000000001' });
     db._raw.prepare(`
       INSERT INTO ebay_active_listings (ebay_listing_id, user_id, sku, title)
       VALUES ('220000000001', ?, NULL, 'Legacy Listing Without Custom Label')
     `).run(USER_ID);
 
-    const tradingRequests = [];
     const stub = stubEbayRest({
       offersBySku: {},
-      tradingXml: ({ callName, body }) => {
-        tradingRequests.push({ callName, body });
-        return `<?xml version="1.0" encoding="utf-8"?>\n<${callName}Response xmlns="urn:ebay:apis:eBLBaseComponents">\n  <Ack>Success</Ack>\n</${callName}Response>`;
-      },
       bulkMigrate: ({ listingIds }) => listingIds.map(listingId => ({
         listingId,
         status: 'SUCCESS',
@@ -1317,26 +1300,13 @@ describe('POST /api/ebay/migrate-listings', () => {
       assert.equal(body.failed, 0);
       assert.equal(body.results.length, 1);
       assert.equal(body.results[0].status, 'SUCCESS');
-      assert.equal(body.results[0].sku_backfilled, true);
+      assert.equal(body.results[0].sku_backfilled, undefined, 'No SKU backfill step exists anymore');
 
-      const tradingCalls = stub.calls.filter(c => c.url.includes('/ws/api.dll'));
-      assert.equal(tradingCalls.length, 1, 'Exactly one Trading call may backfill the SKU');
-      assert.equal(tradingCalls[0].headers['X-EBAY-API-CALL-NAME'], 'ReviseFixedPriceItem');
-      assert.equal(tradingRequests.length, 1, 'Ack Success must not fall back to ReviseItem');
-      assert.match(tradingRequests[0].body, /<ItemID>220000000001<\/ItemID>/);
-      assert.match(tradingRequests[0].body, /<SKU>OP-STAMP-1<\/SKU>/);
-      assert.doesNotMatch(
-        tradingRequests[0].body,
-        /<StartPrice>|<Quantity>|<Title>|<PictureDetails>/,
-        'The backfill payload must stay SKU-only'
-      );
-
-      const tradingIndex = stub.calls.findIndex(c => c.url.includes('/ws/api.dll'));
-      const bulkIndex = stub.calls.findIndex(c => c.url.includes('/sell/inventory/v1/bulk_migrate_listing'));
-      assert.ok(bulkIndex > tradingIndex, 'The SKU stamp must run before bulk_migrate_listing');
+      assert.equal(stub.calls.filter(c => c.url.includes('ws/api.dll')).length, 0, 'Zero Trading XML calls');
+      assert.equal(stub.calls.filter(c => c.url.includes('/sell/inventory/v1/bulk_migrate_listing')).length, 1, 'One bulk_migrate_listing call');
 
       const row = db._raw.prepare("SELECT sku, ebay_offer_id, ebay_inventory_sku FROM auction_items WHERE id = 'stamp-1'").get();
-      assert.equal(row.sku, 'OP-STAMP-1', 'Backfill must never rewrite auction_items.sku');
+      assert.equal(row.sku, 'OP-STAMP-1', 'Migration must never rewrite auction_items.sku');
       assert.equal(row.ebay_offer_id, 'OFFER-STAMP-1');
       assert.equal(row.ebay_inventory_sku, 'OP-STAMP-1');
     } finally {
@@ -1344,7 +1314,7 @@ describe('POST /api/ebay/migrate-listings', () => {
     }
   });
 
-  test('errorId 25002 from bulk_migrate_listing stamps the SKU once and retries the listing', async () => {
+  test('errorId 25002 from bulk_migrate_listing returns Seller Hub guidance with no retry and zero Trading calls', async () => {
     insertItem(db, { id: 'retry-1', sku: 'OP-RETRY-1', listingId: '230000000001' });
     db._raw.prepare(`
       INSERT INTO ebay_active_listings (ebay_listing_id, user_id, sku, title)
@@ -1352,39 +1322,24 @@ describe('POST /api/ebay/migrate-listings', () => {
     `).run(USER_ID);
 
     let bulkCalls = 0;
-    const tradingRequests = [];
     const stub = stubEbayRest({
       offersBySku: {},
       extra: ({ method, url, body }) => {
         if (method !== 'POST' || !url.includes('/sell/inventory/v1/bulk_migrate_listing')) return null;
         bulkCalls += 1;
         const requested = (body?.requests || []).map(r => String(r.listingId));
-        if (bulkCalls === 1) {
-          return jsonResponse({
-            responses: requested.map(listingId => ({
-              listingId,
-              statusCode: 400,
-              errors: [{
-                errorId: 25002,
-                message: 'The listing SKU cannot be null or empty',
-                longMessage: 'The listing SKU cannot be null or empty for this listing',
-                parameters: [{ name: 'listingId', value: listingId }]
-              }]
-            }))
-          }, 400);
-        }
         return jsonResponse({
           responses: requested.map(listingId => ({
             listingId,
-            status: 'SUCCESS',
-            sku: 'OP-RETRY-1',
-            offerId: 'OFFER-RETRY-1'
+            statusCode: 400,
+            errors: [{
+              errorId: 25002,
+              message: 'The listing SKU cannot be null or empty',
+              longMessage: 'The listing SKU cannot be null or empty for this listing',
+              parameters: [{ name: 'listingId', value: listingId }]
+            }]
           }))
-        }, 200);
-      },
-      tradingXml: ({ callName, body }) => {
-        tradingRequests.push({ callName, body });
-        return `<?xml version="1.0" encoding="utf-8"?>\n<${callName}Response xmlns="urn:ebay:apis:eBLBaseComponents">\n  <Ack>Success</Ack>\n</${callName}Response>`;
+        }, 400);
       }
     });
     try {
@@ -1392,92 +1347,78 @@ describe('POST /api/ebay/migrate-listings', () => {
       assert.equal(res.status, 200);
       const body = await res.json();
       assert.equal(body.success, true);
-      assert.equal(body.migrated, 1);
+      assert.equal(body.migrated, 0);
       assert.equal(body.already_migrated, 0);
-      assert.equal(body.failed, 0);
+      assert.equal(body.failed, 1);
       assert.equal(body.results.length, 1);
-      assert.equal(body.results[0].status, 'SUCCESS');
-      assert.equal(body.results[0].offer_id, 'OFFER-RETRY-1');
-      assert.equal(body.results[0].sku_backfilled, true);
+      assert.equal(body.results[0].status, 'FAILURE');
+      assert.match(body.results[0].message, /Custom Label SKU in eBay Seller Hub/);
+      assert.match(body.results[0].message, /25002/);
 
-      assert.equal(bulkCalls, 2, 'The failed chunk plus exactly one retry');
-      assert.equal(tradingRequests.length, 1, 'Exactly one Trading stamp for the retry');
-      assert.equal(tradingRequests[0].callName, 'ReviseFixedPriceItem');
-      assert.match(tradingRequests[0].body, /<SKU>OP-RETRY-1<\/SKU>/, 'Must stamp the Outpost SKU, not the stale cache SKU');
-      assert.doesNotMatch(tradingRequests[0].body, /<StartPrice>|<Quantity>|<Title>|<PictureDetails>/);
-
-      const bulkIndexes = stub.calls
-        .map((c, i) => (c.url.includes('/sell/inventory/v1/bulk_migrate_listing') ? i : -1))
-        .filter(i => i >= 0);
-      const tradingIndex = stub.calls.findIndex(c => c.url.includes('/ws/api.dll'));
-      assert.equal(bulkIndexes.length, 2);
-      assert.ok(tradingIndex > bulkIndexes[0] && tradingIndex < bulkIndexes[1], 'Stamp must sit between the 25002 failure and the retry');
+      assert.equal(bulkCalls, 1, 'A 25002 rejection must not be retried');
+      assert.equal(stub.calls.filter(c => c.url.includes('ws/api.dll')).length, 0, 'Zero Trading XML calls');
 
       const row = db._raw.prepare("SELECT sku, ebay_offer_id, ebay_inventory_sku FROM auction_items WHERE id = 'retry-1'").get();
-      assert.equal(row.sku, 'OP-RETRY-1', 'Backfill must never rewrite auction_items.sku');
-      assert.equal(row.ebay_offer_id, 'OFFER-RETRY-1');
-      assert.equal(row.ebay_inventory_sku, 'OP-RETRY-1');
+      assert.equal(row.sku, 'OP-RETRY-1', 'Migration must never rewrite auction_items.sku');
+      assert.equal(row.ebay_offer_id, null);
+      assert.equal(row.ebay_inventory_sku, null);
 
       const hist = db._raw.prepare("SELECT status, items_synced, items_failed FROM outpost_sync_history WHERE sync_type = 'ebay_migration'").get();
-      assert.equal(hist.status, 'success');
-      assert.equal(hist.items_synced, 1);
-      assert.equal(hist.items_failed, 0);
+      assert.equal(hist.status, 'failed');
+      assert.equal(hist.items_synced, 0);
+      assert.equal(hist.items_failed, 1);
     } finally {
       stub.restore();
     }
   });
 
-  test('SKU backfill collision guard blocks the Trading stamp when another listing or eBay offer owns the SKU', async () => {
-    insertItem(db, { id: 'coll-1', sku: 'OP-COLLIDE-LOCAL', listingId: '240000000001' });
-    insertItem(db, { id: 'coll-2', sku: 'OP-COLLIDE-EBAY', listingId: '240000000002' });
+
+  test('live mode counts a post-timeout recovered offer as migrated with a clean success message', async () => {
+    insertItem(db, { id: 'timeout-1', sku: 'OP-TIMEOUT-1', listingId: '250000000001' });
     db._raw.prepare(`
       INSERT INTO ebay_active_listings (ebay_listing_id, user_id, sku, title)
-      VALUES ('240000000001', ?, NULL, 'Listing Missing eBay SKU')
-    `).run(USER_ID);
-    db._raw.prepare(`
-      INSERT INTO ebay_active_listings (ebay_listing_id, user_id, sku, title)
-      VALUES ('240000000002', ?, NULL, 'Second Listing Missing eBay SKU')
-    `).run(USER_ID);
-    db._raw.prepare(`
-      INSERT INTO ebay_active_listings (ebay_listing_id, user_id, sku, title)
-      VALUES ('240000000099', ?, 'OP-COLLIDE-LOCAL', 'Other Listing Owning The Local SKU')
+      VALUES ('250000000001', ?, 'OP-TIMEOUT-1', 'Timeout Listing')
     `).run(USER_ID);
 
+    const offersBySku = {};
+    let bulkCalls = 0;
     const stub = stubEbayRest({
-      offersBySku: {
-        'OP-COLLIDE-EBAY': [{ offerId: 'OFFER-OTHER', sku: 'OP-COLLIDE-EBAY', listing: { listingId: '240000000098' } }]
-      },
-      bulkMigrate: ({ listingIds }) => listingIds.map(listingId => ({
-        listingId,
-        status: 'SUCCESS',
-        sku: 'SHOULD-NOT-HAPPEN',
-        offerId: 'OFFER-SHOULD-NOT-EXIST'
-      }))
+      offersBySku,
+      extra: ({ method, url }) => {
+        if (method !== 'POST' || !url.includes('/sell/inventory/v1/bulk_migrate_listing')) return null;
+        bulkCalls += 1;
+        // eBay creates the offer even though the response never arrives before the timeout.
+        offersBySku['OP-TIMEOUT-1'] = [{ offerId: 'OFFER-TIMEOUT-1', sku: 'OP-TIMEOUT-1', listing: { listingId: '250000000001' } }];
+        const timeoutErr = new Error('The operation timed out');
+        timeoutErr.name = 'TimeoutError';
+        throw timeoutErr;
+      }
     });
     try {
       const res = await migrateListingsPost({ request: postMigrate({}), env });
       assert.equal(res.status, 200);
       const body = await res.json();
       assert.equal(body.success, true);
-      assert.equal(body.total, 2);
-      assert.equal(body.migrated, 0);
-      assert.equal(body.already_migrated, 0);
-      assert.equal(body.failed, 2);
+      assert.equal(body.migrated, 1, 'A post-timeout recovery counts as migrated');
+      assert.equal(body.already_migrated, 0, 'A post-timeout recovery is not a proactive adoption');
+      assert.equal(body.failed, 0);
+      assert.equal(body.results.length, 1);
+      assert.equal(body.results[0].status, 'MIGRATED');
+      assert.equal(body.results[0].message, 'Migrated (verified via post-timeout offer lookup)');
+      assert.equal(/timed out/i.test(body.results[0].message), false, 'The raw timeout message must not leak into the result');
+      assert.equal(body.results[0].offer_id, 'OFFER-TIMEOUT-1');
 
-      const byListing = Object.fromEntries(body.results.map(r => [r.listing_id, r]));
-      for (const listingId of ['240000000001', '240000000002']) {
-        assert.equal(byListing[listingId].status, 'FAILURE');
-        assert.equal(byListing[listingId].status_code, 409);
-        assert.equal(byListing[listingId].code, 'EBAY_SKU_CONFLICT');
-      }
-      assert.match(byListing['240000000001'].message, /240000000099/);
-      assert.match(byListing['240000000002'].message, /240000000098/);
+      const row = db._raw.prepare("SELECT ebay_offer_id, ebay_inventory_sku FROM auction_items WHERE id = 'timeout-1'").get();
+      assert.equal(row.ebay_offer_id, 'OFFER-TIMEOUT-1');
+      assert.equal(row.ebay_inventory_sku, 'OP-TIMEOUT-1');
 
-      assert.equal(stub.calls.filter(c => c.url.includes('/ws/api.dll')).length, 0, 'Collision guard must prevent the Trading stamp');
-      assert.equal(stub.calls.filter(c => c.url.includes('/sell/inventory/v1/bulk_migrate_listing')).length, 0, 'Collided listings must not reach bulk_migrate_listing');
+      assert.equal(stub.calls.filter(c => c.url.includes('ws/api.dll')).length, 0, 'Zero Trading XML calls');
+      assert.equal(bulkCalls, 1, 'bulk_migrate_listing must have been called once');
 
-      const rows = db._raw.prepare("SELECT ebay_offer_id, ebay_inventory_sku FROM auction_items WHERE id IN ('coll-1', 'coll-2')").all();
-      assert.equal(rows.every(r => r.ebay_offer_id === null && r.ebay_inventory_sku === null), true);
+      const hist = db._raw.prepare("SELECT status, items_synced, items_failed FROM outpost_sync_history WHERE sync_type = 'ebay_migration'").get();
+      assert.equal(hist.status, 'success');
+      assert.equal(hist.items_synced, 1);
+      assert.equal(hist.items_failed, 0);
     } finally {
       stub.restore();
     }

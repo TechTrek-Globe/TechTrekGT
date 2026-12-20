@@ -498,3 +498,31 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - Test state on branch `outpost/ebay-phase2c-inventory-writes`: `tests/ebay-create-listing.test.js` rewritten to Sell Inventory REST stubs, `tests/ebay-phase2c-inventory-writes.test.js` added (location, chunking, price/SKU/revise, conflicts, fallback gating, migration job, D1 checks, plus batch-level 409 recovery, mixed 207/409 batches, and unrecoverable 409 diagnostics), `tests/item-detail-fields.test.js` and `tests/t05-route-table-shadowing.test.js` updated. Full suite 863 tests, 184 suites, 863 pass; `npm run build` succeeded.
 - Pending gated steps: remote `npx wrangler d1 execute outpost-db --remote --file=./migrations/0020_ebay_inventory_offer_state.sql`, then `npm run deploy`. No remote D1 write and no deploy were executed in this turn. Phase D XML dead-code removal stays deferred until live legacy listings are migrated.
 
+## eBay Trading API Phase 2D Zero-XML Cleanup State [ACTION ID: EBAY-016 / MIG-005]
+
+### Trading XML Removal State
+
+- `outpost/wrangler.jsonc` no longer declares `EBAY_TRADING_READ_FALLBACK`; `vars` holds only `ADMIN_EMAIL`. The temporary Phase 2A read flag and `isEbayTradingReadFallbackEnabled` were deleted.
+- `functions/api/ebay/tokenHelper.js` now has zero Trading API XML code: `mergeLegacyTradingActiveListings` (GetMyeBaySelling), the GetItem XML branch in `fetchSingleEbayListing`, `updateEbayListingSkuViaTrading`, `updateEbayListingPriceViaTrading`, `reviseEbayListingViaTrading`, `createEbayListingViaTrading`, `discoverTradingFlatShippingService` (GeteBayDetails), the GetSuggestedCategories fallback in `suggestEbayLeafCategory`, `buildEbayItemSpecificsXml`, `extractTradingApiError`, `extractXmlTag`, and `xmlEscape` were removed. `normalizeTradingTitle` was renamed to `normalizeEbayListingTitle`.
+- `fetchEbayActiveSellerListings`, `fetchSingleEbayListing`, `fetchEbayItemSnapshot`, `reviseEbayListing`, `updateEbayListingPrice`, `updateEbayListingSku`, `createEbayListing`, and `suggestEbayLeafCategory` run 100 percent on Sell Inventory / Browse / Marketing / Account / Taxonomy REST. Existing 409 `EBAY_LISTING_NOT_MIGRATED`, 404, 429, and 504 behaviors are preserved.
+- `buildActiveInventoryListing` maps offer `listing.listingStatus` `COMPLETED` / `ENDED` / `OUT_OF_STOCK` to `Sold` / `Unsold` using `listing.soldQuantity`, preserving the sync-all and sync-item ended-listing safeguards now that the Trading reader is gone.
+- `suggestEbayLeafCategory(env, accessToken, query)` takes the environment instead of a Trading endpoint, and the single listing Browse plus Inventory-first active listings fallback is `resolveSingleListingFromBrowseOrActive`.
+
+### Migration Job State (Phase 2D)
+
+- `functions/api/ebay/migrate-listings.js` no longer imports or calls any Trading helper. The `backfillLegacyListingSku`, `findLocalListingOwningSku`, and 25002 stamp-and-retry branches were removed; `missing_ebay_sku` reporting in `dry_run` remains.
+- A 25002 rejection returns an actionable FAILURE message instructing the seller to add a Custom Label SKU in eBay Seller Hub before rerunning the migration.
+- Post-timeout accounting: when `bulk_migrate_listing` aborts on a timeout or transient error (429/500/502/503/504) and the immediate post-call `getInventoryOffersBySku` lookup finds the newly created offer for that listing id, the listing counts toward `migrated` with status `MIGRATED` and message `Migrated (verified via post-timeout offer lookup)` instead of `already_migrated` with the raw timeout string.
+- `POST /api/ebay/migrate-listings` remains registered in the `src/worker.js` route table (99 routes) and stays REST-only for future one-off legacy listings.
+
+### UI Copy and Comment State (Phase 2D)
+
+- `EbayIntelligenceDrawer.jsx` and `ListingCopyModal.jsx` keep only the `inventory` and `browse` source labels; the dead `source === 'trading'` branches were removed.
+- REST-only doc comments refreshed in `item-snapshot.js`, `active-listings.js`, `find-listings.js`, `listingsCache.js`, `create-listing.js`, and `items/reprice-apply.js`.
+
+### Invariants and Test State (Phase 2D)
+
+- Invariants preserved: `outpost-db` D1 binding, `env.DB.batch()` with compensating rollbacks, `AbortSignal.timeout(15000)` via `fetchWithTimeout`, `last_ebay_sync_at` 100 percent success rule, `X-Muse-Api-Key` / Bearer plus SSO cookie auth, and `/outpost/` scoping. Zero D1 schema changes. Zero edits to `landing/`.
+- `getOffers` contract kept: `getInventoryOffersBySku` always calls `GET /sell/inventory/v1/offer?sku={sku}` and never passes `listing_id`.
+- Test state on branch `outpost/ebay-phase2d-remove-trading-xml`: `tests/ebay-phase2d-zero-trading.test.js` added as the permanent regression guard (forbidden token scan across `outpost/functions` and `outpost/src`, wrangler var check, `?sku=` getOffers contract, migrate-listings route registration, 25002 guidance, and the post-timeout message). Phase 2A/2B/2C, med-12, med-14, med-15, med-2, med-1, med-5, high-8, low-3, ebay-ended-unsold-listing, and phase3-ebay-enrichment suites were updated to REST stubs. Full suite 864 tests passing; `npm run build` succeeded. No remote D1 write and no deploy were executed in this turn.
+

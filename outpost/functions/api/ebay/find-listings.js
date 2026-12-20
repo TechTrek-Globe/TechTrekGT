@@ -6,8 +6,8 @@ import { FUZZY_MATCH_THRESHOLD, HIGH_CONFIDENCE_THRESHOLD } from '../../utils/co
 /**
  * GET /api/ebay/find-listings
  *
- * Fetches active eBay seller listings supporting both traditional web/app listings
- * and REST inventory listings, then fuzzy-matches them against internal auction_items in D1.
+ * Fetches active eBay seller listings from the eBay Sell Inventory API,
+ * then fuzzy-matches them against internal auction_items in D1.
  *
  * Returns a list of { ebay_listing, matched_item, confidence } for user review.
  * Implements a 15-minute cache (MED-15) backed by D1 `ebay_listings_cache`.

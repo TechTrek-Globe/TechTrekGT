@@ -7,8 +7,7 @@
     "enabled": true
   },
   "vars": {
-    "ADMIN_EMAIL": "jgk1865@gmail.com",
-    "EBAY_TRADING_READ_FALLBACK": "true"
+    "ADMIN_EMAIL": "jgk1865@gmail.com"
   },
   "assets": {
     "directory": "./dist/client",

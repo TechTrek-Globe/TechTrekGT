@@ -1,5 +1,5 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
-import { getEbayUserToken, getInventoryOffersBySku, getInventoryItemBySku, updateEbayListingSkuViaTrading, bulkMigrateListings, EBAY_BULK_MIGRATE_MAX_IDS } from './tokenHelper.js';
+import { getEbayUserToken, getInventoryOffersBySku, bulkMigrateListings, EBAY_BULK_MIGRATE_MAX_IDS } from './tokenHelper.js';
 import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
 import { recordSyncRun } from '../../utils/syncLogger.js';
 
@@ -26,14 +26,10 @@ import { recordSyncRun } from '../../utils/syncLogger.js';
  * ebay_offer_id, ebay_inventory_sku, and ebay_offer_synced_at instead of failing the batch.
  * Offer state is checkpointed to D1 as each adoption or 5-listing migration chunk completes.
  *
- * Legacy listings cached with no eBay Custom Label (ebay_active_listings.sku null or empty) get
- * a SKU-only ReviseFixedPriceItem backfill of auction_items.sku before bulk_migrate_listing,
- * because bulk_migrate_listing accepts only listingId (no sku field) and fails with errorId
- * 25002 ("The listing SKU cannot be null or empty"). Listings with no cache row skip the
- * proactive stamp and rely on the retry below. Before every stamp, a collision guard blocks
- * SKUs owned by another listing locally or on eBay (EBAY_SKU_CONFLICT, 409). A 25002 response
- * from bulk_migrate_listing runs the same guard and stamp, then retries that listing exactly
- * once.
+ * bulk_migrate_listing accepts only listingId (no sku field). Legacy listings with no eBay
+ * Custom Label are rejected with errorId 25002 ("The listing SKU cannot be null or empty"):
+ * dry_run reports them through missing_ebay_sku, and live mode returns an actionable message
+ * asking the seller to add a Custom Label SKU in eBay Seller Hub before migrating.
  *
  * Never rewrites auction_items.sku and never touches last_ebay_sync_at
  * (sync history is logged with sync_type = 'ebay_migration').
@@ -73,6 +69,15 @@ function entryHasMissingSkuError(entry) {
   return topLevelErrors.some(isMissingSkuEbayError);
 }
 
+const TRANSIENT_MIGRATE_STATUS_CODES = new Set([429, 500, 502, 503, 504]);
+
+/** True when a bulk_migrate_listing call aborted on a timeout or returned a transient error. */
+function isTimeoutOrTransientEntry(entry) {
+  const code = Number(entry?.statusCode);
+  if (Number.isFinite(code) && TRANSIENT_MIGRATE_STATUS_CODES.has(code)) return true;
+  return /timed out|timeout/i.test(String(entry?.message || ''));
+}
+
 /**
  * Cached eBay Custom Label for a listing (ebay_active_listings.sku).
  * Returns null when the listing has no cache row (unknown), '' when cached with a null/empty SKU.
@@ -87,127 +92,6 @@ async function getCachedEbayListingSku(env, userId, listingId) {
   } catch (_) {
     return null;
   }
-}
-
-/** Returns the other live listing id for the same user already linked to this SKU, or null. */
-async function findLocalListingOwningSku(env, userId, sku, listingId) {
-  try {
-    const itemRow = await env.DB.prepare(
-      `SELECT ebay_listing_id FROM auction_items
-        WHERE user_id = ? AND sku = ? AND ebay_listing_id IS NOT NULL AND ebay_listing_id != ''
-          AND ebay_listing_id != ? LIMIT 1`
-    ).bind(userId, sku, listingId).first();
-    if (itemRow?.ebay_listing_id) return String(itemRow.ebay_listing_id).trim();
-  } catch (_) {}
-  try {
-    const cacheRow = await env.DB.prepare(
-      `SELECT ebay_listing_id FROM ebay_active_listings
-        WHERE user_id = ? AND sku = ? AND ebay_listing_id IS NOT NULL AND ebay_listing_id != ''
-          AND ebay_listing_id != ? LIMIT 1`
-    ).bind(userId, sku, listingId).first();
-    if (cacheRow?.ebay_listing_id) return String(cacheRow.ebay_listing_id).trim();
-  } catch (_) {}
-  return null;
-}
-
-/**
- * Collision guard plus SKU-only ReviseFixedPriceItem backfill for a legacy listing whose eBay
- * Custom Label is missing. bulk_migrate_listing accepts only listingId (no sku field), so the
- * Outpost SKU (auction_items.sku) must be stamped onto the live listing first.
- *
- * Returns one of:
- *   { status: 'stamped', sku }
- *   { status: 'adopted', sku, offerId, message } (offer already exists for this listing)
- *   { status: 'missing_outpost_sku' | 'conflict' | 'guard_failed' | 'stamp_failed', statusCode, code, sku, message }
- */
-async function backfillLegacyListingSku(env, accessToken, userId, row, listingId) {
-  const outpostSku = String(row?.sku || '').trim();
-  if (!outpostSku) {
-    return {
-      status: 'missing_outpost_sku',
-      statusCode: 400,
-      code: 'OUTPOST_SKU_MISSING',
-      sku: null,
-      message: `Listing ${listingId} has no Outpost SKU (auction_items.sku) to backfill onto eBay. Assign a SKU to item ${row?.id || 'unknown'} and rerun the migration.`
-    };
-  }
-
-  const localOwner = await findLocalListingOwningSku(env, userId, outpostSku, listingId);
-  if (localOwner) {
-    return {
-      status: 'conflict',
-      statusCode: 409,
-      code: 'EBAY_SKU_CONFLICT',
-      sku: outpostSku,
-      message: `SKU '${outpostSku}' is already linked to another live eBay listing (#${localOwner}) in Outpost. Resolve the duplicate SKU before backfilling listing ${listingId}.`
-    };
-  }
-
-  let offers = [];
-  try {
-    offers = await getInventoryOffersBySku(env, accessToken, outpostSku);
-  } catch (_) {
-    offers = [];
-  }
-  const sameListingOffer = offers.find(o => String(o?.listing?.listingId || o?.listingId || '').trim() === String(listingId)) || null;
-  if (sameListingOffer?.offerId) {
-    return {
-      status: 'adopted',
-      sku: String(sameListingOffer.sku || outpostSku).trim(),
-      offerId: String(sameListingOffer.offerId),
-      message: 'Existing Inventory offer adopted before SKU backfill'
-    };
-  }
-  const otherOffer = offers.find(o => {
-    const lid = String(o?.listing?.listingId || o?.listingId || '').trim();
-    return lid && lid !== String(listingId);
-  }) || null;
-  if (otherOffer) {
-    const ownerId = String(otherOffer?.listing?.listingId || otherOffer?.listingId || '').trim();
-    return {
-      status: 'conflict',
-      statusCode: 409,
-      code: 'EBAY_SKU_CONFLICT',
-      sku: outpostSku,
-      message: `SKU '${outpostSku}' is already used by another eBay listing (#${ownerId}). Fix the Outpost SKU before backfilling listing ${listingId}.`
-    };
-  }
-
-  let existingInventoryItem = null;
-  try {
-    existingInventoryItem = await getInventoryItemBySku(env, accessToken, outpostSku);
-  } catch (guardErr) {
-    return {
-      status: 'guard_failed',
-      statusCode: 502,
-      code: 'EBAY_SKU_GUARD_FAILED',
-      sku: outpostSku,
-      message: `Could not verify SKU '${outpostSku}' availability on eBay before backfilling listing ${listingId}: ${guardErr?.message || 'unknown error'}`
-    };
-  }
-  if (existingInventoryItem) {
-    return {
-      status: 'conflict',
-      statusCode: 409,
-      code: 'EBAY_SKU_CONFLICT',
-      sku: outpostSku,
-      message: `SKU '${outpostSku}' already exists as an eBay inventory item. Fix the Outpost SKU before backfilling listing ${listingId}.`
-    };
-  }
-
-  try {
-    await updateEbayListingSkuViaTrading(env, accessToken, listingId, outpostSku);
-  } catch (stampErr) {
-    return {
-      status: 'stamp_failed',
-      statusCode: 502,
-      code: 'EBAY_SKU_BACKFILL_FAILED',
-      sku: outpostSku,
-      message: `Could not backfill SKU '${outpostSku}' onto eBay listing ${listingId} via ReviseFixedPriceItem: ${stampErr?.message || 'unknown error'}`
-    };
-  }
-
-  return { status: 'stamped', sku: outpostSku };
 }
 
 async function findOfferIdForListing(env, accessToken, listingId, sku) {
@@ -471,8 +355,6 @@ export async function onRequestPost(context) {
     let alreadyMigrated = 0;
     let failed = 0;
     const pendingListingIds = [];
-    const backfilledListingIds = new Set();
-    const retriedListingIds = new Set();
 
     // Proactive idempotent adoption: check auction_items.sku then ebay_active_listings.sku
     for (const [listingId, row] of byListingId.entries()) {
@@ -493,96 +375,15 @@ export async function onRequestPost(context) {
         });
         continue;
       }
-      // Legacy listings cached with no eBay Custom Label need a SKU-only Trading revision first:
-      // bulk_migrate_listing accepts only listingId and fails with errorId 25002 on empty SKUs.
-      // Listings with no cache row are left to the 25002 retry path below.
-      const cachedEbaySku = await getCachedEbayListingSku(env, userId, listingId);
-      if (cachedEbaySku === '') {
-        const backfill = await backfillLegacyListingSku(env, accessToken, userId, row, listingId);
-        if (backfill.status === 'adopted') {
-          await env.DB.batch([
-            env.DB.prepare(OFFER_PERSIST_SQL).bind(backfill.offerId, backfill.sku || null, row.id, userId)
-          ]);
-          alreadyMigrated++;
-          results.push({
-            item_id: row.id,
-            listing_id: listingId,
-            sku: backfill.sku || null,
-            status: 'ALREADY_MIGRATED',
-            offer_id: backfill.offerId,
-            message: backfill.message || 'Existing Inventory offer adopted before migration'
-          });
-          continue;
-        }
-        if (backfill.status !== 'stamped') {
-          failed++;
-          results.push({
-            item_id: row.id,
-            listing_id: listingId,
-            sku: backfill.sku || String(row.sku || '').trim() || null,
-            status: 'FAILURE',
-            status_code: backfill.statusCode ?? 409,
-            code: backfill.code || 'EBAY_SKU_BACKFILL_FAILED',
-            message: backfill.message || `Listing ${listingId} SKU backfill failed`,
-            ebay_errors: []
-          });
-          continue;
-        }
-        backfilledListingIds.add(listingId);
-      }
       pendingListingIds.push(listingId);
     }
 
     const processChunkEntries = async (entries) => {
       const statements = [];
-      for (const originalEntry of entries) {
-        let entry = originalEntry;
+      for (const entry of entries) {
         const listingId = String(entry.listingId || '').trim();
         const row = byListingId.get(listingId);
         if (!row) continue;
-
-        // errorId 25002 retry: the live listing SKU was still empty. Run the collision guard,
-        // stamp auction_items.sku with a SKU-only Trading revision, and retry this listing once.
-        const originalStatus = String(entry.status || '').toUpperCase();
-        const originalStatusCode = Number(entry.statusCode);
-        const originalIsConflict = originalStatusCode === 409 || originalStatus === 'ALREADY_MIGRATED' || originalStatus === 'CONFLICT';
-        if (!originalIsConflict && !retriedListingIds.has(listingId) && entryHasMissingSkuError(entry)) {
-          retriedListingIds.add(listingId);
-          const backfill = await backfillLegacyListingSku(env, accessToken, userId, row, listingId);
-          if (backfill.status === 'adopted') {
-            statements.push(
-              env.DB.prepare(OFFER_PERSIST_SQL).bind(backfill.offerId, backfill.sku || null, row.id, userId)
-            );
-            alreadyMigrated++;
-            results.push({
-              item_id: row.id,
-              listing_id: listingId,
-              sku: backfill.sku || null,
-              status: 'ALREADY_MIGRATED',
-              offer_id: backfill.offerId,
-              message: backfill.message || null
-            });
-            continue;
-          }
-          if (backfill.status !== 'stamped') {
-            failed++;
-            results.push({
-              item_id: row.id,
-              listing_id: listingId,
-              sku: backfill.sku || String(row.sku || '').trim() || null,
-              status: 'FAILURE',
-              status_code: backfill.statusCode ?? 409,
-              code: backfill.code || 'EBAY_SKU_BACKFILL_FAILED',
-              message: backfill.message || `Listing ${listingId} SKU backfill failed`,
-              ebay_errors: toEbayErrorDetails(entry.errors)
-            });
-            continue;
-          }
-          backfilledListingIds.add(listingId);
-          const retryEntries = await bulkMigrateListings(env, accessToken, [listingId]);
-          const retryEntry = retryEntries.find(e => String(e?.listingId || '').trim() === listingId) || null;
-          if (retryEntry) entry = retryEntry;
-        }
 
         const entryStatus = String(entry.status || '').toUpperCase();
         const entryStatusCode = Number(entry.statusCode);
@@ -664,20 +465,34 @@ export async function onRequestPost(context) {
           statements.push(
             env.DB.prepare(OFFER_PERSIST_SQL).bind(recovered.offerId, recovered.matchedSku || null, row.id, userId)
           );
-          alreadyMigrated++;
+          // A timed-out or transient bulk_migrate_listing call can still create the offer on eBay.
+          // When the immediate post-call offer lookup finds it for this listing, the migration
+          // succeeded in this run, so count it as migrated with a clean success message.
+          const recoveredAfterTransientAbort = isTimeoutOrTransientEntry(entry);
+          if (recoveredAfterTransientAbort) {
+            migrated++;
+          } else {
+            alreadyMigrated++;
+          }
           results.push({
             item_id: row.id,
             listing_id: listingId,
             sku: recovered.matchedSku || null,
-            status: 'ALREADY_MIGRATED',
+            status: recoveredAfterTransientAbort ? 'MIGRATED' : 'ALREADY_MIGRATED',
             offer_id: recovered.offerId,
-            message: entry.message || null
+            message: recoveredAfterTransientAbort
+              ? 'Migrated (verified via post-timeout offer lookup)'
+              : (entry.message || null)
           });
           continue;
         }
 
+        const missingSkuError = entryHasMissingSkuError(entry);
         const failureSku = String(entry.sku || failureCandidateSkus[0] || row.sku || '').trim();
         const failureDetail = describeEbayErrors(entry) || entry.message || 'eBay rejected the listing migration';
+        const failureMessage = missingSkuError
+          ? `Listing ${listingId} has no eBay Custom Label SKU, so bulk_migrate_listing rejected it (${failureDetail}). Add a Custom Label SKU in eBay Seller Hub for this listing, then rerun the migration.`
+          : `Listing ${listingId} migration failed: ${failureDetail}`;
         failed++;
         results.push({
           item_id: row.id,
@@ -685,7 +500,7 @@ export async function onRequestPost(context) {
           sku: failureSku || null,
           status: 'FAILURE',
           status_code: entry.statusCode ?? null,
-          message: `Listing ${listingId} migration failed: ${failureDetail}`,
+          message: failureMessage,
           ebay_errors: ebayErrorDetails
         });
       }
@@ -699,11 +514,6 @@ export async function onRequestPost(context) {
       const chunkIds = pendingListingIds.slice(i, i + EBAY_BULK_MIGRATE_MAX_IDS);
       const chunkResults = await bulkMigrateListings(env, accessToken, chunkIds);
       await processChunkEntries(chunkResults);
-    }
-
-    // Flag every result entry whose listing SKU was backfilled before bulk_migrate_listing
-    for (const result of results) {
-      if (backfilledListingIds.has(result.listing_id)) result.sku_backfilled = true;
     }
 
     const succeeded = migrated + alreadyMigrated;

@@ -141,32 +141,42 @@ describe('[HIGH-8] eBay sync-all Bounded Concurrency & Campaign Cache Reuse', ()
       await new Promise(r => setTimeout(r, 10));
 
       try {
-        // 1. eBay Active Listings (GetMyeBaySelling)
-        if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetMyeBaySelling') {
+        // 1. Sell Inventory inventory_item page
+        if (urlStr.includes('/sell/inventory/v1/inventory_item?')) {
           activeSellerListCalls++;
-          let itemsXml = '';
+          const inventoryItems = [];
           for (let i = 1; i <= TOTAL_ITEMS; i++) {
             const pad = String(i).padStart(2, '0');
-            itemsXml += `
-              <Item>
-                <ItemID>1000000000${pad}</ItemID>
-                <SKU>SKU-H8-${pad}</SKU>
-                <Title>Test Sports Trading Card #${pad}</Title>
-                <BuyItNowPrice currencyID="USD">49.99</BuyItNowPrice>
-                <SellingStatus>
-                  <ListingStatus>Active</ListingStatus>
-                  <QuantitySold>0</QuantitySold>
-                </SellingStatus>
-                <Quantity>1</Quantity>
-              </Item>`;
+            inventoryItems.push({
+              sku: `SKU-H8-${pad}`,
+              condition: 'USED_EXCELLENT',
+              product: {
+                title: `Test Sports Trading Card #${pad}`,
+                imageUrls: ['https://i.ebayimg.com/images/g/test/s-l500.jpg']
+              },
+              availability: { shipToLocationAvailability: { quantity: 1 } }
+            });
           }
-          const xml = `<?xml version="1.0" encoding="utf-8"?>
-          <GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-            <ActiveList>
-              <ItemArray>${itemsXml}</ItemArray>
-            </ActiveList>
-          </GetMyeBaySellingResponse>`;
-          return new Response(xml, { status: 200, headers: { 'Content-Type': 'text/xml' } });
+          return new Response(JSON.stringify({ inventoryItems }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+
+        // 1b. Sell Inventory getOffers by SKU
+        if (urlStr.includes('/sell/inventory/v1/offer?')) {
+          const sku = new URL(urlStr).searchParams.get('sku') || '';
+          const pad = sku.replace('SKU-H8-', '');
+          return new Response(JSON.stringify({
+            offers: [{
+              offerId: `OFFER-H8-${pad}`,
+              sku,
+              status: 'PUBLISHED',
+              availableQuantity: 1,
+              pricingSummary: { price: { currency: 'USD', value: '49.99' } },
+              listing: { listingId: `1000000000${pad}`, listingStatus: 'ACTIVE', soldQuantity: 0 }
+            }]
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
         }
 
         // 2. eBay Recent Orders (Fulfillment API)
@@ -178,28 +188,20 @@ describe('[HIGH-8] eBay sync-all Bounded Concurrency & Campaign Cache Reuse', ()
           });
         }
 
-        // 3. eBay GetItem (Trading API ReturnAll)
-        if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetItem') {
+        // 3. Sell Inventory inventory_item by SKU
+        if (urlStr.includes('/sell/inventory/v1/inventory_item/SKU-H8-')) {
           getItemCalls++;
-          const bodyXml = String(options.body || '');
-          const idMatch = bodyXml.match(/<ItemID>(\d+)<\/ItemID>/);
-          const itemId = idMatch ? idMatch[1] : '100000000001';
-          const xml = `<?xml version="1.0" encoding="utf-8"?>
-          <GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-            <Item>
-              <ItemID>${itemId}</ItemID>
-              <Title>Test Sports Card Item</Title>
-              <CurrentPrice currencyID="USD">49.99</CurrentPrice>
-              <ListingStatus>Active</ListingStatus>
-              <Quantity>1</Quantity>
-              <QuantitySold>0</QuantitySold>
-              <CategoryID>213</CategoryID>
-              <CategoryName>Sports Trading Cards</CategoryName>
-              <FreeShipping>true</FreeShipping>
-              <GalleryURL>https://i.ebayimg.com/images/g/test/s-l500.jpg</GalleryURL>
-            </Item>
-          </GetItemResponse>`;
-          return new Response(xml, { status: 200, headers: { 'Content-Type': 'text/xml' } });
+          const sku = decodeURIComponent(urlStr.split('/inventory_item/')[1].split('?')[0]);
+          const pad = sku.replace('SKU-H8-', '');
+          return new Response(JSON.stringify({
+            sku,
+            condition: 'USED_EXCELLENT',
+            product: {
+              title: `Test Sports Trading Card #${pad}`,
+              imageUrls: ['https://i.ebayimg.com/images/g/test/s-l500.jpg']
+            },
+            availability: { shipToLocationAvailability: { quantity: 1 } }
+          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
         }
 
         // 4. eBay Marketing API - Campaigns list
@@ -254,10 +256,12 @@ describe('[HIGH-8] eBay sync-all Bounded Concurrency & Campaign Cache Reuse', ()
     assert.strictEqual(data.updated_count, 20);
     assert.strictEqual(data.sold_recorded_count, 0);
 
-    // Verify Concurrency is bounded to <= 3
+    // Verify Concurrency stays bounded: sync-all item processing is capped at 3, the initial
+    // listings plus orders pair is 2, and the active listing read caps per-SKU getOffers lookups
+    // at 4 (overlapping one in-flight orders call), so the global peak must never exceed 5.
     assert.ok(
-      peakInFlight <= 3,
-      `Expected peak concurrent fetch requests to be bounded by CONCURRENCY_LIMIT (<= 3), but was ${peakInFlight}`
+      peakInFlight <= 5,
+      `Expected peak concurrent fetch requests to stay bounded (<= 5), but was ${peakInFlight}`
     );
 
     // Verify Marketing API call counts:
@@ -302,18 +306,16 @@ describe('[HIGH-8] eBay sync-all Bounded Concurrency & Campaign Cache Reuse', ()
     let campaignListCalls = 0;
     let campaignAdCalls = 0;
 
-    globalThis.fetch = async (url, options = {}) => {
+    globalThis.fetch = async (url) => {
       const urlStr = String(url);
-      if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetItem') {
-        const xml = `<?xml version="1.0" encoding="utf-8"?>
-        <GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-          <Item>
-            <ItemID>999000000001</ItemID>
-            <Title>Trading Card Listing</Title>
-            <CurrentPrice currencyID="USD">25.00</CurrentPrice>
-          </Item>
-        </GetItemResponse>`;
-        return new Response(xml, { status: 200, headers: { 'Content-Type': 'text/xml' } });
+      if (urlStr.includes('/buy/browse/v1/item/get_item_by_legacy_id')) {
+        const id = new URL(urlStr).searchParams.get('legacy_item_id');
+        return new Response(JSON.stringify({
+          legacyItemId: id,
+          title: 'Browse Card Listing',
+          price: { value: '25.00', currency: 'USD' },
+          condition: 'Used'
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
 
       if (urlStr.includes('/sell/marketing/v1/ad_campaign?limit=')) {
@@ -375,7 +377,7 @@ describe('[HIGH-8] eBay sync-all Bounded Concurrency & Campaign Cache Reuse', ()
       `);
     }
 
-    globalThis.fetch = async (url, options = {}) => {
+    globalThis.fetch = async (url) => {
       const urlStr = String(url);
 
       // Orders endpoint returns orders for item 01 and item 02
@@ -410,24 +412,37 @@ describe('[HIGH-8] eBay sync-all Bounded Concurrency & Campaign Cache Reuse', ()
         }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
 
-      // Active listings
-      if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetMyeBaySelling') {
-        let itemsXml = '';
+      // Active listings (Sell Inventory inventory_item page plus per-SKU offers)
+      if (urlStr.includes('/sell/inventory/v1/inventory_item?')) {
+        const inventoryItems = [];
         for (let i = 3; i <= 10; i++) {
           const pad = String(i).padStart(2, '0');
-          itemsXml += `
-            <Item>
-              <ItemID>2000000000${pad}</ItemID>
-              <Title>Sold Card #${pad}</Title>
-              <BuyItNowPrice currencyID="USD">30.00</BuyItNowPrice>
-              <SellingStatus><ListingStatus>Active</ListingStatus></SellingStatus>
-              <Quantity>1</Quantity>
-            </Item>`;
+          inventoryItems.push({
+            sku: `SKU-SOLD-${pad}`,
+            condition: 'USED_EXCELLENT',
+            product: { title: `Sold Card #${pad}` },
+            availability: { shipToLocationAvailability: { quantity: 1 } }
+          });
         }
-        return new Response(`<?xml version="1.0" encoding="utf-8"?>
-        <GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-          <ActiveList><ItemArray>${itemsXml}</ItemArray></ActiveList>
-        </GetMyeBaySellingResponse>`, { status: 200, headers: { 'Content-Type': 'text/xml' } });
+        return new Response(JSON.stringify({ inventoryItems }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      if (urlStr.includes('/sell/inventory/v1/offer?')) {
+        const sku = new URL(urlStr).searchParams.get('sku') || '';
+        const pad = sku.replace('SKU-SOLD-', '');
+        const isActive = Number(pad) >= 3 && Number(pad) <= 10;
+        return new Response(JSON.stringify({
+          offers: isActive ? [{
+            offerId: `OFFER-SOLD-${pad}`,
+            sku,
+            status: 'PUBLISHED',
+            availableQuantity: 1,
+            pricingSummary: { price: { currency: 'USD', value: '30.00' } },
+            listing: { listingId: `2000000000${pad}`, listingStatus: 'ACTIVE', soldQuantity: 0 }
+          }] : []
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
 
       return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });

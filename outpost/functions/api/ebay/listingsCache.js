@@ -1,7 +1,7 @@
 /**
  * Centralized active eBay listings cache manager (MED-15).
  * Caches multi-call active listings results in D1 to prevent expensive
- * re-fetches (Trading API + REST Inventory API + per-SKU offers).
+ * re-fetches (REST Inventory API inventory items plus per-SKU offers).
  */
 
 import { LISTINGS_CACHE_TTL_MINUTES, CHUNK_SIZE } from '../../utils/constants.js';

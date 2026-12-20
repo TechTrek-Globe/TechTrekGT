@@ -122,7 +122,7 @@ Outpost manages over 50 serverless endpoints organized into modular handler file
 - GET /api/ebay/oauth-status: Validates eBay token expiration and scopes.
 - GET /api/ebay/find-listings: Searches eBay active listings.
 - GET /api/ebay/active-listings: Pulls active store listings from eBay Inventory API.
-- GET /api/ebay/item-snapshot: Pulls live or ended eBay listing snapshot metadata (Browse API primary with Trading GetItem fallback on 404).
+- GET /api/ebay/item-snapshot: Pulls live or ended eBay listing snapshot metadata (Browse API primary with Sell Inventory API fallback on 404).
 - GET /api/ebay/taxonomy/suggest: Queries eBay Commerce Taxonomy category suggestions with RATE_LIMIT_KV caching.
 - GET /api/ebay/taxonomy/aspects: Queries required and recommended eBay Item Specifics for a leaf category with RATE_LIMIT_KV caching.
 - GET /api/ebay/account-policies: Fetches seller fulfillment, return, and payment Business Policies via Account API.

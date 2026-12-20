@@ -189,10 +189,22 @@ describe('Phase 3: eBay Live Snapshot, Taxonomy, Business Policies & Pure Enrich
     assert.equal(calls.length, 2);
   });
 
-  it('GET /api/ebay/item-snapshot falls back to Trading GetItem when Browse returns 404 (Guardrail #3)', async () => {
+  it('GET /api/ebay/item-snapshot falls back to Sell Inventory when Browse returns 404 (Guardrail #3)', async () => {
     const kv = createMockKV();
     const env = makeEnv(kv, 'fallback02');
     const calls = [];
+
+    mockDb._raw.exec(`
+      INSERT INTO auction_invoices (id, user_id, invoice_ref)
+      VALUES ('inv-p3-snap', '${USER_ID}', 'INV-P3-SNAP')
+    `);
+    mockDb._raw.exec(`
+      INSERT INTO auction_items (
+        id, user_id, invoice_id, item_name, status, platform, ebay_listing_id, sku
+      ) VALUES (
+        'item-p3-snap', '${USER_ID}', 'inv-p3-snap', 'Ended Draft Mini Helmet Signed', 'Listed', 'eBay', '336766695532', 'P3-HELMET-1'
+      )
+    `);
 
     globalThis.fetch = async (url, opts) => {
       calls.push({ url: String(url), headers: opts?.headers || {} });
@@ -202,30 +214,39 @@ describe('Phase 3: eBay Live Snapshot, Taxonomy, Business Policies & Pure Enrich
       if (String(url).includes('/buy/browse/v1/item/')) {
         return new Response(JSON.stringify({ errors: [{ errorId: 11001, message: 'Item not found or ended' }] }), { status: 404 });
       }
-      if (String(url).includes('/ws/api.dll')) {
-        return new Response(`<?xml version="1.0" encoding="utf-8"?>
-          <GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-            <Ack>Success</Ack>
-            <Item>
-              <ItemID>336766695532</ItemID>
-              <Title><![CDATA[Ended Draft Mini Helmet Signed]]></Title>
-              <CurrentPrice currencyID="USD">89.00</CurrentPrice>
-              <ConditionDisplayName>Like New</ConditionDisplayName>
-              <ConditionDescription>Unframed display condition</ConditionDescription>
-              <ListingStatus>Ended</ListingStatus>
-              <PrimaryCategory>
-                <CategoryID>27272</CategoryID>
-                <CategoryName>Sports Mem:Autographs-Original:Football-NFL:Helmets</CategoryName>
-              </PrimaryCategory>
-              <PictureDetails>
-                <PictureURL>https://i.ebayimg.com/images/g/ended/s-l1600.jpg</PictureURL>
-              </PictureDetails>
-              <ItemSpecifics>
-                <NameValueList><Name>Player</Name><Value>Brian Urlacher</Value></NameValueList>
-                <NameValueList><Name>Sport</Name><Value>Football</Value></NameValueList>
-              </ItemSpecifics>
-            </Item>
-          </GetItemResponse>`, { status: 200 });
+      if (String(url).includes('/sell/inventory/v1/offer?')) {
+        return new Response(JSON.stringify({
+          offers: [{
+            offerId: 'OFFER-P3-1',
+            sku: 'P3-HELMET-1',
+            status: 'PUBLISHED',
+            availableQuantity: 1,
+            categoryId: '27272',
+            pricingSummary: { price: { currency: 'USD', value: '89.00' } },
+            listing: { listingId: '336766695532', listingStatus: 'ENDED', soldQuantity: 0 }
+          }],
+          total: 1
+        }), { status: 200 });
+      }
+      if (String(url).includes('/sell/inventory/v1/inventory_item/P3-HELMET-1')) {
+        return new Response(JSON.stringify({
+          sku: 'P3-HELMET-1',
+          condition: 'USED_EXCELLENT',
+          product: {
+            title: 'Ended Draft Mini Helmet Signed',
+            imageUrls: ['https://i.ebayimg.com/images/g/ended/s-l1600.jpg'],
+            aspects: { Player: ['Brian Urlacher'], Sport: ['Football'] }
+          }
+        }), { status: 200 });
+      }
+      if (String(url).includes('/sell/marketing/v1/ad_campaign')) {
+        return new Response(JSON.stringify({ campaigns: [] }), { status: 200 });
+      }
+      if (String(url).includes('/sell/account/v1/fulfillment_policy')) {
+        return new Response(JSON.stringify({ fulfillmentPolicies: [] }), { status: 200 });
+      }
+      if (String(url).includes('/commerce/taxonomy/v1/category_tree/0')) {
+        return new Response(JSON.stringify({}), { status: 200 });
       }
       return new Response('Unexpected', { status: 500 });
     };
@@ -236,19 +257,18 @@ describe('Phase 3: eBay Live Snapshot, Taxonomy, Business Policies & Pure Enrich
     });
     assert.equal(res.status, 200);
     const body = await res.json();
-    assert.equal(body.source, 'trading');
+    assert.equal(body.source, 'inventory');
     assert.equal(body.fallback_reason, 'browse_404_ended_or_draft');
     assert.equal(body.legacyItemId, '336766695532');
     assert.equal(body.title, 'Ended Draft Mini Helmet Signed');
     assert.equal(body.price, 89);
-    assert.equal(body.condition, 'Like New');
     assert.equal(body.categoryId, '27272');
     assert.equal(body.raw_status, 'Ended');
     assert.deepEqual(body.localizedAspects, [
       { name: 'Player', value: 'Brian Urlacher' },
       { name: 'Sport', value: 'Football' }
     ]);
-    assert.ok(calls.some(c => c.url.includes('/ws/api.dll') && c.headers['X-EBAY-API-CALL-NAME'] === 'GetItem'));
+    assert.ok(calls.every(c => !c.url.includes('/ws/api.dll')), 'Trading XML must never be called');
   });
 
   it('GET /api/ebay/item-snapshot returns 429 cleanly on eBay rate limit and 504 on timeout', async () => {

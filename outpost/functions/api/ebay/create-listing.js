@@ -223,7 +223,7 @@ export async function onRequestPost(context) {
       ? Number(body.shipping_cost)
       : (item.buyer_shipping_cost != null ? item.buyer_shipping_cost : 0);
 
-    // 9. Revise existing active listing when ebay_listing_id is present (fallback to AddFixedPriceItem if ended)
+    // 9. Revise existing active listing when ebay_listing_id is present (creates a new listing when none exists)
     const listingPayload = {
       title: listingTitle,
       descriptionHtml,

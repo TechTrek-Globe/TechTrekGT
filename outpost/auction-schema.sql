@@ -878,5 +878,20 @@ CREATE INDEX IF NOT EXISTS idx_auction_sales_ebay_order_legacy
   ON auction_sales(ebay_order_id_legacy)
   WHERE ebay_order_id_legacy IS NOT NULL;
 
+-- ============================================================
+-- MIGRATION 0020: EBAY INVENTORY OFFER STATE (SELL INVENTORY WRITES)
+-- ============================================================
+ALTER TABLE auction_items ADD COLUMN ebay_offer_id TEXT;
+ALTER TABLE auction_items ADD COLUMN ebay_inventory_sku TEXT;
+ALTER TABLE auction_items ADD COLUMN ebay_offer_synced_at TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_auction_items_ebay_offer
+  ON auction_items(ebay_offer_id)
+  WHERE ebay_offer_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_auction_items_ebay_inventory_sku
+  ON auction_items(ebay_inventory_sku)
+  WHERE ebay_inventory_sku IS NOT NULL;
+
 
 

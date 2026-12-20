@@ -5,7 +5,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { createEbayListing, reviseEbayListing, xmlEscape } from '../functions/api/ebay/tokenHelper.js';
+import {
+  createEbayListing,
+  reviseEbayListing,
+  resolveInventoryConditionEnum,
+  EBAY_INVENTORY_LOCATION_KEY
+} from '../functions/api/ebay/tokenHelper.js';
 import { onRequestPost as ebayCreateListingHandler } from '../functions/api/ebay/create-listing.js';
 import { createToken } from '../functions/utils/auth.js';
 import { encryptToken } from '../functions/utils/tokenCrypto.js';
@@ -18,6 +23,10 @@ const TEST_JWT_SECRET = 'test-jwt-secret-key-32-bytes-minimum-length-for-hmac';
 const TEST_ENC_KEY = 'test-encryption-key-32-bytes-minimum-length!';
 const USER_ID = 'usr-ebay-list-test';
 const ITEM_ID = 'item-ebay-list-1';
+const SKU = 'TT-NFL-001';
+const OFFER_ID = 'OFFER-P2C-1';
+const LISTING_ID = '160987654321';
+const ITEM_IMAGE = 'https://i.ebayimg.com/images/g/test/s-l1600.jpg';
 
 function createMockD1() {
   const db = new DatabaseSync(':memory:');
@@ -56,37 +65,157 @@ function createMockD1() {
   };
 }
 
-describe('1-Click eBay Listing Creation Engine', () => {
+function jsonResponse(body, status = 200) {
+  if (status === 204) return new Response(null, { status });
+  return new Response(JSON.stringify(body === undefined ? null : body), {
+    status,
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
+/**
+ * Fetch stub for the Sell Inventory / Account / Taxonomy REST sequence used by createEbayListing.
+ * Records every call as { method, url, body } and never performs a real network request.
+ */
+function stubEbayInventoryFetch(options = {}) {
+  const opts = {
+    locationExists: true,
+    policiesAvailable: true,
+    createOfferId: OFFER_ID,
+    publishListingId: LISTING_ID,
+    offersBySku: {},
+    inventoryItems: {},
+    extra: null,
+    ...options
+  };
+  const calls = [];
+  const originalFetch = globalThis.fetch;
+
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = String(init.method || 'GET').toUpperCase();
+    const body = init.body ? JSON.parse(init.body) : null;
+    calls.push({ method, url: u, body });
+
+    if (typeof opts.extra === 'function') {
+      const custom = await opts.extra({ method, url: u, body, calls });
+      if (custom) return custom;
+    }
+
+    if (u.includes('/sell/account/v1/fulfillment_policy')) {
+      if (!opts.policiesAvailable) {
+        return jsonResponse({ errors: [{ errorId: 20403, message: 'Seller is not opted in to Business Policies' }] }, 400);
+      }
+      return jsonResponse({
+        fulfillmentPolicies: [
+          {
+            fulfillmentPolicyId: 'FP_FREE',
+            name: 'Free Shipping',
+            categoryTypes: [{ name: 'ALL_EXCLUDING_MOTORS_VEHICLES', default: true }],
+            shippingOptions: [{ optionType: 'DOMESTIC', costType: 'FLAT_RATE', shippingServices: [{ freeShipping: true, shippingCost: { value: '0.00' } }] }]
+          },
+          {
+            fulfillmentPolicyId: 'FP_FLAT_995',
+            name: 'Flat Rate $9.95',
+            categoryTypes: [{ name: 'ALL_EXCLUDING_MOTORS_VEHICLES', default: false }],
+            shippingOptions: [{ optionType: 'DOMESTIC', costType: 'FLAT_RATE', shippingServices: [{ freeShipping: false, shippingCost: { value: '9.95' } }] }]
+          }
+        ]
+      });
+    }
+    if (u.includes('/sell/account/v1/return_policy')) {
+      if (!opts.policiesAvailable) return jsonResponse({ errors: [{ errorId: 20403 }] }, 400);
+      return jsonResponse({
+        returnPolicies: [
+          { returnPolicyId: 'RP_30', name: '30 Day Returns', categoryTypes: [{ name: 'ALL_EXCLUDING_MOTORS_VEHICLES', default: true }] }
+        ]
+      });
+    }
+    if (u.includes('/sell/account/v1/payment_policy')) {
+      if (!opts.policiesAvailable) return jsonResponse({ errors: [{ errorId: 20403 }] }, 400);
+      return jsonResponse({
+        paymentPolicies: [
+          { paymentPolicyId: 'PP_MP', name: 'eBay Managed Payments', immediatePay: true, categoryTypes: [{ name: 'ALL_EXCLUDING_MOTORS_VEHICLES', default: true }] }
+        ]
+      });
+    }
+    if (u.includes('/commerce/taxonomy/v1/category_tree/0/get_category_suggestions')) {
+      return jsonResponse({
+        categorySuggestions: [{ category: { categoryId: '213', categoryName: 'Sports Trading Cards' } }]
+      });
+    }
+    if (u.includes(`/sell/inventory/v1/location/${EBAY_INVENTORY_LOCATION_KEY}/enable`)) {
+      return jsonResponse(null, 204);
+    }
+    if (u.includes(`/sell/inventory/v1/location/${EBAY_INVENTORY_LOCATION_KEY}`)) {
+      if (method === 'GET') {
+        return opts.locationExists
+          ? jsonResponse({ merchantLocationKey: EBAY_INVENTORY_LOCATION_KEY, merchantLocationStatus: 'ENABLED' })
+          : jsonResponse({ errors: [{ message: 'Location not found' }] }, 404);
+      }
+      return jsonResponse(null, 204);
+    }
+    if (u.includes('/sell/inventory/v1/bulk_migrate_listing')) {
+      return jsonResponse({ responses: [] });
+    }
+    if (u.includes('/sell/inventory/v1/offer?')) {
+      const sku = new URL(u).searchParams.get('sku');
+      const offers = opts.offersBySku[sku] || [];
+      return jsonResponse({ offers, total: offers.length });
+    }
+    if (u.includes('/publish')) {
+      return jsonResponse({ listingId: opts.publishListingId });
+    }
+    if (u.endsWith('/sell/inventory/v1/offer') && method === 'POST') {
+      return jsonResponse({ offerId: opts.createOfferId });
+    }
+    if (u.includes('/sell/inventory/v1/offer/') && method === 'PUT') {
+      return jsonResponse({});
+    }
+    if (u.includes('/sell/inventory/v1/inventory_item/')) {
+      const sku = decodeURIComponent(u.split('/inventory_item/')[1].split('?')[0]);
+      if (method === 'GET') {
+        return opts.inventoryItems[sku]
+          ? jsonResponse(opts.inventoryItems[sku])
+          : jsonResponse({ errors: [{ message: 'Inventory item not found' }] }, 404);
+      }
+      if (method === 'PUT' || method === 'DELETE') return jsonResponse(null, 204);
+    }
+    throw new Error(`Unhandled fetch in test stub: ${method} ${u}`);
+  };
+
+  return { calls, restore: () => { globalThis.fetch = originalFetch; } };
+}
+
+describe('1-Click eBay Listing Creation Engine (Sell Inventory API)', () => {
+  let mockDb;
   let mockEnv;
   let authToken;
 
   beforeEach(async () => {
-    const mockDb = createMockD1();
+    mockDb = createMockD1();
 
-    // Insert test user
     mockDb._raw.prepare(`
       INSERT INTO users (id, email, password_hash, name, token_version)
       VALUES (?, ?, 'hash', 'Seller', 1)
     `).run(USER_ID, 'seller@techtrek.test');
 
-    // Insert test eBay OAuth tokens (active, encrypted)
     const encryptedAccess = await encryptToken('ebay-access-token-12345', TEST_ENC_KEY);
     const encryptedRefresh = await encryptToken('ebay-refresh-token-67890', TEST_ENC_KEY);
     const futureExp = new Date(Date.now() + 7200 * 1000).toISOString();
+    const farFutureExp = new Date(Date.now() + 30 * 24 * 3600 * 1000).toISOString();
 
     mockDb._raw.prepare(`
       INSERT INTO ebay_oauth_tokens (
         id, user_id, access_token, refresh_token, access_token_exp, refresh_token_exp, scopes
-      ) VALUES ('tok-1', ?, ?, ?, ?, ?, 'sell.inventory')
-    `).run(USER_ID, encryptedAccess, encryptedRefresh, futureExp, futureExp);
+      ) VALUES ('tok-1', ?, ?, ?, ?, ?, 'https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory')
+    `).run(USER_ID, encryptedAccess, encryptedRefresh, futureExp, farFutureExp);
 
-    // Insert test invoice for foreign key constraint
     mockDb._raw.prepare(`
       INSERT INTO auction_invoices (id, user_id, invoice_ref)
       VALUES ('inv-1', ?, 'INV-TEST-001')
     `).run(USER_ID);
 
-    // Insert test inventory item
     mockDb._raw.prepare(`
       INSERT INTO auction_items (
         id, user_id, invoice_id, item_name, sku, category, unit_price,
@@ -103,7 +232,7 @@ describe('1-Click eBay Listing Creation Engine', () => {
       ITEM_ID,
       USER_ID,
       '2023 Panini Prizm CJ Stroud Rookie Card Silver Prizm #339 Houston Texans',
-      'TT-NFL-001',
+      SKU,
       'Sports Cards',
       25.00,
       149.99,
@@ -114,7 +243,7 @@ describe('1-Click eBay Listing Creation Engine', () => {
       'PSA',
       '91827364',
       'Clean corners and edges. Stored in magnetic one-touch case.',
-      'https://i.ebayimg.com/images/g/stroud-prizm/s-l1600.jpg',
+      ITEM_IMAGE,
       JSON.stringify({ condition: 'Brand New / Mint', card_grade: 'PSA 10', parallel: 'Silver Prizm', brand: 'Panini' })
     );
 
@@ -128,88 +257,70 @@ describe('1-Click eBay Listing Creation Engine', () => {
     authToken = await createToken({ userId: USER_ID, tv: 1 }, TEST_JWT_SECRET);
   });
 
-  describe('createEbayListing XML & Payload Construction', () => {
-    it('generates valid AddFixedPriceItem SOAP request and extracts ItemID on success', async () => {
-      let interceptedXml = '';
-
-      const originalFetch = globalThis.fetch;
-      globalThis.fetch = async (url, opts) => {
-        interceptedXml = opts.body;
-        return new Response(`<?xml version="1.0" encoding="UTF-8"?>
-<AddFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Timestamp>2026-11-14T16:00:00.000Z</Timestamp>
-  <Ack>Success</Ack>
-  <Version>967</Version>
-  <ItemID>110543827491</ItemID>
-  <StartTime>2026-11-14T16:00:00.000Z</StartTime>
-  <EndTime>2026-12-14T16:00:00.000Z</EndTime>
-  <Fees>
-    <Fee>
-      <Name>InsertionFee</Name>
-      <Fee currencyID="USD">0.0</Fee>
-    </Fee>
-  </Fees>
-</AddFixedPriceItemResponse>`, {
-          status: 200,
-          headers: { 'Content-Type': 'text/xml' }
-        });
-      };
-
+  describe('createEbayListing Inventory REST sequence', () => {
+    it('creates inventory item, offer, and publishes through Sell Inventory REST', async () => {
+      const stub = stubEbayInventoryFetch({ locationExists: true });
       try {
         const result = await createEbayListing(mockEnv, 'ebay-test-token', {
           title: '2023 Panini Prizm CJ Stroud Rookie Card Silver Prizm #339',
           descriptionHtml: '<div><p>Authentic Rookie Card</p></div>',
           price: 149.99,
-          sku: 'TT-NFL-001',
+          sku: SKU,
           condition: 'Brand New',
           category: 'Sports Cards',
-          imageUrl: 'https://i.ebayimg.com/images/g/test/s-l1600.jpg',
+          imageUrl: ITEM_IMAGE,
           brand: 'Panini',
           athlete: 'C.J. Stroud',
           sport: 'Football',
           authenticator: 'PSA',
           certNumber: '91827364',
-          buyerShippingCost: 4.95,
+          buyerShippingCost: 9.95,
           isFreeShipping: false
         });
 
         assert.equal(result.success, true);
-        assert.equal(result.listing_id, '110543827491');
-        assert.equal(result.ebay_url, 'https://www.ebay.com/itm/110543827491');
+        assert.equal(result.action, 'created');
+        assert.equal(result.listing_id, LISTING_ID);
+        assert.equal(result.ebay_url, `https://www.ebay.com/itm/${LISTING_ID}`);
         assert.equal(result.price, '149.99');
+        assert.equal(result.ack, 'Success');
+        assert.equal(result.offer_id, OFFER_ID);
+        assert.equal(result.inventory_sku, SKU);
 
-        // Verify XML structure
-        assert.ok(interceptedXml.includes('<AddFixedPriceItemRequest'), 'Must use AddFixedPriceItemRequest');
-        assert.ok(!interceptedXml.includes('<ItemID>'), 'XML must not contain ItemID in request (only response)');
-        assert.ok(interceptedXml.includes('<Title>2023 Panini Prizm CJ Stroud Rookie Card Silver Prizm #339</Title>'));
-        assert.ok(interceptedXml.includes('<![CDATA[<div><p>Authentic Rookie Card</p></div>]]>'), 'Description must be wrapped in CDATA');
-        assert.ok(interceptedXml.includes('<StartPrice currencyID="USD">149.99</StartPrice>'));
-        assert.ok(interceptedXml.includes('<ConditionID>1000</ConditionID>'), 'Brand New maps to 1000');
-        assert.ok(interceptedXml.includes('<CategoryID>213</CategoryID>'), 'Sports Cards map to 213');
-        assert.ok(interceptedXml.includes('<SKU>TT-NFL-001</SKU>'));
-        assert.ok(interceptedXml.includes('<PictureURL>https://i.ebayimg.com/images/g/test/s-l1600.jpg</PictureURL>'));
-        assert.ok(interceptedXml.includes('<ShippingServiceCost currencyID="USD">4.95</ShippingServiceCost>'));
-        assert.ok(interceptedXml.includes('<Name>Brand</Name><Value>Panini</Value>'));
-        assert.ok(interceptedXml.includes('<Name>Player/Athlete</Name><Value>C.J. Stroud</Value>'));
-        assert.ok(interceptedXml.includes('<Name>Professional Grader</Name><Value>PSA</Value>'));
-        assert.ok(interceptedXml.includes('<Name>Certification Number</Name><Value>91827364</Value>'));
+        const itemPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes(`/sell/inventory/v1/inventory_item/${SKU}`));
+        assert.ok(itemPut, 'Must PUT the inventory item by SKU');
+        assert.equal(itemPut.body.condition, 'NEW', 'Brand New maps to Inventory condition NEW');
+        assert.equal(itemPut.body.availability.shipToLocationAvailability.quantity, 1);
+        assert.equal(itemPut.body.product.title, '2023 Panini Prizm CJ Stroud Rookie Card Silver Prizm #339');
+        assert.deepEqual(itemPut.body.product.imageUrls, [ITEM_IMAGE]);
+        assert.deepEqual(itemPut.body.product.aspects.Brand, ['Panini']);
+        assert.deepEqual(itemPut.body.product.aspects['Player/Athlete'], ['C.J. Stroud']);
+        assert.deepEqual(itemPut.body.product.aspects['Professional Grader'], ['PSA']);
+
+        const offerPost = stub.calls.find(c => c.method === 'POST' && c.url.endsWith('/sell/inventory/v1/offer'));
+        assert.ok(offerPost, 'Must POST the offer');
+        assert.equal(offerPost.body.sku, SKU);
+        assert.equal(offerPost.body.marketplaceId, 'EBAY_US');
+        assert.equal(offerPost.body.format, 'FIXED_PRICE');
+        assert.equal(offerPost.body.categoryId, '213', 'Taxonomy leaf suggestion is used when no categoryId is provided');
+        assert.equal(offerPost.body.merchantLocationKey, EBAY_INVENTORY_LOCATION_KEY);
+        assert.equal(offerPost.body.listingPolicies.fulfillmentShippingPolicyId, 'FP_FLAT_995');
+        assert.equal(offerPost.body.listingPolicies.returnPolicyId, 'RP_30');
+        assert.equal(offerPost.body.listingPolicies.fulfillmentPaymentPolicyId, 'PP_MP');
+        assert.deepEqual(offerPost.body.pricingSummary.price, { currency: 'USD', value: '149.99' });
+
+        const publishCall = stub.calls.find(c => c.method === 'POST' && c.url.endsWith(`/offer/${OFFER_ID}/publish`));
+        assert.ok(publishCall, 'Must publish the created offer');
+
+        const tradingCalls = stub.calls.filter(c => c.url.includes('ws/api.dll'));
+        assert.equal(tradingCalls.length, 0, 'No Trading API XML call may run for the Inventory create path');
       } finally {
-        globalThis.fetch = originalFetch;
+        stub.restore();
       }
     });
 
     it('enforces title length <= 80 characters with word boundary cut', async () => {
-      let interceptedXml = '';
-      const originalFetch = globalThis.fetch;
-      globalThis.fetch = async (url, opts) => {
-        interceptedXml = opts.body;
-        return new Response(`<?xml version="1.0" encoding="UTF-8"?>
-<AddFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Ack>Success</Ack>
-  <ItemID>990011223344</ItemID>
-</AddFixedPriceItemResponse>`, { status: 200, headers: { 'Content-Type': 'text/xml' } });
-      };
-
+      const stub = stubEbayInventoryFetch();
       try {
         const longTitle = '2023 Panini Prizm Football Blaster Box Factory Sealed Unopened Rookie Variation Auto Relic Card Pack';
         assert.ok(longTitle.length > 80);
@@ -217,385 +328,265 @@ describe('1-Click eBay Listing Creation Engine', () => {
         await createEbayListing(mockEnv, 'ebay-test-token', {
           title: longTitle,
           price: 49.95,
-          condition: 'New'
+          sku: SKU,
+          condition: 'New',
+          categoryId: '213',
+          imageUrl: ITEM_IMAGE
         });
 
-        const titleMatch = interceptedXml.match(/<Title>(.*?)<\/Title>/);
-        assert.ok(titleMatch);
-        assert.ok(titleMatch[1].length <= 80, `Title must be <= 80 chars (got ${titleMatch[1].length})`);
+        const itemPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/inventory_item/'));
+        assert.ok(itemPut);
+        assert.ok(itemPut.body.product.title.length <= 80, `Title must be <= 80 chars (got ${itemPut.body.product.title.length})`);
       } finally {
-        globalThis.fetch = originalFetch;
+        stub.restore();
       }
     });
 
-    it('uses dependable EPS photo placeholder when no picture is provided', async () => {
-      let interceptedXml = '';
-      const originalFetch = globalThis.fetch;
-      globalThis.fetch = async (url, opts) => {
-        interceptedXml = opts.body;
-        return new Response(`<?xml version="1.0" encoding="UTF-8"?>
-<AddFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Ack>Success</Ack>
-  <ItemID>990011223355</ItemID>
-</AddFixedPriceItemResponse>`, { status: 200, headers: { 'Content-Type': 'text/xml' } });
-      };
-
-      try {
-        await createEbayListing(mockEnv, 'ebay-test-token', {
-          title: 'Unphotographed Collectible Plate',
-          price: 29.99
-        });
-
-        assert.ok(interceptedXml.includes('<PictureURL>https://i.ebayimg.com/images/g/fe4AAeSwSO1q8G1~/s-l1600.webp</PictureURL>'));
-      } finally {
-        globalThis.fetch = originalFetch;
-      }
-    });
-
-    it('throws structured error when eBay returns Ack=Failure', async () => {
-      const originalFetch = globalThis.fetch;
-      globalThis.fetch = async () => {
-        return new Response(`<?xml version="1.0" encoding="UTF-8"?>
-<AddFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Timestamp>2026-11-14T16:00:00.000Z</Timestamp>
-  <Ack>Failure</Ack>
-  <Errors>
-    <ShortMessage>Invalid Category ID</ShortMessage>
-    <LongMessage>The category selected is not valid for listing fixed price items.</LongMessage>
-    <ErrorCode>21919067</ErrorCode>
-    <SeverityCode>Error</SeverityCode>
-  </Errors>
-</AddFixedPriceItemResponse>`, { status: 200, headers: { 'Content-Type': 'text/xml' } });
-      };
-
+    it('rejects listings without a real image URL and never calls eBay', async () => {
+      const stub = stubEbayInventoryFetch();
       try {
         await assert.rejects(
-          async () => {
-            await createEbayListing(mockEnv, 'ebay-test-token', {
-              title: 'Test Item',
-              price: 19.99
-            });
-          },
+          async () => createEbayListing(mockEnv, 'ebay-test-token', {
+            title: 'Unphotographed Collectible Plate',
+            price: 29.99,
+            sku: SKU
+          }),
+          (err) => {
+            assert.match(err.message, /item photo is required/i);
+            assert.equal(err.statusCode, 400);
+            assert.equal(err.code, 'EBAY_IMAGES_REQUIRED');
+            return true;
+          }
+        );
+        assert.equal(stub.calls.length, 0, 'Missing image must fail before any eBay call');
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it('fails fast with an actionable Business Policies error when seller is not opted in', async () => {
+      const stub = stubEbayInventoryFetch({ policiesAvailable: false });
+      try {
+        await assert.rejects(
+          async () => createEbayListing(mockEnv, 'ebay-test-token', {
+            title: 'Business Policy Missing Test Item',
+            price: 19.99,
+            sku: SKU,
+            categoryId: '213',
+            imageUrl: ITEM_IMAGE
+          }),
+          (err) => {
+            assert.match(err.message, /Business Policies/i);
+            assert.match(err.message, /Seller Hub/i);
+            assert.equal(err.code, 'EBAY_BUSINESS_POLICIES_REQUIRED');
+            return true;
+          }
+        );
+        const inventoryCalls = stub.calls.filter(c => c.url.includes('/sell/inventory/v1/inventory_item/'));
+        assert.equal(inventoryCalls.length, 0, 'Must not write inventory items when policies are missing');
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it('throws buildEbayRestError details when publishOffer fails', async () => {
+      const stub = stubEbayInventoryFetch({
+        extra: ({ method, url }) => {
+          if (method === 'POST' && url.endsWith('/publish')) {
+            return jsonResponse({ errors: [{ errorId: 25002, message: 'The category selected is not valid for listing fixed price items.' }] }, 400);
+          }
+          return null;
+        }
+      });
+      try {
+        await assert.rejects(
+          async () => createEbayListing(mockEnv, 'ebay-test-token', {
+            title: 'Test Item',
+            price: 19.99,
+            sku: SKU,
+            categoryId: '213',
+            imageUrl: ITEM_IMAGE
+          }),
           /The category selected is not valid for listing fixed price items/
         );
       } finally {
-        globalThis.fetch = originalFetch;
+        stub.restore();
       }
+    });
+
+    it('maps condition text to Inventory condition enums', () => {
+      assert.equal(resolveInventoryConditionEnum(null, 'Brand New'), 'NEW');
+      assert.equal(resolveInventoryConditionEnum(null, 'Like New'), 'LIKE_NEW');
+      assert.equal(resolveInventoryConditionEnum(null, 'Used'), 'USED_GOOD');
+      assert.equal(resolveInventoryConditionEnum(null, 'Very Good'), 'USED_VERY_GOOD');
+      assert.equal(resolveInventoryConditionEnum(null, 'For parts'), 'FOR_PARTS_OR_NOT_WORKING');
     });
   });
 
   describe('POST /api/ebay/create-listing Endpoint Integration', () => {
+    function postCreate(body) {
+      return new Request('http://localhost:3001/api/ebay/create-listing', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cookie': `auth_token=${authToken}`
+        },
+        body: JSON.stringify(body)
+      });
+    }
+
     it('rejects unauthenticated requests with 401', async () => {
       const req = new Request('http://localhost:3001/api/ebay/create-listing', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ item_id: ITEM_ID })
       });
-
       const res = await ebayCreateListingHandler({ request: req, env: mockEnv });
       assert.equal(res.status, 401);
     });
 
     it('rejects requests missing item_id with 400', async () => {
-      const req = new Request('http://localhost:3001/api/ebay/create-listing', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Cookie': `auth_token=${authToken}`
-        },
-        body: JSON.stringify({})
-      });
-
-      const res = await ebayCreateListingHandler({ request: req, env: mockEnv });
+      const res = await ebayCreateListingHandler({ request: postCreate({}), env: mockEnv });
       assert.equal(res.status, 400);
       const data = await res.json();
       assert.equal(data.error, 'item_id is required');
     });
 
     it('returns 404 if item does not exist in inventory', async () => {
-      const req = new Request('http://localhost:3001/api/ebay/create-listing', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Cookie': `auth_token=${authToken}`
-        },
-        body: JSON.stringify({ item_id: 'non-existent-id' })
-      });
-
-      const res = await ebayCreateListingHandler({ request: req, env: mockEnv });
+      const res = await ebayCreateListingHandler({ request: postCreate({ item_id: 'non-existent-id' }), env: mockEnv });
       assert.equal(res.status, 404);
       const data = await res.json();
       assert.equal(data.error, 'Item not found in inventory');
     });
 
-    it('successfully publishes listing to eBay and updates D1 inventory atomically', async () => {
-      const originalFetch = globalThis.fetch;
-      globalThis.fetch = async (url, opts) => {
-        // Mock Trading API AddFixedPriceItem
-        return new Response(`<?xml version="1.0" encoding="UTF-8"?>
-<AddFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Timestamp>2026-11-14T16:05:00.000Z</Timestamp>
-  <Ack>Success</Ack>
-  <Version>967</Version>
-  <ItemID>160987654321</ItemID>
-</AddFixedPriceItemResponse>`, { status: 200, headers: { 'Content-Type': 'text/xml' } });
-      };
-
+    it('rejects items with zero real image URLs with HTTP 400 before any eBay call', async () => {
+      mockDb._raw.prepare('UPDATE auction_items SET image_url = NULL WHERE id = ?').run(ITEM_ID);
+      const stub = stubEbayInventoryFetch();
       try {
-        const req = new Request('http://localhost:3001/api/ebay/create-listing', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Cookie': `auth_token=${authToken}`
-          },
-          body: JSON.stringify({
-            item_id: ITEM_ID,
-            price: 149.99,
-            use_ai: false
-          })
-        });
+        const res = await ebayCreateListingHandler({ request: postCreate({ item_id: ITEM_ID, price: 149.99, use_ai: false }), env: mockEnv });
+        assert.equal(res.status, 400);
+        const data = await res.json();
+        assert.match(data.error, /item photo is required/i);
+        assert.equal(stub.calls.length, 0, 'No eBay call may run for an item without photos');
+      } finally {
+        stub.restore();
+      }
+    });
 
-        const res = await ebayCreateListingHandler({ request: req, env: mockEnv });
+    it('publishes through the Inventory API and persists listing, offer, and SKU columns atomically', async () => {
+      const stub = stubEbayInventoryFetch();
+      try {
+        const res = await ebayCreateListingHandler({ request: postCreate({ item_id: ITEM_ID, price: 149.99, use_ai: false }), env: mockEnv });
         assert.equal(res.status, 200);
         const data = await res.json();
-
         assert.equal(data.success, true);
-        assert.equal(data.listing_id, '160987654321');
-        assert.equal(data.ebay_url, 'https://www.ebay.com/itm/160987654321');
+        assert.equal(data.listing_id, LISTING_ID);
+        assert.equal(data.ebay_url, `https://www.ebay.com/itm/${LISTING_ID}`);
         assert.equal(data.price, '149.99');
 
-        // Check D1 auction_items table
-        const updatedItem = mockEnv.DB._raw.prepare(
-          'SELECT * FROM auction_items WHERE id = ?'
-        ).get(ITEM_ID);
-
-        assert.equal(updatedItem.ebay_listing_id, '160987654321');
+        const updatedItem = mockDb._raw.prepare('SELECT * FROM auction_items WHERE id = ?').get(ITEM_ID);
+        assert.equal(updatedItem.ebay_listing_id, LISTING_ID);
+        assert.equal(updatedItem.ebay_offer_id, OFFER_ID);
+        assert.equal(updatedItem.ebay_inventory_sku, SKU);
+        assert.ok(updatedItem.ebay_offer_synced_at, 'ebay_offer_synced_at must be stamped');
         assert.equal(updatedItem.status, 'Listed');
         assert.equal(updatedItem.platform, 'eBay');
         assert.equal(updatedItem.current_list_price, 149.99);
 
-        // Check D1 ebay_active_listings cache
-        const activeListing = mockEnv.DB._raw.prepare(
-          'SELECT * FROM ebay_active_listings WHERE ebay_listing_id = ?'
-        ).get('160987654321');
-
+        const activeListing = mockDb._raw.prepare('SELECT * FROM ebay_active_listings WHERE ebay_listing_id = ?').get(LISTING_ID);
         assert.ok(activeListing, 'Must insert ebay_active_listings record');
-        assert.equal(activeListing.user_id, USER_ID);
-        assert.equal(activeListing.sku, 'TT-NFL-001');
-        assert.equal(activeListing.status, 'Active');
+        assert.equal(activeListing.sku, SKU);
 
-        // Check D1 auction_item_platform_listings
-        const platformListing = mockEnv.DB._raw.prepare(
-          'SELECT * FROM auction_item_platform_listings WHERE item_id = ? AND platform_name = ?'
-        ).get(ITEM_ID, 'eBay');
-
-        assert.ok(platformListing, 'Must insert auction_item_platform_listings record');
-        assert.equal(platformListing.external_listing_id, '160987654321');
-        assert.equal(platformListing.listing_url, 'https://www.ebay.com/itm/160987654321');
-        assert.equal(platformListing.status, 'Listed');
+        const platformListing = mockDb._raw.prepare('SELECT * FROM auction_item_platform_listings WHERE item_id = ? AND platform_name = ?').get(ITEM_ID, 'eBay');
+        assert.ok(platformListing);
+        assert.equal(platformListing.external_listing_id, LISTING_ID);
       } finally {
-        globalThis.fetch = originalFetch;
+        stub.restore();
       }
     });
 
-    it('uses SellerProfiles and omits inline ShippingDetails when Business Policies are active', async () => {
-      let interceptedXml = '';
-      const originalFetch = globalThis.fetch;
-      globalThis.fetch = async (url, opts) => {
-        const u = String(url);
-        if (u.includes('/sell/account/v1/fulfillment_policy')) {
-          return new Response(JSON.stringify({
-            fulfillmentPolicies: [
-              {
-                fulfillmentPolicyId: 'FP_FREE',
-                name: 'Free Shipping',
-                categoryTypes: [{ name: 'ALL_EXCLUDING_MOTORS_VEHICLES', default: true }],
-                shippingOptions: [{ optionType: 'DOMESTIC', costType: 'FLAT_RATE', shippingServices: [{ freeShipping: true, shippingCost: { value: '0.00' } }] }]
-              },
-              {
-                fulfillmentPolicyId: 'FP_FLAT_995',
-                name: 'Flat Rate $9.95',
-                categoryTypes: [{ name: 'ALL_EXCLUDING_MOTORS_VEHICLES', default: false }],
-                shippingOptions: [{ optionType: 'DOMESTIC', costType: 'FLAT_RATE', shippingServices: [{ freeShipping: false, shippingCost: { value: '9.95' } }] }]
-              }
-            ]
-          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-        }
-        if (u.includes('/sell/account/v1/return_policy')) {
-          return new Response(JSON.stringify({
-            returnPolicies: [
-              { returnPolicyId: 'RP_30', name: '30 Day Returns', categoryTypes: [{ name: 'ALL_EXCLUDING_MOTORS_VEHICLES', default: true }] }
-            ]
-          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-        }
-        if (u.includes('/sell/account/v1/payment_policy')) {
-          return new Response(JSON.stringify({
-            paymentPolicies: [
-              { paymentPolicyId: 'PP_MP', name: 'eBay Managed Payments', categoryTypes: [{ name: 'ALL_EXCLUDING_MOTORS_VEHICLES', default: true }] }
-            ]
-          }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-        }
-        interceptedXml = opts.body;
-        return new Response(`<?xml version="1.0" encoding="UTF-8"?>
-<AddFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Ack>Success</Ack>
-  <ItemID>160987659999</ItemID>
-</AddFixedPriceItemResponse>`, { status: 200, headers: { 'Content-Type': 'text/xml' } });
-      };
+    it('revises an existing listing through the Inventory API when an offer exists', async () => {
+      const existingListingId = '110999888777';
+      mockDb._raw.prepare('UPDATE auction_items SET ebay_listing_id = ? WHERE id = ?').run(existingListingId, ITEM_ID);
 
+      const stub = stubEbayInventoryFetch({
+        offersBySku: {
+          [SKU]: [{ offerId: 'OFFER-EXIST', sku: SKU, listing: { listingId: existingListingId } }]
+        },
+        inventoryItems: {
+          [SKU]: {
+            sku: SKU,
+            condition: 'USED_GOOD',
+            product: { title: 'Old title', description: 'Old body', imageUrls: [ITEM_IMAGE], aspects: { Brand: ['Panini'] } },
+            availability: { shipToLocationAvailability: { quantity: 1 } }
+          }
+        }
+      });
       try {
-        const result = await createEbayListing(mockEnv, 'ebay-test-token', {
-          title: 'Ronald Acuna Jr. Signed Braves Custom Jersey XL JSA COA',
-          price: 199.99,
-          buyerShippingCost: 9.95,
-          isFreeShipping: false
-        });
-        assert.equal(result.success, true);
-        assert.equal(result.listing_id, '160987659999');
-        assert.ok(interceptedXml.includes('<SellerProfiles>'), 'Must include SellerProfiles when Business Policies exist');
-        assert.ok(interceptedXml.includes('<ShippingProfileID>FP_FLAT_995</ShippingProfileID>'), 'Must select matching $9.95 policy');
-        assert.ok(interceptedXml.includes('<ReturnProfileID>RP_30</ReturnProfileID>'));
-        assert.ok(interceptedXml.includes('<PaymentProfileID>PP_MP</PaymentProfileID>'));
-        assert.equal(interceptedXml.includes('<ShippingDetails>'), false, 'Must omit inline ShippingDetails when SellerProfiles is used');
-        assert.equal(interceptedXml.includes('<ReturnPolicy>'), false, 'Must omit inline ReturnPolicy when SellerProfiles is used');
-        assert.equal(interceptedXml.includes('<DispatchTimeMax>'), false, 'Must omit DispatchTimeMax when SellerProfiles is used');
+        const res = await ebayCreateListingHandler({ request: postCreate({ item_id: ITEM_ID, price: 159.99, use_ai: false }), env: mockEnv });
+        assert.equal(res.status, 200);
+        const data = await res.json();
+        assert.equal(data.action, 'revised');
+        assert.equal(data.listing_id, existingListingId);
+
+        const itemPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes(`/sell/inventory/v1/inventory_item/${SKU}`));
+        assert.ok(itemPut, 'Must PUT the merged inventory item');
+        assert.deepEqual(itemPut.body.product.imageUrls, [ITEM_IMAGE]);
+        assert.equal(Object.prototype.hasOwnProperty.call(itemPut.body, 'sku'), false, 'Inventory item payload must not include sku');
+
+        const offerPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/offer/OFFER-EXIST'));
+        assert.ok(offerPut, 'Must PUT the offer price update');
+        assert.deepEqual(offerPut.body.pricingSummary.price, { currency: 'USD', value: '159.99' });
+
+        const row = mockDb._raw.prepare('SELECT ebay_offer_id, ebay_inventory_sku FROM auction_items WHERE id = ?').get(ITEM_ID);
+        assert.equal(row.ebay_offer_id, 'OFFER-EXIST');
+        assert.equal(row.ebay_inventory_sku, SKU);
       } finally {
-        globalThis.fetch = originalFetch;
+        stub.restore();
       }
     });
 
-    it('never sends invalid USPSGroundAdvantage token and retries via GeteBayDetails on Error 37', async () => {
-      const tradingCalls = [];
-      const originalFetch = globalThis.fetch;
-      globalThis.fetch = async (url, opts) => {
-        const u = String(url);
-        if (u.includes('/sell/account/v1/')) {
-          return new Response(JSON.stringify({ errors: [{ errorId: 20403, message: 'Not opted in' }] }), { status: 400 });
-        }
-        const callName = opts?.headers?.['X-EBAY-API-CALL-NAME'];
-        tradingCalls.push({ callName, body: opts.body });
-        if (callName === 'AddFixedPriceItem' && opts.body.includes('<ShippingService>ShippingMethodStandard</ShippingService>')) {
-          return new Response(`<?xml version="1.0" encoding="UTF-8"?>
-<AddFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Ack>Failure</Ack>
-  <Errors>
-    <LongMessage>Input data for tag &lt;Item.ShippingDetails&gt; is invalid or missing. Please check API documentation.</LongMessage>
-    <ErrorCode>37</ErrorCode>
-    <SeverityCode>Error</SeverityCode>
-  </Errors>
-</AddFixedPriceItemResponse>`, { status: 200 });
-        }
-        if (callName === 'GeteBayDetails') {
-          return new Response(`<?xml version="1.0" encoding="UTF-8"?>
-<GeteBayDetailsResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Ack>Success</Ack>
-  <ShippingServiceDetails>
-    <ShippingService>USPSPriority</ShippingService>
-    <Description>USPS Priority Mail</Description>
-    <ServiceType>Flat</ServiceType>
-    <ValidForSellingFlow>true</ValidForSellingFlow>
-  </ShippingServiceDetails>
-</GeteBayDetailsResponse>`, { status: 200 });
-        }
-        return new Response(`<?xml version="1.0" encoding="UTF-8"?>
-<AddFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Ack>Success</Ack>
-  <ItemID>160987658888</ItemID>
-</AddFixedPriceItemResponse>`, { status: 200 });
-      };
+    it('republishes a fresh Inventory listing when the existing listing has ended', async () => {
+      const endedListingId = '110999888777';
+      mockDb._raw.prepare('UPDATE auction_items SET ebay_listing_id = ? WHERE id = ?').run(endedListingId, ITEM_ID);
+      let offerPutAttempts = 0;
 
+      const stub = stubEbayInventoryFetch({
+        createOfferId: 'OFFER-NEW',
+        publishListingId: '110999888999',
+        offersBySku: {
+          [SKU]: [{ offerId: 'OFFER-ENDED', sku: SKU, listing: { listingId: endedListingId } }]
+        },
+        inventoryItems: {
+          [SKU]: {
+            sku: SKU,
+            condition: 'USED_GOOD',
+            product: { title: 'Old title', description: 'Old body', imageUrls: [ITEM_IMAGE], aspects: { Brand: ['Panini'] } },
+            availability: { shipToLocationAvailability: { quantity: 1 } }
+          }
+        },
+        extra: ({ method, url }) => {
+          if (method === 'PUT' && url.includes('/sell/inventory/v1/offer/OFFER-ENDED')) {
+            offerPutAttempts += 1;
+            return jsonResponse({ errors: [{ errorId: 291, message: 'This listing has ended and cannot be revised.' }] }, 400);
+          }
+          return null;
+        }
+      });
       try {
-        const result = await createEbayListing(mockEnv, 'ebay-test-token', {
-          title: 'Fallback Shipping Test Item',
-          price: 49.99,
-          isFreeShipping: true
-        });
-        assert.equal(result.success, true);
-        assert.equal(result.listing_id, '160987658888');
-        assert.equal(tradingCalls.some(c => c.body.includes('USPSGroundAdvantage')), false, 'Must never send invalid USPSGroundAdvantage');
-        assert.equal(tradingCalls.map(c => c.callName).join(','), 'AddFixedPriceItem,GeteBayDetails,AddFixedPriceItem');
-        assert.ok(tradingCalls[2].body.includes('<ShippingService>USPSPriority</ShippingService>'));
+        const res = await ebayCreateListingHandler({ request: postCreate({ item_id: ITEM_ID, price: 159.99, use_ai: false }), env: mockEnv });
+        assert.equal(res.status, 200);
+        const data = await res.json();
+        assert.equal(data.action, 'republished');
+        assert.equal(data.listing_id, '110999888999');
+        assert.equal(offerPutAttempts, 1, 'Revise must be attempted before republishing');
+        const offerPost = stub.calls.find(c => c.method === 'POST' && c.url.endsWith('/sell/inventory/v1/offer'));
+        assert.ok(offerPost, 'Republish must create a fresh offer');
+        assert.equal(offerPost.body.sku, SKU);
       } finally {
-        globalThis.fetch = originalFetch;
-      }
-    });
-
-    it('revises existing active listing via ReviseFixedPriceItem and falls back to AddFixedPriceItem when ended', async () => {
-      mockEnv.DB._raw.prepare('UPDATE auction_items SET ebay_listing_id = ? WHERE id = ?').run('110999888777', ITEM_ID);
-
-      // 1. Active listing revision test
-      const calls1 = [];
-      const originalFetch = globalThis.fetch;
-      globalThis.fetch = async (url, opts) => {
-        const callName = opts?.headers?.['X-EBAY-API-CALL-NAME'];
-        calls1.push({ callName, body: opts.body });
-        return new Response(`<?xml version="1.0" encoding="UTF-8"?>
-<ReviseFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Ack>Success</Ack>
-  <ItemID>110999888777</ItemID>
-</ReviseFixedPriceItemResponse>`, { status: 200 });
-      };
-
-      try {
-        const req1 = new Request('http://localhost:3001/api/ebay/create-listing', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Cookie': `auth_token=${authToken}` },
-          body: JSON.stringify({ item_id: ITEM_ID, price: 159.99, use_ai: false })
-        });
-        const res1 = await ebayCreateListingHandler({ request: req1, env: mockEnv });
-        assert.equal(res1.status, 200);
-        const data1 = await res1.json();
-        assert.equal(data1.action, 'revised');
-        assert.equal(data1.listing_id, '110999888777');
-        assert.equal(calls1[0].callName, 'ReviseFixedPriceItem');
-        assert.equal(calls1[0].body.includes('<ShippingDetails>'), false, 'ReviseFixedPriceItem must not inject ShippingDetails');
-        assert.equal(calls1[0].body.includes('<PictureDetails>'), false, 'ReviseFixedPriceItem must not overwrite photos');
-      } finally {
-        globalThis.fetch = originalFetch;
-      }
-
-      // 2. Ended listing automatic republish fallback test
-      const calls2 = [];
-      globalThis.fetch = async (url, opts) => {
-        const u = String(url);
-        if (u.includes('/sell/account/v1/')) {
-          return new Response(JSON.stringify({ errors: [{ errorId: 20403 }] }), { status: 400 });
-        }
-        const callName = opts?.headers?.['X-EBAY-API-CALL-NAME'];
-        calls2.push({ callName, body: opts.body });
-        if (callName === 'ReviseFixedPriceItem') {
-          return new Response(`<?xml version="1.0" encoding="UTF-8"?>
-<ReviseFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Ack>Failure</Ack>
-  <Errors>
-    <LongMessage>This listing has ended and cannot be revised.</LongMessage>
-    <ErrorCode>291</ErrorCode>
-    <SeverityCode>Error</SeverityCode>
-  </Errors>
-</ReviseFixedPriceItemResponse>`, { status: 200 });
-        }
-        return new Response(`<?xml version="1.0" encoding="UTF-8"?>
-<AddFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Ack>Success</Ack>
-  <ItemID>110999888999</ItemID>
-</AddFixedPriceItemResponse>`, { status: 200 });
-      };
-
-      try {
-        const req2 = new Request('http://localhost:3001/api/ebay/create-listing', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'Cookie': `auth_token=${authToken}` },
-          body: JSON.stringify({ item_id: ITEM_ID, price: 159.99, use_ai: false })
-        });
-        const res2 = await ebayCreateListingHandler({ request: req2, env: mockEnv });
-        assert.equal(res2.status, 200);
-        const data2 = await res2.json();
-        assert.equal(data2.action, 'republished');
-        assert.equal(data2.listing_id, '110999888999');
-        assert.deepEqual(calls2.map(c => c.callName), ['ReviseFixedPriceItem', 'AddFixedPriceItem']);
-      } finally {
-        globalThis.fetch = originalFetch;
+        stub.restore();
       }
     });
   });
 });
+

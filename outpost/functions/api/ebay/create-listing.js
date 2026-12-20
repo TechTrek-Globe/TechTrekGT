@@ -1,6 +1,7 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { getEbayUserToken, createEbayListing, reviseEbayListing } from './tokenHelper.js';
 import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
+import { generateUniqueSku } from '../utils/sku.js';
 import { generateAiListingDetails } from '../ai/generate-ebay-details.js';
 import { generateEbayListingHtml } from '../../../src/utils/ebayTemplate.js';
 import { generateEbayCopy } from '../../../src/utils/listingCopyGenerator.js';
@@ -11,9 +12,10 @@ import { resolveDefaultItemCondition, resolveDefaultConditionNotes } from '../..
  *
  * 1-Click "Create / Publish on eBay" Engine.
  * Creates an active fixed-price listing directly on eBay using the user's OAuth access token
- * and Trading API (AddFixedPriceItem). Integrates Gemini AI to generate context-aware
- * listing cards, combines with Outpost's dark-theme HTML template, maps item specifics,
- * and atomically persists the newly generated eBay ItemID back to Cloudflare D1.
+ * and the Sell Inventory API REST sequence (inventory item -> offer -> publish). Integrates
+ * Gemini AI to generate context-aware listing cards, combines with Outpost's dark-theme HTML
+ * template, maps item aspects, and atomically persists the newly generated eBay listing ID,
+ * offer ID, and inventory SKU back to Cloudflare D1.
  *
  * Headers:
  *   Cookie: auth_token=...
@@ -97,6 +99,27 @@ export async function onRequestPost(context) {
       ).bind(itemId, userId).all();
       dbImages = (imgRes?.results || []).map(r => r.image_url).filter(Boolean);
     } catch (_) {}
+
+    // 5b. Phase 2C: Sell Inventory API requires at least one real image URL (no placeholder image)
+    const attrPictures = Array.isArray(attrs.image_urls)
+      ? attrs.image_urls
+      : (Array.isArray(attrs.picture_urls) ? attrs.picture_urls : []);
+    const pictureUrls = Array.from(new Set([
+      ...(dbImages || []),
+      ...attrPictures,
+      item.image_url,
+      attrs.ebay_image_url,
+      attrs.image_url
+    ].map(u => String(u || '').trim()).filter(Boolean)));
+
+    // 5c. Ensure the item has an Outpost SKU before eBay writes (Inventory API requires a SKU)
+    let itemSku = String(item.sku || '').trim();
+    if (!itemSku) {
+      itemSku = await generateUniqueSku(env.DB, userId, item.date_acquired || new Date(), 5);
+      await env.DB.prepare(
+        "UPDATE auction_items SET sku = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ? AND (sku IS NULL OR sku = '')"
+      ).bind(itemSku, itemId, userId).run();
+    }
 
     // 6. Resolve HTML Description & Title
     let descriptionHtml = String(body.description_html || '').trim();
@@ -205,12 +228,12 @@ export async function onRequestPost(context) {
       title: listingTitle,
       descriptionHtml,
       price: listingPrice,
-      sku: item.sku,
+      sku: itemSku,
       condition: effectiveCondition || undefined,
       category: item.category,
       categoryId: body.category_id || item.category_id || attrs.category_id,
-      imageUrl: item.image_url || attrs.ebay_image_url || attrs.image_url || dbImages[0],
-      pictureUrls: Array.from(new Set([...(dbImages || []), ...((attrs.image_urls || attrs.picture_urls) || [])])).filter(Boolean),
+      imageUrl: pictureUrls[0] || null,
+      pictureUrls,
       brand: (attrs.is_custom_jersey || attrs.is_pickguard_guitar) ? 'Unbranded' : (item.brand || attrs.brand),
       productType: item.item_subtype || item.category || attrs.product_type,
       sport: item.sport_genre || attrs.sport,
@@ -234,6 +257,10 @@ export async function onRequestPost(context) {
     const existingEbayId = item.ebay_listing_id ? String(item.ebay_listing_id).trim() : '';
     const forceNew = body.force_new === true;
 
+    if ((!existingEbayId || forceNew) && pictureUrls.length === 0) {
+      return err('At least one item photo is required before publishing to eBay. Add an image to this item and try again.', 400);
+    }
+
     let listingResult = null;
     try {
       if (existingEbayId && !forceNew) {
@@ -249,7 +276,7 @@ export async function onRequestPost(context) {
             throw revErr;
           }
           console.warn(`[create-listing] Existing listing #${existingEbayId} ended/unavailable; publishing fresh listing:`, msg);
-          listingResult = await createEbayListing(env, accessToken, listingPayload);
+          listingResult = await createEbayListing(env, accessToken, { ...listingPayload, ebayListingId: existingEbayId });
           listingResult.action = 'republished';
         }
       } else {
@@ -257,11 +284,15 @@ export async function onRequestPost(context) {
       }
     } catch (ebayErr) {
       console.error('[create-listing] eBay API creation/revision failed:', ebayErr);
-      return err(ebayErr.message || 'Failed to publish listing on eBay.', 502);
+      const upstreamStatus = Number(ebayErr?.statusCode);
+      const status = [400, 409, 422].includes(upstreamStatus) ? upstreamStatus : 502;
+      return err(ebayErr.message || 'Failed to publish listing on eBay.', status);
     }
 
     const newEbayId = listingResult.listing_id;
     const ebayUrl = listingResult.ebay_url;
+    const offerId = listingResult.offer_id ? String(listingResult.offer_id) : null;
+    const inventorySku = listingResult.inventory_sku || itemSku || null;
     const defaultPromotedRate = body.promoted_rate != null
       ? Number(body.promoted_rate)
       : (item.ebay_promoted_rate != null ? Number(item.ebay_promoted_rate) : 2);
@@ -309,6 +340,9 @@ export async function onRequestPost(context) {
         env.DB.prepare(`
           UPDATE auction_items SET
             ebay_listing_id = ?,
+            ebay_offer_id = COALESCE(?, ebay_offer_id),
+            ebay_inventory_sku = COALESCE(?, ebay_inventory_sku),
+            ebay_offer_synced_at = CASE WHEN ? IS NOT NULL THEN datetime('now') ELSE ebay_offer_synced_at END,
             status = 'Listed',
             platform = 'eBay',
             current_list_price = ?,
@@ -317,7 +351,7 @@ export async function onRequestPost(context) {
             date_listed = COALESCE(date_listed, date('now')),
             updated_at = datetime('now')
           WHERE id = ? AND user_id = ?
-        `).bind(newEbayId, listingPrice, safePromotedRate, safeBoostPct, itemId, userId),
+        `).bind(newEbayId, offerId, inventorySku, offerId, listingPrice, safePromotedRate, safeBoostPct, itemId, userId),
 
         // Upsert into ebay_active_listings cache
         env.DB.prepare(`
@@ -334,7 +368,7 @@ export async function onRequestPost(context) {
         `).bind(
           newEbayId,
           userId,
-          item.sku || null,
+          inventorySku,
           listingTitle,
           listingPrice,
           buyerShippingCost,

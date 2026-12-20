@@ -564,7 +564,7 @@ export function ListingCopyModal({
     }
   };
 
-  // Handle Fetching eBay Item Details for Condition Report (prioritizes item.ebay_listing_id + Trading GetItem fallback)
+  // Handle Fetching eBay Item Details for Condition Report (prioritizes item.ebay_listing_id + Inventory / legacy fallback)
   const handleAutoGenerateCondition = async () => {
     setConditionMsg(null);
     const resolvedId = resolveLiveEbayListingId(item, asinInput);
@@ -610,9 +610,12 @@ export function ListingCopyModal({
 
       setDescription((prev) => (prev ? `${prev}\n\n${reportLines.join('\n')}` : reportLines.join('\n')));
 
+      const conditionSourceLabel = data.source === 'inventory'
+        ? 'Inventory API'
+        : (data.source === 'trading' ? 'Trading GetItem' : 'Browse API');
       setConditionMsg({
         type: 'success',
-        text: `Condition report generated from eBay item ${data.legacyItemId || resolvedId} (${data.source === 'trading' ? 'Trading GetItem' : 'Browse API'}).`
+        text: `Condition report generated from eBay item ${data.legacyItemId || resolvedId} (${conditionSourceLabel}).`
       });
     } catch (err) {
       if (reqId !== conditionReqIdRef.current) return;

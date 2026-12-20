@@ -142,7 +142,9 @@ export function EbayIntelligenceDrawer({
       const data = await fetchEbayItemSnapshot(cleanTarget);
       if (reqId !== snapshotReqIdRef.current) return;
       setSnapshotData(data);
-      const sourceLabel = data.source === 'trading' ? 'Trading GetItem fallback' : 'Browse API';
+      const sourceLabel = data.source === 'inventory'
+        ? 'Inventory API fallback'
+        : (data.source === 'trading' ? 'Trading GetItem fallback' : 'Browse API');
       setSnapshotMsg({
         type: 'success',
         text: `Pulled #${data.legacyItemId || data.itemId} via ${sourceLabel}. Review fields below before applying.`
@@ -296,7 +298,7 @@ export function EbayIntelligenceDrawer({
           <div className="space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-[10px] font-bold uppercase tracking-wider text-indigo-300">
-                1. Pull Live / Ended eBay Listing (Browse + Trading GetItem Fallback)
+                1. Pull Live / Ended eBay Listing (Browse + Inventory Fallback)
               </span>
             </div>
 

@@ -412,26 +412,222 @@ export async function getEbayUserToken(env, userId) {
   return newAccessToken;
 }
 
+// --- Phase 2A: eBay Sell Inventory read helpers and temporary Trading read fallback flag ---
+
+const INVENTORY_LISTING_PAGE_LIMIT = 100;
+const INVENTORY_LISTING_MAX_PAGES = 5;
+const INVENTORY_LISTING_MAX_ITEMS = 400;
+const INVENTORY_OFFER_LOOKUP_CONCURRENCY = 4;
+const INVENTORY_SUBREQUEST_BUDGET = 220;
+
 /**
- * Fetches all active eBay listings for a seller.
- * Uses a dual-strategy approach:
- * 1. eBay Trading API (GetMyeBaySelling): Fetches all active items listed on eBay
- *    (created via web, app, or third-party tools), including 12-digit ItemID, Title, Price, SKU, Quantity.
- * 2. eBay Sell Inventory API (/sell/inventory/v1/inventory_item + offer): Fetches items created via Inventory API.
- * 3. Merges and deduplicates listings by listing_id and sku.
+ * Temporary Phase 2A flag. Legacy Trading API reads (GetMyeBaySelling and GetItem) stay
+ * available as a fallback for listings that are not migrated to Sell Inventory offers yet.
+ * Enabled by default; only an explicit 'false' value disables the fallback.
+ *
+ * @param {object} env
+ * @returns {boolean}
  */
-export async function fetchEbayActiveSellerListings(env, accessToken) {
+export function isEbayTradingReadFallbackEnabled(env) {
+  const raw = env?.EBAY_TRADING_READ_FALLBACK;
+  if (raw === undefined || raw === null || raw === '') return true;
+  if (typeof raw === 'boolean') return raw;
+  return String(raw).trim().toLowerCase() !== 'false';
+}
+
+/**
+ * GET a JSON eBay REST resource with the bearer header and a bounded timeout.
+ * Rate limit (429) and unavailable (503) responses throw so callers can back off;
+ * other non-2xx responses return { ok: false } for graceful degradation.
+ */
+async function ebayRestGetJson(url, accessToken, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
+  const res = await fetchWithTimeout(url, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+      'Content-Type': 'application/json'
+    }
+  }, timeoutMs);
+
+  if (res.status === 429 || res.status === 503) {
+    throw buildEbayRestError(res.status, null, `eBay API rate limited or unavailable (${res.status})`);
+  }
+  if (!res.ok) {
+    return { ok: false, status: res.status, data: null };
+  }
+
+  const data = await res.json().catch(() => ({}));
+  return { ok: true, status: res.status, data };
+}
+
+/**
+ * Sell Inventory API getOffers. The eBay contract requires the sku query parameter:
+ * listing_id filtering and unparameterized global listing are not supported.
+ */
+async function getInventoryOffersBySku(env, accessToken, sku, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
+  const cleanSku = String(sku || '').trim();
+  if (!cleanSku) return [];
+  const url = `${getEbayApiBase(env)}/sell/inventory/v1/offer?sku=${encodeURIComponent(cleanSku)}&limit=10&offset=0`;
+  const result = await ebayRestGetJson(url, accessToken, timeoutMs);
+  if (!result.ok) return [];
+  return Array.isArray(result.data?.offers) ? result.data.offers : [];
+}
+
+/** Sell Inventory API getInventoryItem by SKU. */
+async function getInventoryItemBySku(env, accessToken, sku, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
+  const cleanSku = String(sku || '').trim();
+  if (!cleanSku) return null;
+  const url = `${getEbayApiBase(env)}/sell/inventory/v1/inventory_item/${encodeURIComponent(cleanSku)}`;
+  const result = await ebayRestGetJson(url, accessToken, timeoutMs);
+  return result.ok ? result.data : null;
+}
+
+/**
+ * Resolves the local SKU for an eBay listing id from D1 (auction_items first, then the
+ * ebay_active_listings cache). Fail-open: returns null when no local SKU is known.
+ */
+async function resolveLocalSkuForListing(env, listingId) {
+  const cleanId = String(listingId || '').trim();
+  if (!cleanId || !env?.DB) return null;
+
+  try {
+    const itemRow = await env.DB.prepare(
+      `SELECT sku FROM auction_items WHERE ebay_listing_id = ? AND sku IS NOT NULL AND sku != '' LIMIT 1`
+    ).bind(cleanId).first();
+    if (itemRow?.sku) return String(itemRow.sku).trim();
+  } catch (_) {}
+
+  try {
+    const cacheRow = await env.DB.prepare(
+      `SELECT sku FROM ebay_active_listings WHERE ebay_listing_id = ? AND sku IS NOT NULL AND sku != '' LIMIT 1`
+    ).bind(cleanId).first();
+    if (cacheRow?.sku) return String(cacheRow.sku).trim();
+  } catch (_) {}
+
+  return null;
+}
+
+
+/** Maps a Sell Inventory offer status onto the Outpost listing status vocabulary. */
+function mapInventoryListingStatus(offerStatus) {
+  const normalized = String(offerStatus || '').trim().toUpperCase();
+  if (!normalized || normalized === 'PUBLISHED') return 'Listed';
+  if (normalized === 'UNPUBLISHED') return 'Unsold';
+  return offerStatus;
+}
+
+/** Builds the active-listing row shape shared with the legacy Trading reader. */
+function buildActiveInventoryListing(inv, offer, listingId) {
+  const priceValue = parseFloat(offer?.pricingSummary?.price?.value || '0') || 0;
+  const availabilityQty = offer?.availableQuantity ?? inv?.availability?.shipToLocationAvailability?.quantity ?? 1;
+  const quantitySold = parseInt(offer?.listing?.soldQuantity ?? 0, 10) || 0;
+  const imageUrl = normalizeHttps(inv?.product?.imageUrls?.[0] || null);
+  return {
+    sku: inv?.sku || offer?.sku || null,
+    listing_id: listingId || null,
+    title: inv?.product?.title || '',
+    price: priceValue,
+    quantity: parseInt(availabilityQty, 10) || 1,
+    quantity_sold: quantitySold,
+    buyer_shipping_cost: 0,
+    is_free_shipping: true,
+    condition: inv?.condition || 'Active',
+    status: mapInventoryListingStatus(offer?.status),
+    image_url: imageUrl,
+    listing_url: listingId ? `https://www.ebay.com/itm/${listingId}` : null
+  };
+}
+
+/**
+ * Sell Inventory API active listing read. Pages through inventory_item in bounded pages and
+ * resolves offers per SKU with bounded concurrency plus a subrequest budget guard.
+ */
+async function mergeInventoryActiveListings(env, accessToken, listingsMap) {
+  const restBase = getEbayApiBase(env);
+  const inventoryItems = [];
+  let offset = 0;
+  let subrequestCount = 0;
+
+  for (let page = 0; page < INVENTORY_LISTING_MAX_PAGES; page++) {
+    if (inventoryItems.length >= INVENTORY_LISTING_MAX_ITEMS) break;
+    subrequestCount++;
+    let pageResult = null;
+    try {
+      pageResult = await ebayRestGetJson(
+        `${restBase}/sell/inventory/v1/inventory_item?limit=${INVENTORY_LISTING_PAGE_LIMIT}&offset=${offset}`,
+        accessToken
+      );
+    } catch (e) {
+      console.warn('[tokenHelper] Sell Inventory inventory_item page failed:', e.message || e);
+      break;
+    }
+    if (!pageResult.ok) {
+      if (pageResult.status !== 404) {
+        console.warn(`[tokenHelper] Sell Inventory inventory_item page error (${pageResult.status})`);
+      }
+      break;
+    }
+
+    const pageItems = Array.isArray(pageResult.data?.inventoryItems) ? pageResult.data.inventoryItems : [];
+    for (const inv of pageItems) {
+      if (inv?.sku) inventoryItems.push(inv);
+    }
+    if (pageItems.length < INVENTORY_LISTING_PAGE_LIMIT) break;
+    offset += INVENTORY_LISTING_PAGE_LIMIT;
+  }
+
+  if (inventoryItems.length === 0) return;
+
+  const offersBySku = new Map();
+  let cursor = 0;
+  const lookupWorker = async () => {
+    while (cursor < inventoryItems.length) {
+      if (subrequestCount >= INVENTORY_SUBREQUEST_BUDGET) return;
+      const inv = inventoryItems[cursor];
+      cursor++;
+      subrequestCount++;
+      try {
+        offersBySku.set(inv.sku, await getInventoryOffersBySku(env, accessToken, inv.sku));
+      } catch (_) {
+        offersBySku.set(inv.sku, []);
+      }
+    }
+  };
+  const workerCount = Math.min(INVENTORY_OFFER_LOOKUP_CONCURRENCY, inventoryItems.length);
+  await Promise.all(Array.from({ length: workerCount }, () => lookupWorker()));
+
+  for (const inv of inventoryItems) {
+    const offers = offersBySku.get(inv.sku) || [];
+    const listingOffers = offers
+      .map(offer => ({ offer, listingId: String(offer?.listing?.listingId || offer?.listingId || '').trim() }))
+      .filter(entry => entry.listingId);
+
+    if (listingOffers.length === 0) {
+      if (!listingsMap.has(inv.sku)) {
+        listingsMap.set(inv.sku, buildActiveInventoryListing(inv, offers[0] || null, null));
+      }
+      continue;
+    }
+
+    for (const { offer, listingId } of listingOffers) {
+      if (listingsMap.has(listingId)) continue;
+      listingsMap.set(listingId, buildActiveInventoryListing(inv, offer, listingId));
+    }
+  }
+}
+
+/**
+ * Legacy Trading API active listing read (GetMyeBaySelling) kept behind the temporary
+ * EBAY_TRADING_READ_FALLBACK flag. Merges unmigrated legacy listings into listingsMap and
+ * never overwrites rows already resolved from the Sell Inventory API.
+ */
+async function mergeLegacyTradingActiveListings(env, accessToken, listingsMap) {
   const isSandbox = isEbaySandbox(env);
   const tradingBase = isSandbox
     ? 'https://api.sandbox.ebay.com/ws/api.dll'
     : 'https://api.ebay.com/ws/api.dll';
-  const restBase = isSandbox
-    ? 'https://api.sandbox.ebay.com'
-    : 'https://api.ebay.com';
 
-  const listingsMap = new Map();
-
-  // 1. Try eBay Trading API (GetMyeBaySelling) - captures all active web & app listings
+  // Legacy Trading API (GetMyeBaySelling) - captures active web & app listings
   try {
     const xmlReq = `<?xml version="1.0" encoding="utf-8"?>
 <GetMyeBaySellingRequest xmlns="urn:ebay:apis:eBLBaseComponents">
@@ -492,6 +688,9 @@ export async function fetchEbayActiveSellerListings(env, accessToken) {
 
         if (listingId || title) {
           const key = listingId || sku || title;
+          const existingByListing = listingId ? listingsMap.get(listingId) : null;
+          const existingBySku = sku ? listingsMap.get(sku) : null;
+          if (existingByListing || existingBySku) continue;
           listingsMap.set(key, {
             sku: sku || null,
             listing_id: listingId || null,
@@ -517,51 +716,26 @@ export async function fetchEbayActiveSellerListings(env, accessToken) {
   } catch (e) {
     console.warn('[tokenHelper] Trading API GetMyeBaySelling exception:', e.message || e);
   }
+}
 
-  // 2. Also try Sell Inventory API to capture inventory-model listings
-  try {
-    const invRes = await fetchWithTimeout(`${restBase}/sell/inventory/v1/inventory_item?limit=100&offset=0`, {
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json'
-      }
-    }, 10000);
+/**
+ * Fetches all active eBay listings for a seller.
+ * Source order:
+ * 1. eBay Sell Inventory API (paginated /sell/inventory/v1/inventory_item plus per-SKU offer
+ *    lookups) is primary and covers listings already backed by inventory items and offers.
+ * 2. eBay Trading API (GetMyeBaySelling) stays behind the temporary EBAY_TRADING_READ_FALLBACK
+ *    flag to merge legacy listings that have no inventory offer yet.
+ * Results are merged and deduplicated by listing_id and sku in the same row shape.
+ */
+export async function fetchEbayActiveSellerListings(env, accessToken) {
+  const listingsMap = new Map();
 
-    if (invRes.ok) {
-      const invData = await invRes.json();
-      const inventoryItems = invData.inventoryItems || [];
+  // 1. Sell Inventory API first
+  await mergeInventoryActiveListings(env, accessToken, listingsMap);
 
-      for (const inv of inventoryItems) {
-        try {
-          const offerRes = await fetchWithTimeout(
-            `${restBase}/sell/inventory/v1/offer?sku=${encodeURIComponent(inv.sku)}&limit=1`,
-            { headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' } },
-            5000
-          );
-          if (offerRes.ok) {
-            const offerData = await offerRes.json();
-            const offer = offerData.offers?.[0];
-            const listingId = offer?.listingId || null;
-            const key = listingId || inv.sku;
-            if (!listingsMap.has(key)) {
-              listingsMap.set(key, {
-                sku: inv.sku,
-                listing_id: listingId,
-                title: inv.product?.title || '',
-                condition: inv.condition || 'Active',
-                price: parseFloat(offer?.pricingSummary?.price?.value || '0'),
-                quantity: inv.availability?.shipToLocationAvailability?.quantity || 1,
-                status: offer?.status || 'Active',
-                image_url: normalizeHttps(inv.product?.imageUrls?.[0]) || null,
-                listing_url: listingId ? `https://www.ebay.com/itm/${listingId}` : null
-              });
-            }
-          }
-        } catch (_) {}
-      }
-    }
-  } catch (e) {
-    console.warn('[tokenHelper] Sell Inventory API exception:', e);
+  // 2. Legacy Trading API fallback while the temporary read flag is enabled (default on)
+  if (isEbayTradingReadFallbackEnabled(env)) {
+    await mergeLegacyTradingActiveListings(env, accessToken, listingsMap);
   }
 
   return Array.from(listingsMap.values());
@@ -594,22 +768,676 @@ export function calculateEbayCategoryFees(categoryId, categoryName, currentPrice
  */
 export { getActiveFeeSchedule };
 
+// --- Phase 2A: Sell Inventory, Browse, Marketing, Account and Taxonomy read helpers ---
+
+const EBAY_TAXONOMY_TREE_CACHE_KEY = 'ebay_taxonomy_tree:v1:0';
+const EBAY_TAXONOMY_TREE_TTL_SECONDS = 604800;
+const taxonomyTreeMemCache = new Map();
+
+const INVENTORY_CONDITION_LABELS = {
+  NEW: 'New',
+  LIKE_NEW: 'Like New',
+  NEW_OTHER: 'New other',
+  NEW_WITH_DEFECTS: 'New with defects',
+  MANUFACTURER_REFURBISHED: 'Manufacturer refurbished',
+  CERTIFIED_REFURBISHED: 'Certified refurbished',
+  EXCELLENT_REFURBISHED: 'Excellent refurbished',
+  VERY_GOOD_REFURBISHED: 'Very good refurbished',
+  GOOD_REFURBISHED: 'Good refurbished',
+  REFURBISHED: 'Refurbished',
+  USED_EXCELLENT: 'Used - Excellent',
+  USED_VERY_GOOD: 'Used - Very Good',
+  USED_GOOD: 'Used - Good',
+  USED_ACCEPTABLE: 'Used - Acceptable',
+  FOR_PARTS_OR_NOT_WORKING: 'For parts or not working'
+};
+
+function labelInventoryCondition(value) {
+  const key = String(value || '').trim().toUpperCase();
+  if (!key) return null;
+  return INVENTORY_CONDITION_LABELS[key] || value;
+}
+
+/**
+ * Loads the EBAY_US Commerce Taxonomy category tree (category_tree_id 0) with a 7-day
+ * RATE_LIMIT_KV cache plus isolate memory reuse. Fail-open: returns null on any error.
+ */
+async function loadEbayCategoryTree(env, accessToken) {
+  const envTag = isEbaySandbox(env) ? 'sbx' : 'prod';
+  const memCached = taxonomyTreeMemCache.get(envTag);
+  if (memCached && memCached.length > 0) return memCached;
+
+  const kv = env?.RATE_LIMIT_KV;
+  if (kv) {
+    try {
+      const kvCached = await kv.get(EBAY_TAXONOMY_TREE_CACHE_KEY, { type: 'json' });
+      if (kvCached && Array.isArray(kvCached.categories) && kvCached.categories.length > 0) {
+        taxonomyTreeMemCache.set(envTag, kvCached.categories);
+        return kvCached.categories;
+      }
+    } catch (_) {
+      // Fail-open on KV read errors
+    }
+  }
+
+  try {
+    const res = await fetchWithTimeout(`${getEbayApiBase(env)}/commerce/taxonomy/v1/category_tree/0`, {
+      headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }
+    }, DEFAULT_EXTERNAL_TIMEOUT_MS);
+    if (!res.ok) return null;
+
+    const data = await res.json().catch(() => ({}));
+    const categories = [];
+    const walk = (node, parentNodeId) => {
+      if (!node) return;
+      const nodeId = node.categoryTreeNodeId != null ? String(node.categoryTreeNodeId) : null;
+      const resolvedParent = node.parentCategoryTreeNodeId != null ? String(node.parentCategoryTreeNodeId) : parentNodeId;
+      if (node.category) {
+        categories.push({
+          categoryId: String(node.category.categoryId || ''),
+          categoryName: String(node.category.categoryName || ''),
+          nodeId,
+          parentNodeId: resolvedParent || null
+        });
+      }
+      const children = Array.isArray(node.childCategoryTreeNodes) ? node.childCategoryTreeNodes : [];
+      for (const child of children) walk(child, nodeId);
+    };
+    walk(data?.rootCategoryNode, null);
+    if (categories.length === 0) return null;
+
+    taxonomyTreeMemCache.set(envTag, categories);
+    if (kv) {
+      try {
+        await kv.put(EBAY_TAXONOMY_TREE_CACHE_KEY, JSON.stringify({ categories }), {
+          expirationTtl: EBAY_TAXONOMY_TREE_TTL_SECONDS
+        });
+      } catch (_) {
+        // Fail-open on KV write errors
+      }
+    }
+    return categories;
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Resolves a category name and full ancestor path from the cached Taxonomy tree. */
+async function resolveEbayCategoryNameAndPath(env, accessToken, categoryId) {
+  const cleanId = String(categoryId || '').trim();
+  if (!cleanId) return null;
+  const categories = await loadEbayCategoryTree(env, accessToken);
+  if (!Array.isArray(categories) || categories.length === 0) return null;
+
+  const target = categories.find(c => c.categoryId === cleanId);
+  if (!target) return null;
+  const byNodeId = new Map();
+  for (const c of categories) {
+    if (c.nodeId) byNodeId.set(c.nodeId, c);
+  }
+
+  const names = [];
+  let cursor = target;
+  let guard = 0;
+  while (cursor && guard < 15) {
+    if (cursor.categoryName) names.unshift(cursor.categoryName);
+    cursor = cursor.parentNodeId ? byNodeId.get(cursor.parentNodeId) : null;
+    guard++;
+  }
+  if (names.length === 0) return null;
+  return { name: names.join(':'), path: names.join(' > ') };
+}
+
+/** Reads buyer-facing item details from the Browse API for a legacy listing id. */
+async function fetchBrowseListingDetails(env, accessToken, listingId, timeoutMs = 8000) {
+  const cleanId = String(listingId || '').trim();
+  if (!cleanId) return null;
+  try {
+    const url = `${getEbayApiBase(env)}/buy/browse/v1/item/get_item_by_legacy_id?legacy_item_id=${encodeURIComponent(cleanId)}`;
+    const res = await fetchWithTimeout(url, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US',
+        Accept: 'application/json',
+        'Content-Type': 'application/json'
+      }
+    }, timeoutMs);
+    if (!res.ok) return null;
+    return await res.json().catch(() => null);
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Resolves buyer shipping cost from the Sell Account fulfillment policy when missing. */
+async function resolveFulfillmentPolicyShipping(env, accessToken, fulfillmentPolicyId = null) {
+  try {
+    const res = await fetchWithTimeout(
+      `${getEbayApiBase(env)}/sell/account/v1/fulfillment_policy?marketplace_id=EBAY_US`,
+      { headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json', 'Content-Type': 'application/json' } },
+      8000
+    );
+    if (!res.ok) return null;
+    const data = await res.json().catch(() => ({}));
+    const policies = Array.isArray(data?.fulfillmentPolicies) ? data.fulfillmentPolicies : [];
+    const candidates = fulfillmentPolicyId
+      ? policies.filter(p => String(p?.fulfillmentPolicyId) === String(fulfillmentPolicyId))
+      : policies;
+    for (const pol of candidates) {
+      const service = pol?.shippingOptions?.[0]?.shippingServices?.[0];
+      const costVal = service?.shippingCost?.value;
+      const parsed = costVal != null ? parseFloat(costVal) : NaN;
+      if (Number.isFinite(parsed) && parsed >= 0) return { cost: parsed };
+      const dm = typeof pol?.name === 'string' ? pol.name.match(/\$([0-9]+(?:\.[0-9]{2})?)/) : null;
+      if (dm) return { cost: parseFloat(dm[1]) || 0 };
+    }
+  } catch (_) {}
+  return null;
+}
+
+/**
+ * Discovers the active Promoted Listings Standard ad rate for a listing through the eBay
+ * Marketing API. Campaign and per-campaign ad lookups are memoized in the shared
+ * campaignCache map for the duration of a sync run (HIGH-8).
+ *
+ * @returns {Promise<{ rate: number|null, source: string|null }>}
+ */
+async function discoverPromotedRateViaMarketing(env, accessToken, listingId, campaignCache = null) {
+  const cleanId = String(listingId || '').trim();
+  if (!cleanId) return { rate: null, source: null };
+
+  let autoPromotedRate = null;
+  let promotedRateSource = null;
+
+  try {
+    const mktBase = getEbayApiBase(env);
+    if (!campaignCache) campaignCache = new Map();
+
+    let campaigns = null;
+    let campPromise = campaignCache.get('__campaigns__');
+    if (campPromise) {
+      campaigns = campPromise instanceof Promise ? await campPromise : campPromise;
+    } else {
+      const fetchCamp = (async () => {
+        const campRes = await fetchWithTimeout(`${mktBase}/sell/marketing/v1/ad_campaign?limit=50`, {
+          headers: {
+            Authorization: `Bearer ${accessToken}`,
+            Accept: 'application/json',
+            'Content-Type': 'application/json'
+          }
+        }, 8000);
+
+        if (campRes.ok) {
+          const campData = await campRes.json();
+          return campData.campaigns || [];
+        }
+        return [];
+      })();
+
+      campaignCache.set('__campaigns__', fetchCamp);
+      campaigns = await fetchCamp;
+      campaignCache.set('__campaigns__', campaigns);
+    }
+
+    if (campaigns && campaigns.length > 0) {
+      for (const camp of campaigns) {
+        if (!camp.campaignId) continue;
+
+        // Check in-memory campaignCache first for this campaignId (HIGH-8)
+        if (campaignCache.has(camp.campaignId)) {
+          let cachedVal = campaignCache.get(camp.campaignId);
+          if (cachedVal instanceof Promise) {
+            cachedVal = await cachedVal;
+          }
+          const cachedRate = (typeof cachedVal === 'object' && cachedVal.adsByListing && cachedVal.adsByListing[cleanId])
+            ? cachedVal.adsByListing[cleanId]
+            : (typeof cachedVal === 'object' ? cachedVal.promotedRate : cachedVal);
+          if (cachedRate != null && cachedRate > 0) {
+            autoPromotedRate = cachedRate;
+            promotedRateSource = (typeof cachedVal === 'object' && cachedVal.promotedRateSource) || 'ad_level';
+            break;
+          }
+        }
+
+        // In-flight deduplication / discovery promise for this campaign
+        const discoverAdPromise = (async () => {
+          let foundRate = null;
+          let foundSource = null;
+          const adsByListing = {};
+
+          // 1. Query campaign ads specifically for this listing ID (using singular listing_id query parameter)
+          try {
+            const adRes = await fetchWithTimeout(`${mktBase}/sell/marketing/v1/ad_campaign/${camp.campaignId}/ad?listing_id=${cleanId}`, {
+              headers: {
+                Authorization: `Bearer ${accessToken}`,
+                Accept: 'application/json',
+                'Content-Type': 'application/json'
+              }
+            }, 8000);
+            if (adRes.ok) {
+              const adData = await adRes.json();
+              const ads = adData.ads || [];
+              for (const a of ads) {
+                if (a.listingId && a.bidPercentage) {
+                  const r = parseFloat(a.bidPercentage);
+                  if (r > 0) adsByListing[String(a.listingId).trim()] = r;
+                }
+              }
+              const matchedAd = ads.find(a => String(a.listingId) === cleanId || String(a.listingId).includes(cleanId));
+              if (matchedAd?.bidPercentage) {
+                const r = parseFloat(matchedAd.bidPercentage);
+                if (r > 0) {
+                  foundRate = r;
+                  foundSource = 'ad_level';
+                }
+              }
+            }
+          } catch (_) {}
+
+          // 2. Also check campaign ads collection up to limit 200
+          if (foundRate == null) {
+            try {
+              const checkAds = await fetchWithTimeout(`${mktBase}/sell/marketing/v1/ad_campaign/${camp.campaignId}/ad?limit=200`, {
+                headers: {
+                  Authorization: `Bearer ${accessToken}`,
+                  Accept: 'application/json',
+                  'Content-Type': 'application/json'
+                }
+              }, 8000);
+              if (checkAds.ok) {
+                const checkData = await checkAds.json();
+                const ads = checkData.ads || [];
+                for (const a of ads) {
+                  if (a.listingId && a.bidPercentage) {
+                    const rate = parseFloat(a.bidPercentage);
+                    if (rate > 0) adsByListing[String(a.listingId).trim()] = rate;
+                  }
+                }
+                const specificAd = ads.find(a => String(a.listingId) === cleanId || String(a.listingId).includes(cleanId));
+                if (specificAd?.bidPercentage) {
+                  const r = parseFloat(specificAd.bidPercentage);
+                  if (r > 0) {
+                    foundRate = r;
+                    foundSource = 'ad_level';
+                  }
+                } else if (Object.keys(adsByListing).length > 0) {
+                  foundRate = Object.values(adsByListing)[0];
+                  foundSource = 'ad_level';
+                }
+              }
+            } catch (_) {}
+          }
+
+          // 3. Fallback to campaign funding strategy bidPercentage (e.g. campaign-level 7.0%)
+          if (foundRate == null && camp.fundingStrategy?.bidPercentage) {
+            const r = parseFloat(camp.fundingStrategy.bidPercentage);
+            if (r > 0) {
+              foundRate = r;
+              foundSource = 'campaign_default';
+            }
+          }
+
+          return {
+            promotedRate: foundRate,
+            promotedRateSource: foundSource,
+            adsByListing
+          };
+        })();
+
+
+        campaignCache.set(camp.campaignId, discoverAdPromise);
+        const result = await discoverAdPromise;
+        campaignCache.set(camp.campaignId, result);
+
+        const chosenRate = (result.adsByListing && result.adsByListing[cleanId])
+          ? result.adsByListing[cleanId]
+          : result.promotedRate;
+
+        if (chosenRate != null && chosenRate > 0) {
+          autoPromotedRate = chosenRate;
+          promotedRateSource = result.promotedRateSource || 'ad_level';
+          break;
+        }
+      }
+
+      // If still null and there's exactly 1 campaign with a valid fundingStrategy rate, use it
+      if (autoPromotedRate == null && campaigns.length > 0) {
+        const candidate = campaigns.find(c => c.fundingStrategy?.bidPercentage && parseFloat(c.fundingStrategy.bidPercentage) > 0);
+        if (candidate) {
+          autoPromotedRate = parseFloat(candidate.fundingStrategy.bidPercentage);
+          promotedRateSource = 'campaign_default';
+          if (candidate.campaignId) {
+            const existing = campaignCache.get(candidate.campaignId) || {};
+            const adsByListing = (typeof existing === 'object' && existing.adsByListing) ? { ...existing.adsByListing } : {};
+            campaignCache.set(candidate.campaignId, { promotedRate: autoPromotedRate, promotedRateSource: 'campaign_default', adsByListing });
+          }
+        }
+      }
+    }
+  } catch (mktErr) {
+    console.warn('[tokenHelper] Marketing API query exception:', mktErr);
+  }
+
+  return { rate: autoPromotedRate, source: promotedRateSource };
+}
+
+/**
+ * Reads a single listing from the Sell Inventory API. Requires a local SKU (passed in or
+ * resolved from D1) because getOffers requires the sku query parameter and does not support
+ * listing_id or an unparameterized global listing. Enriches the inventory item and offer
+ * with Browse, Marketing, Account and Taxonomy data. Returns null when no offer matches the
+ * listing id so callers can fall back to other read sources.
+ */
+async function fetchSingleListingFromInventory(env, accessToken, { listingId, skuHint = null, campaignCache = null } = {}) {
+  const cleanId = String(listingId || '').trim();
+  if (!cleanId) return null;
+
+  const localSku = skuHint ? String(skuHint).trim() : await resolveLocalSkuForListing(env, cleanId);
+  if (!localSku) return null;
+
+  let offers = [];
+  try {
+    offers = await getInventoryOffersBySku(env, accessToken, localSku);
+  } catch (e) {
+    console.warn('[tokenHelper] Sell Inventory offer lookup failed:', e.message || e);
+    return null;
+  }
+  const matchedOffer = offers.find(o => String(o?.listing?.listingId || o?.listingId || '').trim() === cleanId);
+  if (!matchedOffer) return null;
+
+  const offerSku = String(matchedOffer.sku || localSku).trim();
+  let invItem = null;
+  try {
+    invItem = await getInventoryItemBySku(env, accessToken, offerSku);
+  } catch (_) {}
+
+  const browseData = await fetchBrowseListingDetails(env, accessToken, cleanId, 8000);
+
+  const price = parseFloat(matchedOffer?.pricingSummary?.price?.value || '0') || 0;
+  const availabilityQty = matchedOffer?.availableQuantity ?? invItem?.availability?.shipToLocationAvailability?.quantity ?? 1;
+  const quantity = parseInt(availabilityQty, 10) || 1;
+  const quantitySold = parseInt(matchedOffer?.listing?.soldQuantity ?? 0, 10) || 0;
+
+  const listingStatusRaw = String(matchedOffer?.listing?.listingStatus || '').trim();
+  const normalizedListingStatus = listingStatusRaw.toUpperCase();
+  let rawStatus = 'Active';
+  let status = 'Listed';
+  if (normalizedListingStatus === 'COMPLETED') {
+    rawStatus = 'Completed';
+    status = quantitySold > 0 ? 'Sold' : 'Unsold';
+  } else if (normalizedListingStatus === 'ENDED' || normalizedListingStatus === 'OUT_OF_STOCK') {
+    rawStatus = 'Ended';
+    status = quantitySold > 0 ? 'Sold' : 'Unsold';
+  }
+
+  const pictureUrls = [];
+  for (const rawUrl of (invItem?.product?.imageUrls || [])) {
+    const normalized = normalizeHttps(rawUrl);
+    if (normalized && !pictureUrls.includes(normalized)) pictureUrls.push(normalized);
+  }
+  if (pictureUrls.length === 0 && browseData?.image?.imageUrl) {
+    const normalized = normalizeHttps(browseData.image.imageUrl);
+    if (normalized) pictureUrls.push(normalized);
+  }
+
+  const specifics = { athlete: null, cert_number: null, authenticator: null, sport: null };
+  const localizedAspects = [];
+  const aspectSource = (invItem?.product?.aspects && typeof invItem.product.aspects === 'object')
+    ? Object.entries(invItem.product.aspects)
+    : [];
+  for (const [name, values] of aspectSource) {
+    const value = Array.isArray(values) ? values.filter(Boolean).join(', ') : String(values || '');
+    if (!name || !value) continue;
+    localizedAspects.push({ name, value });
+    const key = name.toLowerCase();
+    if (key === 'athlete' || key.includes('player')) specifics.athlete = value;
+    if (key.includes('cert') || key.includes('certification number')) specifics.cert_number = value;
+    if (key.includes('authenticator') || key.includes('professional grader')) specifics.authenticator = value;
+    if (key === 'sport') specifics.sport = value;
+  }
+  if (localizedAspects.length === 0 && Array.isArray(browseData?.localizedAspects)) {
+    for (const aspect of browseData.localizedAspects) {
+      if (!aspect?.name || aspect.value == null) continue;
+      localizedAspects.push({ name: String(aspect.name).trim(), value: String(aspect.value).trim() });
+    }
+  }
+
+  let isFreeShipping = false;
+  let buyerShippingCost = 0;
+  let shippingService = 'Standard Shipping';
+  const firstShip = Array.isArray(browseData?.shippingOptions) ? browseData.shippingOptions[0] : null;
+  if (firstShip) {
+    const sc = firstShip.shippingCost?.value != null ? parseFloat(firstShip.shippingCost.value) : null;
+    if (firstShip.shippingCostType === 'FREE' || (Number.isFinite(sc) && sc === 0)) {
+      isFreeShipping = true;
+      buyerShippingCost = 0;
+    } else if (Number.isFinite(sc) && sc > 0) {
+      buyerShippingCost = sc;
+      isFreeShipping = false;
+    }
+    if (firstShip.shippingServiceCode) shippingService = firstShip.shippingServiceCode;
+  }
+  if (!isFreeShipping && buyerShippingCost === 0) {
+    const policyShipping = await resolveFulfillmentPolicyShipping(
+      env,
+      accessToken,
+      matchedOffer?.listingPolicies?.fulfillmentPolicyId || null
+    );
+    if (policyShipping) {
+      buyerShippingCost = policyShipping.cost;
+      isFreeShipping = policyShipping.cost === 0;
+    }
+  }
+
+  const categoryId = matchedOffer?.categoryId
+    ? String(matchedOffer.categoryId)
+    : (browseData?.categoryId ? String(browseData.categoryId) : null);
+  let categoryName = browseData?.categoryPath || null;
+  let categoryPath = browseData?.categoryPath || null;
+  if (categoryId && !categoryName) {
+    const taxonomyCategory = await resolveEbayCategoryNameAndPath(env, accessToken, categoryId);
+    if (taxonomyCategory) {
+      categoryName = taxonomyCategory.name;
+      categoryPath = taxonomyCategory.path;
+    }
+  }
+
+  const marketingRate = await discoverPromotedRateViaMarketing(env, accessToken, cleanId, campaignCache);
+  const feeStructure = calculateEbayCategoryFees(categoryId, categoryName, price);
+  const listingStartDate = matchedOffer?.listing?.listingStartDate || null;
+  const listingTypeRaw = String(matchedOffer?.format || 'FIXED_PRICE').toUpperCase();
+
+  return {
+    source: 'inventory',
+    listing_id: cleanId,
+    title: invItem?.product?.title || matchedOffer?.listingDescription || '',
+    price,
+    date_listed: listingStartDate ? String(listingStartDate).slice(0, 10) : new Date().toISOString().split('T')[0],
+    status,
+    raw_status: rawStatus,
+    quantity,
+    quantity_sold: quantitySold,
+    sku: invItem?.sku || offerSku,
+    listing_type: listingTypeRaw === 'FIXED_PRICE' ? 'FixedPriceItem' : (matchedOffer?.format || 'FixedPriceItem'),
+    promoted_rate: marketingRate.rate,
+    promoted_rate_source: marketingRate.source,
+    category_id: categoryId,
+    category_name: categoryName,
+    category_path: categoryPath,
+    condition: browseData?.condition || labelInventoryCondition(invItem?.condition),
+    condition_description: browseData?.conditionDescription || invItem?.conditionDescription || null,
+    platform_fee_pct: feeStructure.fee_pct,
+    platform_flat_fee: feeStructure.flat_fee,
+    category_tier: feeStructure.category_tier,
+    is_free_shipping: isFreeShipping,
+    buyer_shipping_cost: buyerShippingCost,
+    shipping_service: shippingService,
+    specifics,
+    localized_aspects: localizedAspects,
+    image_url: pictureUrls[0] || null,
+    picture_urls: pictureUrls,
+    listing_url: `https://www.ebay.com/itm/${cleanId}`
+  };
+}
+
+/** Builds the single-listing detail object from Browse API data when Trading reads are disabled. */
+async function buildSingleListingFromBrowse(env, accessToken, listingId, campaignCache = null) {
+  const cleanId = String(listingId || '').trim();
+  const browseData = await fetchBrowseListingDetails(env, accessToken, cleanId, 8000);
+  if (!browseData || (!browseData.title && !browseData.itemId)) return null;
+
+  const price = browseData?.price?.value != null ? (parseFloat(browseData.price.value) || 0) : 0;
+  const categoryId = browseData?.categoryId ? String(browseData.categoryId) : null;
+  let categoryName = browseData?.categoryPath || null;
+  let categoryPath = browseData?.categoryPath || null;
+  if (categoryId && !categoryName) {
+    const taxonomyCategory = await resolveEbayCategoryNameAndPath(env, accessToken, categoryId);
+    if (taxonomyCategory) {
+      categoryName = taxonomyCategory.name;
+      categoryPath = taxonomyCategory.path;
+    }
+  }
+
+  const pictureUrls = [];
+  const imageCandidates = [browseData?.image?.imageUrl, ...((browseData?.additionalImages || []).map(i => i?.imageUrl))];
+  for (const candidate of imageCandidates) {
+    const normalized = normalizeHttps(candidate);
+    if (normalized && !pictureUrls.includes(normalized)) pictureUrls.push(normalized);
+  }
+
+  const firstShip = Array.isArray(browseData?.shippingOptions) ? browseData.shippingOptions[0] : null;
+  const shipCostVal = firstShip?.shippingCost?.value != null ? parseFloat(firstShip.shippingCost.value) : null;
+  const isFreeShipping = Boolean(firstShip?.shippingCostType === 'FREE' || (Number.isFinite(shipCostVal) && shipCostVal === 0));
+  const buyerShippingCost = Number.isFinite(shipCostVal) ? shipCostVal : 0;
+
+  const localizedAspects = Array.isArray(browseData?.localizedAspects)
+    ? browseData.localizedAspects
+      .filter(a => a && a.name && a.value != null && String(a.value).trim() !== '')
+      .map(a => ({ name: String(a.name).trim(), value: String(a.value).trim() }))
+    : [];
+
+  const specifics = { athlete: null, cert_number: null, authenticator: null, sport: null };
+  for (const aspect of localizedAspects) {
+    const key = aspect.name.toLowerCase();
+    if (key === 'athlete' || key.includes('player')) specifics.athlete = aspect.value;
+    if (key.includes('cert') || key.includes('certification number')) specifics.cert_number = aspect.value;
+    if (key.includes('authenticator') || key.includes('professional grader')) specifics.authenticator = aspect.value;
+    if (key === 'sport') specifics.sport = aspect.value;
+  }
+
+  const marketingRate = await discoverPromotedRateViaMarketing(env, accessToken, cleanId, campaignCache);
+  const feeStructure = calculateEbayCategoryFees(categoryId, categoryName, price);
+
+  return {
+    source: 'browse',
+    listing_id: browseData?.legacyItemId || cleanId,
+    title: browseData?.title || '',
+    price,
+    date_listed: new Date().toISOString().split('T')[0],
+    status: 'Listed',
+    raw_status: 'Active',
+    quantity: 1,
+    quantity_sold: 0,
+    sku: null,
+    listing_type: 'FixedPriceItem',
+    promoted_rate: marketingRate.rate,
+    promoted_rate_source: marketingRate.source,
+    category_id: categoryId,
+    category_name: categoryName,
+    category_path: categoryPath,
+    condition: browseData?.condition || null,
+    condition_description: browseData?.conditionDescription || null,
+    platform_fee_pct: feeStructure.fee_pct,
+    platform_flat_fee: feeStructure.flat_fee,
+    category_tier: feeStructure.category_tier,
+    is_free_shipping: isFreeShipping,
+    buyer_shipping_cost: buyerShippingCost,
+    shipping_service: firstShip?.shippingServiceCode || 'Standard Shipping',
+    specifics,
+    localized_aspects: localizedAspects,
+    image_url: pictureUrls[0] || null,
+    picture_urls: pictureUrls,
+    listing_url: browseData?.itemWebUrl || `https://www.ebay.com/itm/${cleanId}`
+  };
+}
+
+/**
+ * Single-listing read used when the temporary Trading read fallback is disabled: Browse API
+ * details first, then the Inventory-first active listings collection.
+ */
+async function fetchSingleListingWithoutTrading(env, accessToken, listingId, campaignCache = null) {
+  const cleanId = String(listingId || '').trim();
+  const browseListing = await buildSingleListingFromBrowse(env, accessToken, cleanId, campaignCache);
+  if (browseListing) return browseListing;
+
+  const allListings = await fetchEbayActiveSellerListings(env, accessToken);
+  const found = allListings.find(l => String(l.listing_id) === cleanId || String(l.sku) === cleanId);
+  if (!found) return null;
+
+  const feeStructure = calculateEbayCategoryFees(null, found.title, found.price || 0);
+  return {
+    source: 'inventory',
+    listing_id: found.listing_id || cleanId,
+    title: found.title || '',
+    price: found.price || 0,
+    date_listed: new Date().toISOString().split('T')[0],
+    status: (found.status === 'Completed' || found.status === 'Ended')
+      ? (found.quantity_sold > 0 ? 'Sold' : 'Unsold')
+      : (found.status === 'Active' ? 'Listed' : (found.status || 'Listed')),
+    quantity: found.quantity || 1,
+    quantity_sold: found.quantity_sold || 0,
+    sku: found.sku || null,
+    listing_type: 'FixedPriceItem',
+    category_id: null,
+    category_name: null,
+    platform_fee_pct: feeStructure.fee_pct,
+    platform_flat_fee: feeStructure.flat_fee,
+    category_tier: feeStructure.category_tier,
+    is_free_shipping: found.is_free_shipping !== false,
+    buyer_shipping_cost: found.buyer_shipping_cost || 0,
+    shipping_service: 'Standard',
+    specifics: {},
+    listing_url: found.listing_url || `https://www.ebay.com/itm/${cleanId}`
+  };
+}
+
 /**
  * Fetches expanded details for a single eBay listing by its 12-digit ItemID.
- * Queries the eBay Trading API (GetItem) with ReturnAll detail level.
+ * Source order: Sell Inventory API (offer plus inventory_item when a local SKU is known),
+ * then the legacy Trading API GetItem path while the temporary EBAY_TRADING_READ_FALLBACK
+ * flag is enabled, then Browse API details when Trading reads are disabled.
  *
  * @param {object} env
  * @param {string} accessToken
  * @param {string} listingId - 12-digit eBay ItemID
+ * @param {Map|null} [campaignCache=null]
+ * @param {string|null} [skuHint=null] - Optional local SKU for the Inventory API offer lookup
  * @returns {Promise<object|null>} Expanded listing details object
  */
-export async function fetchSingleEbayListing(env, accessToken, listingId, campaignCache = null) {
+export async function fetchSingleEbayListing(env, accessToken, listingId, campaignCache = null, skuHint = null) {
   if (!listingId) return null;
   const cleanId = String(listingId).trim();
   const isSandbox = isEbaySandbox(env);
   const tradingBase = isSandbox
     ? 'https://api.sandbox.ebay.com/ws/api.dll'
     : 'https://api.ebay.com/ws/api.dll';
+
+  // Phase 2A: Sell Inventory API read first when a local SKU is known (passed in or in D1)
+  try {
+    const inventoryListing = await fetchSingleListingFromInventory(env, accessToken, {
+      listingId: cleanId,
+      skuHint,
+      campaignCache
+    });
+    if (inventoryListing) return inventoryListing;
+  } catch (invErr) {
+    console.warn(`[tokenHelper] Sell Inventory read for ${cleanId} failed:`, invErr.message || invErr);
+  }
+
+  // Legacy Trading GetItem XML stays behind the temporary read fallback flag (default on)
+  if (!isEbayTradingReadFallbackEnabled(env)) {
+    return await fetchSingleListingWithoutTrading(env, accessToken, cleanId, campaignCache);
+  }
 
   try {
     const xmlReq = `<?xml version="1.0" encoding="utf-8"?>
@@ -845,174 +1673,10 @@ export async function fetchSingleEbayListing(env, accessToken, listingId, campai
       }
 
       // 2. Query eBay Marketing API (Promoted Listings Standard)
-      if (autoPromotedRate == null) {
-        try {
-          const mktBase = isSandbox ? 'https://api.sandbox.ebay.com' : 'https://api.ebay.com';
-          if (!campaignCache) campaignCache = new Map();
-
-          let campaigns = null;
-          let campPromise = campaignCache.get('__campaigns__');
-          if (campPromise) {
-            campaigns = campPromise instanceof Promise ? await campPromise : campPromise;
-          } else {
-            const fetchCamp = (async () => {
-              const campRes = await fetchWithTimeout(`${mktBase}/sell/marketing/v1/ad_campaign?limit=50`, {
-                headers: {
-                  Authorization: `Bearer ${accessToken}`,
-                  Accept: 'application/json',
-                  'Content-Type': 'application/json'
-                }
-              }, 8000);
-
-              if (campRes.ok) {
-                const campData = await campRes.json();
-                return campData.campaigns || [];
-              }
-              return [];
-            })();
-
-            campaignCache.set('__campaigns__', fetchCamp);
-            campaigns = await fetchCamp;
-            campaignCache.set('__campaigns__', campaigns);
-          }
-
-          if (campaigns && campaigns.length > 0) {
-            for (const camp of campaigns) {
-              if (!camp.campaignId) continue;
-
-              // Check in-memory campaignCache first for this campaignId (HIGH-8)
-              if (campaignCache.has(camp.campaignId)) {
-                let cachedVal = campaignCache.get(camp.campaignId);
-                if (cachedVal instanceof Promise) {
-                  cachedVal = await cachedVal;
-                }
-                const cachedRate = (typeof cachedVal === 'object' && cachedVal.adsByListing && cachedVal.adsByListing[cleanId])
-                  ? cachedVal.adsByListing[cleanId]
-                  : (typeof cachedVal === 'object' ? cachedVal.promotedRate : cachedVal);
-                if (cachedRate != null && cachedRate > 0) {
-                  autoPromotedRate = cachedRate;
-                  promotedRateSource = (typeof cachedVal === 'object' && cachedVal.promotedRateSource) || 'ad_level';
-                  break;
-                }
-              }
-
-              // In-flight deduplication / discovery promise for this campaign
-              const discoverAdPromise = (async () => {
-                let foundRate = null;
-                let foundSource = null;
-                const adsByListing = {};
-
-                // 1. Query campaign ads specifically for this listing ID (using singular listing_id query parameter)
-                try {
-                  const adRes = await fetchWithTimeout(`${mktBase}/sell/marketing/v1/ad_campaign/${camp.campaignId}/ad?listing_id=${cleanId}`, {
-                    headers: {
-                      Authorization: `Bearer ${accessToken}`,
-                      Accept: 'application/json',
-                      'Content-Type': 'application/json'
-                    }
-                  }, 8000);
-                  if (adRes.ok) {
-                    const adData = await adRes.json();
-                    const ads = adData.ads || [];
-                    for (const a of ads) {
-                      if (a.listingId && a.bidPercentage) {
-                        const r = parseFloat(a.bidPercentage);
-                        if (r > 0) adsByListing[String(a.listingId).trim()] = r;
-                      }
-                    }
-                    const matchedAd = ads.find(a => String(a.listingId) === cleanId || String(a.listingId).includes(cleanId));
-                    if (matchedAd?.bidPercentage) {
-                      const r = parseFloat(matchedAd.bidPercentage);
-                      if (r > 0) {
-                        foundRate = r;
-                        foundSource = 'ad_level';
-                      }
-                    }
-                  }
-                } catch (_) {}
-
-                // 2. Also check campaign ads collection up to limit 200
-                if (foundRate == null) {
-                  try {
-                    const checkAds = await fetchWithTimeout(`${mktBase}/sell/marketing/v1/ad_campaign/${camp.campaignId}/ad?limit=200`, {
-                      headers: {
-                        Authorization: `Bearer ${accessToken}`,
-                        Accept: 'application/json',
-                        'Content-Type': 'application/json'
-                      }
-                    }, 8000);
-                    if (checkAds.ok) {
-                      const checkData = await checkAds.json();
-                      const ads = checkData.ads || [];
-                      for (const a of ads) {
-                        if (a.listingId && a.bidPercentage) {
-                          const rate = parseFloat(a.bidPercentage);
-                          if (rate > 0) adsByListing[String(a.listingId).trim()] = rate;
-                        }
-                      }
-                      const specificAd = ads.find(a => String(a.listingId) === cleanId || String(a.listingId).includes(cleanId));
-                      if (specificAd?.bidPercentage) {
-                        const r = parseFloat(specificAd.bidPercentage);
-                        if (r > 0) {
-                          foundRate = r;
-                          foundSource = 'ad_level';
-                        }
-                      } else if (Object.keys(adsByListing).length > 0) {
-                        foundRate = Object.values(adsByListing)[0];
-                        foundSource = 'ad_level';
-                      }
-                    }
-                  } catch (_) {}
-                }
-
-                // 3. Fallback to campaign funding strategy bidPercentage (e.g. campaign-level 7.0%)
-                if (foundRate == null && camp.fundingStrategy?.bidPercentage) {
-                  const r = parseFloat(camp.fundingStrategy.bidPercentage);
-                  if (r > 0) {
-                    foundRate = r;
-                    foundSource = 'campaign_default';
-                  }
-                }
-
-                return {
-                  promotedRate: foundRate,
-                  promotedRateSource: foundSource,
-                  adsByListing
-                };
-              })();
-
-              campaignCache.set(camp.campaignId, discoverAdPromise);
-              const result = await discoverAdPromise;
-              campaignCache.set(camp.campaignId, result);
-
-              const chosenRate = (result.adsByListing && result.adsByListing[cleanId])
-                ? result.adsByListing[cleanId]
-                : result.promotedRate;
-
-              if (chosenRate != null && chosenRate > 0) {
-                autoPromotedRate = chosenRate;
-                promotedRateSource = result.promotedRateSource || 'ad_level';
-                break;
-              }
-            }
-
-            // If still null and there's exactly 1 campaign with a valid fundingStrategy rate, use it
-            if (autoPromotedRate == null && campaigns.length > 0) {
-              const candidate = campaigns.find(c => c.fundingStrategy?.bidPercentage && parseFloat(c.fundingStrategy.bidPercentage) > 0);
-              if (candidate) {
-                autoPromotedRate = parseFloat(candidate.fundingStrategy.bidPercentage);
-                promotedRateSource = 'campaign_default';
-                if (candidate.campaignId) {
-                  const existing = campaignCache.get(candidate.campaignId) || {};
-                  const adsByListing = (typeof existing === 'object' && existing.adsByListing) ? { ...existing.adsByListing } : {};
-                  campaignCache.set(candidate.campaignId, { promotedRate: autoPromotedRate, promotedRateSource: 'campaign_default', adsByListing });
-                }
-              }
-            }
-          }
-        } catch (mktErr) {
-          console.warn('[tokenHelper] Marketing API query exception:', mktErr);
-        }
+      const marketingRate = await discoverPromotedRateViaMarketing(env, accessToken, cleanId, campaignCache);
+      if (autoPromotedRate == null && marketingRate.rate != null && marketingRate.rate > 0) {
+        autoPromotedRate = marketingRate.rate;
+        promotedRateSource = marketingRate.source;
       }
 
       if (itemId || title) {
@@ -2765,8 +3429,10 @@ export function parseEbayListingIdentifier(rawInput) {
 }
 
 /**
- * Fetches a normalized eBay listing snapshot using Browse API first and falling back to
- * Trading API GetItem whenever Browse returns 404 (e.g. ended, unsold, or seller draft listings).
+ * Fetches a normalized eBay listing snapshot using Browse API first. When Browse returns
+ * 404/400/403 (e.g. ended, unsold, or seller draft listings) it falls back to the Sell
+ * Inventory API using the local SKU, and only then to Trading API GetItem while the
+ * temporary EBAY_TRADING_READ_FALLBACK flag is enabled.
  *
  * @param {object} env
  * @param {object} params
@@ -2868,55 +3534,108 @@ export async function fetchEbayItemSnapshot(env, { listingId, userId = null } = 
     browseErrMsg = err?.message || 'Browse lookup failed';
   }
 
-  // Fallback to Trading GetItem when Browse returns 404 (ended, draft, or private seller listing)
-  const shouldFallbackToTrading =
+  // Fallback order after a Browse 404/400/403 (ended, draft, or private seller listing):
+  // 1. Sell Inventory API offer plus inventory_item lookup when a local SKU exists in D1.
+  // 2. Legacy Trading GetItem only while the temporary read fallback flag is enabled.
+  const shouldFallbackToSellerApis =
     (browseStatus === 404 || browseStatus === 400 || browseStatus === 403 || browseStatus === null) &&
     Boolean(legacyId) &&
     Boolean(userId) &&
     Boolean(env?.DB);
 
   let userTokenMissing = false;
-  if (shouldFallbackToTrading) {
+  if (shouldFallbackToSellerApis) {
+    let userToken = null;
     try {
-      const userToken = await getEbayUserToken(env, userId);
-      const tradingData = await fetchSingleEbayListing(env, userToken, legacyId);
-      if (tradingData) {
-        const priceNum = Number.isFinite(Number(tradingData.price)) ? Number(tradingData.price) : null;
-        const images = Array.isArray(tradingData.picture_urls) && tradingData.picture_urls.length > 0
-          ? tradingData.picture_urls
-          : (tradingData.image_url ? [tradingData.image_url] : []);
-        return {
-          success: true,
-          source: 'trading',
-          fallback_reason: browseStatus === 404 ? 'browse_404_ended_or_draft' : 'browse_unavailable',
-          itemId: tradingData.listing_id || legacyId,
-          legacyItemId: tradingData.listing_id || legacyId,
-          title: tradingData.title || '',
-          price: priceNum,
-          price_formatted: priceNum != null ? `$${priceNum.toFixed(2)}` : null,
-          condition: tradingData.condition || tradingData.raw_status || null,
-          conditionDescription: tradingData.condition_description || null,
-          categoryId: tradingData.category_id ? String(tradingData.category_id) : null,
-          categoryPath: tradingData.category_path || tradingData.category_name || null,
-          localizedAspects: Array.isArray(tradingData.localized_aspects) ? tradingData.localized_aspects : [],
-          shortDescription: null,
-          image_url: tradingData.image_url || images[0] || null,
-          images,
-          is_free_shipping: Boolean(tradingData.is_free_shipping),
-          buyer_shipping_cost: tradingData.buyer_shipping_cost != null ? Number(tradingData.buyer_shipping_cost) : null,
-          shipping_service: tradingData.shipping_service || null,
-          item_url: tradingData.listing_url || `https://www.ebay.com/itm/${legacyId}`,
-          status: tradingData.status || null,
-          raw_status: tradingData.raw_status || null,
-          sku: tradingData.sku || null
-        };
+      userToken = await getEbayUserToken(env, userId);
+    } catch (tokenErr) {
+      if (tokenErr?.statusCode === 429 || tokenErr?.isTimeout || tokenErr?.statusCode === 504) {
+        throw tokenErr;
       }
-    } catch (tradingErr) {
-      if (tradingErr?.statusCode === 429 || tradingErr?.isTimeout || tradingErr?.statusCode === 504) {
-        throw tradingErr;
-      }
-      if (/not connected|expired/i.test(tradingErr?.message || '')) {
+      if (/not connected|expired/i.test(tokenErr?.message || '')) {
         userTokenMissing = true;
+      }
+    }
+
+    if (userToken) {
+      try {
+        const inventoryData = await fetchSingleListingFromInventory(env, userToken, { listingId: legacyId });
+        if (inventoryData) {
+          const invPrice = Number.isFinite(Number(inventoryData.price)) ? Number(inventoryData.price) : null;
+          const invImages = Array.isArray(inventoryData.picture_urls) && inventoryData.picture_urls.length > 0
+            ? inventoryData.picture_urls
+            : (inventoryData.image_url ? [inventoryData.image_url] : []);
+          return {
+            success: true,
+            source: 'inventory',
+            fallback_reason: browseStatus === 404 ? 'browse_404_ended_or_draft' : 'browse_unavailable',
+            itemId: inventoryData.listing_id || legacyId,
+            legacyItemId: inventoryData.listing_id || legacyId,
+            title: inventoryData.title || '',
+            price: invPrice,
+            price_formatted: invPrice != null ? `$${invPrice.toFixed(2)}` : null,
+            condition: inventoryData.condition || inventoryData.raw_status || null,
+            conditionDescription: inventoryData.condition_description || null,
+            categoryId: inventoryData.category_id ? String(inventoryData.category_id) : null,
+            categoryPath: inventoryData.category_path || inventoryData.category_name || null,
+            localizedAspects: Array.isArray(inventoryData.localized_aspects) ? inventoryData.localized_aspects : [],
+            shortDescription: null,
+            image_url: inventoryData.image_url || invImages[0] || null,
+            images: invImages,
+            is_free_shipping: Boolean(inventoryData.is_free_shipping),
+            buyer_shipping_cost: inventoryData.buyer_shipping_cost != null ? Number(inventoryData.buyer_shipping_cost) : null,
+            shipping_service: inventoryData.shipping_service || null,
+            item_url: inventoryData.listing_url || `https://www.ebay.com/itm/${legacyId}`,
+            status: inventoryData.status || null,
+            raw_status: inventoryData.raw_status || null,
+            sku: inventoryData.sku || null
+          };
+        }
+      } catch (invErr) {
+        if (invErr?.statusCode === 429 || invErr?.isTimeout || invErr?.statusCode === 504) {
+          throw invErr;
+        }
+      }
+
+      if (isEbayTradingReadFallbackEnabled(env)) {
+        try {
+          const tradingData = await fetchSingleEbayListing(env, userToken, legacyId);
+          if (tradingData) {
+            const priceNum = Number.isFinite(Number(tradingData.price)) ? Number(tradingData.price) : null;
+            const images = Array.isArray(tradingData.picture_urls) && tradingData.picture_urls.length > 0
+              ? tradingData.picture_urls
+              : (tradingData.image_url ? [tradingData.image_url] : []);
+            return {
+              success: true,
+              source: 'trading',
+              fallback_reason: browseStatus === 404 ? 'browse_404_ended_or_draft' : 'browse_unavailable',
+              itemId: tradingData.listing_id || legacyId,
+              legacyItemId: tradingData.listing_id || legacyId,
+              title: tradingData.title || '',
+              price: priceNum,
+              price_formatted: priceNum != null ? `$${priceNum.toFixed(2)}` : null,
+              condition: tradingData.condition || tradingData.raw_status || null,
+              conditionDescription: tradingData.condition_description || null,
+              categoryId: tradingData.category_id ? String(tradingData.category_id) : null,
+              categoryPath: tradingData.category_path || tradingData.category_name || null,
+              localizedAspects: Array.isArray(tradingData.localized_aspects) ? tradingData.localized_aspects : [],
+              shortDescription: null,
+              image_url: tradingData.image_url || images[0] || null,
+              images,
+              is_free_shipping: Boolean(tradingData.is_free_shipping),
+              buyer_shipping_cost: tradingData.buyer_shipping_cost != null ? Number(tradingData.buyer_shipping_cost) : null,
+              shipping_service: tradingData.shipping_service || null,
+              item_url: tradingData.listing_url || `https://www.ebay.com/itm/${legacyId}`,
+              status: tradingData.status || null,
+              raw_status: tradingData.raw_status || null,
+              sku: tradingData.sku || null
+            };
+          }
+        } catch (tradingErr) {
+          if (tradingErr?.statusCode === 429 || tradingErr?.isTimeout || tradingErr?.statusCode === 504) {
+            throw tradingErr;
+          }
+        }
       }
     }
   }

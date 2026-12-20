@@ -1273,3 +1273,48 @@ Expanded the eBay OAuth consent scope list to request Sell Inventory write acces
    - `tests/ebay-phase2b-scope-guard.test.js` covers token-exact parsing, oauth-status flags for readonly and write scopes (full URI and bare token forms), 403 `EBAY_WRITE_SCOPE_REQUIRED` responses on `create-listing`, `push-sku`, and `reprice-apply`, normal passthrough when the write scope is present, and local-only reprice updates without the write scope.
    - No D1 migrations, no Trading write body rewrites (Phase C), and no Phase A read changes are included.
 
+## eBay Trading API Phase 2C: Sell Inventory Writes & Legacy Listing Migration [ACTION ID: EBAY-015 / MIG-004]
+
+1. **Additive D1 Migration 0020 (`outpost/migrations/0020_ebay_inventory_offer_state.sql`)**:
+   - Adds nullable `ebay_offer_id`, `ebay_inventory_sku`, and `ebay_offer_synced_at` columns to `auction_items` plus partial indexes `idx_auction_items_ebay_offer` and `idx_auction_items_ebay_inventory_sku`.
+   - Mirrored into `auction-schema.sql`; no `outpost_sync_settings` location column (the merchant location key is the constant `outpost-default`).
+   - Applied and verified against the local D1 database only. Remote execution is a gated owner step.
+
+2. **Sell Inventory REST Write Helpers (`outpost/functions/api/ebay/tokenHelper.js`)**:
+   - `ensureInventoryLocation` checks `GET /sell/inventory/v1/location/outpost-default`, then creates the location with the existing Decatur, GA 30033 defaults and calls `/enable` when missing.
+   - `createOrReplaceInventoryItem`, `createOffer`, `updateOffer`, `publishOffer`, and `bulkMigrateListings` all route through `fetchWithTimeout(..., 15000)` with `sleepMs` / `parseRetryAfterMs` 429/503 backoff and `buildEbayRestError` error mapping.
+   - `bulkMigrateListings` posts `{ requests: [{ listingId }] }` to `POST /sell/inventory/v1/bulk_migrate_listing` in chunks of at most 5 listing IDs and returns one normalized entry per listing (`listingId`, `status`, `message`, `sku`, `offerId`).
+   - Offer resolution always uses `GET /sell/inventory/v1/offer?sku={sku}` with `listingId` matching; `listing_id` filters and unparameterized offer listings are never used. SKU resolution order: caller hint, `auction_items.ebay_inventory_sku`, `auction_items.sku`, `ebay_active_listings.sku`.
+   - `resolveInventoryConditionEnum` maps the legacy numeric ConditionID / condition text onto Sell Inventory condition enums.
+
+3. **Listing Create (`createEbayListing` + `POST /api/ebay/create-listing`)**:
+   - Rejects items with zero real image URLs with HTTP 400 (`EBAY_IMAGES_REQUIRED`); the hardcoded EPS placeholder image fallback is removed.
+   - Generates and persists a SKU via `generateUniqueSku` when the item has none.
+   - Pre-checks `getInventoryItemBySku` / `getOffers` and returns HTTP 409 `EBAY_SKU_CONFLICT` when another listing already owns the SKU.
+   - Fails fast with `EBAY_BUSINESS_POLICIES_REQUIRED` and actionable Seller Hub guidance when `resolveSellerBusinessProfiles` returns null.
+   - Resolves the leaf category from an explicit id, else the Taxonomy `get_category_suggestions` REST call, else the local heuristics; then runs inventory item PUT, offer POST, and publish POST.
+   - Persists `ebay_offer_id`, `ebay_inventory_sku`, and `ebay_offer_synced_at` inside the existing `env.DB.batch()` update while keeping the live-listing-with-D1-warning rollback and the `{ success, action, listing_id, ebay_url, price, title, ack: 'Success' }` response contract.
+
+4. **Revise, Price, and SKU Writes**:
+   - `reviseEbayListing` updates the merged inventory item (title, description, images, aspects, condition, quantity) and the offer (price, description, quantity, category). Optional-aspects retry: a rejected aspects payload is retried once without `product.aspects`. Return shape keeps `action: 'revised'`.
+   - `updateEbayListingPrice` resolves the offer and updates `pricingSummary.price` through `updateOffer`; `POST /api/items/reprice-apply` passes the item SKU as a hint and keeps `{ success, message, ack: 'Success', price }`.
+   - `updateEbayListingSku` ensures an offer exists (single-listing migration when missing), blocks collisions with another listing or inventory item (`EBAY_SKU_CONFLICT`, HTTP 409), copies the inventory item to the new SKU, reassigns the offer `sku`, and deletes the copied item if the offer reassignment fails. `POST /api/ebay/push-sku` persists `ebay_inventory_sku` with a guarded UPDATE that never overwrites another listing and never rewrites `auction_items.sku`.
+   - Unmigrated or ineligible listings (auction, variation) fall back to the Trading revise paths only while `EBAY_TRADING_READ_FALLBACK` is enabled; otherwise the functions throw `EBAY_LISTING_NOT_MIGRATED` (HTTP 409) with an actionable message.
+
+5. **Legacy Listing Migration Job (`POST /api/ebay/migrate-listings`)**:
+   - New handler `outpost/functions/api/ebay/migrate-listings.js`, registered in `src/worker.js` `ROUTE_MANIFEST` (99 routes, `assertNoShadowedRoutes` passes).
+   - Enforces SSO auth plus the `hasStoredEbayWriteScope` preflight (HTTP 403 `EBAY_WRITE_SCOPE_REQUIRED`).
+   - Body `{ dry_run?, item_ids? }`. Candidates: `status = 'Listed'`, non-empty `ebay_listing_id`, no recorded `ebay_offer_id`, and no `bundle_parent_id` so only the bundle parent listing is migrated.
+   - `dry_run: true` classifies candidates as `already_migrated` or `migratable` using read-only `getOffers` lookups and never mutates eBay or D1 offer state.
+   - Live mode calls `bulkMigrateListings` in batches of max 5, resolves missing offer IDs through `getOffers` by returned SKU, and persists `ebay_offer_id`, `ebay_inventory_sku`, `ebay_offer_synced_at` through a nullable-guarded UPDATE (`AND (ebay_offer_id IS NULL OR ebay_offer_id = '')`) executed via `env.DB.batch()`.
+   - Idempotent re-run: rejected listings that already have an offer are counted as `already_migrated`.
+   - Logs a per-run summary to `outpost_sync_history` with `sync_type = 'ebay_migration'` (status `success`, `partial`, or `failed`); `last_ebay_sync_at` is never touched.
+
+6. **Coverage**:
+   - `tests/ebay-create-listing.test.js` rewritten to Sell Inventory REST stubs (create sequence, aspects, condition enums, image 400 gate, Business Policies fail-fast, revise, ended-listing republish).
+   - `tests/ebay-phase2c-inventory-writes.test.js` covers location create/enable, 5-item migration chunking, price/SKU/revise flows, SKU conflict 409, Trading fallback flag gating, `migrate-listings` dry_run, 7-item batch migration, partial failure logging, scope preflight 403, and D1 0020 column checks.
+   - `tests/item-detail-fields.test.js` adds a 0020 column budget check; `tests/t05-route-table-shadowing.test.js` asserts 99 routes. Full suite: 860 tests, 184 suites, 860 pass.
+
+7. **Pending Owner Steps (Gated)**:
+   - Remote D1 migration 0020 has not been executed and `npm run deploy` has not been run. Phase D (XML dead-code removal) remains deferred until live legacy listings are migrated.
+

@@ -464,7 +464,7 @@ async function ebayRestGetJson(url, accessToken, timeoutMs = DEFAULT_EXTERNAL_TI
  * Sell Inventory API getOffers. The eBay contract requires the sku query parameter:
  * listing_id filtering and unparameterized global listing are not supported.
  */
-async function getInventoryOffersBySku(env, accessToken, sku, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
+export async function getInventoryOffersBySku(env, accessToken, sku, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
   const cleanSku = String(sku || '').trim();
   if (!cleanSku) return [];
   const url = `${getEbayApiBase(env)}/sell/inventory/v1/offer?sku=${encodeURIComponent(cleanSku)}&limit=10&offset=0`;
@@ -474,7 +474,7 @@ async function getInventoryOffersBySku(env, accessToken, sku, timeoutMs = DEFAUL
 }
 
 /** Sell Inventory API getInventoryItem by SKU. */
-async function getInventoryItemBySku(env, accessToken, sku, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
+export async function getInventoryItemBySku(env, accessToken, sku, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
   const cleanSku = String(sku || '').trim();
   if (!cleanSku) return null;
   const url = `${getEbayApiBase(env)}/sell/inventory/v1/inventory_item/${encodeURIComponent(cleanSku)}`;
@@ -507,6 +507,392 @@ async function resolveLocalSkuForListing(env, listingId) {
   return null;
 }
 
+
+// --- Sell Inventory API write helpers (eBay Phase 2C) ---
+
+export const EBAY_INVENTORY_LOCATION_KEY = 'outpost-default';
+export const EBAY_BULK_MIGRATE_MAX_IDS = 5;
+const EBAY_INVENTORY_REQUEST_ATTEMPTS = 3;
+const EBAY_INVENTORY_LOCATION_DEFAULTS = {
+  name: 'Outpost Default Location',
+  addressLine1: 'Decatur, GA 30033',
+  city: 'Decatur',
+  stateOrProvince: 'GA',
+  postalCode: '30033',
+  country: 'US'
+};
+
+/**
+ * Sends a JSON request to a Sell Inventory endpoint through fetchWithTimeout with 429/503 backoff.
+ * Non-2xx responses throw buildEbayRestError with statusCode and ebayErrors attached.
+ */
+async function ebayRestSendJson(accessToken, method, url, body = null, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS, maxAttempts = EBAY_INVENTORY_REQUEST_ATTEMPTS) {
+  let lastError = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const res = await fetchWithTimeout(url, {
+      method,
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        'Content-Language': 'en-US'
+      },
+      body: body === null || body === undefined ? undefined : JSON.stringify(body)
+    }, timeoutMs);
+
+    if (res.status === 429 || res.status === 503) {
+      const payload = await res.json().catch(() => null);
+      lastError = buildEbayRestError(res.status, payload, `eBay API rate limited or unavailable (${res.status})`);
+      if (attempt === maxAttempts - 1) throw lastError;
+      const retryAfterMs = parseRetryAfterMs(res);
+      await sleepMs(retryAfterMs != null ? retryAfterMs : Math.min(300 * (2 ** attempt), 2400));
+      continue;
+    }
+
+    const rawText = await res.text().catch(() => '');
+    let payload = null;
+    if (rawText) {
+      try { payload = JSON.parse(rawText); } catch (_) { payload = null; }
+    }
+    if (!res.ok) {
+      const restError = buildEbayRestError(res.status, payload, `eBay ${method} request failed (${res.status})`);
+      if (!payload && rawText) {
+        const snippet = String(rawText).trim().slice(0, 300);
+        restError.rawBodySnippet = snippet;
+        if (snippet && restError.message === `eBay ${method} request failed (${res.status})`) {
+          restError.message = `${restError.message}: ${snippet}`;
+        }
+      }
+      throw restError;
+    }
+    return payload || {};
+  }
+  throw lastError || new Error('eBay API request failed');
+}
+
+/**
+ * Ensures the deterministic Sell Inventory merchant location exists and is enabled.
+ * Uses the existing Decatur, GA 30033 seller defaults from createEbayListing.
+ */
+export async function ensureInventoryLocation(env, accessToken, key = EBAY_INVENTORY_LOCATION_KEY, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
+  const cleanKey = String(key || '').trim() || EBAY_INVENTORY_LOCATION_KEY;
+  const base = `${getEbayApiBase(env)}/sell/inventory/v1/location/${encodeURIComponent(cleanKey)}`;
+  const existing = await ebayRestGetJson(base, accessToken, timeoutMs);
+  if (existing.ok) {
+    return { success: true, key: cleanKey, created: false, enabled: true };
+  }
+  if (existing.status !== 404) {
+    return { success: false, key: cleanKey, created: false, enabled: false, status: existing.status };
+  }
+
+  await ebayRestSendJson(accessToken, 'POST', base, {
+    locationTypes: ['WAREHOUSE'],
+    name: EBAY_INVENTORY_LOCATION_DEFAULTS.name,
+    merchantLocationStatus: 'ENABLED',
+    address: {
+      addressLine1: EBAY_INVENTORY_LOCATION_DEFAULTS.addressLine1,
+      city: EBAY_INVENTORY_LOCATION_DEFAULTS.city,
+      stateOrProvince: EBAY_INVENTORY_LOCATION_DEFAULTS.stateOrProvince,
+      postalCode: EBAY_INVENTORY_LOCATION_DEFAULTS.postalCode,
+      country: EBAY_INVENTORY_LOCATION_DEFAULTS.country
+    }
+  }, timeoutMs);
+  await ebayRestSendJson(accessToken, 'POST', `${base}/enable`, {}, timeoutMs);
+  return { success: true, key: cleanKey, created: true, enabled: true };
+}
+
+/** PUT /sell/inventory/v1/inventory_item/{sku}: create or replace an inventory item. */
+export async function createOrReplaceInventoryItem(env, accessToken, sku, payload = {}, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
+  const cleanSku = String(sku || '').trim();
+  if (!cleanSku) throw new Error('Inventory API SKU is required');
+  const url = `${getEbayApiBase(env)}/sell/inventory/v1/inventory_item/${encodeURIComponent(cleanSku)}`;
+  return ebayRestSendJson(accessToken, 'PUT', url, payload || {}, timeoutMs);
+}
+
+/** POST /sell/inventory/v1/offer: creates an unpublished offer and returns { offerId }. */
+export async function createOffer(env, accessToken, payload = {}, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
+  const url = `${getEbayApiBase(env)}/sell/inventory/v1/offer`;
+  return ebayRestSendJson(accessToken, 'POST', url, payload || {}, timeoutMs);
+}
+
+/** PUT /sell/inventory/v1/offer/{offerId}: updates the specified offer fields. */
+export async function updateOffer(env, accessToken, offerId, payload = {}, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
+  const cleanOfferId = String(offerId || '').trim();
+  if (!cleanOfferId) throw new Error('eBay offer ID is required');
+  const url = `${getEbayApiBase(env)}/sell/inventory/v1/offer/${encodeURIComponent(cleanOfferId)}`;
+  return ebayRestSendJson(accessToken, 'PUT', url, payload || {}, timeoutMs);
+}
+
+/** POST /sell/inventory/v1/offer/{offerId}/publish: publishes an offer and returns { listingId }. */
+export async function publishOffer(env, accessToken, offerId, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
+  const cleanOfferId = String(offerId || '').trim();
+  if (!cleanOfferId) throw new Error('eBay offer ID is required');
+  const url = `${getEbayApiBase(env)}/sell/inventory/v1/offer/${encodeURIComponent(cleanOfferId)}/publish`;
+  return ebayRestSendJson(accessToken, 'POST', url, {}, timeoutMs);
+}
+
+/** Normalizes one eBay error object while preserving the diagnostic fields. */
+function normalizeEbayError(errorItem) {
+  if (!errorItem || typeof errorItem !== 'object') {
+    return { errorId: null, domain: null, subdomain: null, category: null, message: String(errorItem ?? ''), longMessage: null, parameters: [] };
+  }
+  return {
+    errorId: errorItem.errorId ?? errorItem.code ?? null,
+    domain: errorItem.domain ?? null,
+    subdomain: errorItem.subdomain ?? null,
+    category: errorItem.category ?? null,
+    message: errorItem.message ?? null,
+    longMessage: errorItem.longMessage ?? null,
+    parameters: Array.isArray(errorItem.parameters) ? errorItem.parameters : []
+  };
+}
+
+function normalizeEbayErrors(list) {
+  return (Array.isArray(list) ? list : []).map(normalizeEbayError);
+}
+
+function mergeEbayErrors(primary, secondary) {
+  const merged = [];
+  const seen = new Set();
+  for (const errorItem of [...primary, ...secondary]) {
+    const key = `${errorItem.errorId ?? ''}|${errorItem.message ?? ''}|${errorItem.longMessage ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push(errorItem);
+  }
+  return merged;
+}
+
+/** Structured server-side diagnostics for failed bulk_migrate_listing entries (no tokens or headers). */
+function logBulkMigrateFailure(listingId, statusCode, errors) {
+  const list = Array.isArray(errors) ? errors : [];
+  if (list.length === 0) {
+    console.error(`[tokenHelper] bulk_migrate_listing failed listingId=${listingId} statusCode=${statusCode ?? 'unknown'} errorId=unknown message=unknown parameters=[]`);
+    return;
+  }
+  for (const errorItem of list) {
+    let parameters = '[]';
+    try { parameters = JSON.stringify(errorItem?.parameters || []); } catch (_) { parameters = '[]'; }
+    const message = String(errorItem?.longMessage || errorItem?.message || 'unknown').replace(/\s+/g, ' ').slice(0, 300);
+    console.error(`[tokenHelper] bulk_migrate_listing failed listingId=${listingId} statusCode=${statusCode ?? 'unknown'} errorId=${errorItem?.errorId ?? 'unknown'} message=${message} parameters=${parameters}`);
+  }
+}
+
+/**
+ * Normalizes one eBay bulk_migrate_listing per-listing result while preserving the raw
+ * statusCode, inventoryItems, and normalized errors (per-entry and top-level) so callers
+ * can diagnose 400/409/422 failures and recover existing offers individually.
+ */
+function normalizeBulkMigrateEntry(listingId, entry, topLevelErrors = [], rawBodySnippet = null) {
+  const entryErrors = normalizeEbayErrors(entry?.errors);
+  const topErrors = normalizeEbayErrors(topLevelErrors);
+  const errors = mergeEbayErrors(entryErrors, topErrors);
+  const inventoryItems = Array.isArray(entry?.inventoryItems) ? entry.inventoryItems : [];
+  const rawCode = entry?.statusCode;
+  const statusCode = rawCode !== null && rawCode !== undefined && rawCode !== '' && Number.isFinite(Number(rawCode))
+    ? Number(rawCode)
+    : null;
+  let status = String(entry?.status || '').trim().toUpperCase();
+  if (!status) {
+    if (statusCode === 200 || statusCode === 201) status = 'SUCCESS';
+    else if (statusCode === 409) status = 'CONFLICT';
+    else status = 'FAILURE';
+  }
+  const firstError = errors[0] || null;
+  const firstItem = inventoryItems[0] || null;
+  const itemSku = typeof firstItem === 'string'
+    ? firstItem
+    : (firstItem?.sku || firstItem?.inventoryItem?.sku || null);
+  return {
+    listingId,
+    status,
+    statusCode,
+    message: entry?.message || firstError?.longMessage || firstError?.message || null,
+    sku: entry?.sku ? String(entry.sku).trim() : (itemSku ? String(itemSku).trim() : null),
+    offerId: entry?.offerId ? String(entry.offerId).trim() : null,
+    inventoryItems,
+    errors,
+    topLevelErrors: topErrors,
+    rawBodySnippet: rawBodySnippet || entry?.rawBodySnippet || null
+  };
+}
+
+/**
+ * POST /sell/inventory/v1/bulk_migrate_listing in chunks of at most 5 listing IDs.
+ * Returns one normalized entry per listing ID:
+ * { listingId, status, statusCode, message, sku, offerId, inventoryItems, errors, topLevelErrors, rawBodySnippet }.
+ * Every non-2xx response body (400, 409, 422, 5xx) as well as 207 is parsed per listing instead of
+ * falling back to a bare status string; per-entry responses[].errors and top-level errors[] are
+ * both preserved. Failed chunk requests synthesize FAILURE entries with the parsed errors so
+ * callers can diagnose them and log partial runs.
+ */
+export async function bulkMigrateListings(env, accessToken, listingIds = [], timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
+  const cleanIds = Array.from(new Set(
+    (Array.isArray(listingIds) ? listingIds : []).map(id => String(id || '').trim()).filter(Boolean)
+  ));
+  if (cleanIds.length === 0) return [];
+  const url = `${getEbayApiBase(env)}/sell/inventory/v1/bulk_migrate_listing`;
+  const results = [];
+
+  for (let i = 0; i < cleanIds.length; i += EBAY_BULK_MIGRATE_MAX_IDS) {
+    const chunk = cleanIds.slice(i, i + EBAY_BULK_MIGRATE_MAX_IDS);
+    let payload = null;
+    let requestError = null;
+    try {
+      payload = await ebayRestSendJson(accessToken, 'POST', url, {
+        requests: chunk.map(listingId => ({ listingId }))
+      }, timeoutMs);
+    } catch (e) {
+      requestError = e;
+      payload = e?.payload || null;
+    }
+
+    const statusFromError = requestError && Number.isFinite(Number(requestError.statusCode))
+      ? Number(requestError.statusCode)
+      : null;
+    const responses = Array.isArray(payload?.responses) ? payload.responses : [];
+    const topLevelErrors = Array.isArray(payload?.errors)
+      ? payload.errors
+      : (Array.isArray(requestError?.ebayErrors) ? requestError.ebayErrors : []);
+    const rawBodySnippet = requestError?.rawBodySnippet || null;
+
+    for (const listingId of chunk) {
+      const entry = responses.find(r => String(r?.listingId || '').trim() === listingId) || null;
+      let normalized = null;
+      if (entry) {
+        normalized = normalizeBulkMigrateEntry(listingId, entry, topLevelErrors, rawBodySnippet);
+      } else if (requestError) {
+        normalized = normalizeBulkMigrateEntry(listingId, {
+          listingId,
+          statusCode: statusFromError,
+          errors: []
+        }, topLevelErrors, rawBodySnippet);
+        if (!normalized.message) normalized.message = requestError.message || null;
+        if (rawBodySnippet) normalized.rawBodySnippet = rawBodySnippet;
+      } else {
+        normalized = {
+          listingId,
+          status: 'FAILURE',
+          statusCode: null,
+          message: 'eBay returned no migration result for this listing',
+          sku: null,
+          offerId: null,
+          inventoryItems: [],
+          errors: [],
+          topLevelErrors: [],
+          rawBodySnippet: null
+        };
+      }
+      if (normalized.status !== 'SUCCESS' && normalized.status !== 'WARNING') {
+        logBulkMigrateFailure(listingId, normalized.statusCode, normalized.errors);
+      }
+      results.push(normalized);
+    }
+  }
+  return results;
+}
+
+/**
+ * Resolves the eBay inventory SKU for a listing id: explicit hint, then D1 ebay_inventory_sku,
+ * then the Outpost SKU, then the ebay_active_listings cache. Fail-open: returns null when unknown.
+ */
+async function resolveInventorySkuForListing(env, listingId, skuHint = null) {
+  const hinted = String(skuHint || '').trim();
+  if (hinted) return hinted;
+  const cleanId = String(listingId || '').trim();
+  if (!cleanId || !env?.DB) return null;
+
+  try {
+    const row = await env.DB.prepare(
+      `SELECT ebay_inventory_sku, sku FROM auction_items WHERE ebay_listing_id = ? LIMIT 1`
+    ).bind(cleanId).first();
+    if (row) {
+      const stored = String(row.ebay_inventory_sku || '').trim();
+      if (stored) return stored;
+      const local = String(row.sku || '').trim();
+      if (local) return local;
+    }
+  } catch (_) {}
+
+  return resolveLocalSkuForListing(env, cleanId);
+}
+
+/**
+ * Resolves the Sell Inventory offer for a listing id. getOffers always requires the sku query
+ * parameter (never listing_id and never an unparameterized call), then matches listingId.
+ */
+async function resolveOfferForListing(env, accessToken, listingId, { skuHint = null, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS } = {}) {
+  const cleanId = String(listingId || '').trim();
+  const sku = await resolveInventorySkuForListing(env, cleanId, skuHint);
+  if (!sku) return { sku: null, offerId: null, offers: [] };
+  const offers = await getInventoryOffersBySku(env, accessToken, sku, timeoutMs);
+  const matched = offers.find(o => String(o?.listing?.listingId || o?.listingId || '').trim() === cleanId) || null;
+  return { sku, offerId: matched?.offerId || null, offers };
+}
+
+/**
+ * Pre-flight SKU collision guard: throws a 409-style error when another listing already owns
+ * an offer under this SKU. Never overwrites another listing's inventory item.
+ */
+async function ensureSkuNotOwnedByOtherListing(env, accessToken, sku, allowedListingId = null) {
+  const cleanSku = String(sku || '').trim();
+  if (!cleanSku) return;
+  const cleanAllowed = String(allowedListingId || '').trim();
+  const offers = await getInventoryOffersBySku(env, accessToken, cleanSku);
+  const other = offers.find(o => {
+    const lid = String(o?.listing?.listingId || o?.listingId || '').trim();
+    return lid && lid !== cleanAllowed;
+  }) || null;
+  if (other) {
+    const ownerId = String(other?.listing?.listingId || other?.listingId || '').trim();
+    const err = new Error(`SKU '${cleanSku}' is already used by another eBay listing (#${ownerId}). Change the Outpost SKU before publishing.`);
+    err.statusCode = 409;
+    err.code = 'EBAY_SKU_CONFLICT';
+    throw err;
+  }
+}
+
+const INVENTORY_CONDITION_BY_ID = {
+  '1000': 'NEW',
+  '1500': 'NEW_OTHER',
+  '2750': 'LIKE_NEW',
+  '3000': 'USED_GOOD',
+  '4000': 'USED_VERY_GOOD',
+  '5000': 'USED_GOOD',
+  '6000': 'USED_ACCEPTABLE',
+  '7000': 'FOR_PARTS_OR_NOT_WORKING'
+};
+
+/** Maps the legacy numeric ConditionID / condition text onto a Sell Inventory condition enum. */
+export function resolveInventoryConditionEnum(conditionId, conditionText) {
+  const id = resolveEbayConditionId(conditionId, conditionText);
+  return INVENTORY_CONDITION_BY_ID[String(id)] || 'USED_GOOD';
+}
+
+/** Builds the Sell Inventory product.aspects object from the shared item specifics list. */
+function buildInventoryAspects(listingData = {}, cleanSku = '') {
+  const aspects = {};
+  for (const spec of buildEbayItemSpecificsList(listingData, cleanSku)) {
+    const name = String(spec?.name || '').trim();
+    const value = String(spec?.value || '').trim();
+    if (!name || !value) continue;
+    if (!aspects[name]) aspects[name] = [];
+    if (!aspects[name].includes(value)) aspects[name].push(value);
+  }
+  return aspects;
+}
+
+/** Builds the PUT /sell/inventory/v1/inventory_item/{sku} payload for a new listing. */
+function buildInventoryItemPayload({ title, descriptionHtml, pictureUrls, quantity, conditionEnum, aspects }) {
+  const product = { title, description: descriptionHtml };
+  if (Array.isArray(pictureUrls) && pictureUrls.length > 0) product.imageUrls = pictureUrls.slice(0, 24);
+  if (aspects && Object.keys(aspects).length > 0) product.aspects = aspects;
+  return {
+    availability: { shipToLocationAvailability: { quantity } },
+    condition: conditionEnum,
+    product
+  };
+}
 
 /** Maps a Sell Inventory offer status onto the Outpost listing status vocabulary. */
 function mapInventoryListingStatus(offerStatus) {
@@ -1771,13 +2157,18 @@ export function xmlEscape(s) {
 /**
  * Updates the Custom Label (SKU) on an existing eBay listing using Trading API ReviseFixedPriceItem / ReviseItem.
  *
+ * Sends a SKU-only <Item> payload (ItemID + SKU). Besides the updateEbayListingSku Trading fallback,
+ * migrate-listings uses this to backfill missing SKUs on live legacy listings before
+ * POST /sell/inventory/v1/bulk_migrate_listing, which accepts only listingId (no sku field) and
+ * fails with errorId 25002 when the listing SKU is null or empty.
+ *
  * @param {object} env - Cloudflare Worker env
  * @param {string} accessToken - eBay user OAuth access token
  * @param {string} listingId - eBay Item ID (12 digits)
  * @param {string} sku - Custom Label / SKU string (max 50 chars)
  * @returns {Promise<{ success: boolean, message?: string, ack?: string }>}
  */
-export async function updateEbayListingSku(env, accessToken, listingId, sku) {
+export async function updateEbayListingSkuViaTrading(env, accessToken, listingId, sku) {
   const cleanId = String(listingId).replace(/[^0-9]/g, '');
   if (!cleanId) throw new Error('Invalid eBay Listing ID');
   const cleanSku = String(sku || '').trim().slice(0, 50);
@@ -1845,6 +2236,109 @@ export async function updateEbayListingSku(env, accessToken, listingId, sku) {
 }
 
 /**
+ * Updates the Custom Label (SKU) on an existing eBay listing through the Sell Inventory API.
+ * Ensures a Sell Inventory offer exists (single-listing bulk migration when missing), blocks SKU
+ * collisions with another listing or inventory item, copies the inventory item to the new SKU,
+ * and reassigns the offer SKU. Falls back to Trading only for unmigrated/ineligible listings
+ * while EBAY_TRADING_READ_FALLBACK is enabled.
+ *
+ * @returns {Promise<{ success: boolean, message?: string, ack?: string, inventory_sku?: string, offer_id?: string }>}
+ */
+export async function updateEbayListingSku(env, accessToken, listingId, sku, currentSkuHint = null) {
+  const cleanId = String(listingId).replace(/[^0-9]/g, '');
+  if (!cleanId) throw new Error('Invalid eBay Listing ID');
+  const cleanSku = String(sku || '').trim().slice(0, 50);
+  if (!cleanSku) throw new Error('SKU cannot be empty');
+
+  let offer = await resolveOfferForListing(env, accessToken, cleanId, { skuHint: currentSkuHint });
+  if (!offer.offerId) {
+    const migrateResults = await bulkMigrateListings(env, accessToken, [cleanId]);
+    const entry = migrateResults[0] || null;
+    if (entry && (entry.status === 'SUCCESS' || entry.status === 'WARNING')) {
+      offer = await resolveOfferForListing(env, accessToken, cleanId, { skuHint: entry.sku || currentSkuHint || null });
+    }
+    if (!offer.offerId) {
+      if (isEbayTradingReadFallbackEnabled(env)) {
+        return updateEbayListingSkuViaTrading(env, accessToken, listingId, sku);
+      }
+      const reason = entry?.message || 'no Sell Inventory offer exists and migration was rejected';
+      const err = new Error(`Listing #${cleanId} cannot be updated through the eBay Sell Inventory API (${reason}). Auction, variation, or ineligible listings cannot be revised.`);
+      err.statusCode = 409;
+      err.code = 'EBAY_LISTING_NOT_MIGRATED';
+      throw err;
+    }
+  }
+
+  const currentInventorySku = String(offer.sku || currentSkuHint || '').trim();
+  if (currentInventorySku === cleanSku) {
+    return {
+      success: true,
+      message: `SKU '${cleanSku}' is already set on eBay listing #${cleanId}`,
+      ack: 'Success',
+      inventory_sku: cleanSku,
+      offer_id: offer.offerId
+    };
+  }
+
+  // Collision guard: never overwrite an inventory item or offer that belongs to another listing
+  const existingOffers = await getInventoryOffersBySku(env, accessToken, cleanSku);
+  const otherListing = existingOffers.find(o => {
+    const lid = String(o?.listing?.listingId || o?.listingId || '').trim();
+    return lid && lid !== cleanId;
+  }) || null;
+  if (otherListing) {
+    const ownerId = String(otherListing?.listing?.listingId || otherListing?.listingId || '').trim();
+    const err = new Error(`SKU '${cleanSku}' is already used by another eBay listing (#${ownerId}). Choose a different SKU.`);
+    err.statusCode = 409;
+    err.code = 'EBAY_SKU_CONFLICT';
+    throw err;
+  }
+  const existingItem = await getInventoryItemBySku(env, accessToken, cleanSku);
+  if (existingItem) {
+    const err = new Error(`SKU '${cleanSku}' already exists as an eBay inventory item. Choose a different SKU.`);
+    err.statusCode = 409;
+    err.code = 'EBAY_SKU_CONFLICT';
+    throw err;
+  }
+
+  const sourceItem = currentInventorySku ? await getInventoryItemBySku(env, accessToken, currentInventorySku) : null;
+  if (!sourceItem) {
+    const err = new Error(`eBay inventory item for SKU '${currentInventorySku || 'unknown'}' was not found. Run Sync or migrate the listing first.`);
+    err.statusCode = 404;
+    err.code = 'EBAY_INVENTORY_ITEM_NOT_FOUND';
+    throw err;
+  }
+  const copiedItem = { ...sourceItem };
+  delete copiedItem.sku;
+  await createOrReplaceInventoryItem(env, accessToken, cleanSku, copiedItem);
+
+  try {
+    await updateOffer(env, accessToken, offer.offerId, { sku: cleanSku });
+  } catch (e) {
+    // Compensating cleanup: delete the copied inventory item when the offer reassignment fails
+    try {
+      const deleteUrl = `${getEbayApiBase(env)}/sell/inventory/v1/inventory_item/${encodeURIComponent(cleanSku)}`;
+      await fetchWithTimeout(deleteUrl, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }
+      }, DEFAULT_EXTERNAL_TIMEOUT_MS);
+    } catch (_) {}
+    if (isEbayTradingReadFallbackEnabled(env)) {
+      return updateEbayListingSkuViaTrading(env, accessToken, listingId, sku);
+    }
+    throw e;
+  }
+
+  return {
+    success: true,
+    message: `SKU '${cleanSku}' successfully pushed to eBay listing #${cleanId}`,
+    ack: 'Success',
+    inventory_sku: cleanSku,
+    offer_id: offer.offerId
+  };
+}
+
+/**
  * Updates the Buy-It-Now or Start Price on an active eBay listing via the eBay Trading API
  * (ReviseFixedPriceItem / ReviseItem).
  *
@@ -1854,7 +2348,7 @@ export async function updateEbayListingSku(env, accessToken, listingId, sku) {
  * @param {number|string} newPrice - Target price in USD
  * @returns {Promise<{ success: boolean, message?: string, ack?: string, price: string }>}
  */
-export async function updateEbayListingPrice(env, accessToken, listingId, newPrice) {
+async function updateEbayListingPriceViaTrading(env, accessToken, listingId, newPrice) {
   const cleanId = String(listingId).replace(/[^0-9]/g, '');
   if (!cleanId) throw new Error('Invalid eBay Listing ID');
   const numPrice = Number(newPrice);
@@ -1920,6 +2414,53 @@ export async function updateEbayListingPrice(env, accessToken, listingId, newPri
   } else {
     throw new Error(errMsg || `eBay returned Ack=${ack} when revising price`);
   }
+}
+
+/**
+ * Updates the Buy-It-Now / listing price on an active eBay listing through the Sell Inventory API
+ * by updating pricingSummary.price on the offer. Resolves the offer from D1 / getOffers by SKU,
+ * migrating a single legacy listing when needed. Falls back to Trading only for unmigrated or
+ * ineligible listings while EBAY_TRADING_READ_FALLBACK is enabled.
+ *
+ * @returns {Promise<{ success: boolean, message?: string, ack?: string, price: string, offer_id?: string }>}
+ */
+export async function updateEbayListingPrice(env, accessToken, listingId, newPrice, skuHint = null) {
+  const cleanId = String(listingId).replace(/[^0-9]/g, '');
+  if (!cleanId) throw new Error('Invalid eBay Listing ID');
+  const numPrice = Number(newPrice);
+  if (isNaN(numPrice) || numPrice <= 0) throw new Error('Price must be a positive number');
+  const formattedPrice = numPrice.toFixed(2);
+
+  let offer = await resolveOfferForListing(env, accessToken, cleanId, { skuHint });
+  if (!offer.offerId) {
+    const migrateResults = await bulkMigrateListings(env, accessToken, [cleanId]);
+    const entry = migrateResults[0] || null;
+    if (entry && (entry.status === 'SUCCESS' || entry.status === 'WARNING')) {
+      offer = await resolveOfferForListing(env, accessToken, cleanId, { skuHint: entry.sku || skuHint || null });
+    }
+    if (!offer.offerId) {
+      if (isEbayTradingReadFallbackEnabled(env)) {
+        return updateEbayListingPriceViaTrading(env, accessToken, listingId, newPrice);
+      }
+      const reason = entry?.message || 'no Sell Inventory offer exists and migration was rejected';
+      const err = new Error(`Listing #${cleanId} cannot be repriced through the eBay Sell Inventory API (${reason}). Auction, variation, or ineligible listings cannot be revised.`);
+      err.statusCode = 409;
+      err.code = 'EBAY_LISTING_NOT_MIGRATED';
+      throw err;
+    }
+  }
+
+  await updateOffer(env, accessToken, offer.offerId, {
+    pricingSummary: { price: { currency: 'USD', value: formattedPrice } }
+  });
+
+  return {
+    success: true,
+    message: `Price successfully updated to $${formattedPrice} on eBay listing #${cleanId}`,
+    ack: 'Success',
+    price: formattedPrice,
+    offer_id: offer.offerId
+  };
 }
 
 /**
@@ -2034,7 +2575,7 @@ function resolveEbayObjectType(listingData = {}) {
   return '';
 }
 
-function buildEbayItemSpecificsXml(listingData = {}, cleanSku = '') {
+function buildEbayItemSpecificsList(listingData = {}, cleanSku = '') {
   const specificsList = [];
   const brandVal = listingData.brand || 'Unbranded';
   specificsList.push({ name: 'Brand', value: brandVal });
@@ -2081,6 +2622,11 @@ function buildEbayItemSpecificsXml(listingData = {}, cleanSku = '') {
     }
   }
 
+  return specificsList;
+}
+
+function buildEbayItemSpecificsXml(listingData = {}, cleanSku = '') {
+  const specificsList = buildEbayItemSpecificsList(listingData, cleanSku);
   if (specificsList.length === 0) return '';
   return `
     <ItemSpecifics>
@@ -2281,7 +2827,7 @@ async function discoverTradingFlatShippingService(tradingEndpoint, accessToken) 
  * @param {object} listingData - Updated listing fields
  * @returns {Promise<{ success: boolean, action: string, listing_id: string, ebay_url: string, price: string, title: string, ack: string }>}
  */
-export async function reviseEbayListing(env, accessToken, listingId, listingData = {}) {
+async function reviseEbayListingViaTrading(env, accessToken, listingId, listingData = {}) {
   if (!accessToken) throw new Error('eBay access token is required');
   const cleanId = String(listingId || '').replace(/[^0-9]/g, '');
   if (!cleanId) throw new Error('Invalid eBay Listing ID');
@@ -2389,6 +2935,151 @@ export async function reviseEbayListing(env, accessToken, listingId, listingData
   throw err;
 }
 
+/**
+ * Merges listing revisions into the existing Sell Inventory item and replaces it by SKU.
+ * Retries without product.aspects when eBay rejects a category-specific aspect payload.
+ */
+async function updateInventoryItemForRevise(env, accessToken, inventorySku, { title, descriptionHtml, pictureUrls, quantity, conditionEnum, aspects }) {
+  const existing = await getInventoryItemBySku(env, accessToken, inventorySku);
+  if (!existing) {
+    const err = new Error(`eBay inventory item for SKU '${inventorySku}' was not found. Run Sync or migrate the listing first.`);
+    err.statusCode = 404;
+    err.code = 'EBAY_INVENTORY_ITEM_NOT_FOUND';
+    throw err;
+  }
+
+  const existingProduct = existing.product || {};
+  const mergedProduct = { ...existingProduct };
+  if (title) mergedProduct.title = title;
+  if (descriptionHtml) mergedProduct.description = descriptionHtml;
+  if (Array.isArray(pictureUrls) && pictureUrls.length > 0) mergedProduct.imageUrls = pictureUrls.slice(0, 24);
+  if (aspects && Object.keys(aspects).length > 0) {
+    mergedProduct.aspects = { ...(existingProduct.aspects || {}), ...aspects };
+  }
+
+  const payload = { ...existing, product: mergedProduct };
+  delete payload.sku;
+  if (conditionEnum) payload.condition = conditionEnum;
+  if (quantity != null) {
+    payload.availability = {
+      ...(existing.availability || {}),
+      shipToLocationAvailability: {
+        ...(existing.availability?.shipToLocationAvailability || {}),
+        quantity
+      }
+    };
+  }
+
+  try {
+    await createOrReplaceInventoryItem(env, accessToken, inventorySku, payload);
+  } catch (e) {
+    const hasAspects = Boolean(mergedProduct.aspects && Object.keys(mergedProduct.aspects).length > 0);
+    if (hasAspects && /aspect/i.test(e?.message || '')) {
+      const retryPayload = { ...payload, product: { ...mergedProduct } };
+      delete retryPayload.product.aspects;
+      await createOrReplaceInventoryItem(env, accessToken, inventorySku, retryPayload);
+      return;
+    }
+    throw e;
+  }
+}
+
+/**
+ * Revises an existing active eBay listing through the Sell Inventory API: updates the inventory
+ * item (title, description, aspects, condition, images, quantity) and the offer (price,
+ * description, quantity, category). Migrates a single legacy listing when no offer exists.
+ * Falls back to Trading only for unmigrated or ineligible listings while
+ * EBAY_TRADING_READ_FALLBACK is enabled.
+ *
+ * @returns {Promise<{ success: boolean, action: string, listing_id: string, ebay_url: string, price: string, title: string, ack: string, offer_id?: string, inventory_sku?: string }>}
+ */
+export async function reviseEbayListing(env, accessToken, listingId, listingData = {}) {
+  if (!accessToken) throw new Error('eBay access token is required');
+  const cleanId = String(listingId || '').replace(/[^0-9]/g, '');
+  if (!cleanId) throw new Error('Invalid eBay Listing ID');
+
+  const title = listingData.title ? normalizeTradingTitle(listingData.title) : '';
+  const numPrice = listingData.price != null ? Number(listingData.price) : null;
+  if (numPrice !== null && (isNaN(numPrice) || numPrice <= 0)) {
+    throw new Error('Listing price must be a positive number');
+  }
+  const formattedPrice = numPrice !== null ? numPrice.toFixed(2) : null;
+  const cleanSku = String(listingData.sku || '').trim().slice(0, 50);
+  const rawHtml = listingData.descriptionHtml || listingData.htmlBody || listingData.description || '';
+  const descriptionHtml = rawHtml ? String(rawHtml) : '';
+  const quantity = listingData.quantity != null ? Math.max(1, parseInt(listingData.quantity, 10) || 1) : null;
+
+  let pictureUrls = [];
+  if (Array.isArray(listingData.pictureUrls) && listingData.pictureUrls.length > 0) {
+    pictureUrls = listingData.pictureUrls.map(u => String(u).trim()).filter(Boolean);
+  } else if (listingData.imageUrl || listingData.image_url) {
+    pictureUrls = [String(listingData.imageUrl || listingData.image_url).trim()].filter(Boolean);
+  }
+
+  let offer = await resolveOfferForListing(env, accessToken, cleanId, { skuHint: cleanSku || null });
+  if (!offer.offerId) {
+    const migrateResults = await bulkMigrateListings(env, accessToken, [cleanId]);
+    const entry = migrateResults[0] || null;
+    if (entry && (entry.status === 'SUCCESS' || entry.status === 'WARNING')) {
+      offer = await resolveOfferForListing(env, accessToken, cleanId, { skuHint: entry.sku || cleanSku || null });
+    }
+    if (!offer.offerId) {
+      if (isEbayTradingReadFallbackEnabled(env)) {
+        return reviseEbayListingViaTrading(env, accessToken, listingId, listingData);
+      }
+      const reason = entry?.message || 'no Sell Inventory offer exists and migration was rejected';
+      const err = new Error(`Listing #${cleanId} cannot be revised through the eBay Sell Inventory API (${reason}). Auction, variation, or ineligible listings cannot be revised.`);
+      err.statusCode = 409;
+      err.code = 'EBAY_LISTING_NOT_MIGRATED';
+      throw err;
+    }
+  }
+
+  const inventorySku = String(offer.sku || cleanSku || '').trim();
+  if (!inventorySku) {
+    const err = new Error(`Unable to resolve the eBay inventory SKU for listing #${cleanId}.`);
+    err.statusCode = 422;
+    err.code = 'EBAY_INVENTORY_SKU_MISSING';
+    throw err;
+  }
+
+  const conditionEnum = (listingData.conditionId != null || listingData.condition)
+    ? resolveInventoryConditionEnum(listingData.conditionId, listingData.condition)
+    : null;
+  const aspects = buildInventoryAspects(listingData, inventorySku);
+
+  await updateInventoryItemForRevise(env, accessToken, inventorySku, {
+    title,
+    descriptionHtml,
+    pictureUrls,
+    quantity,
+    conditionEnum,
+    aspects
+  });
+
+  const explicitCategoryId = String(listingData.categoryId || listingData.category_id || '').trim();
+  const offerUpdate = {};
+  if (formattedPrice) offerUpdate.pricingSummary = { price: { currency: 'USD', value: formattedPrice } };
+  if (descriptionHtml) offerUpdate.listingDescription = descriptionHtml;
+  if (quantity != null) offerUpdate.availableQuantity = quantity;
+  if (explicitCategoryId) offerUpdate.categoryId = explicitCategoryId;
+  if (Object.keys(offerUpdate).length > 0) {
+    await updateOffer(env, accessToken, offer.offerId, offerUpdate);
+  }
+
+  return {
+    success: true,
+    action: 'revised',
+    listing_id: cleanId,
+    ebay_url: `https://www.ebay.com/itm/${cleanId}`,
+    price: formattedPrice || '',
+    title: title,
+    ack: 'Success',
+    offer_id: offer.offerId,
+    inventory_sku: inventorySku
+  };
+}
+
 async function suggestEbayLeafCategory(tradingEndpoint, accessToken, query, isSandbox = false) {
   const cleanQuery = String(query || '')
     .replace(/["'🖋️🏆🎸⚾🏈🏀🏒]/g, ' ')
@@ -2453,6 +3144,155 @@ async function suggestEbayLeafCategory(tradingEndpoint, accessToken, query, isSa
 }
 
 /**
+ * Creates a new fixed-price Buy-It-Now listing through the eBay Sell Inventory API:
+ * ensure location -> resolve Business Policies -> resolve leaf category -> inventory item ->
+ * offer -> publish. Requires a SKU and at least one real image URL.
+ *
+ * @param {object} env - Cloudflare Worker env
+ * @param {string} accessToken - eBay user OAuth access token
+ * @param {object} listingData - Listing parameters
+ * @returns {Promise<{ success: boolean, action: string, listing_id: string, ebay_url: string, price: string, title: string, ack: string, offer_id: string, inventory_sku: string }>}
+ */
+export async function createEbayListing(env, accessToken, listingData = {}) {
+  if (!accessToken) throw new Error('eBay access token is required');
+
+  const rawTitle = String(listingData.title || '').trim();
+  if (!rawTitle) throw new Error('Listing title is required');
+
+  const title = normalizeTradingTitle(rawTitle);
+
+  const numPrice = Number(listingData.price);
+  if (isNaN(numPrice) || numPrice <= 0) {
+    throw new Error('Listing price must be a positive number');
+  }
+  const formattedPrice = numPrice.toFixed(2);
+
+  const cleanSku = String(listingData.sku || '').trim().slice(0, 50);
+  if (!cleanSku) {
+    throw new Error('A SKU is required to publish a listing through the eBay Sell Inventory API');
+  }
+
+  // The Sell Inventory API requires at least one real image URL; no placeholder image URL
+  let pictureUrls = [];
+  if (Array.isArray(listingData.pictureUrls) && listingData.pictureUrls.length > 0) {
+    pictureUrls = listingData.pictureUrls.map(u => String(u).trim()).filter(Boolean);
+  } else if (listingData.imageUrl || listingData.image_url) {
+    pictureUrls = [String(listingData.imageUrl || listingData.image_url).trim()].filter(Boolean);
+  }
+  if (pictureUrls.length === 0) {
+    const imgErr = new Error('At least one item photo is required to publish to eBay. Add an image to this item and try again.');
+    imgErr.statusCode = 400;
+    imgErr.code = 'EBAY_IMAGES_REQUIRED';
+    throw imgErr;
+  }
+
+  // Category resolution: explicit id, else Taxonomy leaf suggestion, else local heuristics
+  let categoryId = String(listingData.categoryId || listingData.category_id || '').trim();
+  if (!categoryId) {
+    const isSandbox = isEbaySandbox(env);
+    const tradingEndpoint = isSandbox ? 'https://api.sandbox.ebay.com/ws/api.dll' : 'https://api.ebay.com/ws/api.dll';
+    categoryId = await suggestEbayLeafCategory(tradingEndpoint, accessToken, `${listingData.category || ''} ${title}`.trim(), isSandbox) || '';
+  }
+  if (!categoryId) {
+    const cat = String(listingData.category || '').toLowerCase();
+    const ttl = title.toLowerCase();
+    if (cat.includes('card') || ttl.includes('card') || ttl.includes('psa') || ttl.includes('bgs') || ttl.includes('beckett')) {
+      categoryId = '213';
+    } else if (cat.includes('media') || cat.includes('book') || cat.includes('dvd')) {
+      categoryId = '267';
+    } else if (cat.includes('electronic') || cat.includes('computer')) {
+      categoryId = '9355';
+    } else {
+      categoryId = '212';
+    }
+  }
+
+  const descriptionHtml = String(listingData.descriptionHtml || listingData.htmlBody || listingData.description || `<p>${title}</p>`);
+  const quantity = Math.max(1, parseInt(listingData.quantity, 10) || 1);
+
+  // Shipping & Policies: Sell Inventory offers require Business Policies
+  const parsedShippingCost = Number(listingData.buyerShippingCost);
+  const isFreeShipping = Boolean(
+    listingData.isFreeShipping ||
+    (Number.isFinite(parsedShippingCost) && parsedShippingCost <= 0)
+  );
+  const sellerProfiles = await resolveSellerBusinessProfiles(env, accessToken, {
+    isFreeShipping,
+    buyerShippingCost: Number.isFinite(parsedShippingCost) && parsedShippingCost > 0 ? parsedShippingCost : 4.95
+  });
+  if (!sellerProfiles) {
+    const policyErr = new Error('eBay Business Policies are required for Sell Inventory listings. Opt in and create Payment, Return, and Shipping policies in eBay Seller Hub, then retry.');
+    policyErr.statusCode = 400;
+    policyErr.code = 'EBAY_BUSINESS_POLICIES_REQUIRED';
+    throw policyErr;
+  }
+
+  // SKU collision pre-check: never overwrite another listing's inventory item
+  await ensureSkuNotOwnedByOtherListing(env, accessToken, cleanSku, listingData.ebayListingId || null);
+
+  // Inventory location prerequisite (deterministic key outpost-default)
+  const location = await ensureInventoryLocation(env, accessToken, listingData.merchantLocationKey || EBAY_INVENTORY_LOCATION_KEY);
+  if (!location.success) {
+    const locErr = new Error('eBay inventory location outpost-default is unavailable. Reconnect eBay or verify Seller Hub location settings.');
+    locErr.statusCode = location.status || 502;
+    locErr.code = 'EBAY_LOCATION_UNAVAILABLE';
+    throw locErr;
+  }
+
+  const conditionEnum = resolveInventoryConditionEnum(listingData.conditionId, listingData.condition);
+  const aspects = buildInventoryAspects(listingData, cleanSku);
+
+  await createOrReplaceInventoryItem(env, accessToken, cleanSku, buildInventoryItemPayload({
+    title,
+    descriptionHtml,
+    pictureUrls,
+    quantity,
+    conditionEnum,
+    aspects
+  }));
+
+  const createdOffer = await createOffer(env, accessToken, {
+    sku: cleanSku,
+    marketplaceId: 'EBAY_US',
+    format: 'FIXED_PRICE',
+    availableQuantity: quantity,
+    categoryId,
+    merchantLocationKey: location.key,
+    listingDescription: descriptionHtml,
+    listingDuration: 'GTC',
+    listingPolicies: {
+      fulfillmentPaymentPolicyId: sellerProfiles.payment.id,
+      fulfillmentShippingPolicyId: sellerProfiles.shipping.id,
+      returnPolicyId: sellerProfiles.returnPolicy.id
+    },
+    pricingSummary: { price: { currency: 'USD', value: formattedPrice } }
+  });
+  const offerId = createdOffer?.offerId ? String(createdOffer.offerId) : '';
+  if (!offerId) {
+    throw new Error('eBay did not return an offer ID when creating the Sell Inventory offer');
+  }
+
+  const published = await publishOffer(env, accessToken, offerId);
+  const itemId = published?.listingId ? String(published.listingId) : '';
+  if (!itemId) {
+    throw new Error('eBay did not return a listing ID when publishing the Sell Inventory offer');
+  }
+
+  return {
+    success: true,
+    action: 'created',
+    listing_id: itemId,
+    ebay_url: `https://www.ebay.com/itm/${itemId}`,
+    price: formattedPrice,
+    title: title,
+    ack: 'Success',
+    offer_id: offerId,
+    inventory_sku: cleanSku
+  };
+}
+
+
+/**
  * Creates a new fixed-price Buy-It-Now listing on eBay via Trading API (AddFixedPriceItem).
  * Automatically resolves seller Business Policies (SellerProfiles) when opted in, or uses
  * compliant inline flat-rate shipping with GeteBayDetails fallback on Error 37.
@@ -2462,7 +3302,7 @@ async function suggestEbayLeafCategory(tradingEndpoint, accessToken, query, isSa
  * @param {object} listingData - Listing parameters
  * @returns {Promise<{ success: boolean, action: string, listing_id: string, ebay_url: string, price: string, title: string, ack: string }>}
  */
-export async function createEbayListing(env, accessToken, listingData = {}) {
+async function createEbayListingViaTrading(env, accessToken, listingData = {}) {
   if (!accessToken) throw new Error('eBay access token is required');
 
   const rawTitle = String(listingData.title || '').trim();
@@ -2793,6 +3633,7 @@ function buildEbayRestError(status, payload, fallbackMsg) {
   const err = new Error(message);
   err.statusCode = status;
   err.ebayErrors = errors;
+  err.payload = payload || null;
   return err;
 }
 

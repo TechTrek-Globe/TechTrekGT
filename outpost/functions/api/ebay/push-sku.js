@@ -58,15 +58,28 @@ export async function onRequestPost(context) {
 
       try {
         const result = await updateEbayListingSku(env, accessToken, item.ebay_listing_id, targetSku);
+        const inventorySku = result.inventory_sku || targetSku;
+        // Persist the eBay inventory SKU without overwriting another listing's mapping
+        await env.DB.prepare(
+          `UPDATE auction_items SET ebay_inventory_sku = ?, updated_at = datetime('now')
+           WHERE id = ? AND user_id = ? AND ebay_listing_id = ?
+             AND NOT EXISTS (
+               SELECT 1 FROM auction_items other WHERE other.ebay_inventory_sku = ? AND other.id != ?
+             )`
+        ).bind(inventorySku, item.id, payload.userId, item.ebay_listing_id, inventorySku, item.id).run();
         return ok({
           success: true,
           item_id: item.id,
           ebay_listing_id: item.ebay_listing_id,
           sku: targetSku,
+          inventory_sku: inventorySku,
           message: result.message
         });
       } catch (pushErr) {
         console.error('[push-sku] Failed to push SKU to eBay:', pushErr);
+        if (pushErr?.statusCode === 409) {
+          return err(pushErr.message || 'SKU is already used by another eBay listing.', 409);
+        }
         return err('Failed to push SKU to eBay. Please verify your listing and try again.', 502);
       }
     }
@@ -101,8 +114,16 @@ export async function onRequestPost(context) {
         }
 
         try {
-          await updateEbayListingSku(env, accessToken, it.ebay_listing_id, currentSku);
-          results.push({ id: it.id, listing_id: it.ebay_listing_id, sku: currentSku, status: 'success' });
+          const pushResult = await updateEbayListingSku(env, accessToken, it.ebay_listing_id, currentSku);
+          const inventorySku = pushResult.inventory_sku || currentSku;
+          await env.DB.prepare(
+            `UPDATE auction_items SET ebay_inventory_sku = ?, updated_at = datetime('now')
+             WHERE id = ? AND user_id = ? AND ebay_listing_id = ?
+               AND NOT EXISTS (
+                 SELECT 1 FROM auction_items other WHERE other.ebay_inventory_sku = ? AND other.id != ?
+               )`
+          ).bind(inventorySku, it.id, payload.userId, it.ebay_listing_id, inventorySku, it.id).run();
+          results.push({ id: it.id, listing_id: it.ebay_listing_id, sku: currentSku, inventory_sku: inventorySku, status: 'success' });
           successCount++;
         } catch (e) {
           console.error(`[push-sku] Failed to push SKU for item ${it.id}:`, e);

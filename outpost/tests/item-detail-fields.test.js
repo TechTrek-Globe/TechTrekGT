@@ -330,4 +330,14 @@ describe('Migration 0014: Product-Specific Item Detail Fields & Category-Aware A
       assert.ok(entry.cols <= 90, `Query "${entry.sql}..." returned ${entry.cols} columns, dangerously close to D1 100-column cap`);
     }
   });
+
+  test('Migration 0020 offer state columns exist and keep auction_items under the D1 100-column cap', () => {
+    const db = new DatabaseSync(':memory:');
+    db.exec(auctionSchema);
+    const cols = db.prepare("SELECT name FROM pragma_table_info('auction_items')").all().map(r => r.name);
+    for (const col of ['ebay_offer_id', 'ebay_inventory_sku', 'ebay_offer_synced_at']) {
+      assert.ok(cols.includes(col), `${col} must exist after migration 0020`);
+    }
+    assert.ok(cols.length <= 100, `auction_items has ${cols.length} columns, close to the D1 100-column cap`);
+  });
 });

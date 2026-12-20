@@ -9,7 +9,8 @@ import { getStoredEbayScopes, hasSellInventoryWriteScope } from '../../utils/eba
  *
  * Applies batch markdown price revisions to items in Cloudflare D1.
  * Validates break-even floor protection on the server to prevent any negative-margin sale price.
- * Optionally synchronizes price revisions to active eBay listings via the eBay Trading API.
+ * Optionally synchronizes price revisions to active eBay listings via the eBay Sell Inventory API
+ * offer price update (with a temporary Trading fallback for unmigrated listings).
  */
 export async function onRequestPost(context) {
   const { request, env } = context;
@@ -54,7 +55,7 @@ export async function onRequestPost(context) {
       const item = await env.DB.prepare(`
         SELECT id, user_id, current_list_price, original_list_price, true_total_cost,
                est_shipping_cost, platform_flat_fee, platform_fee_pct, boost_pct,
-               ebay_promoted_rate, reprice_locked, ebay_listing_id, status, bundle_parent_id,
+               ebay_promoted_rate, reprice_locked, ebay_listing_id, sku, status, bundle_parent_id,
                COALESCE((SELECT SUM(bc.true_total_cost) FROM auction_items bc WHERE bc.bundle_parent_id = auction_items.id AND bc.user_id = auction_items.user_id), 0) AS bundle_children_cost
         FROM auction_items
         WHERE id = ? AND user_id = ?
@@ -130,7 +131,7 @@ export async function onRequestPost(context) {
           }, 403);
         }
         try {
-          const ebayResult = await updateEbayListingPrice(env, ebayAccessToken, item.ebay_listing_id, safePrice);
+          const ebayResult = await updateEbayListingPrice(env, ebayAccessToken, item.ebay_listing_id, safePrice, item.sku || null);
           ebaySyncStatus = 'success';
           ebayMessage = ebayResult.message;
         } catch (ebayErr) {

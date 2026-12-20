@@ -1238,3 +1238,38 @@ Moves the active listing reads, single listing reads, and item snapshot fallback
    - No OAuth scope changes, no D1 migrations, and no landing changes are part of Phase A. Trading write paths (`create-listing.js`, `push-sku.js`, `reprice-apply.js`) and the XML helpers remain untouched for Phases C and D.
    - Test coverage: `tests/ebay-phase2a-inventory-reads.test.js` covers Inventory-first paginated reads, bounded `getOffers?sku=` concurrency, flag on and off behavior, Inventory single listing reads, and `source: 'inventory'` snapshot responses.
 
+## eBay Trading API Phase 2B OAuth Scope Expansion & Write Preflight [ACTION ID: EBAY-014 / MIG-003]
+
+Expanded the eBay OAuth consent scope list to request Sell Inventory write access and added preflight scope guards so listing writes fail fast until the owner reconnects.
+
+### Phase 2B Capabilities
+
+1. **Landing OAuth Scope Expansion (`landing/src/gateway/ebayOAuth.js`)**:
+   - `EBAY_ACG_SCOPES` replaces `https://api.ebay.com/oauth/api_scope/sell.inventory.readonly` with `https://api.ebay.com/oauth/api_scope/sell.inventory`. The write scope is a superset of the readonly scope, so requesting both in one consent URL can trigger eBay `invalid_scope` errors.
+   - `api_scope`, `sell.finances`, `sell.fulfillment.readonly`, `sell.marketing.readonly`, `sell.analytics.readonly`, and `sell.account.readonly` are unchanged. No `sell.marketing` or `sell.account` write scopes were added.
+   - PKCE/state handling, callback token encryption and storage, disconnect revocation, and `prompt: 'consent'` are untouched.
+   - `landing/wrangler.jsonc` binds `DB` to `outpost-db` so the OAuth callback, status, refresh, and disconnect handlers operate on the same `ebay_oauth_tokens` row Outpost reads. This fixes the split-database bug where a reconnect wrote widened scopes to `personal-budget-db` while Outpost kept showing the stale 7-scope row from `outpost-db` and Disconnect appeared to have no effect.
+
+2. **Token-Exact Scope Parsing (`outpost/functions/utils/ebayScopes.js`)**:
+   - `parseEbayScopes(scopes)` splits the stored scope string on whitespace and drops empty tokens; `hasEbayScope` compares exact scope tokens (full URI or bare scope name) and never performs substring matching on `sell.inventory`.
+   - `hasSellInventoryReadScope` returns true for `sell.inventory.readonly` or `sell.inventory`; `hasSellInventoryWriteScope` returns true only for `sell.inventory`.
+   - `getStoredEbayScopes` / `hasStoredEbayWriteScope` read `ebay_oauth_tokens.scopes` with a parameterized `?` bind for handler preflight checks.
+
+3. **oauth-status Scope Flags (`outpost/functions/api/ebay/oauth-status.js`)**:
+   - `has_sell_inventory` stays true when the token includes either `sell.inventory.readonly` or `sell.inventory` so existing UI gating does not regress before re-consent.
+   - New `has_sell_inventory_write` is true only when the exact `https://api.ebay.com/oauth/api_scope/sell.inventory` token is present.
+
+4. **Write Endpoint Preflight 403 Guards**:
+   - `POST /api/ebay/create-listing`, `POST /api/ebay/push-sku`, and the eBay sync path of `POST /api/items/reprice-apply` check the stored write scope before any eBay write call.
+   - Missing scope returns HTTP 403 with `{ success: false, error: 'eBay write permission required. Please reconnect eBay in Settings > Integrations.', code: 'EBAY_WRITE_SCOPE_REQUIRED' }`.
+   - `reprice-apply` guards only the eBay sync path: local-only D1 price updates (for example `sync_ebay: false` or unlinked items) continue to succeed without the write scope.
+   - Read syncs, order syncs, and analytics remain unblocked because they use the existing readonly scopes.
+
+5. **Outpost UI Reconnect Notice**:
+   - `EbayConnectBanner.jsx` renders a dark-mode amber reconnect notice with a "Reconnect eBay" button (routes through `/api/ebay/oauth/start`) when `connected === true` and `scope_flags.has_sell_inventory_write === false`.
+   - `SettingsView.jsx` eBay Integration header copy notes that creating and revising listings requires an eBay reconnect with Inventory write permission.
+
+6. **Coverage**:
+   - `tests/ebay-phase2b-scope-guard.test.js` covers token-exact parsing, oauth-status flags for readonly and write scopes (full URI and bare token forms), 403 `EBAY_WRITE_SCOPE_REQUIRED` responses on `create-listing`, `push-sku`, and `reprice-apply`, normal passthrough when the write scope is present, and local-only reprice updates without the write scope.
+   - No D1 migrations, no Trading write body rewrites (Phase C), and no Phase A read changes are included.
+

@@ -1,5 +1,6 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { getEbayUserToken, createEbayListing, reviseEbayListing } from './tokenHelper.js';
+import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
 import { generateAiListingDetails } from '../ai/generate-ebay-details.js';
 import { generateEbayListingHtml } from '../../../src/utils/ebayTemplate.js';
 import { generateEbayCopy } from '../../../src/utils/listingCopyGenerator.js';
@@ -56,6 +57,15 @@ export async function onRequestPost(context) {
     } catch (tokenErr) {
       const status = tokenErr.statusCode || 400;
       return err(tokenErr.message || 'eBay account is not connected. Please connect eBay in Settings.', status);
+    }
+
+    // 3b. Phase 2B preflight: require sell.inventory write scope before eBay listing writes
+    if (!(await hasStoredEbayWriteScope(env, userId))) {
+      return ok({
+        success: false,
+        error: 'eBay write permission required. Please reconnect eBay in Settings > Integrations.',
+        code: 'EBAY_WRITE_SCOPE_REQUIRED'
+      }, 403);
     }
 
     // 4. Resolve Listing Price (must be > 0)

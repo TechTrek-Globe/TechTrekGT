@@ -288,6 +288,24 @@ export function EbayConnectBanner({ onFindListings }) {
         </div>
       )}
 
+      {status.scope_flags && !status.scope_flags.has_sell_inventory_write && (
+        <div className="flex items-center justify-between gap-3 p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200 flex-wrap">
+          <div className="flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0" />
+            <span>Reconnect eBay to enable creating and revising listings with the new Inventory API.</span>
+          </div>
+          <button
+            type="button"
+            id="ebay-reconnect-write-scope-btn"
+            onClick={handleConnect}
+            className="px-2.5 py-1 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] transition-all flex items-center gap-1 flex-shrink-0"
+          >
+            <span>Reconnect eBay</span>
+            <ExternalLink className="w-3 h-3" />
+          </button>
+        </div>
+      )}
+
       {status.scope_flags && !status.scope_flags.has_sell_analytics && (
         <div className="flex items-center justify-between gap-3 p-3 rounded-lg bg-purple-500/10 border border-purple-500/30 text-xs text-purple-300 flex-wrap">
           <div className="flex items-center gap-2">

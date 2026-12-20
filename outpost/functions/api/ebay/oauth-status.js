@@ -1,4 +1,5 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
+import { hasSellInventoryReadScope, hasSellInventoryWriteScope } from '../../utils/ebayScopes.js';
 
 /**
  * GET /api/ebay/oauth-status
@@ -37,7 +38,8 @@ export async function onRequestGet(context) {
       days_until_expiry: daysUntilExpiry,
       expiry_warning: daysUntilExpiry < 30,
       scope_flags: {
-        has_sell_inventory: (row.scopes || '').includes('sell.inventory.readonly'),
+        has_sell_inventory: hasSellInventoryReadScope(row.scopes),
+        has_sell_inventory_write: hasSellInventoryWriteScope(row.scopes),
         has_sell_finances: (row.scopes || '').includes('sell.finances'),
         has_sell_fulfillment: (row.scopes || '').includes('sell.fulfillment.readonly'),
         has_sell_marketing: (row.scopes || '').includes('sell.marketing.readonly'),

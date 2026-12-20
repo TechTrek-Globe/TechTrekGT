@@ -827,7 +827,7 @@ export function SettingsView() {
                   eBay Integration (Phase 3 Sync Engine)
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Connect your eBay seller account for real-time webhook notifications, automated Finances API fee reconciliation, and listing discovery
+                  Connect your eBay seller account for real-time webhook notifications, automated Finances API fee reconciliation, and listing discovery. Creating and revising listings requires an eBay reconnect with Inventory write permission.
                 </p>
               </div>
               <EbayConnectBanner

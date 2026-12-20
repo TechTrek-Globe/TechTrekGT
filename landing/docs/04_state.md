@@ -26,7 +26,7 @@ The gateway leverages Cloudflare Workers KV via the GATEWAY_KV namespace binding
 
 ## 4. Persistent Database Storage (Cloudflare D1)
 
-While the gateway is predominantly stateless, persistent credentials require encrypted relational storage in the shared Cloudflare D1 database (personal-budget-db):
+While the gateway is predominantly stateless, persistent eBay OAuth credentials require encrypted relational storage in the dedicated Outpost D1 database (`outpost-db`, ID `c41ad6c7-26f1-4ca8-9af8-82990ccb4566`) via the `DB` binding in `landing/wrangler.jsonc`. Outpost reads the same `ebay_oauth_tokens` row from its own `DB` binding, so OAuth start, callback upsert, status, refresh, disconnect, and webhook dispatch all converge on one database. Before Phase 2B the landing `DB` binding still pointed at `personal-budget-db`, which caused reconnects to write widened scopes to a different database than the one Outpost reads (disconnect appeared to do nothing and the reconnect notice never cleared).
 
 - Table ebay_oauth_tokens:
   - Columns: user_id, ebay_user_id, access_token, refresh_token, token_expires_at, refresh_token_expires_at, created_at, updated_at.
@@ -40,3 +40,11 @@ Static frontend assets (HTML, CSS, images, SVGs, web manifest) are managed by Cl
 - Content Delivery: The ASSETS binding in [landing/wrangler.jsonc](file:///e:/TechTrekGT/landing/wrangler.jsonc) serves static files directly from the edge cache nearest to the requesting user.
 - Cache Invalidation: Cloudflare automatically computes asset manifest hashes during deployment (wrangler deploy), guaranteeing that updated stylesheets and markup are immediately propagated while preserving long-term edge caching for unchanged assets.
 - Clean Separation: Because run_worker_first is enabled, the worker intercepts /api/* requests before static asset evaluation, ensuring zero interference between dynamic API responses and cached static assets.
+
+## 6. eBay OAuth Scope Expansion (Trading API Phase 2B)
+
+- `landing/src/gateway/ebayOAuth.js` `EBAY_ACG_SCOPES` (lines 18-26) now requests `https://api.ebay.com/oauth/api_scope/sell.inventory` in place of `https://api.ebay.com/oauth/api_scope/sell.inventory.readonly`. The write scope is a superset of the readonly scope, so the consent URL avoids requesting both variants (which eBay can reject with `invalid_scope`).
+- Unchanged scopes: `api_scope`, `sell.finances`, `sell.fulfillment.readonly`, `sell.marketing.readonly`, `sell.analytics.readonly`, `sell.account.readonly`. No `sell.marketing` or `sell.account` write scopes were added.
+- The start handler still uses `scope: env.EBAY_SCOPES || EBAY_ACG_SCOPES` with `prompt: 'consent'`. No `EBAY_SCOPES` var is declared in `landing/wrangler.jsonc` and no `EBAY_SCOPES` entry exists in `.dev.vars.example`; the owner should run `wrangler secret list` in `landing/` to confirm no stale `EBAY_SCOPES` secret shadows the code constant in production.
+- PKCE/state handling, callback token encryption/storage, disconnect revocation, and `prompt: 'consent'` are unchanged. Existing tokens keep their original scopes until the owner reconnects; Outpost `GET /api/ebay/oauth-status` gates listing writes on the new `has_sell_inventory_write` flag.
+- Binding alignment: `landing/wrangler.jsonc` now binds `DB` to `outpost-db` instead of `personal-budget-db`. Without this, `/api/ebay/oauth/callback` stored the re-consented token (with `sell.inventory`) in `personal-budget-db` while Outpost `GET /api/ebay/oauth-status` kept reading the stale 7-scope row in `outpost-db`, and `DELETE /api/ebay/oauth/disconnect` deleted only the landing copy. Enforced by `outpost/tests/ebay-phase2b-scope-guard.test.js` ("Landing gateway D1 binding alignment").

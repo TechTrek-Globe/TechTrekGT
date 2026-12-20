@@ -2,6 +2,7 @@ import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { computePricingFloors, round2 } from '../../utils/auction.js';
 import { chunkedBatch } from '../../utils/d1Batch.js';
 import { getEbayUserToken, updateEbayListingPrice } from '../ebay/tokenHelper.js';
+import { getStoredEbayScopes, hasSellInventoryWriteScope } from '../../utils/ebayScopes.js';
 
 /**
  * POST /api/items/reprice-apply
@@ -37,6 +38,7 @@ export async function onRequestPost(context) {
     const statements = [];
     const results = [];
     let updatedCount = 0;
+    let ebayWriteScopeOk = null;
 
     for (const entry of candidateList) {
       const itemId = String(entry.id || '').trim();
@@ -115,6 +117,18 @@ export async function onRequestPost(context) {
 
       const shouldSyncEbay = Boolean(entry.sync_ebay !== false && item.ebay_listing_id && ebayAccessToken);
       if (shouldSyncEbay) {
+        // Phase 2B preflight: guard the eBay sync path only so local D1 updates stay unbroken
+        if (ebayWriteScopeOk === null) {
+          const storedScopes = await getStoredEbayScopes(env, payload.userId);
+          ebayWriteScopeOk = storedScopes != null && hasSellInventoryWriteScope(storedScopes);
+        }
+        if (!ebayWriteScopeOk) {
+          return ok({
+            success: false,
+            error: 'eBay write permission required. Please reconnect eBay in Settings > Integrations.',
+            code: 'EBAY_WRITE_SCOPE_REQUIRED'
+          }, 403);
+        }
         try {
           const ebayResult = await updateEbayListingPrice(env, ebayAccessToken, item.ebay_listing_id, safePrice);
           ebaySyncStatus = 'success';

@@ -247,7 +247,8 @@ describe('MED-5: Internal Error Sanitization & Upstream Body Leakage Prevention'
               if (sql.includes('ebay_oauth_tokens')) {
                 return {
                   access_token: encryptedAccess,
-                  access_token_exp: new Date(Date.now() + 3600000).toISOString()
+                  access_token_exp: new Date(Date.now() + 3600000).toISOString(),
+                  scopes: 'https://api.ebay.com/oauth/api_scope/sell.inventory'
                 };
               }
               if (sql.includes('auction_items')) {

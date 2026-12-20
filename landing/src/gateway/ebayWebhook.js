@@ -106,12 +106,31 @@ async function dispatchWebhookEvent(eventType, payload, eventId, env) {
 
   try {
     if (eventType === 'MARKETPLACE_ACCOUNT_DELETION') {
-      // GDPR mandatory: delete user OAuth tokens by eBay userId
-      const ebayUserId = payload.userId || payload.UserId || payload.user?.userId;
-      if (ebayUserId && env.DB) {
+      // GDPR mandatory: delete user OAuth tokens by eBay identity.
+      // eBay deletion notifications carry both userId and username, and
+      // ebay_oauth_tokens stores identity userId in ebay_user_id plus the
+      // readable handle in ebay_username, so match every identifier present.
+      const ebayIdentifiers = [];
+      for (const candidate of [
+        payload.userId,
+        payload.UserId,
+        payload.user?.userId,
+        payload.notification?.data?.userId,
+        payload.username,
+        payload.Username,
+        payload.user?.username,
+        payload.notification?.data?.username
+      ]) {
+        const value = (typeof candidate === 'string' || typeof candidate === 'number')
+          ? String(candidate).trim()
+          : '';
+        if (value && !ebayIdentifiers.includes(value)) ebayIdentifiers.push(value);
+      }
+      if (ebayIdentifiers.length && env.DB) {
+        const placeholders = ebayIdentifiers.map(() => '?').join(', ');
         await env.DB.prepare(
-          'DELETE FROM ebay_oauth_tokens WHERE ebay_user_id = ?'
-        ).bind(String(ebayUserId)).run();
+          `DELETE FROM ebay_oauth_tokens WHERE ebay_user_id IN (${placeholders}) OR ebay_username IN (${placeholders})`
+        ).bind(...ebayIdentifiers, ...ebayIdentifiers).run();
       }
       await env.DB.prepare(
         `UPDATE ebay_webhook_events SET processed = 1, processed_at = ? WHERE id = ?`

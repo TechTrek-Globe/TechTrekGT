@@ -526,3 +526,27 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - `getOffers` contract kept: `getInventoryOffersBySku` always calls `GET /sell/inventory/v1/offer?sku={sku}` and never passes `listing_id`.
 - Test state on branch `outpost/ebay-phase2d-remove-trading-xml`: `tests/ebay-phase2d-zero-trading.test.js` added as the permanent regression guard (forbidden token scan across `outpost/functions` and `outpost/src`, wrangler var check, `?sku=` getOffers contract, migrate-listings route registration, 25002 guidance, and the post-timeout message). Phase 2A/2B/2C, med-12, med-14, med-15, med-2, med-1, med-5, high-8, low-3, ebay-ended-unsold-listing, and phase3-ebay-enrichment suites were updated to REST stubs. Full suite 864 tests passing; `npm run build` succeeded. No remote D1 write and no deploy were executed in this turn.
 
+## eBay Readable Username Display State [ACTION ID: EBAY-017]
+
+### Schema State (Migration 0021, Local Applied Only)
+
+- `outpost/migrations/0021_ebay_oauth_username.sql` adds one nullable column, `ebay_username TEXT`, to `ebay_oauth_tokens`. Additive only: no DROP, no RENAME, no rewrite of existing `ebay_user_id` values. Mirrored into `outpost/auction-schema.sql`.
+- Local D1 verification: `npx wrangler d1 execute outpost-db --local --file=./migrations/0021_ebay_oauth_username.sql` reported 1 command executed successfully, and `PRAGMA table_info(ebay_oauth_tokens)` on the local database listed `ebay_user_id`, `connected_at`, `last_refreshed_at`, and `ebay_username`.
+- Remote execution (`--remote`) and `npm run deploy` are pending gated owner steps. The migration file is covered by the repo `*.sql` ignore rule, so it must be staged with `git add -f` when committing.
+
+### Data Contract State
+
+- `ebay_user_id` remains the immutable eBay `userId` (identity API `idData.userId`) and is never concatenated with the readable handle, preserving GDPR `MARKETPLACE_ACCOUNT_DELETION` matching integrity.
+- `ebay_username` stores the readable eBay seller handle (identity API `idData.username`). Landing `src/gateway/ebayOAuth.js` binds both values as the 8th and 9th positional parameters of the existing callback upsert and updates both on `ON CONFLICT(user_id)`.
+- Landing `src/gateway/ebayWebhook.js` `MARKETPLACE_ACCOUNT_DELETION` now deletes with `WHERE ebay_user_id IN (?, ...) OR ebay_username IN (?, ...)`, binding the collected identifier list twice, so rows match on either column.
+- `functions/api/ebay/oauth-status.js` selects `ebay_user_id, ebay_username` and returns `ebay_username: row.ebay_username || null` beside the unchanged `ebay_user_id` and `scope_flags`.
+
+### UI State
+
+- `src/components/EbayConnectBanner.jsx` `eBay Account` cell renders `ebay_username` as the primary value with `ebay_user_id` as muted `text-slate-400` subtext, falls back to whichever value is present, and finally to `Connected` when both are null. `InfoCell` now accepts an optional `subtext` prop and uses `min-w-0 break-words` on the cell and value wrappers so long handles wrap instead of overflowing the banner card on narrow viewports.
+
+### Invariants and Test State
+
+- Invariants preserved: 8 scopes in `EBAY_ACG_SCOPES`, PKCE/state handling, token encryption, `prompt: 'consent'`, `outpost-db` D1 bindings in both workers, positional `?` bindings, and `/outpost/` scoping.
+- Test state: `tests/ebay-phase2b-scope-guard.test.js` gained the `Outpost eBay username display alignment` suite (callback persistence, deletion branch positional binds, `oauth-status` returning `ebay_username` with `ebay_user_id`, and NULL fallback). Full suite 870 tests, 870 pass; `npm run build` succeeded. No remote D1 write and no deploy were executed in this turn.
+

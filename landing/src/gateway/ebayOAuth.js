@@ -22,7 +22,8 @@ const EBAY_ACG_SCOPES = [
   'https://api.ebay.com/oauth/api_scope/sell.inventory',
   'https://api.ebay.com/oauth/api_scope/sell.marketing.readonly',
   'https://api.ebay.com/oauth/api_scope/sell.analytics.readonly',
-  'https://api.ebay.com/oauth/api_scope/sell.account.readonly'
+  'https://api.ebay.com/oauth/api_scope/sell.account.readonly',
+  'https://api.ebay.com/oauth/api_scope/commerce.identity.readonly'
 ].join(' ');
 
 const KV_STATE_PREFIX = 'oauth_state_';
@@ -280,15 +281,17 @@ export async function onRequestGetCallback(context) {
       encryptToken(refreshToken, encKey, derivedKey)
     ]);
 
-    // Fetch eBay username from identity endpoint
+    // Fetch eBay user identity: immutable userId for ebay_user_id, readable username for ebay_username
     let ebayUserId = null;
+    let ebayUsername = null;
     try {
       const idRes = await fetch('https://apiz.ebay.com/commerce/identity/v1/user/', {
         headers: { Authorization: `Bearer ${accessToken}` }
       });
       if (idRes.ok) {
         const idData = await idRes.json();
-        ebayUserId = idData.userId || idData.username || null;
+        ebayUserId = idData.userId || null;
+        ebayUsername = idData.username || null;
       }
     } catch (_) { /* non-fatal */ }
 
@@ -302,8 +305,8 @@ export async function onRequestGetCallback(context) {
 
     await env.DB.prepare(`
       INSERT INTO ebay_oauth_tokens
-        (id, user_id, access_token, refresh_token, access_token_exp, refresh_token_exp, scopes, ebay_user_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        (id, user_id, access_token, refresh_token, access_token_exp, refresh_token_exp, scopes, ebay_user_id, ebay_username)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(user_id) DO UPDATE SET
         access_token = excluded.access_token,
         refresh_token = excluded.refresh_token,
@@ -311,6 +314,7 @@ export async function onRequestGetCallback(context) {
         refresh_token_exp = excluded.refresh_token_exp,
         scopes = excluded.scopes,
         ebay_user_id = excluded.ebay_user_id,
+        ebay_username = excluded.ebay_username,
         last_refreshed_at = datetime('now')
     `).bind(
       tokenId,
@@ -320,7 +324,8 @@ export async function onRequestGetCallback(context) {
       new Date(accessExpMs).toISOString(),
       new Date(refreshExpMs).toISOString(),
       scopesStr,
-      ebayUserId ?? null
+      ebayUserId ?? null,
+      ebayUsername ?? null
     ).run();
 
     return Response.redirect(`${redirectBase}&ebay=connected`, 302);

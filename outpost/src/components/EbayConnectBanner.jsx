@@ -257,7 +257,12 @@ export function EbayConnectBanner({ onFindListings }) {
       )}
 
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
-        <InfoCell label="eBay Account" value={status.ebay_user_id || 'Connected'} icon={<CheckCircle2 className="w-3 h-3 text-green-400" />} />
+        <InfoCell
+          label="eBay Account"
+          value={status.ebay_username || status.ebay_user_id || 'Connected'}
+          subtext={status.ebay_username && status.ebay_user_id ? status.ebay_user_id : null}
+          icon={<CheckCircle2 className="w-3 h-3 text-green-400" />}
+        />
         <InfoCell label="Token Expires" value={`${daysLeft}d`} icon={daysLeft < 30 ? <AlertTriangle className="w-3 h-3 text-amber-400" /> : <CheckCircle2 className="w-3 h-3 text-green-400" />} />
         <InfoCell label="Connected" value={status.connected_at ? new Date(status.connected_at).toLocaleDateString() : '-'} />
         <InfoCell label="Last Refresh" value={status.last_refreshed_at ? new Date(status.last_refreshed_at).toLocaleDateString() : 'Never'} />
@@ -343,13 +348,17 @@ export function EbayConnectBanner({ onFindListings }) {
   );
 }
 
-function InfoCell({ label, value, icon }) {
+function InfoCell({ label, value, subtext, icon }) {
   return (
-    <div className="space-y-0.5">
+    <div className="space-y-0.5 min-w-0">
       <div className="text-slate-500 text-[10px] uppercase tracking-wide">{label}</div>
-      <div className="flex items-center gap-1 text-slate-200 font-semibold">
-        {icon}{value}
+      <div className="flex items-center gap-1 min-w-0 text-slate-200 font-semibold">
+        <span className="flex-shrink-0">{icon}</span>
+        <span className="min-w-0 break-words">{value}</span>
       </div>
+      {subtext && (
+        <div className="min-w-0 break-words text-[10px] font-medium text-slate-400">{subtext}</div>
+      )}
     </div>
   );
 }

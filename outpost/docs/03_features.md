@@ -1213,3 +1213,28 @@ Replaced the two remaining legacy Trading XML order lookups in Outpost with the 
    - No existing `ebay_order_id` values or unique indexes were rewritten. Metadata writes are best-effort so databases without the columns yet continue working.
    - Applied and verified on the local `outpost-db` only. Remote D1 application is pending explicit owner approval.
 
+
+## eBay Trading API Phase 2A: Inventory-First Read Migration [ACTION ID: EBAY-013 / MIG-002]
+
+Moves the active listing reads, single listing reads, and item snapshot fallbacks to the eBay Sell Inventory API (plus Browse API, Marketing API, Account API, and Commerce Taxonomy REST) first, using only the already granted read-only OAuth scopes. The remaining Trading XML reads stay behind a temporary environment flag for unmigrated legacy listings.
+
+### Phase 2A Read Capabilities
+
+1. **Sell Inventory First Active Listing Read (`functions/api/ebay/tokenHelper.js`)**:
+   - `fetchEbayActiveSellerListings` now calls `GET /sell/inventory/v1/inventory_item?limit=100&offset=...` first, paged through a bounded page cap (5 pages, 400 inventory item ceiling) with `fetchWithTimeout(..., 15000)`.
+   - Each returned inventory item SKU gets one `GET /sell/inventory/v1/offer?sku={sku}` lookup using bounded concurrency (4 workers) plus a subrequest budget guard. `getOffers` is always called with `sku` and never with `listing_id`.
+   - The legacy `GetMyeBaySelling` XML read stays behind `EBAY_TRADING_READ_FALLBACK` (enabled when unset or not `'false'`) and only merges legacy listings that are not present in the Inventory results. Inventory rows win over legacy rows for the same listing id or SKU.
+   - Return shape is unchanged (`sku`, `listing_id`, `title`, `price`, `quantity`, `quantity_sold`, `buyer_shipping_cost`, `is_free_shipping`, `condition`, `status`, `image_url`, `listing_url`), so `active-listings.js`, `find-listings.js`, and `sync-all.js` need no caller changes.
+2. **Inventory First Single Listing Read (`fetchSingleEbayListing`)**:
+   - Resolves the local SKU from `auction_items` (then the `ebay_active_listings` cache), calls `GET /sell/inventory/v1/offer?sku={sku}`, matches `listingId`, and reads `GET /sell/inventory/v1/inventory_item/{sku}`.
+   - Enriches with Browse API details (shipping, condition display, category path), the Marketing API promoted rate (shared `campaignCache`, extracted into `discoverPromotedRateViaMarketing`), Sell Account fulfillment policies when shipping is missing, and a `RATE_LIMIT_KV` cached Taxonomy category tree lookup (7-day TTL, fail-open) for category name and path.
+   - The legacy `GetItem` XML branch stays behind `EBAY_TRADING_READ_FALLBACK`. When the flag is disabled, Browse API details plus the Inventory-first active listings collection are used instead. The full return object shape consumed by `sync-all.js`, `sync-item.js`, and `image-preview.js` is preserved.
+3. **Item Snapshot Fallback Order (`fetchEbayItemSnapshot`)**:
+   - Browse API stays primary and existing 429/504 passthroughs are unchanged.
+   - On Browse 404/400/403 the snapshot now resolves the local SKU and attempts the Sell Inventory offer plus inventory item lookup with the seller token, returning `source: 'inventory'` before any Trading fallback. `GetItem` runs only while `EBAY_TRADING_READ_FALLBACK` is enabled and Inventory did not resolve.
+   - `EbayIntelligenceDrawer.jsx` and `ListingCopyModal.jsx` render the `inventory` source label next to `Browse API` and the legacy `Trading GetItem` label.
+4. **Configuration and Coverage**:
+   - `outpost/wrangler.jsonc` declares `EBAY_TRADING_READ_FALLBACK` in `vars` so the temporary fallback can be turned off with a config change for observability and rollback.
+   - No OAuth scope changes, no D1 migrations, and no landing changes are part of Phase A. Trading write paths (`create-listing.js`, `push-sku.js`, `reprice-apply.js`) and the XML helpers remain untouched for Phases C and D.
+   - Test coverage: `tests/ebay-phase2a-inventory-reads.test.js` covers Inventory-first paginated reads, bounded `getOffers?sku=` concurrency, flag on and off behavior, Inventory single listing reads, and `source: 'inventory'` snapshot responses.
+

@@ -438,3 +438,16 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - Deprecated-call scan: zero remaining references to the five retired Trading API call names (order list, item transactions, complete sale, add order, send invoice) across `outpost/functions`, `outpost/src`, `outpost/tests`, and `outpost/docs`.
 - Test coverage: `tests/med-12-xml-parsing-consolidation.test.js` covers paginated Fulfillment extraction, 400 filter retry, null on no match, and order ID alias equivalence. `tests/med-14-sync-all-attributes-parse.test.js` and `tests/ebay-ended-unsold-listing.test.js` stub the Fulfillment REST API instead of legacy Trading XML.
 
+
+## eBay Trading API Phase 2A Read State [ACTION ID: EBAY-013 / MIG-002]
+
+### Inventory-First Read State
+
+- `functions/api/ebay/tokenHelper.js` exposes `isEbayTradingReadFallbackEnabled(env)`, which returns true unless `EBAY_TRADING_READ_FALLBACK` is explicitly `'false'` (case-insensitive, trimmed). `outpost/wrangler.jsonc` declares the flag in `vars`.
+- `fetchEbayActiveSellerListings` state: Sell Inventory pagination (`limit=100`, `offset` loop, 5 page cap, 400 inventory item ceiling), `getOffers` lookups by `sku` with 4 concurrent workers and a subrequest budget of 220, deduped merge by `listing_id` and `sku` in the unchanged 12-key row shape. Legacy `GetMyeBaySelling` rows are skipped when the listing id or SKU already exists.
+- `fetchSingleEbayListing` state: resolves the local SKU from `auction_items` then `ebay_active_listings` (both parameterized `?` reads, fail-open), matches `offer.listing.listingId`, reads the inventory item, and enriches through Browse, Marketing, Account, and Taxonomy helpers. `discoverPromotedRateViaMarketing` owns the shared `campaignCache` logic (`__campaigns__` plus per-campaign ad results) so the legacy XML path and the Inventory path reuse one implementation.
+- Taxonomy category lookups use `RATE_LIMIT_KV` key `ebay_taxonomy_tree:v1:0` (7-day TTL, fail-open) plus isolate memory reuse; `fetchEbayItemSnapshot` returns `source: 'inventory'` when the Sell Inventory fallback resolves after a Browse 404/400/403.
+- All new external calls run through `fetchWithTimeout(..., 15000)` (429/503 responses throw structured errors via `buildEbayRestError`). `outpost-db` binding, `env.DB.batch()` rollback patterns, `last_ebay_sync_at` 100 percent success rule, `X-Muse-Api-Key` / Bearer plus SSO cookie auth, and `/outpost/` path scoping are unchanged. No D1 migrations and no OAuth scope changes were applied in Phase A.
+- UI state: `EbayIntelligenceDrawer.jsx` (`sourceLabel`) and `ListingCopyModal.jsx` (`conditionSourceLabel`) map `source: 'inventory'` to an Inventory API label while keeping the Browse API and legacy Trading labels.
+- Test state: `tests/ebay-phase2a-inventory-reads.test.js` covers flag parsing, paginated Inventory reads, bounded offer concurrency, Inventory single listing reads, Inventory snapshot fallback, and flag-disabled behavior. Full suite and production build pass on branch `outpost/ebay-phase2a-inventory-reads`.
+

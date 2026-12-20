@@ -52,7 +52,7 @@ export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime
 
   return (
     <div className="flex items-center justify-between px-4 py-3 sm:px-6 sm:py-4 border-b border-slate-800 bg-slate-950/90 backdrop-blur-md flex-shrink-0">
-      <div className="flex items-center gap-3 min-w-0 pr-4">
+      <div className="flex items-center gap-3 flex-1 min-w-0 pr-4">
         <div className="w-12 h-12 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center text-amber-400 flex-shrink-0 shadow-inner overflow-hidden relative">
           {imageUrl && !imgError ? (
             <img
@@ -68,7 +68,7 @@ export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2 flex-wrap">
             {editingTitle ? (
-              <div className="flex items-center gap-1.5 flex-1 min-w-[200px] max-w-xl">
+              <div className="flex items-center gap-1.5 flex-1 min-w-0 max-w-xl">
                 <input
                   ref={titleInputRef}
                   type="text"
@@ -100,8 +100,10 @@ export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime
                 className="group/title flex items-center gap-1.5 min-w-0 max-w-md sm:max-w-lg text-left rounded-md px-1 -mx-1 py-0.5 hover:bg-slate-800/70 transition-colors cursor-pointer"
                 title={updateField ? `${title} (Click to edit title)` : title}
               >
-                <h2 className="text-base font-bold text-white leading-tight truncate group-hover/title:text-amber-300 transition-colors">
-                  {title}
+                <h2 className="text-base font-bold text-white leading-tight min-w-0 flex items-center gap-2 group-hover/title:text-amber-300 transition-colors">
+                  <span className="min-w-0 break-words line-clamp-2 sm:block sm:truncate">
+                    {title}
+                  </span>
                 </h2>
                 {updateField && (
                   <Pencil className="w-3.5 h-3.5 text-slate-400 group-hover/title:text-amber-400 flex-shrink-0 transition-colors" />

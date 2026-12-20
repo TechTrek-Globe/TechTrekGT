@@ -96,7 +96,7 @@ export function PlatformListingsCard({ itemId }) {
         <select
           value={platformName}
           onChange={(e) => setPlatformName(e.target.value)}
-          className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+          className="w-full max-w-full min-w-0 truncate pr-8 bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
         >
           {CROSS_PLATFORMS.map(p => <option key={p} value={p}>{p}</option>)}
         </select>
@@ -148,7 +148,7 @@ export function PlatformListingsCard({ itemId }) {
                 <select
                   value={row.status}
                   onChange={(e) => handleStatusChange(row, e.target.value)}
-                  className="bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
+                  className="max-w-full min-w-0 truncate pr-7 bg-slate-900 border border-slate-700 rounded px-2 py-1 text-[11px] text-slate-200"
                 >
                   {LISTING_STATUSES.map(st => <option key={st} value={st}>{st}</option>)}
                 </select>

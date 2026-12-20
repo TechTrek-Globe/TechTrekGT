@@ -1186,18 +1186,18 @@ export function ListingCopyModal({
       <div className="w-full max-w-4xl glass-card rounded-2xl border border-slate-700/80 shadow-2xl overflow-hidden my-auto animate-scale-up flex flex-col max-h-[92dvh]">
         {/* Header */}
         <div className="flex items-center justify-between gap-2 px-3.5 py-3 sm:px-6 sm:py-4 border-b border-slate-800 bg-slate-900/80 shrink-0">
-          <div className="flex items-center gap-2 sm:gap-2.5 min-w-0">
+          <div className="flex items-center gap-2 sm:gap-2.5 flex-1 min-w-0">
             <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 font-black flex-shrink-0">
               <Sparkles className="w-4 h-4" />
             </div>
-            <div className="min-w-0">
-              <h2 className="text-sm font-black text-slate-100 flex items-center gap-2 truncate">
-                <span className="truncate">Multi-Channel Listing Creator</span>
+            <div className="flex-1 min-w-0">
+              <h2 className="text-sm font-black text-slate-100 flex items-center gap-2 min-w-0">
+                <span className="min-w-0 break-words line-clamp-2 sm:block sm:truncate">Multi-Channel Listing Creator</span>
                 <span className="hidden sm:inline px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20 shrink-0">
                   Enhanced
                 </span>
               </h2>
-              <p className="text-[11px] text-slate-400 truncate max-w-[140px] sm:max-w-md">{title || item.item_name}</p>
+              <p className="text-[11px] text-slate-400 truncate sm:max-w-md">{title || item.item_name}</p>
             </div>
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">

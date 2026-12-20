@@ -112,15 +112,15 @@ export function ListingDetailsForm({
             {formConfig.profileLabel}
           </span>
         </div>
-        <div className="flex items-center gap-2">
-          <label htmlFor="listing-item-type-select" className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+        <div className="flex items-center gap-2 min-w-0 w-full sm:w-auto">
+          <label htmlFor="listing-item-type-select" className="text-[10px] font-bold uppercase tracking-wider text-slate-400 shrink-0">
             Item Type:
           </label>
           <select
             id="listing-item-type-select"
             value={formConfig.resolvedType}
             onChange={e => onChangeItemType(e.target.value)}
-            className="px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-semibold text-amber-200 focus:outline-none focus:border-amber-500 cursor-pointer max-w-[230px] sm:max-w-xs"
+            className="w-full max-w-full min-w-0 truncate pr-8 px-2.5 py-1 rounded-lg bg-slate-950 border border-slate-700 text-xs font-semibold text-amber-200 focus:outline-none focus:border-amber-500 cursor-pointer sm:max-w-xs"
           >
             {ITEM_TYPE_GROUPS.map(group => (
               <optgroup key={group.id} label={group.label}>
@@ -366,7 +366,7 @@ export function ListingDetailsForm({
           <select
             value={condition}
             onChange={e => setCondition(e.target.value)}
-            className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-semibold text-slate-200 focus:outline-none focus:border-amber-500"
+            className="w-full max-w-full min-w-0 truncate pr-8 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-semibold text-slate-200 focus:outline-none focus:border-amber-500"
           >
             {condition && !ITEM_CONDITIONS.includes(condition) && (
               <option value={condition}>{condition}</option>

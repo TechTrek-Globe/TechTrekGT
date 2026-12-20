@@ -271,7 +271,7 @@ export function EbayIntelligenceDrawer({
       >
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <Globe className="w-3.5 h-3.5 text-indigo-400 shrink-0" />
-          <span className="text-xs font-bold text-slate-200">
+          <span className="min-w-0 break-words text-xs font-bold text-slate-200">
             eBay Intelligence: Live Pull, Category Specifics &amp; Policies
           </span>
           {item?.ebay_listing_id && (
@@ -494,13 +494,13 @@ export function EbayIntelligenceDrawer({
                       return (
                         <div
                           key={asp.name}
-                          className={`p-2 rounded-lg border text-[11px] space-y-1 ${
+                          className={`p-2 rounded-lg border text-[11px] space-y-1 min-w-0 ${
                             asp.isSatisfied
                               ? 'bg-emerald-950/25 border-emerald-700/40'
                               : 'bg-amber-950/25 border-amber-500/40'
                           }`}
                         >
-                          <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center justify-between gap-1 min-w-0">
                             <span className="font-bold text-slate-200">
                               {asp.name} <span className="text-rose-400">*</span>
                             </span>
@@ -513,12 +513,12 @@ export function EbayIntelligenceDrawer({
                             )}
                           </div>
                           {!asp.isSatisfied && (
-                            <div className="flex items-center gap-1.5">
+                            <div className="flex items-center gap-1.5 min-w-0">
                               {asp.values.length > 0 ? (
                                 <select
                                   value={draftVal}
                                   onChange={e => setAspectDraftValues(prev => ({ ...prev, [asp.name]: e.target.value }))}
-                                  className="flex-1 px-2 py-1 rounded bg-slate-950 border border-slate-700 text-[11px] text-slate-200"
+                                  className="w-full max-w-full min-w-0 flex-1 truncate pr-8 px-2 py-1 rounded bg-slate-950 border border-slate-700 text-[11px] text-slate-200"
                                 >
                                   <option value="">Select {asp.name}...</option>
                                   {asp.values.map(v => <option key={v} value={v}>{v}</option>)}
@@ -529,14 +529,14 @@ export function EbayIntelligenceDrawer({
                                   value={draftVal}
                                   onChange={e => setAspectDraftValues(prev => ({ ...prev, [asp.name]: e.target.value }))}
                                   placeholder={`Enter ${asp.name}`}
-                                  className="flex-1 px-2 py-1 rounded bg-slate-950 border border-slate-700 text-[11px] text-slate-200"
+                                  className="min-w-0 flex-1 px-2 py-1 rounded bg-slate-950 border border-slate-700 text-[11px] text-slate-200"
                                 />
                               )}
                               <button
                                 type="button"
                                 disabled={!draftVal.trim()}
                                 onClick={() => onUpsertSpec && onUpsertSpec(asp.name, draftVal.trim())}
-                                className="px-2 py-1 rounded bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 font-bold text-[10px] flex items-center gap-0.5 cursor-pointer"
+                                className="shrink-0 px-2 py-1 rounded bg-amber-400 hover:bg-amber-300 disabled:opacity-40 text-slate-950 font-bold text-[10px] flex items-center gap-0.5 cursor-pointer"
                               >
                                 <Plus className="w-3 h-3" />
                                 <span>Add</span>

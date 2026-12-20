@@ -233,3 +233,4 @@ The shared `users` table serves all TechTrekGT applications. Strict app-level is
 ## Progress Log
 
 - 2026-12-20: Outpost (e:\techtrekgt\outpost) secrets synchronized from .dev.vars: MUSE_API_KEY and MUSE_OWNER_USER_ID uploaded via wrangler secret put; npm run build succeeded and npm run deploy deployed worker techtrek-outpost (version 0779a216-4f5d-47bc-bac2-268bca2a963b).
+- 2026-12-20: Outpost eBay Trading API Phase 2A shipped: branch outpost/ebay-phase2a-inventory-reads committed (327ec985) and merged to main (merge commit 810698f7); 822 tests passed, build succeeded, and npm run deploy published worker techtrek-outpost with Sell Inventory first reads and env.EBAY_TRADING_READ_FALLBACK set to true (Version ID 35a816e3-403b-40f2-ba2a-a3115d461563).

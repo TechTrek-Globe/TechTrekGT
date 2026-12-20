@@ -10,7 +10,7 @@ import { getStoredEbayScopes, hasSellInventoryWriteScope } from '../../utils/eba
  * Applies batch markdown price revisions to items in Cloudflare D1.
  * Validates break-even floor protection on the server to prevent any negative-margin sale price.
  * Optionally synchronizes price revisions to active eBay listings via the eBay Sell Inventory API
- * offer price update (with a temporary Trading fallback for unmigrated listings).
+ * offer price update.
  */
 export async function onRequestPost(context) {
   const { request, env } = context;

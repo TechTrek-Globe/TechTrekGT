@@ -273,32 +273,35 @@ describe('[MED-2] Safe eBay Order/Listing Matching & Pending Confirmation Alerts
       );
     `);
 
-    globalThis.fetch = async (url, options = {}) => {
+    globalThis.fetch = async (url) => {
       const urlStr = String(url);
 
-      // Trading API GetMyeBaySelling (active & completed)
-      if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetMyeBaySelling') {
-        return new Response(`
-          <?xml version="1.0" encoding="UTF-8"?>
-          <GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-            <Ack>Success</Ack>
-            <ActiveList>
-              <ItemArray>
-                <Item>
-                  <ItemID>500000000001</ItemID>
-                  <SKU>SKU-SYNCALL-111</SKU>
-                  <Title>2023 Panini Prizm CJ Stroud Silver Rookie PSA 10</Title>
-                  <BuyItNowPrice currencyID="USD">250.00</BuyItNowPrice>
-                  <SellingStatus>
-                    <ListingStatus>Completed</ListingStatus>
-                    <QuantitySold>1</QuantitySold>
-                  </SellingStatus>
-                  <Quantity>1</Quantity>
-                </Item>
-              </ItemArray>
-            </ActiveList>
-          </GetMyeBaySellingResponse>
-        `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
+      // Sell Inventory active listings (completed offer with soldQuantity 1)
+      if (urlStr.includes('/sell/inventory/v1/inventory_item?')) {
+        return new Response(JSON.stringify({
+          inventoryItems: [{
+            sku: 'SKU-SYNCALL-111',
+            condition: 'USED_EXCELLENT',
+            product: {
+              title: '2023 Panini Prizm CJ Stroud Silver Rookie PSA 10',
+              imageUrls: ['https://pics.ebay.com/syncall.jpg']
+            },
+            availability: { shipToLocationAvailability: { quantity: 1 } }
+          }]
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (urlStr.includes('/sell/inventory/v1/offer?')) {
+        return new Response(JSON.stringify({
+          offers: [{
+            offerId: 'OFFER-SYNCALL-111',
+            sku: 'SKU-SYNCALL-111',
+            status: 'PUBLISHED',
+            availableQuantity: 1,
+            pricingSummary: { price: { currency: 'USD', value: '250.00' } },
+            listing: { listingId: '500000000001', listingStatus: 'COMPLETED', soldQuantity: 1 }
+          }],
+          total: 1
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
 
       // Fulfillment recent orders: matches by title, but has different listing ID and SKU

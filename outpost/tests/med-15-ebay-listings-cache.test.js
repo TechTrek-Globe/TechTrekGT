@@ -97,73 +97,63 @@ describe('[MED-15] eBay Active Listings Caching & Invalidation Engine', () => {
     authCookie = `auth_token=${token}`;
 
     originalFetch = globalThis.fetch;
-    globalThis.fetch = async (url, options = {}) => {
+    globalThis.fetch = async (url) => {
       const urlStr = String(url);
+      const json = (body) => new Response(JSON.stringify(body), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' }
+      });
 
-      // Trading API GetMyeBaySelling
-      if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetMyeBaySelling') {
+      // Sell Inventory active listings (inventory_item page); ebayTradingCallCount tracks upstream listing reads
+      if (urlStr.includes('/sell/inventory/v1/inventory_item?')) {
         ebayTradingCallCount++;
-        return new Response(`
-          <?xml version="1.0" encoding="UTF-8"?>
-          <GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-            <Ack>Success</Ack>
-            <ActiveList>
-              <ItemArray>
-                <Item>
-                  <ItemID>300000000001</ItemID>
-                  <SKU>SKU-CACHE-01</SKU>
-                  <Title>Cached Item 1 Title</Title>
-                  <BuyItNowPrice currencyID="USD">39.99</BuyItNowPrice>
-                  <SellingStatus>
-                    <ListingStatus>Active</ListingStatus>
-                    <QuantitySold>0</QuantitySold>
-                  </SellingStatus>
-                  <PictureDetails>
-                    <PictureURL>https://pics.ebay.com/cache1.jpg</PictureURL>
-                  </PictureDetails>
-                  <Quantity>1</Quantity>
-                </Item>
-              </ItemArray>
-            </ActiveList>
-          </GetMyeBaySellingResponse>
-        `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
+        return json({
+          inventoryItems: [{
+            sku: 'SKU-CACHE-01',
+            condition: 'USED_EXCELLENT',
+            product: { title: 'Cached Item 1 Title', imageUrls: ['https://pics.ebay.com/cache1.jpg'] },
+            availability: { shipToLocationAvailability: { quantity: 1 } }
+          }]
+        });
       }
 
-      // Single item detail
-      if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetItem') {
-        return new Response(`
-          <?xml version="1.0" encoding="UTF-8"?>
-          <GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-            <Ack>Success</Ack>
-            <Item>
-              <ItemID>300000000001</ItemID>
-              <SKU>SKU-CACHE-01</SKU>
-              <Title>Cached Item 1 Title</Title>
-              <BuyItNowPrice currencyID="USD">44.99</BuyItNowPrice>
-              <SellingStatus><ListingStatus>Active</ListingStatus></SellingStatus>
-              <Quantity>1</Quantity>
-            </Item>
-          </GetItemResponse>
-        `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
+      // Sell Inventory getOffers by SKU
+      if (urlStr.includes('/sell/inventory/v1/offer?')) {
+        const sku = new URL(urlStr).searchParams.get('sku');
+        const offers = sku === 'SKU-CACHE-01'
+          ? [{
+              offerId: 'OFFER-CACHE-01',
+              sku,
+              status: 'PUBLISHED',
+              availableQuantity: 1,
+              pricingSummary: { price: { currency: 'USD', value: '39.99' } },
+              listing: { listingId: '300000000001', listingStatus: 'ACTIVE', soldQuantity: 0 }
+            }]
+          : [];
+        return json({ offers, total: offers.length });
+      }
+
+      // Sell Inventory inventory_item by SKU
+      if (urlStr.includes('/sell/inventory/v1/inventory_item/SKU-CACHE-01')) {
+        return json({
+          sku: 'SKU-CACHE-01',
+          condition: 'USED_EXCELLENT',
+          product: { title: 'Cached Item 1 Title', imageUrls: ['https://pics.ebay.com/cache1.jpg'] },
+          availability: { shipToLocationAvailability: { quantity: 1 } }
+        });
       }
 
       // Fulfillment recent orders
       if (urlStr.includes('/sell/fulfillment/v1/order')) {
-        return new Response(JSON.stringify({ orders: [], total: 0 }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' }
-        });
+        return json({ orders: [], total: 0 });
       }
 
-      // Inventory API
-      if (urlStr.includes('/sell/inventory/v1/inventory_item')) {
-        return new Response(JSON.stringify({ inventoryItems: [] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' }
-        });
+      // Marketing campaigns
+      if (urlStr.includes('/sell/marketing/v1/ad_campaign')) {
+        return json({ campaigns: [] });
       }
 
-      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return json({});
     };
   });
 

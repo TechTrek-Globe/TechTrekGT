@@ -111,9 +111,45 @@ async function buildFixture(scopes) {
   };
 }
 
-function stubFetchEbaySuccess(xml) {
+function stubFetchEbayInventorySuccess() {
   const originalFetch = globalThis.fetch;
-  globalThis.fetch = async () => new Response(xml, { status: 200 });
+  const json = (body, status = 200) => new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' }
+  });
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = String(init.method || 'GET').toUpperCase();
+    if (u.includes('/ws/api.dll')) {
+      throw new Error('Trading XML must never be called');
+    }
+    if (method === 'GET' && u.includes('/sell/inventory/v1/offer?')) {
+      return json({
+        offers: [{
+          offerId: 'OFFER-P2B-1',
+          sku: 'OP-P2B-0001',
+          status: 'PUBLISHED',
+          listing: { listingId: LISTING_ID, listingStatus: 'ACTIVE' }
+        }],
+        total: 1
+      });
+    }
+    if (u.includes('/sell/inventory/v1/inventory_item/OP-P2B-0001')) {
+      if (method === 'GET') {
+        return json({
+          sku: 'OP-P2B-0001',
+          condition: 'USED_GOOD',
+          product: { title: 'Phase 2B Scope Guard Test Item', description: 'Body' },
+          availability: { shipToLocationAvailability: { quantity: 1 } }
+        });
+      }
+      return new Response(null, { status: 204 });
+    }
+    if (method === 'PUT' && u.includes('/sell/inventory/v1/offer/')) {
+      return json({});
+    }
+    return json({});
+  };
   return () => { globalThis.fetch = originalFetch; };
 }
 
@@ -243,11 +279,7 @@ describe('Phase 2B write endpoint preflight guards', () => {
 
   test('create-listing proceeds to revise when write scope is present', async () => {
     const { env, cookie } = await buildFixture(WRITE_SCOPES);
-    const restore = stubFetchEbaySuccess(`<?xml version="1.0" encoding="UTF-8"?>
-<ReviseFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Ack>Success</Ack>
-  <ItemID>${LISTING_ID}</ItemID>
-</ReviseFixedPriceItemResponse>`);
+    const restore = stubFetchEbayInventorySuccess();
     try {
       const req = new Request('http://localhost:3001/api/ebay/create-listing', {
         method: 'POST',
@@ -292,10 +324,7 @@ describe('Phase 2B write endpoint preflight guards', () => {
 
   test('push-sku pushes the SKU when write scope is present', async () => {
     const { env, cookie } = await buildFixture(WRITE_SCOPES);
-    const restore = stubFetchEbaySuccess(`<?xml version="1.0" encoding="UTF-8"?>
-<ReviseFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Ack>Success</Ack>
-</ReviseFixedPriceItemResponse>`);
+    const restore = stubFetchEbayInventorySuccess();
     try {
       const req = new Request('https://techtrekgt.com/outpost/api/ebay/push-sku', {
         method: 'POST',
@@ -359,10 +388,7 @@ describe('Phase 2B write endpoint preflight guards', () => {
 
   test('reprice-apply syncs the price to eBay when write scope is present', async () => {
     const { env, cookie, db } = await buildFixture(WRITE_SCOPES);
-    const restore = stubFetchEbaySuccess(`<?xml version="1.0" encoding="UTF-8"?>
-<ReviseFixedPriceItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Ack>Success</Ack>
-</ReviseFixedPriceItemResponse>`);
+    const restore = stubFetchEbayInventorySuccess();
     try {
       const req = new Request('https://techtrekgt.com/outpost/api/items/reprice-apply', {
         method: 'POST',

@@ -232,7 +232,7 @@ describe('MED-5: Internal Error Sanitization & Upstream Body Leakage Prevention'
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async (url) => {
       if (typeof url === 'string' && (url.includes('ebay') || url.includes('trading'))) {
-        throw new Error('TCP connection reset by peer 198.51.100.25:443 during ReviseFixedPriceItem SOAP call');
+        throw new Error('TCP connection reset by peer 198.51.100.25:443 during eBay API call');
       }
       return originalFetch(url);
     };

@@ -144,7 +144,7 @@ export function EbayIntelligenceDrawer({
       setSnapshotData(data);
       const sourceLabel = data.source === 'inventory'
         ? 'Inventory API fallback'
-        : (data.source === 'trading' ? 'Trading GetItem fallback' : 'Browse API');
+        : 'Browse API';
       setSnapshotMsg({
         type: 'success',
         text: `Pulled #${data.legacyItemId || data.itemId} via ${sourceLabel}. Review fields below before applying.`

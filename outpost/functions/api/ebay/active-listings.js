@@ -5,8 +5,8 @@ import { getCachedEbayListings, setCachedEbayListings } from './listingsCache.js
 /**
  * GET /api/ebay/active-listings
  *
- * Fast on-demand fetch of active eBay seller listings supporting both
- * traditional web/app listings (eBay Trading API) and REST Inventory listings (Sell Inventory API).
+ * Fast on-demand fetch of active eBay seller listings from the eBay Sell Inventory API
+ * (paginated inventory items plus per-SKU offer lookups).
  * Used by interactive listing selectors (e.g. EbayListingIdModal, ListingMatchReviewModal, EditItemModal).
  *
  * Implements a 15-minute cache (MED-15) backed by D1 `ebay_listings_cache` to eliminate

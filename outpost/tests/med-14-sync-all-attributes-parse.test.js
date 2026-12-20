@@ -50,6 +50,10 @@ function createMockD1() {
   };
 }
 
+function jsonResponse(body, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
 describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () => {
   let mockDb;
   let env;
@@ -120,46 +124,40 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
       );
     `);
 
-    globalThis.fetch = async (url, options = {}) => {
+    globalThis.fetch = async (url) => {
       const urlStr = String(url);
+      const offer = {
+        offerId: 'OFFER-200000000001',
+        sku: 'SKU-VINE-ACTIVE',
+        status: 'PUBLISHED',
+        availableQuantity: 1,
+        pricingSummary: { price: { currency: 'USD', value: '34.99' } },
+        listing: { listingId: '200000000001', listingStatus: 'ACTIVE', soldQuantity: 0 }
+      };
+      const inventoryItem = {
+        sku: 'SKU-VINE-ACTIVE',
+        condition: 'USED_EXCELLENT',
+        product: { title: 'Active Vine Item', imageUrls: ['http://pics.ebay.com/test-active-image.jpg'] },
+        availability: { shipToLocationAvailability: { quantity: 1 } }
+      };
 
-      // 1. eBay Active Listings
-      if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetMyeBaySelling') {
-        return new Response(`
-          <?xml version="1.0" encoding="UTF-8"?>
-          <GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-            <Ack>Success</Ack>
-            <ActiveList>
-              <ItemArray>
-                <Item>
-                  <ItemID>200000000001</ItemID>
-                  <SKU>SKU-VINE-ACTIVE</SKU>
-                  <Title>Active Vine Item</Title>
-                  <BuyItNowPrice currencyID="USD">34.99</BuyItNowPrice>
-                  <SellingStatus>
-                    <ListingStatus>Active</ListingStatus>
-                    <QuantitySold>0</QuantitySold>
-                  </SellingStatus>
-                  <PictureDetails>
-                    <PictureURL>http://pics.ebay.com/test-active-image.jpg</PictureURL>
-                  </PictureDetails>
-                  <Quantity>1</Quantity>
-                </Item>
-              </ItemArray>
-            </ActiveList>
-          </GetMyeBaySellingResponse>
-        `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
+      // 1. Sell Inventory active listings
+      if (urlStr.includes('/sell/inventory/v1/inventory_item?')) {
+        return jsonResponse({ inventoryItems: [inventoryItem] });
+      }
+      if (urlStr.includes('/sell/inventory/v1/inventory_item/SKU-VINE-ACTIVE')) {
+        return jsonResponse(inventoryItem);
+      }
+      if (urlStr.includes('/sell/inventory/v1/offer?')) {
+        return jsonResponse({ offers: [offer], total: 1 });
       }
 
       // 2. Recent orders (Fulfillment API)
       if (urlStr.includes('/sell/fulfillment/v1/order')) {
-        return new Response(JSON.stringify({ orders: [], total: 0 }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' }
-        });
+        return jsonResponse({ orders: [], total: 0 });
       }
 
-      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return jsonResponse({});
     };
 
     const req = new Request('https://outpost.techtrekgt.test/api/ebay/sync-all', {
@@ -209,46 +207,40 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
       );
     `);
 
-    globalThis.fetch = async (url, options = {}) => {
+    globalThis.fetch = async (url) => {
       const urlStr = String(url);
+      const offer = {
+        offerId: 'OFFER-200000000002',
+        sku: 'SKU-VINE-SOLD',
+        status: 'PUBLISHED',
+        availableQuantity: 1,
+        pricingSummary: { price: { currency: 'USD', value: '59.99' } },
+        listing: { listingId: '200000000002', listingStatus: 'COMPLETED', soldQuantity: 1 }
+      };
+      const inventoryItem = {
+        sku: 'SKU-VINE-SOLD',
+        condition: 'USED_EXCELLENT',
+        product: { title: 'Sold Vine Item', imageUrls: ['http://pics.ebay.com/test-sold-image.jpg'] },
+        availability: { shipToLocationAvailability: { quantity: 1 } }
+      };
 
-      // 1. eBay Active Listings returns item as Completed/Sold
-      if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetMyeBaySelling') {
-        return new Response(`
-          <?xml version="1.0" encoding="UTF-8"?>
-          <GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-            <Ack>Success</Ack>
-            <ActiveList>
-              <ItemArray>
-                <Item>
-                  <ItemID>200000000002</ItemID>
-                  <SKU>SKU-VINE-SOLD</SKU>
-                  <Title>Sold Vine Item</Title>
-                  <BuyItNowPrice currencyID="USD">59.99</BuyItNowPrice>
-                  <SellingStatus>
-                    <ListingStatus>Completed</ListingStatus>
-                    <QuantitySold>1</QuantitySold>
-                  </SellingStatus>
-                  <PictureDetails>
-                    <PictureURL>http://pics.ebay.com/test-sold-image.jpg</PictureURL>
-                  </PictureDetails>
-                  <Quantity>1</Quantity>
-                </Item>
-              </ItemArray>
-            </ActiveList>
-          </GetMyeBaySellingResponse>
-        `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
+      // 1. Sell Inventory active listings return the item as Completed/Sold
+      if (urlStr.includes('/sell/inventory/v1/inventory_item?')) {
+        return jsonResponse({ inventoryItems: [inventoryItem] });
+      }
+      if (urlStr.includes('/sell/inventory/v1/inventory_item/SKU-VINE-SOLD')) {
+        return jsonResponse(inventoryItem);
+      }
+      if (urlStr.includes('/sell/inventory/v1/offer?')) {
+        return jsonResponse({ offers: [offer], total: 1 });
       }
 
       // 2. Orders lookup via Sell Fulfillment API (recent page empty, scan returns the order)
       if (urlStr.includes('/sell/fulfillment/v1/order')) {
         if (urlStr.includes('limit=100')) {
-          return new Response(JSON.stringify({ orders: [], total: 1 }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' }
-          });
+          return jsonResponse({ orders: [], total: 1 });
         }
-        return new Response(JSON.stringify({
+        return jsonResponse({
           orders: [{
             orderId: 'EBAY-ORDER-MED14-01',
             creationDate: '2026-09-22T14:30:00.000Z',
@@ -263,13 +255,10 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
             }]
           }],
           total: 1
-        }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' }
         });
       }
 
-      return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      return jsonResponse({});
     };
 
     const req = new Request('https://outpost.techtrekgt.test/api/ebay/sync-all', {
@@ -331,15 +320,9 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
     globalThis.fetch = async (url, options = {}) => {
       const urlStr = String(url);
 
-      // Active listings empty
-      if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetMyeBaySelling') {
-        return new Response(`
-          <?xml version="1.0" encoding="UTF-8"?>
-          <GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-            <Ack>Success</Ack>
-            <ActiveList><ItemArray></ItemArray></ActiveList>
-          </GetMyeBaySellingResponse>
-        `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
+      // Sell Inventory active listings empty
+      if (urlStr.includes('/sell/inventory/v1/inventory_item?')) {
+        return jsonResponse({ inventoryItems: [] });
       }
 
       // Fulfillment recent orders returns matching order
@@ -415,15 +398,9 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
     globalThis.fetch = async (url, options = {}) => {
       const urlStr = String(url);
 
-      // Active listings empty
-      if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetMyeBaySelling') {
-        return new Response(`
-          <?xml version="1.0" encoding="UTF-8"?>
-          <GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-            <Ack>Success</Ack>
-            <ActiveList><ItemArray></ItemArray></ActiveList>
-          </GetMyeBaySellingResponse>
-        `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
+      // Sell Inventory active listings empty
+      if (urlStr.includes('/sell/inventory/v1/inventory_item?')) {
+        return jsonResponse({ inventoryItems: [] });
       }
 
       // Recent orders page empty; paginated scan returns the sold order
@@ -455,26 +432,27 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
         });
       }
 
-      // Fallback single item via GetItem
-      if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetItem') {
-        return new Response(`
-          <?xml version="1.0" encoding="UTF-8"?>
-          <GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-            <Ack>Success</Ack>
-            <Item>
-              <ItemID>200000000004</ItemID>
-              <SKU>SKU-VINE-FALLBACK</SKU>
-              <Title>Fallback Vine Item</Title>
-              <SellingStatus>
-                <ListingStatus>Completed</ListingStatus>
-                <QuantitySold>1</QuantitySold>
-              </SellingStatus>
-              <PictureDetails>
-                <PictureURL>http://pics.ebay.com/fallback-image.jpg</PictureURL>
-              </PictureDetails>
-            </Item>
-          </GetItemResponse>
-        `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
+      // Fallback single listing via Sell Inventory offer plus inventory item
+      if (urlStr.includes('/sell/inventory/v1/offer?')) {
+        return jsonResponse({
+          offers: [{
+            offerId: 'OFFER-200000000004',
+            sku: 'SKU-VINE-FALLBACK',
+            status: 'PUBLISHED',
+            availableQuantity: 1,
+            pricingSummary: { price: { currency: 'USD', value: '65.00' } },
+            listing: { listingId: '200000000004', listingStatus: 'COMPLETED', soldQuantity: 1 }
+          }],
+          total: 1
+        });
+      }
+      if (urlStr.includes('/sell/inventory/v1/inventory_item/SKU-VINE-FALLBACK')) {
+        return jsonResponse({
+          sku: 'SKU-VINE-FALLBACK',
+          condition: 'USED_EXCELLENT',
+          product: { title: 'Fallback Vine Item', imageUrls: ['http://pics.ebay.com/fallback-image.jpg'] },
+          availability: { shipToLocationAvailability: { quantity: 1 } }
+        });
       }
 
       return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
@@ -517,29 +495,40 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
       );
     `);
 
-    globalThis.fetch = async (url, options = {}) => {
+    globalThis.fetch = async (url) => {
       const urlStr = String(url);
-      if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetMyeBaySelling') {
-        return new Response(`
-          <?xml version="1.0" encoding="UTF-8"?>
-          <GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-            <Ack>Success</Ack>
-            <ActiveList>
-              <ItemArray>
-                <Item>
-                  <ItemID>200000000005</ItemID>
-                  <SKU>SKU-VINE-BADJSON</SKU>
-                  <Title>Bad JSON Vine Item</Title>
-                  <BuyItNowPrice currencyID="USD">25.00</BuyItNowPrice>
-                  <SellingStatus><ListingStatus>Active</ListingStatus></SellingStatus>
-                  <PictureDetails><PictureURL>http://pics.ebay.com/bad-json-img.jpg</PictureURL></PictureDetails>
-                </Item>
-              </ItemArray>
-            </ActiveList>
-          </GetMyeBaySellingResponse>
-        `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
+      if (urlStr.includes('/sell/inventory/v1/inventory_item?')) {
+        return jsonResponse({
+          inventoryItems: [{
+            sku: 'SKU-VINE-BADJSON',
+            condition: 'USED_EXCELLENT',
+            product: { title: 'Bad JSON Vine Item', imageUrls: ['http://pics.ebay.com/bad-json-img.jpg'] },
+            availability: { shipToLocationAvailability: { quantity: 1 } }
+          }]
+        });
       }
-      return new Response('{"orders":[]}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (urlStr.includes('/sell/inventory/v1/inventory_item/SKU-VINE-BADJSON')) {
+        return jsonResponse({
+          sku: 'SKU-VINE-BADJSON',
+          condition: 'USED_EXCELLENT',
+          product: { title: 'Bad JSON Vine Item', imageUrls: ['http://pics.ebay.com/bad-json-img.jpg'] },
+          availability: { shipToLocationAvailability: { quantity: 1 } }
+        });
+      }
+      if (urlStr.includes('/sell/inventory/v1/offer?')) {
+        return jsonResponse({
+          offers: [{
+            offerId: 'OFFER-200000000005',
+            sku: 'SKU-VINE-BADJSON',
+            status: 'PUBLISHED',
+            availableQuantity: 1,
+            pricingSummary: { price: { currency: 'USD', value: '25.00' } },
+            listing: { listingId: '200000000005', listingStatus: 'ACTIVE', soldQuantity: 0 }
+          }],
+          total: 1
+        });
+      }
+      return jsonResponse({ orders: [] });
     };
 
     const req = new Request('https://outpost.techtrekgt.test/api/ebay/sync-all', {

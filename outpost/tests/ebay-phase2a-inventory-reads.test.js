@@ -8,8 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   fetchEbayActiveSellerListings,
   fetchSingleEbayListing,
-  fetchEbayItemSnapshot,
-  isEbayTradingReadFallbackEnabled
+  fetchEbayItemSnapshot
 } from '../functions/api/ebay/tokenHelper.js';
 import { encryptToken } from '../functions/utils/tokenCrypto.js';
 
@@ -61,7 +60,7 @@ const ACTIVE_LISTING_KEYS = [
   'buyer_shipping_cost', 'is_free_shipping', 'condition', 'status', 'image_url', 'listing_url'
 ];
 
-describe('eBay Trading API Phase 2A: Sell Inventory first reads with temporary Trading fallback', () => {
+describe('eBay Trading API Phase 2A: Sell Inventory reads with zero Trading XML fallback', () => {
   let originalFetch;
 
   beforeEach(() => {
@@ -72,15 +71,7 @@ describe('eBay Trading API Phase 2A: Sell Inventory first reads with temporary T
     globalThis.fetch = originalFetch;
   });
 
-  test('temporary Trading read fallback flag defaults to enabled and honors explicit false', () => {
-    assert.strictEqual(isEbayTradingReadFallbackEnabled({}), true);
-    assert.strictEqual(isEbayTradingReadFallbackEnabled({ EBAY_TRADING_READ_FALLBACK: '' }), true);
-    assert.strictEqual(isEbayTradingReadFallbackEnabled({ EBAY_TRADING_READ_FALLBACK: 'true' }), true);
-    assert.strictEqual(isEbayTradingReadFallbackEnabled({ EBAY_TRADING_READ_FALLBACK: 'false' }), false);
-    assert.strictEqual(isEbayTradingReadFallbackEnabled({ EBAY_TRADING_READ_FALLBACK: ' FALSE ' }), false);
-  });
-
-  test('active listings read Sell Inventory pages first, bound getOffers concurrency, and merge the Trading fallback', async () => {
+  test('active listings read Sell Inventory pages first and bound getOffers concurrency', async () => {
     const env = { EBAY_CLIENT_ID: 'phase2a-client-0000aaaa' };
     const pageOneSkus = Array.from({ length: 100 }, (_, i) => `INV-${String(i).padStart(3, '0')}`);
     const pageTwoSkus = ['INV-100', 'INV-101'];
@@ -88,9 +79,8 @@ describe('eBay Trading API Phase 2A: Sell Inventory first reads with temporary T
     let offerPeak = 0;
     const inventoryPages = [];
     const offerUrls = [];
-    let tradingCalls = 0;
 
-    globalThis.fetch = async (url, options = {}) => {
+    globalThis.fetch = async (url) => {
       const urlStr = String(url);
 
       if (urlStr.includes('/sell/inventory/v1/inventory_item?')) {
@@ -135,33 +125,6 @@ describe('eBay Trading API Phase 2A: Sell Inventory first reads with temporary T
         return jsonResponse({ offers: [] });
       }
 
-      if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetMyeBaySelling') {
-        tradingCalls++;
-        return new Response(`<?xml version="1.0" encoding="utf-8"?>
-<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <ActiveList>
-    <ItemArray>
-      <Item>
-        <ItemID>400000000001</ItemID>
-        <SKU>INV-000</SKU>
-        <Title>Legacy Duplicate Should Lose</Title>
-        <BuyItNowPrice currencyID="USD">25.00</BuyItNowPrice>
-        <ListingStatus>Active</ListingStatus>
-        <Quantity>1</Quantity>
-      </Item>
-      <Item>
-        <ItemID>400000000003</ItemID>
-        <SKU>LEGACY-UNMIGRATED</SKU>
-        <Title>Legacy Unmigrated Listing</Title>
-        <BuyItNowPrice currencyID="USD">30.00</BuyItNowPrice>
-        <ListingStatus>Active</ListingStatus>
-        <Quantity>1</Quantity>
-      </Item>
-    </ItemArray>
-  </ActiveList>
-</GetMyeBaySellingResponse>`, { status: 200, headers: { 'Content-Type': 'text/xml' } });
-      }
-
       return jsonResponse({}, 404);
     };
 
@@ -176,12 +139,11 @@ describe('eBay Trading API Phase 2A: Sell Inventory first reads with temporary T
     assert.ok(offerUrls.every(u => !u.includes('listing_id=')), 'getOffers must never pass listing_id');
     assert.ok(offerPeak <= 4, `getOffers concurrency must be bounded to 4, saw ${offerPeak}`);
     assert.ok(offerPeak >= 2, `getOffers lookups should overlap, saw ${offerPeak}`);
-    assert.strictEqual(tradingCalls, 1, 'temporary Trading fallback runs by default');
 
     const inventoryListing = listings.find(l => l.listing_id === '400000000001');
     assert.ok(inventoryListing, 'inventory offer listing must be present');
     assert.strictEqual(inventoryListing.title, 'Inventory INV-000');
-    assert.strictEqual(inventoryListing.price, 19.99, 'Sell Inventory must win over the legacy GetMyeBaySelling row');
+    assert.strictEqual(inventoryListing.price, 19.99);
     assert.strictEqual(inventoryListing.sku, 'INV-000');
     assert.strictEqual(inventoryListing.status, 'Listed');
     assert.strictEqual(inventoryListing.image_url, 'https://i.ebayimg.com/INV-000.jpg');
@@ -195,14 +157,12 @@ describe('eBay Trading API Phase 2A: Sell Inventory first reads with temporary T
     assert.strictEqual(secondPageListing.price, 45);
     assert.strictEqual(secondPageListing.quantity, 2);
 
-    const legacyListing = listings.find(l => l.listing_id === '400000000003');
-    assert.ok(legacyListing, 'unmigrated legacy listing must still arrive via the Trading fallback');
-    assert.strictEqual(legacyListing.sku, 'LEGACY-UNMIGRATED');
+    assert.strictEqual(listings.length, 102, 'only inventory-backed listings are returned');
     assert.strictEqual(listings.filter(l => l.listing_id === '400000000001').length, 1, 'no duplicate rows');
   });
 
-  test('EBAY_TRADING_READ_FALLBACK=false skips the legacy GetMyeBaySelling XML read', async () => {
-    const env = { EBAY_CLIENT_ID: 'phase2a-client-0001bbbb', EBAY_TRADING_READ_FALLBACK: 'false' };
+  test('active listings reads run 100 percent on Sell Inventory REST with zero XML calls', async () => {
+    const env = { EBAY_CLIENT_ID: 'phase2a-client-0001bbbb' };
     let tradingCalls = 0;
 
     globalThis.fetch = async (url) => {
@@ -227,7 +187,7 @@ describe('eBay Trading API Phase 2A: Sell Inventory first reads with temporary T
 
     const listings = await fetchEbayActiveSellerListings(env, 'mock-token');
 
-    assert.strictEqual(tradingCalls, 0, 'Trading GetMyeBaySelling must not run when the flag is false');
+    assert.strictEqual(tradingCalls, 0, 'active listings must never call ws/api.dll');
     assert.strictEqual(listings.length, 1);
     assert.strictEqual(listings[0].listing_id, '410000000001');
     assert.strictEqual(listings[0].price, 12);
@@ -332,7 +292,7 @@ describe('eBay Trading API Phase 2A: Sell Inventory first reads with temporary T
   });
 
 
-  test('fetchEbayItemSnapshot falls back to Sell Inventory before Trading on Browse 404', async () => {
+  test('fetchEbayItemSnapshot falls back to Sell Inventory on Browse 404', async () => {
     const db = createMockD1();
     seedUser(db, 'usr_p2a_snap');
     db._raw.exec(`
@@ -408,11 +368,11 @@ describe('eBay Trading API Phase 2A: Sell Inventory first reads with temporary T
     assert.strictEqual(snapshot.raw_status, 'Ended');
     assert.strictEqual(snapshot.image_url, 'https://i.ebayimg.com/ended-2.jpg');
     assert.deepStrictEqual(snapshot.localizedAspects, [{ name: 'Player', value: 'Brian Urlacher' }]);
-    assert.strictEqual(xmlCalls, 0, 'Trading GetItem must not run once the Inventory lookup resolves');
+    assert.strictEqual(xmlCalls, 0, 'ws/api.dll must never be called');
   });
 
 
-  test('fetchEbayItemSnapshot returns 404 without Trading XML when the fallback flag is disabled', async () => {
+  test('fetchEbayItemSnapshot returns 404 when neither Browse nor Sell Inventory resolves the listing', async () => {
     const db = createMockD1();
     seedUser(db, 'usr_p2a_off');
     const encAccess = await encryptToken('phase2a-access-token-5', TEST_TOKEN_ENCRYPTION_KEY);
@@ -426,8 +386,7 @@ describe('eBay Trading API Phase 2A: Sell Inventory first reads with temporary T
       DB: db,
       TOKEN_ENCRYPTION_KEY: TEST_TOKEN_ENCRYPTION_KEY,
       EBAY_CLIENT_ID: 'phase2a-client-0004eeee',
-      EBAY_CLIENT_SECRET: 'phase2a-secret-0004',
-      EBAY_TRADING_READ_FALLBACK: 'false'
+      EBAY_CLIENT_SECRET: 'phase2a-secret-0004'
     };
     let xmlCalls = 0;
 
@@ -450,11 +409,11 @@ describe('eBay Trading API Phase 2A: Sell Inventory first reads with temporary T
       () => fetchEbayItemSnapshot(env, { listingId: '500000000009', userId: 'usr_p2a_off' }),
       (err) => Boolean(err) && err.statusCode === 404
     );
-    assert.strictEqual(xmlCalls, 0, 'Trading GetItem must not run when EBAY_TRADING_READ_FALLBACK=false');
+    assert.strictEqual(xmlCalls, 0, 'ws/api.dll must never be called');
   });
 
-  test('fetchSingleEbayListing uses Browse API details when the Trading fallback flag is disabled', async () => {
-    const env = { EBAY_CLIENT_ID: 'phase2a-client-0005ffff', EBAY_TRADING_READ_FALLBACK: 'false' };
+  test('fetchSingleEbayListing uses Browse API details when no local SKU exists', async () => {
+    const env = { EBAY_CLIENT_ID: 'phase2a-client-0005ffff' };
     let xmlCalls = 0;
 
     globalThis.fetch = async (url) => {
@@ -484,7 +443,7 @@ describe('eBay Trading API Phase 2A: Sell Inventory first reads with temporary T
     const detail = await fetchSingleEbayListing(env, 'user-token', '600000000001');
 
     assert.ok(detail);
-    assert.strictEqual(xmlCalls, 0, 'Trading GetItem XML must be skipped when the flag is false');
+    assert.strictEqual(xmlCalls, 0, 'ws/api.dll must never be called');
     assert.strictEqual(detail.source, 'browse');
     assert.strictEqual(detail.listing_id, '600000000001');
     assert.strictEqual(detail.title, 'Browse Only Listing');

@@ -1318,3 +1318,26 @@ Expanded the eBay OAuth consent scope list to request Sell Inventory write acces
 7. **Pending Owner Steps (Gated)**:
    - Remote D1 migration 0020 has not been executed and `npm run deploy` has not been run. Phase D (XML dead-code removal) remains deferred until live legacy listings are migrated.
 
+## eBay Trading API Phase 2D: Trading XML Removal & Zero-Trading Guard [ACTION ID: EBAY-016 / MIG-005]
+
+1. **Fallback Flag Removed**:
+   - `outpost/wrangler.jsonc` dropped `EBAY_TRADING_READ_FALLBACK`; `isEbayTradingReadFallbackEnabled` was deleted from `functions/api/ebay/tokenHelper.js`.
+
+2. **Trading XML Helpers Deleted (`outpost/functions/api/ebay/tokenHelper.js`)**:
+   - Removed `mergeLegacyTradingActiveListings` (GetMyeBaySelling), the GetItem XML branch in `fetchSingleEbayListing`, `updateEbayListingSkuViaTrading`, `updateEbayListingPriceViaTrading`, `reviseEbayListingViaTrading`, `createEbayListingViaTrading`, `discoverTradingFlatShippingService` (GeteBayDetails), the GetSuggestedCategories fallback in `suggestEbayLeafCategory`, `buildEbayItemSpecificsXml`, `extractTradingApiError`, `extractXmlTag`, and `xmlEscape`; renamed `normalizeTradingTitle` to `normalizeEbayListingTitle`.
+   - Active listing reads, single listing reads, item snapshots, create, revise, price, and SKU now run 100 percent on Sell Inventory / Browse / Marketing / Account / Taxonomy REST with the 409 `EBAY_LISTING_NOT_MIGRATED`, 404, 429, and 504 behaviors preserved.
+   - `buildActiveInventoryListing` derives `Sold` / `Unsold` from offer `listing.listingStatus` (`COMPLETED` / `ENDED` / `OUT_OF_STOCK`) plus `listing.soldQuantity`.
+
+3. **Migration Job Cleanup (`POST /api/ebay/migrate-listings`)**:
+   - Removed the Trading SKU backfill, the `findLocalListingOwningSku` collision guard, and the 25002 stamp-and-retry branch; `missing_ebay_sku` reporting in `dry_run` remains.
+   - A 25002 rejection now returns guidance to add a Custom Label SKU in eBay Seller Hub before migrating.
+   - Post-timeout and transient-error recovery counts a verified offer as `migrated` with status `MIGRATED` and message `Migrated (verified via post-timeout offer lookup)` instead of `already_migrated` with the raw timeout string.
+   - The route stays registered in `src/worker.js` (99 routes) as the REST-only idempotent adoption endpoint for future one-off legacy listings.
+
+4. **UI and Comment Cleanup**:
+   - `EbayIntelligenceDrawer.jsx` and `ListingCopyModal.jsx` keep `inventory` and `browse` labels only; dead `source === 'trading'` branches were removed. REST-only doc comments refreshed in `item-snapshot.js`, `active-listings.js`, `find-listings.js`, `listingsCache.js`, `create-listing.js`, and `items/reprice-apply.js`.
+
+5. **Coverage**:
+   - New guard `tests/ebay-phase2d-zero-trading.test.js` scans `outpost/functions` and `outpost/src` for Trading XML identifiers, checks the wrangler var, verifies the `?sku=` getOffers contract, the migrate-listings route registration, the 25002 guidance message, and the post-timeout message.
+   - Phase 2A/2B/2C, med-12, med-14, med-15, med-2, med-1, med-5, high-8, low-3, ebay-ended-unsold-listing, and phase3-ebay-enrichment suites were updated to REST stubs and the new 2D migration outcomes. Full suite: 864 tests, 864 pass; `npm run build` succeeded.
+

@@ -148,22 +148,12 @@ describe('[MED-1] eBay OAuth Token Decryption Fallback Logging', () => {
   test('/api/ebay/active-listings endpoint returns 503 when TOKEN_ENCRYPTION_KEY is unset, and succeeds 200 when configured', async () => {
     const authToken = await createToken({ userId, email: 'seller@techtrekgt.test' }, TEST_JWT_SECRET, 3600);
 
-    // Mock fetch for eBay Trading API
+    // Mock fetch for the eBay Sell Inventory active listings read (empty inventory)
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async () => {
-      return new Response(`<?xml version="1.0" encoding="UTF-8"?>
-<GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-  <Ack>Success</Ack>
-  <ActiveList>
-    <ItemArray />
-    <PaginationResult>
-      <TotalNumberOfPages>0</TotalNumberOfPages>
-      <TotalNumberOfEntries>0</TotalNumberOfEntries>
-    </PaginationResult>
-  </ActiveList>
-</GetMyeBaySellingResponse>`, {
+      return new Response(JSON.stringify({ inventoryItems: [] }), {
         status: 200,
-        headers: { 'Content-Type': 'text/xml' }
+        headers: { 'Content-Type': 'application/json' }
       });
     };
 

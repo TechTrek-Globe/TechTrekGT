@@ -51,6 +51,20 @@ function createMockD1() {
   };
 }
 
+function restJson(body, status = 200) {
+  return new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+function completedOffer(sku, listingId, price) {
+  return {
+    sku,
+    status: 'PUBLISHED',
+    availableQuantity: 1,
+    pricingSummary: { price: { value: price } },
+    listing: { listingId, listingStatus: 'COMPLETED', soldQuantity: 0 }
+  };
+}
+
 describe('eBay Ended/Unsold Listing Safeguards', () => {
   let mockDb;
   let env;
@@ -107,39 +121,27 @@ describe('eBay Ended/Unsold Listing Safeguards', () => {
       );
     `);
 
-    // Mock eBay API: GetItem returns Completed with QuantitySold=0, Fulfillment API returns 0 orders
-    globalThis.fetch = async (url, options = {}) => {
+    // Mock eBay API: the Sell Inventory offer is Completed with soldQuantity=0, Fulfillment API returns 0 orders
+    globalThis.fetch = async (url) => {
       const urlStr = String(url);
 
-      if (urlStr.includes('ws/api.dll')) {
-        const callName = options.headers?.['X-EBAY-API-CALL-NAME'];
-        if (callName === 'GetItem') {
-          return new Response(`
-            <?xml version="1.0" encoding="UTF-8"?>
-            <GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-              <Ack>Success</Ack>
-              <Item>
-                <ItemID>336816301114</ItemID>
-                <Title>2020 Topps Heritage High Number Baseball Hanger Box Sealed</Title>
-                <SKU>OP-260727-6NN3</SKU>
-                <CurrentPrice currencyID="USD">50.00</CurrentPrice>
-                <ListingStatus>Completed</ListingStatus>
-                <Quantity>1</Quantity>
-                <QuantitySold>0</QuantitySold>
-              </Item>
-            </GetItemResponse>
-          `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
-        }
+      if (urlStr.includes('/sell/inventory/v1/offer?')) {
+        return restJson({ offers: [completedOffer('OP-260727-6NN3', '336816301114', '50.00')] });
       }
-
-      if (urlStr.includes('/sell/fulfillment/v1/order')) {
-        return new Response(JSON.stringify({ orders: [] }), {
-          status: 200,
-          headers: { 'Content-Type': 'application/json' }
+      if (urlStr.includes('/sell/inventory/v1/inventory_item/OP-260727-6NN3')) {
+        return restJson({
+          sku: 'OP-260727-6NN3',
+          condition: 'NEW',
+          product: { title: '2020 Topps Heritage High Number Baseball Hanger Box Sealed' }
         });
       }
-
-      return new Response(JSON.stringify({}), { status: 200 });
+      if (urlStr.includes('/sell/marketing/v1/ad_campaign')) {
+        return restJson({ campaigns: [] });
+      }
+      if (urlStr.includes('/sell/fulfillment/v1/order')) {
+        return restJson({ orders: [] });
+      }
+      return restJson({}, 404);
     };
 
     const req = new Request('http://localhost/api/ebay/sync-item', {
@@ -182,24 +184,21 @@ describe('eBay Ended/Unsold Listing Safeguards', () => {
       );
     `);
 
-    globalThis.fetch = async (url, options = {}) => {
+    globalThis.fetch = async (url) => {
       const urlStr = String(url);
-      if (urlStr.includes('ws/api.dll')) {
-        return new Response(`
-          <?xml version="1.0" encoding="UTF-8"?>
-          <GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-            <Ack>Success</Ack>
-            <Item>
-              <ItemID>336816301115</ItemID>
-              <Title>Kept Memorabilia Box</Title>
-              <CurrentPrice currencyID="USD">50.00</CurrentPrice>
-              <ListingStatus>Completed</ListingStatus>
-              <QuantitySold>0</QuantitySold>
-            </Item>
-          </GetItemResponse>
-        `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
+      if (urlStr.includes('/sell/inventory/v1/offer?')) {
+        return restJson({ offers: [completedOffer('OP-KEPT-01', '336816301115', '50.00')] });
       }
-      return new Response(JSON.stringify({ orders: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (urlStr.includes('/sell/inventory/v1/inventory_item/OP-KEPT-01')) {
+        return restJson({ sku: 'OP-KEPT-01', condition: 'NEW', product: { title: 'Kept Memorabilia Box' } });
+      }
+      if (urlStr.includes('/sell/marketing/v1/ad_campaign')) {
+        return restJson({ campaigns: [] });
+      }
+      if (urlStr.includes('/sell/fulfillment/v1/order')) {
+        return restJson({ orders: [] });
+      }
+      return restJson({}, 404);
     };
 
     const req = new Request('http://localhost/api/ebay/sync-item', {
@@ -243,24 +242,21 @@ describe('eBay Ended/Unsold Listing Safeguards', () => {
       );
     `);
 
-    globalThis.fetch = async (url, options = {}) => {
+    globalThis.fetch = async (url) => {
       const urlStr = String(url);
-      if (urlStr.includes('ws/api.dll')) {
-        return new Response(`
-          <?xml version="1.0" encoding="UTF-8"?>
-          <GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-            <Ack>Success</Ack>
-            <Item>
-              <ItemID>336816301116</ItemID>
-              <Title>Mistakenly Sold Box</Title>
-              <CurrentPrice currencyID="USD">50.00</CurrentPrice>
-              <ListingStatus>Completed</ListingStatus>
-              <QuantitySold>0</QuantitySold>
-            </Item>
-          </GetItemResponse>
-        `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
+      if (urlStr.includes('/sell/inventory/v1/offer?')) {
+        return restJson({ offers: [completedOffer('OP-MISTAKE-01', '336816301116', '50.00')] });
       }
-      return new Response(JSON.stringify({ orders: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      if (urlStr.includes('/sell/inventory/v1/inventory_item/OP-MISTAKE-01')) {
+        return restJson({ sku: 'OP-MISTAKE-01', condition: 'NEW', product: { title: 'Mistakenly Sold Box' } });
+      }
+      if (urlStr.includes('/sell/marketing/v1/ad_campaign')) {
+        return restJson({ campaigns: [] });
+      }
+      if (urlStr.includes('/sell/fulfillment/v1/order')) {
+        return restJson({ orders: [] });
+      }
+      return restJson({}, 404);
     };
 
     const req = new Request('http://localhost/api/ebay/sync-item', {
@@ -301,38 +297,32 @@ describe('eBay Ended/Unsold Listing Safeguards', () => {
       );
     `);
 
-    globalThis.fetch = async (url, options = {}) => {
+    globalThis.fetch = async (url) => {
       const urlStr = String(url);
 
-      if (urlStr.includes('ws/api.dll')) {
-        const callName = options.headers?.['X-EBAY-API-CALL-NAME'];
-        if (callName === 'GetMyeBaySelling') {
-          return new Response(`
-            <?xml version="1.0" encoding="UTF-8"?>
-            <GetMyeBaySellingResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-              <Ack>Success</Ack>
-              <ActiveList>
-                <ItemArray>
-                  <Item>
-                    <ItemID>336816301117</ItemID>
-                    <SKU>OP-BATCH-01</SKU>
-                    <Title>Batch Ended Item</Title>
-                    <BuyItNowPrice currencyID="USD">50.00</BuyItNowPrice>
-                    <ListingStatus>Completed</ListingStatus>
-                    <QuantitySold>0</QuantitySold>
-                  </Item>
-                </ItemArray>
-              </ActiveList>
-            </GetMyeBaySellingResponse>
-          `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
-        }
+      if (urlStr.includes('/sell/inventory/v1/inventory_item?')) {
+        return restJson({
+          inventoryItems: [{
+            sku: 'OP-BATCH-01',
+            condition: 'NEW',
+            product: { title: 'Batch Ended Item' },
+            availability: { shipToLocationAvailability: { quantity: 1 } }
+          }]
+        });
       }
-
+      if (urlStr.includes('/sell/inventory/v1/inventory_item/OP-BATCH-01')) {
+        return restJson({ sku: 'OP-BATCH-01', condition: 'NEW', product: { title: 'Batch Ended Item' } });
+      }
+      if (urlStr.includes('/sell/inventory/v1/offer?')) {
+        return restJson({ offers: [completedOffer('OP-BATCH-01', '336816301117', '50.00')] });
+      }
+      if (urlStr.includes('/sell/marketing/v1/ad_campaign')) {
+        return restJson({ campaigns: [] });
+      }
       if (urlStr.includes('/sell/fulfillment/v1/order')) {
-        return new Response(JSON.stringify({ orders: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+        return restJson({ orders: [] });
       }
-
-      return new Response(JSON.stringify({}), { status: 200 });
+      return restJson({}, 200);
     };
 
     const req = new Request('http://localhost/api/ebay/sync-all', {

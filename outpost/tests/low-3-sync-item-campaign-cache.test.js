@@ -99,18 +99,14 @@ describe('LOW-3: Campaign-Rate Cache Scoped to sync-item Execution', () => {
     globalThis.fetch = async (url, options = {}) => {
       const urlStr = String(url);
 
-      if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetItem') {
-        const idMatch = urlStr.includes('111000') || (options.body && options.body.includes('111000'));
-        const targetId = idMatch ? '111000' : '222000';
-        const xml = `<?xml version="1.0" encoding="utf-8"?>
-        <GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-          <Item>
-            <ItemID>${targetId}</ItemID>
-            <Title>Test Listing ${targetId}</Title>
-            <CurrentPrice currencyID="USD">50.00</CurrentPrice>
-          </Item>
-        </GetItemResponse>`;
-        return new Response(xml, { status: 200, headers: { 'Content-Type': 'text/xml' } });
+      if (urlStr.includes('/buy/browse/v1/item/get_item_by_legacy_id')) {
+        const targetId = new URL(urlStr).searchParams.get('legacy_item_id');
+        return new Response(JSON.stringify({
+          legacyItemId: targetId,
+          title: `Test Listing ${targetId}`,
+          price: { value: '50.00', currency: 'USD' },
+          condition: 'Used'
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
 
       if (urlStr.includes('/sell/marketing/v1/ad_campaign?limit=')) {
@@ -168,17 +164,13 @@ describe('LOW-3: Campaign-Rate Cache Scoped to sync-item Execution', () => {
     globalThis.fetch = async (url, options = {}) => {
       const urlStr = String(url);
 
-      if (urlStr.includes('ws/api.dll')) {
-        const xml = `<?xml version="1.0" encoding="utf-8"?>
-        <GetItemResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-          <Item>
-            <ItemID>123456789099</ItemID>
-            <Title>Test Collectible Card PSA 10</Title>
-            <CurrentPrice currencyID="USD">55.00</CurrentPrice>
-            <ListingStatus>Active</ListingStatus>
-          </Item>
-        </GetItemResponse>`;
-        return new Response(xml, { status: 200, headers: { 'Content-Type': 'text/xml' } });
+      if (urlStr.includes('/buy/browse/v1/item/get_item_by_legacy_id')) {
+        return new Response(JSON.stringify({
+          legacyItemId: '123456789099',
+          title: 'Test Collectible Card PSA 10',
+          price: { value: '55.00', currency: 'USD' },
+          condition: 'Used'
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
       }
 
       if (urlStr.includes('/sell/fulfillment/v1/order')) {

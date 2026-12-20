@@ -2059,12 +2059,210 @@ export async function fetchEbayRecentOrders(env, accessToken, limit = 100) {
   return [];
 }
 
+// --- eBay order ID dual-format helpers (migration 0019) ---
+
+/**
+ * Trims an eBay order ID value into a comparable string.
+ * @param {*} value
+ * @returns {string|null}
+ */
+export function normalizeEbayOrderId(value) {
+  if (value == null) return null;
+  const trimmed = String(value).trim();
+  return trimmed ? trimmed : null;
+}
+
+/**
+ * Builds alias keys for a stored or incoming eBay order ID so modern Fulfillment
+ * orderId values can match legacy Trading values and synthetic IDs:
+ * - canonical hyphenated order IDs (for example 12-12345-67890)
+ * - synthetic `${listingId}-sale` IDs written by the retired Trading fallbacks
+ * - OrderLineItemID values (`${itemId}-${transactionId}`)
+ * @param {*} value
+ * @returns {string[]}
+ */
+export function getEbayOrderIdAliases(value) {
+  const base = normalizeEbayOrderId(value);
+  if (!base) return [];
+  const aliases = new Set([base, base.toUpperCase()]);
+  const synthetic = base.match(/^(\d{9,15})-sale$/i);
+  if (synthetic) aliases.add(synthetic[1]);
+  const orderLineItem = base.match(/^(\d{9,15})-\d+$/);
+  if (orderLineItem) aliases.add(orderLineItem[1]);
+  return Array.from(aliases);
+}
+
+/**
+ * Returns true when two order ID values refer to the same eBay order in any
+ * legacy, synthetic, or modern format.
+ * @param {*} a
+ * @param {*} b
+ * @returns {boolean}
+ */
+export function ebayOrderIdsEquivalent(a, b) {
+  const left = new Set(getEbayOrderIdAliases(a).map(v => v.toUpperCase()));
+  if (left.size === 0) return false;
+  for (const alias of getEbayOrderIdAliases(b)) {
+    if (left.has(alias.toUpperCase())) return true;
+  }
+  return false;
+}
+
+function sleepMs(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function parseRetryAfterMs(res) {
+  const raw = res?.headers?.get?.('Retry-After');
+  if (!raw) return null;
+  const secs = Number(raw);
+  if (Number.isFinite(secs) && secs > 0) return Math.min(secs * 1000, 3000);
+  const dt = Date.parse(raw);
+  if (Number.isFinite(dt)) return Math.max(0, Math.min(dt - Date.now(), 3000));
+  return null;
+}
+
+function buildEbayRestError(status, payload, fallbackMsg) {
+  const errors = Array.isArray(payload?.errors) ? payload.errors : [];
+  const first = errors[0] || null;
+  const message = first?.longMessage || first?.message || fallbackMsg || `eBay API returned ${status}`;
+  const err = new Error(message);
+  err.statusCode = status;
+  err.ebayErrors = errors;
+  return err;
+}
+
+async function fetchFulfillmentOrdersPage(env, accessToken, { limit, offset, filter }) {
+  const restBase = getEbayApiBase(env);
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    'Content-Type': 'application/json',
+    'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US'
+  };
+  const buildUrl = (withFilter) => {
+    const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
+    if (withFilter && filter) qs.set('filter', filter);
+    return `${restBase}/sell/fulfillment/v1/order?${qs.toString()}`;
+  };
+
+  const fetchWithBackoff = async (withFilter) => {
+    let lastRes = null;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+      const res = await fetchWithTimeout(buildUrl(withFilter), { headers }, 15000);
+      if (res.ok) return res;
+      lastRes = res;
+      if (res.status === 429 || res.status === 503) {
+        const retryMs = parseRetryAfterMs(res) ?? (300 * Math.pow(2, attempt - 1));
+        await sleepMs(Math.min(retryMs, 3000));
+        continue;
+      }
+      return res;
+    }
+    return lastRes;
+  };
+
+  let res = await fetchWithBackoff(true);
+  if (res && res.status === 400 && filter) {
+    // Filter syntax rejected by eBay; retry once without the date filter.
+    res = await fetchWithBackoff(false);
+  }
+  if (!res) throw buildEbayRestError(503, null, 'eBay Fulfillment API unavailable');
+  if (!res.ok) {
+    const payload = await res.json().catch(() => null);
+    throw buildEbayRestError(res.status, payload, `eBay Fulfillment API returned ${res.status}`);
+  }
+  return await res.json().catch(() => ({ orders: [] }));
+}
+
+/**
+ * Scans Sell Fulfillment API orders with limit/offset pagination and optional
+ * lastmodifieddate filtering. Replaces the retired Trading XML order fallbacks.
+ * @param {object} env
+ * @param {string} accessToken
+ * @param {{ limit?: number, maxPages?: number, sinceDays?: number }} [options]
+ * @returns {Promise<Array<object>>}
+ */
+export async function scanFulfillmentOrders(env, accessToken, { limit = 200, maxPages = 10, sinceDays = 30 } = {}) {
+  const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 200);
+  const safeMaxPages = Math.min(Math.max(Number(maxPages) || 10, 1), 25);
+  const filter = sinceDays > 0
+    ? `lastmodifieddate:[${new Date(Date.now() - sinceDays * 86400000).toISOString()}..]`
+    : null;
+  const orders = [];
+  let offset = 0;
+  for (let page = 0; page < safeMaxPages; page++) {
+    const data = await fetchFulfillmentOrdersPage(env, accessToken, { limit: safeLimit, offset, filter });
+    const pageOrders = Array.isArray(data?.orders) ? data.orders : [];
+    orders.push(...pageOrders);
+    const total = Number(data?.total);
+    offset += pageOrders.length;
+    if (pageOrders.length < safeLimit) break;
+    if (Number.isFinite(total) && total > 0 && offset >= total) break;
+  }
+  return orders;
+}
+
+function matchFulfillmentOrderLine(orders, cleanId, cleanSku, cleanTitle) {
+  for (const order of orders || []) {
+    const lineItems = order.lineItems || [];
+    let isExactMatch = false;
+    const matchedLine = lineItems.find(li => {
+      const lineItemIdMatch = cleanId && (
+        String(li.legacyItemId) === cleanId ||
+        String(li.lineItemId || '').includes(cleanId) ||
+        String(li.itemId || '') === cleanId
+      );
+      const lineSkuMatch = cleanSku && (String(li.sku || '').toLowerCase() === cleanSku.toLowerCase());
+      if (lineItemIdMatch || lineSkuMatch) {
+        isExactMatch = true;
+        return true;
+      }
+      const lineTitle = String(li.title || '').toLowerCase();
+      const titleMatch = cleanTitle && (
+        lineTitle === cleanTitle ||
+        (cleanTitle.length >= 20 && (lineTitle.includes(cleanTitle) || cleanTitle.includes(lineTitle)))
+      );
+      if (titleMatch) {
+        isExactMatch = false;
+        return true;
+      }
+      return false;
+    });
+
+    if (!matchedLine) continue;
+
+    const orderId = order.orderId;
+    const creationDate = order.creationDate || null;
+    const saleDate = creationDate ? creationDate.split('T')[0] : new Date().toISOString().split('T')[0];
+    const buyerHandle = order.buyer?.username || '';
+    const orderStatus = order.orderPaymentStatus || order.orderFulfillmentStatus || 'PAID';
+    const lineItemCost = parseFloat(matchedLine.lineItemCost?.value || '0');
+    const deliveryCost = parseFloat(matchedLine.deliveryCost?.shippingCost?.value || order.pricingSummary?.deliveryCost?.value || '0');
+
+    return {
+      orderId,
+      legacyOrderId: order.legacyOrderId || null,
+      creationDate,
+      saleDate,
+      buyerHandle,
+      orderStatus,
+      salePrice: lineItemCost,
+      lineItemCost,
+      deliveryCost,
+      matchedLine,
+      rawOrder: order,
+      isExactMatch,
+      source: 'fulfillment_api'
+    };
+  }
+  return null;
+}
+
 /**
  * Fetches the eBay order corresponding to an eBay listing ID, SKU, or Title.
- * Uses a multi-tiered strategy:
- * 1. eBay Fulfillment API (/sell/fulfillment/v1/order)
- * 2. eBay Trading API GetItemTransactions (exact listing transaction fallback)
- * 3. eBay Trading API GetOrders (30-day completed seller orders fallback)
+ * Uses the Sell Fulfillment API only:
+ * 1. GET /sell/fulfillment/v1/order (recent orders, limit 100)
+ * 2. GET /sell/fulfillment/v1/order (paginated 30-day lastmodifieddate scan)
  *
  * @param {object} env
  * @param {string} accessToken
@@ -2077,200 +2275,32 @@ export async function fetchEbayOrderForListing(env, accessToken, listingId, sku 
   const cleanId = listingId ? String(listingId).trim() : null;
   const cleanSku = sku ? String(sku).trim() : null;
   const cleanTitle = title ? String(title).trim().toLowerCase() : null;
-  const isSandbox = isEbaySandbox(env);
-  const restBase = isSandbox
-    ? 'https://api.sandbox.ebay.com'
-    : 'https://api.ebay.com';
-  const tradingBase = isSandbox
-    ? 'https://api.sandbox.ebay.com/ws/api.dll'
-    : 'https://api.ebay.com/ws/api.dll';
-
-  // 1. Try eBay Fulfillment API (/sell/fulfillment/v1/order)
+  // 1. Try eBay Fulfillment API (/sell/fulfillment/v1/order), recent orders
   try {
     const orders = await fetchEbayRecentOrders(env, accessToken, 100);
-    for (const order of orders) {
-      const lineItems = order.lineItems || [];
-        let isExactMatch = false;
-        const matchedLine = lineItems.find(li => {
-          const lineItemIdMatch = cleanId && (
-            String(li.legacyItemId) === cleanId ||
-            String(li.lineItemId || '').includes(cleanId) ||
-            String(li.itemId || '') === cleanId
-          );
-          const lineSkuMatch = cleanSku && (String(li.sku || '').toLowerCase() === cleanSku.toLowerCase());
-          if (lineItemIdMatch || lineSkuMatch) {
-            isExactMatch = true;
-            return true;
-          }
-          const lineTitle = String(li.title || '').toLowerCase();
-          const titleMatch = cleanTitle && (
-            lineTitle === cleanTitle ||
-            (cleanTitle.length >= 20 && (lineTitle.includes(cleanTitle) || cleanTitle.includes(lineTitle)))
-          );
-          if (titleMatch) {
-            isExactMatch = false;
-            return true;
-          }
-          return false;
-        });
-
-        if (matchedLine) {
-          const orderId = order.orderId;
-          const creationDate = order.creationDate || null;
-          const saleDate = creationDate ? creationDate.split('T')[0] : new Date().toISOString().split('T')[0];
-          const buyerHandle = order.buyer?.username || '';
-          const orderStatus = order.orderPaymentStatus || order.orderFulfillmentStatus || 'PAID';
-          const lineItemCost = parseFloat(matchedLine.lineItemCost?.value || '0');
-          const deliveryCost = parseFloat(matchedLine.deliveryCost?.shippingCost?.value || order.pricingSummary?.deliveryCost?.value || '0');
-
-          return {
-            orderId,
-            legacyOrderId: order.legacyOrderId || null,
-            creationDate,
-            saleDate,
-            buyerHandle,
-            orderStatus,
-            salePrice: lineItemCost,
-            lineItemCost,
-            deliveryCost,
-            matchedLine,
-            rawOrder: order,
-            isExactMatch,
-            source: 'fulfillment_api'
-          };
-        }
-      }
+    const match = matchFulfillmentOrderLine(orders, cleanId, cleanSku, cleanTitle);
+    if (match) return match;
   } catch (e) {
     console.warn('[tokenHelper] Fulfillment API fetch order exception:', e);
   }
 
-  // 2. Fallback: eBay Trading API (GetItemTransactions) if listingId is present
-  if (cleanId && /^\d+$/.test(cleanId)) {
-    try {
-      const xmlReq = `<?xml version="1.0" encoding="utf-8"?>
-<GetItemTransactionsRequest xmlns="urn:ebay:apis:eBLBaseComponents">
-  <ItemID>${cleanId}</ItemID>
-  <DetailLevel>ReturnAll</DetailLevel>
-</GetItemTransactionsRequest>`;
-
-      const tRes = await fetchWithTimeout(tradingBase, {
-        method: 'POST',
-        headers: {
-          'X-EBAY-API-SITEID': '0',
-          'X-EBAY-API-COMPATIBILITY-LEVEL': '967',
-          'X-EBAY-API-CALL-NAME': 'GetItemTransactions',
-          'X-EBAY-API-IAF-TOKEN': accessToken,
-          'Content-Type': 'text/xml'
-        },
-        body: xmlReq
-      }, 15000);
-
-      if (tRes.ok) {
-        const xml = await tRes.text();
-        const txnBlockMatch = xml.match(/<Transaction[\s>][\s\S]*?<\/Transaction>/i);
-        if (txnBlockMatch) {
-          const block = txnBlockMatch[0];
-          const buyerHandle = extractXmlTag(block, 'UserID') || extractXmlTag(block, 'Email') || '';
-          const createdDate = extractXmlTag(block, 'CreatedDate') || extractXmlTag(block, 'PaidTime');
-          const saleDate = createdDate ? createdDate.split('T')[0] : new Date().toISOString().split('T')[0];
-          const amountPaid = parseFloat(extractXmlTag(block, 'AmountPaid') || extractXmlTag(block, 'TransactionPrice') || '0');
-          const fvf = parseFloat(extractXmlTag(block, 'FinalValueFee') || '0');
-          const orderId = extractXmlTag(block, 'OrderID') || extractXmlTag(block, 'OrderLineItemID') || `${cleanId}-sale`;
-          const shipCostMatch = block.match(/<ShippingServiceCost[^>]*>([0-9.]+)<\/ShippingServiceCost>/i) ||
-                                block.match(/<ShippingCost[^>]*>([0-9.]+)<\/ShippingCost>/i);
-          const shipCost = shipCostMatch ? parseFloat(shipCostMatch[1]) : 0;
-
-          if (amountPaid > 0 || buyerHandle) {
-            return {
-              orderId,
-              legacyOrderId: orderId,
-              creationDate: createdDate,
-              saleDate,
-              buyerHandle,
-              orderStatus: 'PAID',
-              salePrice: amountPaid,
-              lineItemCost: amountPaid,
-              deliveryCost: shipCost,
-              finalValueFee: fvf,
-              isExactMatch: true,
-              source: 'trading_transactions'
-            };
-          }
-        }
-      }
-    } catch (tErr) {
-      console.warn('[tokenHelper] GetItemTransactions fallback exception:', tErr);
-    }
-  }
-
-  // 3. Fallback: eBay Trading API (GetOrders) for recent completed seller orders
+  // 2. Fallback: paginated 30-day Fulfillment API scan (replaces the retired
+  // Trading XML order fallbacks)
   try {
-    const xmlOrdersReq = `<?xml version="1.0" encoding="utf-8"?>
-<GetOrdersRequest xmlns="urn:ebay:apis:eBLBaseComponents">
-  <OrderRole>Seller</OrderRole>
-  <OrderStatus>Completed</OrderStatus>
-  <NumberOfDays>30</NumberOfDays>
-  <DetailLevel>ReturnAll</DetailLevel>
-</GetOrdersRequest>`;
-
-    const oRes = await fetchWithTimeout(tradingBase, {
-      method: 'POST',
-      headers: {
-        'X-EBAY-API-SITEID': '0',
-        'X-EBAY-API-COMPATIBILITY-LEVEL': '967',
-        'X-EBAY-API-CALL-NAME': 'GetOrders',
-        'X-EBAY-API-IAF-TOKEN': accessToken,
-        'Content-Type': 'text/xml'
-      },
-      body: xmlOrdersReq
-    }, 15000);
-
-    if (oRes.ok) {
-      const xml = await oRes.text();
-      const orderBlocks = xml.match(/<Order[\s>][\s\S]*?<\/Order>/g) || [];
-
-      for (const block of orderBlocks) {
-        const itemIdInOrder = extractXmlTag(block, 'ItemID');
-        const skuInOrder = extractXmlTag(block, 'SKU');
-        const titleInOrder = (extractXmlTag(block, 'Title') || '').toLowerCase();
-
-        const matchId = cleanId && (itemIdInOrder === cleanId || block.includes(`<ItemID>${cleanId}</ItemID>`));
-        const matchSku = cleanSku && (skuInOrder?.toLowerCase() === cleanSku.toLowerCase());
-        const matchTitle = cleanTitle && (
-          titleInOrder === cleanTitle ||
-          (cleanTitle.length >= 20 && (titleInOrder.includes(cleanTitle) || cleanTitle.includes(titleInOrder)))
-        );
-
-        if (matchId || matchSku || matchTitle) {
-          const isExactMatch = Boolean(matchId || matchSku);
-          const orderId = extractXmlTag(block, 'OrderID') || extractXmlTag(block, 'ExtendedOrderID') || `${cleanId || 'order'}-sale`;
-          const buyerHandle = extractXmlTag(block, 'BuyerUserID') || extractXmlTag(block, 'UserID') || '';
-          const createdDate = extractXmlTag(block, 'CreatedTime') || extractXmlTag(block, 'PaidTime');
-          const saleDate = createdDate ? createdDate.split('T')[0] : new Date().toISOString().split('T')[0];
-          const totalPaid = parseFloat(extractXmlTag(block, 'AmountPaid') || extractXmlTag(block, 'Total') || '0');
-          const subtotal = parseFloat(extractXmlTag(block, 'Subtotal') || extractXmlTag(block, 'TransactionPrice') || String(totalPaid));
-          const shipCost = parseFloat(extractXmlTag(block, 'ShippingServiceCost') || extractXmlTag(block, 'ShippingCost') || '0');
-          const fvf = parseFloat(extractXmlTag(block, 'FinalValueFee') || '0');
-
-          return {
-            orderId,
-            legacyOrderId: orderId,
-            creationDate: createdDate,
-            saleDate,
-            buyerHandle,
-            orderStatus: 'PAID',
-            salePrice: subtotal > 0 ? subtotal : totalPaid,
-            lineItemCost: subtotal > 0 ? subtotal : totalPaid,
-            deliveryCost: shipCost,
-            finalValueFee: fvf,
-            isExactMatch,
-            source: 'trading_orders'
-          };
-        }
-      }
+    const scannedOrders = await scanFulfillmentOrders(env, accessToken, {
+      limit: 200,
+      maxPages: 10,
+      sinceDays: 30
+    });
+    const scanMatch = matchFulfillmentOrderLine(scannedOrders, cleanId, cleanSku, cleanTitle);
+    if (scanMatch) {
+      return { ...scanMatch, source: 'fulfillment_api_paginated' };
     }
-  } catch (oErr) {
-    console.warn('[tokenHelper] GetOrders fallback exception:', oErr);
+  } catch (scanErr) {
+    console.warn('[tokenHelper] Fulfillment order scan fallback exception:', scanErr);
+    if (scanErr?.ebayErrors?.length) {
+      console.warn('[tokenHelper] Fulfillment order scan errors:', JSON.stringify(scanErr.ebayErrors));
+    }
   }
 
   return null;
@@ -2586,6 +2616,25 @@ export async function reconcileAndSaveEbaySale(env, userId, item, orderData = nu
     fee_reconciled: Boolean(financeData?.finances_available)
   });
   let saleId = savedSale.id;
+
+  // Migration 0019: additive dual-format order ID columns. Best-effort so a
+  // database that has not applied 0019 yet (or a minimal test schema) keeps working.
+  try {
+    const orderIdSource = ebayOrderId
+      ? (orderData?.source || 'fulfillment_api')
+      : (financeData ? 'finances_api' : null);
+    const legacyOrderId = orderData?.legacyOrderId && orderData.legacyOrderId !== ebayOrderId
+      ? orderData.legacyOrderId
+      : null;
+    await env.DB.prepare(
+      `UPDATE auction_sales
+       SET ebay_order_id_source = COALESCE(ebay_order_id_source, ?),
+           ebay_order_id_legacy = COALESCE(ebay_order_id_legacy, ?)
+       WHERE id = ? AND user_id = ?`
+    ).bind(orderIdSource, legacyOrderId, saleId, userId).run();
+  } catch (metaErr) {
+    console.warn('[tokenHelper] Order ID metadata update skipped:', metaErr?.message || metaErr);
+  }
 
   // Upsert ebay_fee_reconciliations if ebayOrderId is known. T-12 item 2: an
   // order id alone is not enough, because without Finances API data this row

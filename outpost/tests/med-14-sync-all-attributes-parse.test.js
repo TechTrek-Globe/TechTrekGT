@@ -240,36 +240,30 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
         `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
       }
 
-      // 2. Orders search via GetOrders or Fulfillment API for listing
-      if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetOrders') {
-        return new Response(`
-          <?xml version="1.0" encoding="UTF-8"?>
-          <GetOrdersResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-            <Ack>Success</Ack>
-            <OrderArray>
-              <Order>
-                <OrderID>EBAY-ORDER-MED14-01</OrderID>
-                <OrderStatus>Completed</OrderStatus>
-                <CreatedTime>2026-09-22T14:30:00.000Z</CreatedTime>
-                <Total currencyID="USD">59.99</Total>
-                <TransactionArray>
-                  <Transaction>
-                    <Item>
-                      <ItemID>200000000002</ItemID>
-                      <SKU>SKU-VINE-SOLD</SKU>
-                    </Item>
-                    <TransactionPrice currencyID="USD">59.99</TransactionPrice>
-                    <QuantityPurchased>1</QuantityPurchased>
-                  </Transaction>
-                </TransactionArray>
-              </Order>
-            </OrderArray>
-          </GetOrdersResponse>
-        `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
-      }
-
+      // 2. Orders lookup via Sell Fulfillment API (recent page empty, scan returns the order)
       if (urlStr.includes('/sell/fulfillment/v1/order')) {
-        return new Response(JSON.stringify({ orders: [], total: 0 }), {
+        if (urlStr.includes('limit=100')) {
+          return new Response(JSON.stringify({ orders: [], total: 1 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        return new Response(JSON.stringify({
+          orders: [{
+            orderId: 'EBAY-ORDER-MED14-01',
+            creationDate: '2026-09-22T14:30:00.000Z',
+            buyer: { username: 'med14_buyer' },
+            orderPaymentStatus: 'PAID',
+            lineItems: [{
+              legacyItemId: '200000000002',
+              lineItemId: '10000000000002',
+              sku: 'SKU-VINE-SOLD',
+              title: 'Sold Vine Item',
+              lineItemCost: { value: '59.99', currency: 'USD' }
+            }]
+          }],
+          total: 1
+        }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' }
         });
@@ -432,9 +426,30 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
         `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
       }
 
-      // Recent orders empty
+      // Recent orders page empty; paginated scan returns the sold order
       if (urlStr.includes('/sell/fulfillment/v1/order')) {
-        return new Response(JSON.stringify({ orders: [], total: 0 }), {
+        if (urlStr.includes('limit=100')) {
+          return new Response(JSON.stringify({ orders: [], total: 1 }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        return new Response(JSON.stringify({
+          orders: [{
+            orderId: 'EBAY-ORDER-FALLBACK-01',
+            creationDate: '2026-09-24T18:00:00.000Z',
+            buyer: { username: 'med14_fallback_buyer' },
+            orderPaymentStatus: 'PAID',
+            lineItems: [{
+              legacyItemId: '200000000004',
+              lineItemId: '10000000000004',
+              sku: 'SKU-VINE-FALLBACK',
+              title: 'Fallback Vine Item',
+              lineItemCost: { value: '65.00', currency: 'USD' }
+            }]
+          }],
+          total: 1
+        }), {
           status: 200,
           headers: { 'Content-Type': 'application/json' }
         });
@@ -459,34 +474,6 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
               </PictureDetails>
             </Item>
           </GetItemResponse>
-        `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
-      }
-
-      // Orders lookup for fallback
-      if (urlStr.includes('ws/api.dll') && options.headers?.['X-EBAY-API-CALL-NAME'] === 'GetOrders') {
-        return new Response(`
-          <?xml version="1.0" encoding="UTF-8"?>
-          <GetOrdersResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-            <Ack>Success</Ack>
-            <OrderArray>
-              <Order>
-                <OrderID>EBAY-ORDER-FALLBACK-01</OrderID>
-                <OrderStatus>Completed</OrderStatus>
-                <CreatedTime>2026-09-24T18:00:00.000Z</CreatedTime>
-                <Total currencyID="USD">65.00</Total>
-                <TransactionArray>
-                  <Transaction>
-                    <Item>
-                      <ItemID>200000000004</ItemID>
-                      <SKU>SKU-VINE-FALLBACK</SKU>
-                    </Item>
-                    <TransactionPrice currencyID="USD">65.00</TransactionPrice>
-                    <QuantityPurchased>1</QuantityPurchased>
-                  </Transaction>
-                </TransactionArray>
-              </Order>
-            </OrderArray>
-          </GetOrdersResponse>
         `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
       }
 

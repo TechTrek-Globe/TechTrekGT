@@ -12,7 +12,9 @@ import {
   fetchEbayRecentOrders,
   fetchEbayOrderFinances,
   calculateEbayCategoryFees,
-  reconcileAndSaveEbaySale
+  reconcileAndSaveEbaySale,
+  getEbayOrderIdAliases,
+  ebayOrderIdsEquivalent
 } from './tokenHelper.js';
 
 /**
@@ -108,9 +110,30 @@ export async function onRequestGet(context) {
     const salesByOrderId = new Map();
     const salesByItemId = new Map();
     for (const s of salesRows) {
-      if (s.ebay_order_id) salesByOrderId.set(String(s.ebay_order_id).trim(), s);
+      // Dual-format matching (migration 0019): index stored IDs under exact and
+      // alias keys so modern Fulfillment orderId values match legacy or synthetic IDs.
+      for (const alias of getEbayOrderIdAliases(s.ebay_order_id)) {
+        const key = alias.toUpperCase();
+        if (!salesByOrderId.has(key)) salesByOrderId.set(key, s);
+      }
       if (s.item_id) salesByItemId.set(String(s.item_id).trim(), s);
     }
+
+    const findExistingSaleForOrder = (order, line) => {
+      const candidates = [
+        order?.orderId,
+        order?.legacyOrderId,
+        line?.lineItemId,
+        line?.legacyItemId ? `${line.legacyItemId}-sale` : null
+      ];
+      for (const candidate of candidates) {
+        for (const alias of getEbayOrderIdAliases(candidate)) {
+          const hit = salesByOrderId.get(alias.toUpperCase());
+          if (hit) return hit;
+        }
+      }
+      return null;
+    };
 
     // 3. Format Vine Scout items
     const parsedVScoutItems = vscoutRows.map(row => {
@@ -189,11 +212,12 @@ export async function onRequestGet(context) {
         const deliveryCost = parseFloat(line.deliveryCost?.shippingCost?.value || order.pricingSummary?.deliveryCost?.value || '0');
         const imageUrl = line.image?.imageUrl || null;
 
-        const existingSale = salesByOrderId.get(orderId);
+        const existingSale = findExistingSaleForOrder(order, line);
         const isMatched = Boolean(existingSale);
 
         soldLineItems.push({
           order_id: orderId,
+          legacy_order_id: String(order.legacyOrderId || '').trim(),
           line_item_id: lineItemId,
           legacy_item_id: legacyItemId,
           title,
@@ -234,7 +258,10 @@ export async function onRequestGet(context) {
     // Also check Vine Scout items that already have linked_ebay_order_id
     for (const it of parsedVScoutItems) {
       if (it.linked_ebay_order_id && !matchedItemIds.has(it.id)) {
-        const matchingLine = soldLineItems.find(l => l.order_id === it.linked_ebay_order_id);
+        const matchingLine = soldLineItems.find(l =>
+          ebayOrderIdsEquivalent(l.order_id, it.linked_ebay_order_id) ||
+          (l.legacy_order_id && ebayOrderIdsEquivalent(l.legacy_order_id, it.linked_ebay_order_id))
+        );
         if (matchingLine && !matchedLineKeys.has(getLineKey(matchingLine))) {
           alreadyMatched.push({
             ebay_order: matchingLine,

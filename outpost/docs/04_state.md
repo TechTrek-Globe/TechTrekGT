@@ -417,3 +417,24 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 ### CORS
 
 - `X-Muse-Api-Key` added to `Access-Control-Allow-Headers` in `addSecurityHeaders()` for preflight OPTIONS support
+
+## eBay Order-Sync Migration State [ACTION ID: EBAY-012 / MIG-001]
+
+### Fulfillment API Order Scan State
+
+- `functions/api/ebay/tokenHelper.js` replaces the retired Trading XML order fallbacks with `scanFulfillmentOrders` (paginated `GET /sell/fulfillment/v1/order`, `limit` up to 200, `offset` loop capped at 10 pages, `lastmodifieddate` filter over 30 days, `X-EBAY-C-MARKETPLACE-ID: EBAY_US`).
+- All outbound requests use `fetchWithTimeout(..., 15000)` (`AbortSignal.timeout`), 429/503 backoff, and structured REST error mapping. `fetchEbayOrderForListing` returns `source: 'fulfillment_api'` for the recent page and `source: 'fulfillment_api_paginated'` for the scan.
+- `last_ebay_sync_at` continues to advance only on 100 percent success (`functions/utils/syncLogger.js`), and `X-Muse-Api-Key` / Bearer plus SSO cookie auth are unchanged.
+- `match-sold-vinescout.js` and `reconcile.js` use `normalizeEbayOrderId`, `getEbayOrderIdAliases`, and `ebayOrderIdsEquivalent` for dual-format order ID matching across REST, legacy, and synthetic IDs.
+
+### D1 Dual-Format Columns (Migration 0019)
+
+- Migration file: `outpost/migrations/0019_ebay_order_id_dual_format.sql` (also appended to `auction-schema.sql`).
+- Columns: `auction_sales.ebay_order_id_legacy TEXT`, `auction_sales.ebay_order_id_source TEXT`, `ebay_fee_reconciliations.ebay_order_id_legacy TEXT`, `ebay_reconciliation_fee_lines.ebay_order_id_legacy TEXT`, index `idx_auction_sales_ebay_order_legacy`.
+- Metadata writes in `reconcileAndSaveEbaySale` and `reconcile.js` are best-effort `UPDATE ... COALESCE(...)` statements guarded by try/catch, so pre-migration databases and minimal test schemas keep functioning.
+- Local verification: applied to local `outpost-db` and confirmed columns plus index via `PRAGMA table_info`.
+- Remote verification: `0019_ebay_order_id_dual_format.sql` applied to remote `outpost-db` (5 queries, bookmark `000000fa-00000006-00005147-a760cacc5179d86cabc36026fab9d372`).
+- Production deploy: live on `techtrek-outpost` (Version ID `e9d76ecf-0bd5-4c67-a890-7345a458563d`).
+- Deprecated-call scan: zero remaining references to the five retired Trading API call names (order list, item transactions, complete sale, add order, send invoice) across `outpost/functions`, `outpost/src`, `outpost/tests`, and `outpost/docs`.
+- Test coverage: `tests/med-12-xml-parsing-consolidation.test.js` covers paginated Fulfillment extraction, 400 filter retry, null on no match, and order ID alias equivalence. `tests/med-14-sync-all-attributes-parse.test.js` and `tests/ebay-ended-unsold-listing.test.js` stub the Fulfillment REST API instead of legacy Trading XML.
+

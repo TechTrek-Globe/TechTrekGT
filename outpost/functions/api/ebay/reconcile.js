@@ -1,6 +1,12 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { computeSaleMetrics } from '../../utils/auction.js';
-import { getEbayUserToken, fetchEbayOrderFinances, buildFinancesSummary } from './tokenHelper.js';
+import {
+  getEbayUserToken,
+  fetchEbayOrderFinances,
+  buildFinancesSummary,
+  normalizeEbayOrderId,
+  ebayOrderIdsEquivalent
+} from './tokenHelper.js';
 
 /**
  * POST /api/ebay/reconcile
@@ -18,9 +24,10 @@ export async function onRequestPost(context) {
 
     const body = await request.json().catch(() => ({}));
     const { sale_id, ebay_order_id } = body;
+    const requestedOrderId = normalizeEbayOrderId(ebay_order_id);
 
     if (!sale_id) return err('sale_id is required', 400);
-    if (!ebay_order_id) return err('ebay_order_id is required', 400);
+    if (!requestedOrderId) return err('ebay_order_id is required', 400);
 
     // Verify sale ownership
     const sale = await env.DB.prepare(
@@ -44,8 +51,19 @@ export async function onRequestPost(context) {
     }
 
     let finData;
+    let resolvedOrderId = requestedOrderId;
     try {
-      finData = await fetchEbayOrderFinances(env, accessToken, ebay_order_id);
+      finData = await fetchEbayOrderFinances(env, accessToken, requestedOrderId);
+      // Dual-format matching: retry with the stored order ID when the requested
+      // value differs (for example a legacy or synthetic ID stored on the sale).
+      const storedOrderId = normalizeEbayOrderId(sale.ebay_order_id);
+      if ((!finData || !finData.finances_available) && storedOrderId && !ebayOrderIdsEquivalent(storedOrderId, requestedOrderId)) {
+        const storedTry = await fetchEbayOrderFinances(env, accessToken, storedOrderId);
+        if (storedTry?.finances_available) {
+          finData = storedTry;
+          resolvedOrderId = storedOrderId;
+        }
+      }
     } catch (e) {
       console.error('[reconcile] eBay finances fetch failed:', e);
       return err('Failed to retrieve fee data from eBay Finances API. Please try again.', 502);
@@ -131,7 +149,7 @@ export async function onRequestPost(context) {
         finances_api_raw       = excluded.finances_api_raw,
         reconciled_at          = datetime('now')
     `).bind(
-      reconId, sale_id, payload.userId, ebay_order_id,
+      reconId, sale_id, payload.userId, resolvedOrderId,
       finalValueFee,
       promotedListingFee,
       shippingLabelCost,
@@ -157,7 +175,7 @@ export async function onRequestPost(context) {
         roi_pct = CASE WHEN true_total_cost > 0 THEN ? ELSE roi_pct END
       WHERE id = ? AND user_id = ?
     `).bind(
-      ebay_order_id,
+      resolvedOrderId,
       parseFloat((finalValueFee + regulatoryFee).toFixed(2)),
       paymentProcessingFee,
       promotedListingFee,
@@ -211,10 +229,31 @@ export async function onRequestPost(context) {
       return err('Failed to persist fee reconciliation. Database state restored.', 500);
     }
 
+    // Migration 0019: additive dual-format metadata. Best-effort so databases
+    // without the columns yet (or minimal test schemas) still reconcile cleanly.
+    try {
+      const legacyOrderId = requestedOrderId && !ebayOrderIdsEquivalent(requestedOrderId, resolvedOrderId)
+        ? requestedOrderId
+        : null;
+      await env.DB.prepare(
+        `UPDATE auction_sales
+         SET ebay_order_id_legacy = COALESCE(ebay_order_id_legacy, ?),
+             ebay_order_id_source = COALESCE(ebay_order_id_source, 'manual_reconcile')
+         WHERE id = ? AND user_id = ?`
+      ).bind(legacyOrderId, sale_id, payload.userId).run();
+      await env.DB.prepare(
+        `UPDATE ebay_fee_reconciliations
+         SET ebay_order_id_legacy = COALESCE(ebay_order_id_legacy, ?)
+         WHERE sale_id = ? AND user_id = ?`
+      ).bind(legacyOrderId, sale_id, payload.userId).run();
+    } catch (metaErr) {
+      console.warn('[reconcile] Order ID metadata update skipped:', metaErr?.message || metaErr);
+    }
+
     return ok({
       reconciled: true,
       sale_id,
-      ebay_order_id,
+      ebay_order_id: resolvedOrderId,
       fee_breakdown: {
         final_value_fee: finalValueFee,
         promoted_listing_fee: promotedListingFee,

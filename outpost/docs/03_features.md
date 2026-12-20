@@ -1192,3 +1192,24 @@ Outpost Tracker supports a dedicated MUSE_API_KEY Cloudflare Worker secret grant
 
 - `MUSE_API_KEY` - set via `wrangler secret put MUSE_API_KEY` (production) or `.dev.vars` (local dev)
 - `MUSE_OWNER_USER_ID` - set via `wrangler secret put MUSE_OWNER_USER_ID` (production) or `.dev.vars` (local dev)
+
+## Sell Fulfillment API Order-Sync Migration [ACTION ID: EBAY-012 / MIG-001]
+
+Replaced the two remaining legacy Trading XML order lookups in Outpost with the eBay Sell Fulfillment API order endpoint, using the already granted `sell.fulfillment.readonly` scope.
+
+### Order-Sync Capabilities
+
+1. **Paginated Sell Fulfillment Order Scan (`functions/api/ebay/tokenHelper.js`)**:
+   - Added `scanFulfillmentOrders(env, accessToken, { limit, maxPages, sinceDays })`, which calls `GET /sell/fulfillment/v1/order` with `limit` (max 200), `offset` pagination, `X-EBAY-C-MARKETPLACE-ID: EBAY_US`, `AbortSignal.timeout(15000)` via `fetchWithTimeout`, and `lastmodifieddate` filtering over a 30-day window.
+   - Handles HTTP 429 and 503 with bounded exponential backoff and `Retry-After`, retries once without the date filter when eBay rejects the filter with HTTP 400, and maps REST error payloads into structured errors carrying `statusCode` and `ebayErrors`.
+   - `fetchEbayOrderForListing` now uses only the Fulfillment REST API: recent page first (limit 100), then the paginated scan. The external response contract (`orderId`, `legacyOrderId`, `creationDate`, `saleDate`, `buyerHandle`, `orderStatus`, `salePrice`, `lineItemCost`, `deliveryCost`, `matchedLine`, `rawOrder`, `isExactMatch`, `source`) is preserved for `sync-item.js`, `sync-all.js`, and Muse API consumers.
+   - The legacy Trading XML order builders and parsers for these two calls were deleted from `tokenHelper.js`. Adjacent Trading listing calls remain for a later migration phase.
+2. **Dual-Format Order ID Matching (`functions/utils` helpers exported from `tokenHelper.js`, `match-sold-vinescout.js`, `reconcile.js`)**:
+   - Added `normalizeEbayOrderId`, `getEbayOrderIdAliases`, and `ebayOrderIdsEquivalent` so canonical Fulfillment `orderId` values match legacy, synthetic (`${listingId}-sale`), and `OrderLineItemID` values stored in existing rows.
+   - `match-sold-vinescout.js` indexes `auction_sales` by exact and alias keys and no longer duplicates sales when the stored ID format differs from the Fulfillment order ID.
+   - `reconcile.js` retries Finances reconciliation against the stored sale order ID when the requested ID format differs, and returns the resolved order ID.
+3. **Additive D1 Migration (`migrations/0019_ebay_order_id_dual_format.sql`)**:
+   - Adds nullable `ebay_order_id_legacy` and `ebay_order_id_source` to `auction_sales`, `ebay_order_id_legacy` to `ebay_fee_reconciliations` and `ebay_reconciliation_fee_lines`, and a partial index `idx_auction_sales_ebay_order_legacy`.
+   - No existing `ebay_order_id` values or unique indexes were rewritten. Metadata writes are best-effort so databases without the columns yet continue working.
+   - Applied and verified on the local `outpost-db` only. Remote D1 application is pending explicit owner approval.
+

@@ -107,7 +107,7 @@ describe('eBay Ended/Unsold Listing Safeguards', () => {
       );
     `);
 
-    // Mock eBay API: GetItem returns Completed with QuantitySold=0, GetOrders returns 0 orders
+    // Mock eBay API: GetItem returns Completed with QuantitySold=0, Fulfillment API returns 0 orders
     globalThis.fetch = async (url, options = {}) => {
       const urlStr = String(url);
 
@@ -128,15 +128,6 @@ describe('eBay Ended/Unsold Listing Safeguards', () => {
                 <QuantitySold>0</QuantitySold>
               </Item>
             </GetItemResponse>
-          `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
-        }
-        if (callName === 'GetOrders' || callName === 'GetItemTransactions') {
-          return new Response(`
-            <?xml version="1.0" encoding="UTF-8"?>
-            <GetOrdersResponse xmlns="urn:ebay:apis:eBLBaseComponents">
-              <Ack>Success</Ack>
-              <OrderArray></OrderArray>
-            </GetOrdersResponse>
           `, { status: 200, headers: { 'Content-Type': 'application/xml' } });
         }
       }

@@ -250,6 +250,75 @@ describe('Landing gateway D1 binding alignment', () => {
   });
 });
 
+describe('Landing gateway eBay identity scope alignment', () => {
+  const oauthPath = path.join(__dirname, '../../landing/src/gateway/ebayOAuth.js');
+  const webhookPath = path.join(__dirname, '../../landing/src/gateway/ebayWebhook.js');
+  const oauthSrc = fs.readFileSync(oauthPath, 'utf8');
+  const webhookSrc = fs.readFileSync(webhookPath, 'utf8');
+
+  test('EBAY_ACG_SCOPES includes commerce.identity.readonly with the existing seven scopes', () => {
+    const block = oauthSrc.match(/const EBAY_ACG_SCOPES = \[([\s\S]*?)\]\.join\(' '\);/);
+    assert.ok(block, 'EBAY_ACG_SCOPES array literal must exist in landing/src/gateway/ebayOAuth.js');
+    const scopes = (block[1].match(/'([^']+)'/g) || []).map(s => s.slice(1, -1));
+    assert.equal(scopes.length, 8);
+    assert.ok(scopes.includes('https://api.ebay.com/oauth/api_scope/commerce.identity.readonly'));
+    assert.ok(scopes.includes('https://api.ebay.com/oauth/api_scope/sell.inventory'));
+  });
+
+  test('ebay_user_id identity fallback stays aligned with MARKETPLACE_ACCOUNT_DELETION matching', () => {
+    assert.match(oauthSrc, /ebayUserId = idData\.userId \|\| null/);
+    assert.match(oauthSrc, /ebayUsername = idData\.username \|\| null/);
+    const deletionBlock = webhookSrc.match(/if \(eventType === 'MARKETPLACE_ACCOUNT_DELETION'\) \{[\s\S]*?return;/);
+    assert.ok(deletionBlock, 'MARKETPLACE_ACCOUNT_DELETION branch must exist in landing/src/gateway/ebayWebhook.js');
+    assert.match(deletionBlock[0], /DELETE FROM ebay_oauth_tokens WHERE ebay_user_id IN/);
+    assert.match(deletionBlock[0], /ebay_username IN/);
+    assert.match(deletionBlock[0], /userId/);
+    assert.match(deletionBlock[0], /username/);
+  });
+});
+
+describe('Outpost eBay username display alignment', () => {
+  test('landing callback persists ebay_username beside ebay_user_id', () => {
+    const oauthSrc = fs.readFileSync(path.join(__dirname, '../../landing/src/gateway/ebayOAuth.js'), 'utf8');
+    assert.match(oauthSrc, /scopes, ebay_user_id, ebay_username\)/);
+    assert.match(oauthSrc, /ebay_username = excluded\.ebay_username/);
+    assert.match(oauthSrc, /ebayUserId \?\? null,\s*\n\s*ebayUsername \?\? null/);
+  });
+
+  test('landing webhook deletion matches ebay_user_id and ebay_username with positional binds', () => {
+    const webhookSrc = fs.readFileSync(path.join(__dirname, '../../landing/src/gateway/ebayWebhook.js'), 'utf8');
+    const deletionBlock = webhookSrc.match(/if \(eventType === 'MARKETPLACE_ACCOUNT_DELETION'\) \{[\s\S]*?return;/);
+    assert.ok(deletionBlock, 'MARKETPLACE_ACCOUNT_DELETION branch must exist in landing/src/gateway/ebayWebhook.js');
+    assert.match(deletionBlock[0], /WHERE ebay_user_id IN \(\$\{placeholders\}\) OR ebay_username IN \(\$\{placeholders\}\)/);
+    assert.match(deletionBlock[0], /\.bind\(\.\.\.ebayIdentifiers, \.\.\.ebayIdentifiers\)/);
+  });
+
+  test('oauth-status returns ebay_username alongside ebay_user_id', async () => {
+    const { env, cookie, db } = await buildFixture(WRITE_SCOPES);
+    db._raw.prepare('UPDATE ebay_oauth_tokens SET ebay_user_id = ?, ebay_username = ? WHERE user_id = ?')
+      .run('VsciTLHxRwm', 'tt_globetrotter', USER_ID);
+    const res = await getOauthStatus({
+      request: new Request('https://techtrekgt.com/outpost/api/ebay/oauth-status', { headers: { Cookie: cookie } }),
+      env
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.ebay_user_id, 'VsciTLHxRwm');
+    assert.equal(body.ebay_username, 'tt_globetrotter');
+  });
+
+  test('oauth-status returns null ebay_username when the column is empty', async () => {
+    const { env, cookie } = await buildFixture(WRITE_SCOPES);
+    const res = await getOauthStatus({
+      request: new Request('https://techtrekgt.com/outpost/api/ebay/oauth-status', { headers: { Cookie: cookie } }),
+      env
+    });
+    const body = await res.json();
+    assert.equal(body.ebay_username, null);
+    assert.equal(body.ebay_user_id, null);
+  });
+});
+
 describe('Phase 2B write endpoint preflight guards', () => {
   test('create-listing returns 403 EBAY_WRITE_SCOPE_REQUIRED when write scope is missing', async () => {
     const { env, cookie } = await buildFixture(READONLY_SCOPES);

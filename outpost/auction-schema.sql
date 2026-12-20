@@ -278,6 +278,7 @@ CREATE TABLE IF NOT EXISTS ebay_oauth_tokens (
   refresh_token_exp  TEXT NOT NULL,
   scopes             TEXT NOT NULL,
   ebay_user_id       TEXT,
+  ebay_username      TEXT,
   connected_at       TEXT NOT NULL DEFAULT (datetime('now')),
   last_refreshed_at  TEXT,
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE

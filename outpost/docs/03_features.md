@@ -1341,3 +1341,20 @@ Expanded the eBay OAuth consent scope list to request Sell Inventory write acces
    - New guard `tests/ebay-phase2d-zero-trading.test.js` scans `outpost/functions` and `outpost/src` for Trading XML identifiers, checks the wrangler var, verifies the `?sku=` getOffers contract, the migrate-listings route registration, the 25002 guidance message, and the post-timeout message.
    - Phase 2A/2B/2C, med-12, med-14, med-15, med-2, med-1, med-5, high-8, low-3, ebay-ended-unsold-listing, and phase3-ebay-enrichment suites were updated to REST stubs and the new 2D migration outcomes. Full suite: 864 tests, 864 pass; `npm run build` succeeded.
 
+## Readable eBay Account Identity in the Connection Banner [ACTION ID: EBAY-017]
+
+The Outpost Settings eBay Integration banner now shows the readable eBay seller username alongside the internal eBay userId, and the OAuth status endpoint returns both values.
+
+### Readable Identity Capabilities
+
+1. **Dual Identity Fields (`ebay_oauth_tokens`)**:
+   - `ebay_user_id` keeps the immutable eBay `userId` used for GDPR `MARKETPLACE_ACCOUNT_DELETION` matching.
+   - Additive migration `migrations/0021_ebay_oauth_username.sql` adds nullable `ebay_username TEXT`, populated by the Landing OAuth callback from the identity API `username` field.
+2. **Status API (`GET /api/ebay/oauth-status`)**:
+   - Selects `ebay_user_id, ebay_username` from `ebay_oauth_tokens` with a positional `?` bind and returns `ebay_username: row.ebay_username || null` beside the unchanged `ebay_user_id`, `scopes`, and `scope_flags`.
+3. **Banner Rendering (`EbayConnectBanner.jsx`)**:
+   - The `eBay Account` cell shows `ebay_username` as the primary value with `ebay_user_id` as muted subtext, falls back to whichever value is present, and finally to `Connected` when both are null.
+   - `InfoCell` accepts an optional `subtext` prop and applies `min-w-0 break-words` so long handles wrap inside the card on narrow viewports.
+4. **GDPR Consistency**:
+   - Landing `MARKETPLACE_ACCOUNT_DELETION` deletes on `WHERE ebay_user_id IN (?, ...) OR ebay_username IN (?, ...)`, so a row is purged whether it matches either stored identity column.
+

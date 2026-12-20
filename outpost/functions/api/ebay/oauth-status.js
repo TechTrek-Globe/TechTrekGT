@@ -14,7 +14,7 @@ export async function onRequestGet(context) {
     if (!env.DB) return err('Database not available', 500);
 
     const row = await env.DB.prepare(
-      'SELECT ebay_user_id, scopes, access_token_exp, refresh_token_exp, connected_at, last_refreshed_at FROM ebay_oauth_tokens WHERE user_id = ?'
+      'SELECT ebay_user_id, ebay_username, scopes, access_token_exp, refresh_token_exp, connected_at, last_refreshed_at FROM ebay_oauth_tokens WHERE user_id = ?'
     ).bind(auth.userId).first();
 
     if (!row) return ok({ connected: false });
@@ -30,6 +30,7 @@ export async function onRequestGet(context) {
     return ok({
       connected: true,
       ebay_user_id: row.ebay_user_id,
+      ebay_username: row.ebay_username || null,
       scopes: row.scopes,
       access_token_exp: row.access_token_exp,
       refresh_token_exp: row.refresh_token_exp,

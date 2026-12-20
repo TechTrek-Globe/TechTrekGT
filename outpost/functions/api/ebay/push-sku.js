@@ -1,5 +1,6 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { getEbayUserToken, updateEbayListingSku } from './tokenHelper.js';
+import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
 import { generateSku, generateUniqueSku } from '../utils/sku.js';
 
 /**
@@ -26,6 +27,15 @@ export async function onRequestPost(context) {
       console.error('[push-sku] eBay authentication failed:', e);
       if (e?.statusCode === 503) return err(e.message, 503);
       return err('eBay authentication failed. Please reconnect your eBay account.', 401);
+    }
+
+    // Phase 2B preflight: require sell.inventory write scope before eBay SKU revisions
+    if (!(await hasStoredEbayWriteScope(env, payload.userId))) {
+      return ok({
+        success: false,
+        error: 'eBay write permission required. Please reconnect eBay in Settings > Integrations.',
+        code: 'EBAY_WRITE_SCOPE_REQUIRED'
+      }, 403);
     }
 
     // 1. Single Item Push

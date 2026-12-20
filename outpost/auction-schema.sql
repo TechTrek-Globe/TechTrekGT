@@ -865,5 +865,18 @@ CREATE INDEX IF NOT EXISTS idx_auction_items_bundle_parent
   ON auction_items(user_id, bundle_parent_id)
   WHERE bundle_parent_id IS NOT NULL;
 
+-- ============================================================
+-- MIGRATION 0019: DUAL-FORMAT EBAY ORDER ID COLUMNS (FULFILLMENT API)
+-- ============================================================
+ALTER TABLE auction_sales ADD COLUMN ebay_order_id_legacy TEXT;
+ALTER TABLE auction_sales ADD COLUMN ebay_order_id_source TEXT;
+
+ALTER TABLE ebay_fee_reconciliations ADD COLUMN ebay_order_id_legacy TEXT;
+ALTER TABLE ebay_reconciliation_fee_lines ADD COLUMN ebay_order_id_legacy TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_auction_sales_ebay_order_legacy
+  ON auction_sales(ebay_order_id_legacy)
+  WHERE ebay_order_id_legacy IS NOT NULL;
+
 
 

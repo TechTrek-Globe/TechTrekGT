@@ -10,3 +10,5 @@ dist
 .wrangler
 backups/
 *.sql
+docs/_plans/
+docs/_plans/

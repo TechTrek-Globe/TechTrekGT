@@ -1,5 +1,12 @@
 import { verifyToken, getTokenFromRequest, getAllTokensFromRequest } from './auth.js';
 
+// WeakMap bridge: worker.js stores Muse API key auth payloads keyed by request so downstream requireAuth() calls resolve without a cookie.
+const museAuthPayloads = new WeakMap();
+
+export function setMuseAuthPayload(request, payload) {
+  museAuthPayloads.set(request, payload);
+}
+
 /**
  * Verifies the auth_token cookie and returns the decoded payload.
  * Returns { userId, email, name } on success, or throws a 401 Response.
@@ -8,6 +15,8 @@ import { verifyToken, getTokenFromRequest, getAllTokensFromRequest } from './aut
  * @returns {Promise<{ userId: string, email: string, name: string }>}
  */
 export async function requireAuth(request, env) {
+  const musePayload = museAuthPayloads.get(request);
+  if (musePayload) return musePayload;
   if (!env.JWT_SECRET) {
     throw new Response(JSON.stringify({ error: 'Server misconfiguration: missing JWT_SECRET' }), {
       status: 500, headers: { 'Content-Type': 'application/json' }

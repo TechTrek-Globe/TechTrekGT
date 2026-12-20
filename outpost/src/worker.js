@@ -7,7 +7,7 @@ import { onRequestPost as resetPasswordHandler }  from '../functions/api/auth/re
 import { onRequestPost as securityQuestionHandler } from '../functions/api/auth/security-question.js';
 import { onRequestPost as updateProfileHandler }  from '../functions/api/auth/update-profile.js';
 import { onRequestGet as verifyEmailGetHandler, onRequestPost as verifyEmailPostHandler } from '../functions/api/auth/verify-email.js';
-import { requireAuth }                           from '../functions/utils/guard.js';
+import { requireAuth, setMuseAuthPayload }        from '../functions/utils/guard.js';
 import { getAllTokensFromRequest }               from '../functions/utils/auth.js';
 import { resolveIntegrationUserId }              from '../functions/utils/apiIntegrations.js';
 import { onRequestGet as invoicesListHandler, onRequestPost as invoicesCreateHandler } from '../functions/api/invoices/index.js';
@@ -57,7 +57,7 @@ import { onRequestPost as ebaySyncAllHandler } from '../functions/api/ebay/sync-
 import { onRequestGet as matchSoldVinescoutGetHandler, onRequestPost as matchSoldVinescoutPostHandler } from '../functions/api/ebay/match-sold-vinescout.js';
 import { onRequestPost as ebayPushSkuHandler } from '../functions/api/ebay/push-sku.js';
 import { onRequestGet as ebayAnalyticsHandler, onRequestPost as ebayAnalyticsIngestHandler } from '../functions/api/ebay/analytics.js';
-import { onRequestGet as ebayWebhookGetHandler, onRequestPost as ebayWebhookPostHandler } from '../functions/api/ebay/webhook.js';
+import { onRequestGet as ebayWebhookGetHandler, onRequestPost as ebayWebhookPostHandler, timingSafeEqualString } from '../functions/api/ebay/webhook.js';
 import { onRequestGet as vinescoutSalesExportHandler } from '../functions/api/export/vinescout-sales.js';
 import { onRequestGet as vinescoutInventoryExportHandler } from '../functions/api/export/vinescout-inventory.js';
 import { onRequestGet as vinescoutCatalogHandler } from '../functions/api/sync/vinescout-catalog.js';
@@ -167,7 +167,7 @@ function addSecurityHeaders(response, isLocalhostOrOptions = false, maybeRequest
     newHeaders.set('Access-Control-Allow-Origin', 'https://techtrekgt.com');
   }
   newHeaders.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-  newHeaders.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-VineScout-Auth');
+  newHeaders.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-VineScout-Auth, X-Muse-Api-Key');
   newHeaders.set('Access-Control-Allow-Credentials', 'true');
   newHeaders.set('Access-Control-Max-Age', '86400');
 
@@ -459,6 +459,109 @@ export function matchRoute(method, pathname) {
   };
 }
 
+/**
+ * Validates MUSE_API_KEY credentials and resolves the owning user context.
+ * Returns null when no Muse key credentials are presented (caller falls through to normal auth).
+ * Returns a Response object on error (400/401/403/500) - no Set-Cookie purge headers.
+ * Returns { userId, email, name } on success.
+ * @param {Request} request
+ * @param {Record<string, any>} env
+ * @param {string} authMode - 'session' or 'bearer_or_secret'
+ */
+async function validateMuseApiKey(request, env, authMode) {
+  const apiKeyHeader = (request.headers.get('X-Muse-Api-Key') || '').trim();
+  const authHeader = (request.headers.get('Authorization') || '').trim();
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const hasMuseKeyHeader = apiKeyHeader.length > 0;
+  const hasBearerToken = bearerToken.length > 0;
+
+  // No credentials at all - fall through to normal auth
+  if (!hasMuseKeyHeader && !hasBearerToken) return null;
+
+  // Single-credential invariant: reject if auth_token cookie also present
+  const cookieHeader = request.headers.get('Cookie') || '';
+  const hasAuthTokenCookie = /(?:^|;\s*)auth_token=/.test(cookieHeader);
+
+  if (hasAuthTokenCookie && (hasMuseKeyHeader || hasBearerToken)) {
+    return new Response(JSON.stringify({ error: 'Multiple credentials provided. Provide either a session cookie or a Muse API key, not both.' }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+
+  const museApiKey = (env.MUSE_API_KEY || '').trim();
+  const museConfigured = Boolean(museApiKey && (env.MUSE_OWNER_USER_ID || '').trim());
+
+  // If X-Muse-Api-Key header is present: strict Muse validation
+  if (hasMuseKeyHeader) {
+    if (!museConfigured) {
+      return new Response(JSON.stringify({ error: 'Server misconfiguration: missing MUSE_API_KEY or MUSE_OWNER_USER_ID' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    if (!timingSafeEqualString(apiKeyHeader, museApiKey)) {
+      return new Response(JSON.stringify({ error: 'Unauthorized: invalid Muse API key' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    return await resolveMuseUser(env);
+  }
+
+  // Only Authorization: Bearer present (no X-Muse-Api-Key header)
+  if (hasBearerToken && !hasMuseKeyHeader) {
+    if (museConfigured && timingSafeEqualString(bearerToken, museApiKey)) {
+      return await resolveMuseUser(env);
+    }
+    // Bearer token is not the MUSE_API_KEY
+    if (authMode === 'session') {
+      // On session routes: if MUSE is configured, invalid Bearer = 401 without Set-Cookie purge
+      if (museConfigured) {
+        return new Response(JSON.stringify({ error: 'Unauthorized: invalid Muse API key' }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      // If MUSE not configured, fall through to requireAuth
+      return null;
+    }
+    // On bearer_or_secret routes: fall through to resolveIntegrationUserId (VineScout/JWT Bearer)
+    return null;
+  }
+
+  return null;
+}
+
+/**
+ * Resolves the Muse owner user record from D1.
+ * Returns { userId, email, name } or a Response error (403/500).
+ */
+function resolveMuseUser(env) {
+  if (!env.DB) {
+    return new Response(JSON.stringify({ error: 'Server misconfiguration: missing DB binding' }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+
+  return env.DB.prepare('SELECT id, email, status FROM users WHERE id = ?').bind((env.MUSE_OWNER_USER_ID || '').trim()).first().then(user => {
+    if (!user) {
+      return new Response(JSON.stringify({ error: 'Forbidden: Muse owner user not found' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    if (user.status === 'Suspended') {
+      return new Response(JSON.stringify({ error: 'Forbidden: Muse owner account is suspended' }), {
+        status: 403,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    return { userId: user.id, email: user.email, name: null };
+  });
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -514,48 +617,69 @@ export default {
 
           // Enforce routeMatch.route.auth centrally before calling route handler
           if (authMode === 'session' || authMode === 'session_admin') {
-            try {
-              const payload = await requireAuth(request, env);
-              context.payload = payload;
-              if (authMode === 'session_admin') {
-                const userRec = await env.DB?.prepare('SELECT is_admin FROM users WHERE id = ?').bind(payload.userId).first();
-                if (!userRec || Number(userRec.is_admin) !== 1) {
-                  response = new Response(JSON.stringify({ error: 'Forbidden: Admin access only' }), {
-                    status: 403,
-                    headers: {
-                      'Content-Type': 'application/json',
-                      'Set-Cookie': 'auth_token=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0'
-                    }
-                  });
-                }
+            let museAuthenticated = false;
+
+            // MUSE_API_KEY takes precedence on session routes (session_admin stays cookie-only)
+            if (authMode === 'session') {
+              const museResult = await validateMuseApiKey(request, env, 'session');
+              if (museResult instanceof Response) {
+                response = museResult;
+              } else if (museResult) {
+                context.payload = museResult;
+                context.userId = museResult.userId;
+                setMuseAuthPayload(request, museResult);
+                museAuthenticated = true;
               }
-            } catch (authErr) {
-              if (authErr instanceof Response) {
-                response = authErr;
-              } else {
-                throw authErr;
+            }
+
+            if (!response && !museAuthenticated) {
+              try {
+                const payload = await requireAuth(request, env);
+                context.payload = payload;
+                if (authMode === 'session_admin') {
+                  const userRec = await env.DB?.prepare('SELECT is_admin FROM users WHERE id = ?').bind(payload.userId).first();
+                  if (!userRec || Number(userRec.is_admin) !== 1) {
+                    response = new Response(JSON.stringify({ error: 'Forbidden: Admin access only' }), {
+                      status: 403,
+                      headers: {
+                        'Content-Type': 'application/json',
+                        'Set-Cookie': 'auth_token=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0'
+                      }
+                    });
+                  }
+                }
+              } catch (authErr) {
+                if (authErr instanceof Response) {
+                  response = authErr;
+                } else {
+                  throw authErr;
+                }
               }
             }
           } else if (authMode === 'bearer_or_secret') {
-            const authHeader = (request.headers.get('Authorization') || '').trim();
-            const vineScoutAuth = (request.headers.get('X-VineScout-Auth') || '').trim();
-            let token = (authHeader.startsWith('Bearer ') ? authHeader.slice(7) : vineScoutAuth).trim();
-            if (!token) {
-              const tokens = getAllTokensFromRequest(request);
-              if (tokens.length > 0) token = tokens[0];
+            let museAuthenticated = false;
+
+            // MUSE_API_KEY check takes precedence on bearer_or_secret routes
+            const museResult = await validateMuseApiKey(request, env, 'bearer_or_secret');
+            if (museResult instanceof Response) {
+              response = museResult;
+            } else if (museResult) {
+              context.userId = museResult.userId;
+              context.payload = museResult;
+              setMuseAuthPayload(request, museResult);
+              museAuthenticated = true;
             }
-            if (!token) {
-              response = new Response(JSON.stringify({ error: 'Unauthorized: missing integration token or session credentials' }), {
-                status: 401,
-                headers: {
-                  'Content-Type': 'application/json',
-                  'Set-Cookie': 'auth_token=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0'
-                }
-              });
-            } else {
-              const resolvedUserId = await resolveIntegrationUserId(token, env);
-              if (!resolvedUserId) {
-                response = new Response(JSON.stringify({ error: 'Unauthorized: invalid or revoked token' }), {
+
+            if (!response && !museAuthenticated) {
+              const authHeader = (request.headers.get('Authorization') || '').trim();
+              const vineScoutAuth = (request.headers.get('X-VineScout-Auth') || '').trim();
+              let token = (authHeader.startsWith('Bearer ') ? authHeader.slice(7) : vineScoutAuth).trim();
+              if (!token) {
+                const tokens = getAllTokensFromRequest(request);
+                if (tokens.length > 0) token = tokens[0];
+              }
+              if (!token) {
+                response = new Response(JSON.stringify({ error: 'Unauthorized: missing integration token or session credentials' }), {
                   status: 401,
                   headers: {
                     'Content-Type': 'application/json',
@@ -563,7 +687,18 @@ export default {
                   }
                 });
               } else {
-                context.userId = resolvedUserId;
+                const resolvedUserId = await resolveIntegrationUserId(token, env);
+                if (!resolvedUserId) {
+                  response = new Response(JSON.stringify({ error: 'Unauthorized: invalid or revoked token' }), {
+                    status: 401,
+                    headers: {
+                      'Content-Type': 'application/json',
+                      'Set-Cookie': 'auth_token=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0'
+                    }
+                  });
+                } else {
+                  context.userId = resolvedUserId;
+                }
               }
             }
           }

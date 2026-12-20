@@ -1166,3 +1166,29 @@ Unified Outpost's item taxonomy, backend allowlists, Photo Vision + Pristine Auc
      - Enforced `>= $6.95` across all API write/sync/import and read hydration paths (`functions/api/ebay/sync-all.js` removing `is_free_shipping === false -> 0` and `4.50`, `ebay/sync-item.js`, `import/amazon.js`, `import/amazon-url.js`, `import/batch.js`, `invoices/index.js`, `invoices/[id].js`, `items/[id].js`, `items/enriched.js`, `items/index.js`, and `ebay/create-listing.js`).
      - Enforced `>= $6.95` across frontend forms, presets, and parsers (`itemFormMapper.js`, `EditTabFinancials.jsx` replacing `$0.00`/`$4.50` presets with `$6.95`/`$9.95`/`$14.50`/`$18.00`, `EditItemModal.jsx`, `InventoryGridRow.jsx`, `AddInvoiceModal.jsx`, `AmazonItemModal.jsx`, `spreadsheetParser.js`, `listingReadiness.js`, and `MarketAlertsPanel.jsx`).
      - Applied migration `0018_min_shipping_695.sql` locally and remotely on `outpost-db` to backfill all legacy rows below `$6.95` (retaining higher smart category defaults `$14.50`/`$18.00`/`$45.00` on missing items) and recalculate active non-Sold break-even and suggested list prices.
+
+## MUSE_API_KEY Authentication [ACTION ID: MUSE-001 / AUTH-001]
+
+Outpost Tracker supports a dedicated MUSE_API_KEY Cloudflare Worker secret granting programmatic read/write access to `/outpost/api/*` session routes without a username/password login.
+
+### Header Contract
+
+- Primary header: `X-Muse-Api-Key: <MUSE_API_KEY>`
+- Fallback: `Authorization: Bearer <MUSE_API_KEY>` (when no session cookie is present)
+- Accepted on both `session` and `bearer_or_secret` auth routes
+- Single-credential invariant: if an `auth_token` cookie and a Muse API key header are both present, the request is rejected with HTTP 400
+- Missing or invalid key: HTTP 401 with clean JSON error body, no `Set-Cookie` purge headers
+- Constant-time key comparison via `timingSafeEqualString`; fails closed if `MUSE_API_KEY` or `MUSE_OWNER_USER_ID` is unset or empty
+
+### Route Authorization
+
+- Full read/write access on all `session` auth routes (items, invoices, sales, eBay operations, imports, sync, integrations, etc.)
+- `session_admin` routes (e.g., `/api/admin/stats`) remain strictly cookie-only and are NOT accessible via MUSE_API_KEY
+- VineScout `api_integrations` keys remain strictly sandboxed to `bearer_or_secret` routes and gain no session-route access
+- The MUSE_API_KEY resolves to `MUSE_OWNER_USER_ID`; the owning user record is validated in D1 (exists, not suspended) before granting access
+- Handler context is populated with `context.payload = { userId, email, name }` matching `requireAuth()` output
+
+### Required Cloudflare Worker Secrets
+
+- `MUSE_API_KEY` - set via `wrangler secret put MUSE_API_KEY` (production) or `.dev.vars` (local dev)
+- `MUSE_OWNER_USER_ID` - set via `wrangler secret put MUSE_OWNER_USER_ID` (production) or `.dev.vars` (local dev)

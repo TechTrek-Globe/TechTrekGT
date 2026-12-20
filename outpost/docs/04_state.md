@@ -390,3 +390,30 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
     - `AddInvoiceModal.jsx` and `AmazonItemModal.jsx` expose optional `item_type` schema override selectors (with auto-match default) alongside `<DynamicItemFields mode="intake" />`; `POST /api/invoices` preserves valid explicit `it.item_type` overrides instead of re-deriving from category, and imports `CLIENT_SETTABLE_ATTR_KEYS` directly from `functions/utils/itemTypeSchema.js` alongside `functions/api/import/batch.js`.
     - `EditItemModal.jsx`, `EditTabVineScout.jsx`, `PUT /api/items/:id`, `enriched.js`, `vinescout-catalog.js`, and `match-sold-vinescout.js` preserve non-Vine state cleanly: unchecking `is_vinescout` deletes `attributes.source = 'amazon_vinescout'`, resets `is_vinescout = 0`, avoids sending non-allowlisted server keys in `payload.attributes`, and queries Vine eligibility via explicit `json_valid(attributes)` checks rather than substring `LIKE` matching on `"asin":null` or `"is_vinescout":false`.
     - `itemTypeSchema.js` exports `getSmartListingWindow()`, consumed by `extractionNormalizer.js`, `EditTabDetails.jsx` (category/profile change + `Auto-fill` button), and `ListingCopyModal.jsx` to auto-populate `best_listing_window` from category, sport/genre, and `item_type`; `PhotoDropExtractor.jsx` supports `fetchPristineMetadataApi` (failing closed into Smart Paste if Cloudflare verification is presented), captures `clipboardData.getData('text/html')` on paste, and forwards extracted or attached `imageUrls` to `extractItemDetailsFromPhotos` (with SSRF-guarded `image/*` fetch) while `PUT /api/items/:id` persists top-level `image_url` and `image_urls` into both `auction_items` and `attributes`.
+
+## MUSE_API_KEY Authentication State [ACTION ID: MUSE-001 / AUTH-001]
+
+### Environment Bindings
+
+- `MUSE_API_KEY` - Cloudflare Worker secret, set via `wrangler secret put MUSE_API_KEY` (production) or `.dev.vars` (local dev)
+- `MUSE_OWNER_USER_ID` - Cloudflare Worker secret, set via `wrangler secret put MUSE_OWNER_USER_ID` (production) or `.dev.vars` (local dev)
+- Both secrets must be set and non-empty; key-authenticated requests fail closed with HTTP 500 if either is unset
+
+### Context Fields
+
+- On successful MUSE_API_KEY validation, `context.payload` is populated with `{ userId, email, name }` matching `requireAuth()` output
+- `context.payload` is NOT set for `session_admin` routes (cookie-only)
+
+### Security Behavior
+
+- Constant-time key comparison via `timingSafeEqualString` imported from `functions/api/ebay/webhook.js`
+- Single-credential invariant: HTTP 400 if both `auth_token` cookie and Muse API key header are present
+- 401/403 responses on key-authenticated requests do NOT emit `Set-Cookie: auth_token=; Max-Age=0` purge headers
+- Owning user record validated in D1 (`SELECT id, email, status FROM users WHERE id = ?` bound to `MUSE_OWNER_USER_ID`); rejected with HTTP 403 if user not found or suspended
+- `session_admin` routes remain strictly cookie-only; MUSE_API_KEY never grants admin access
+- VineScout `api_integrations` keys remain strictly sandboxed to `bearer_or_secret` routes; no session-route access
+- Rate limiting via `RateLimitCounter` Durable Object and `RATE_LIMIT_KV` applies to Muse requests with no exemption
+
+### CORS
+
+- `X-Muse-Api-Key` added to `Access-Control-Allow-Headers` in `addSecurityHeaders()` for preflight OPTIONS support

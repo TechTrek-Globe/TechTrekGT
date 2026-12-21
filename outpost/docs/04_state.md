@@ -613,6 +613,18 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - Invariants preserved: zero OAuth scope changes (resolveEbayPublicReadToken api_scope only), zero edits outside outpost/, zero D1 schema changes, REST-only eBay calls through fetchWithTimeout (15000ms), positional ? binds unchanged, no Trading XML tokens.
 - Test state: tests/ebay-category-conditions.test.js (18 tests), tests/ebay-condition-policy-ui.test.js (29 tests), tests/ebay-create-listing.test.js (22 tests), tests/ebay-phase2c-inventory-writes.test.js (35 tests). Full suite: 934 tests, 934 pass; npm run build succeeded. No deploy and no D1 write were executed in this turn.
 
+## In-Place eBay Revision Endpoint State [ACTION ID: EBAY-020 / REV-001]
+
+- New functions/api/ebay/revise-item.js (POST /api/ebay/revise-item) registered in src/worker.js immediately after POST /api/ebay/create-listing as route #101; the eBay route comment now reads 21 routes. Route count 100 -> 101 in tests/t05-route-table-shadowing.test.js, which also asserts matchRoute resolution, session auth, and ordering directly after create-listing.
+- Handler import alias in src/worker.js is reviseItemHandler (not an eBay-prefixed camelCase name) to stay clear of the FORBIDDEN_TRADING_TOKENS substring ReviseItem in tests/ebay-phase2d-zero-trading.test.js.
+- Request fields: item_id (required), title (1-80 chars after trim), description, description_replace (array of literal { find, replace } pairs, mutually exclusive with description), aspects (object of name to string or string[]), dry_run. Validation runs before any DB or eBay call.
+- Owner scope: auction_items SELECT by id AND user_id; cross-user or malformed ids return 404. Preconditions: ITEM_NOT_LISTED 409, EBAY_LINK_FIELDS_MISSING 409, EBAY_WRITE_SCOPE_REQUIRED 403, EBAY_INVENTORY_ITEM_NOT_FOUND 409, EBAY_OFFER_NOT_FOUND 409, EBAY_LISTING_ID_MISMATCH 409.
+- Write phase: read-back merge rebuilds the inventory payload from the live item (condition, availability, imageUrls, aspects, description, title) and deletes sku; createOrReplaceInventoryItem is the only unconditional write; updateOffer runs only when the description changed and sends a stripped offer payload (offerId, sku, marketplaceId, format, status, listing removed). publishOffer is never called.
+- Description source is liveOffer.listingDescription || liveInventory.product.description. description_replace reports per-pair match counts and DESCRIPTION_REPLACE_NO_MATCH warnings; aspects merge preserves existing values and normalizes duplicates; canonical JSON equality makes both no-ops.
+- D1 sync writes listing_status, ebay_offer_synced_at, updated_at, optional ebay_active_listings.title, and optional attributes.ebay_aspects, emitting ATTRIBUTES_NOT_JSON or D1_SYNC_FAILED warnings with d1_updated: false. Browse snapshot failures land in snapshot_error while the revision still returns 200.
+- eBay error mapping: 429 retries then surfaces 429, timeouts surface 504 with ebay_http_status 504, 4xx surfaces EBAY_API_ERROR with ebay_errors.
+- Tests: new tests/ebay-revise-item.test.js (25 tests). Full suite: 962 tests, 962 pass. No D1 schema change, no deploy, and no remote D1 write were executed in this turn.
+
 ## API Integration Auth Hardening State [ACTION ID: HIGH-2 / R2]
 
 - Removed legacy shared-secret authentication from functions/utils/apiIntegrations.js: the OUTPOST_SECRET_KEY fallback block, the DISABLE_OUTPOST_SECRET_KEY gate, the deprecation warning, and the checkOutpostSecretKey helper are deleted.

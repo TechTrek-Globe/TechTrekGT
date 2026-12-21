@@ -1423,6 +1423,23 @@ Integrated the eBay Sell Metadata API get_item_condition_policies endpoint so Ou
 - pickAllowedConditionLabel now prefers the Ungraded option when suggesting a replacement for raw-grade labels (Mint, Near Mint, Like New, Very Good) and the policy has an Ungraded option, since Graded requires grader and grade descriptors a raw card cannot satisfy. Clicking Use Ungraded sets condition to Ungraded, clears the amber warning, and shows the green confirmation note.
 - Tests: tests/ebay-condition-policy-ui.test.js updates the Mint plus 261328 case (matchConditionOption returns null against Graded, Used, Ungraded; pickAllowedConditionLabel returns Ungraded; Graded and Ungraded exact matches preserved; Good maps to Used; the suggestion resolves to an allowed option so the warning clears). The React #310 hook-order guard test still passes. Full suite: 916 tests, 916 pass; npm run build succeeded.
 
+## Owner-Scoped In-Place eBay Revision Endpoint [ACTION ID: EBAY-020 / REV-001]
+
+### Revision Capabilities
+
+1. **Route `POST /api/ebay/revise-item` (101 routes)**:
+   - New functions/api/ebay/revise-item.js is registered in src/worker.js immediately after `POST /api/ebay/create-listing` as route #101; `assertNoShadowedRoutes` passes at module load.
+   - Session auth only; the auction_items row is looked up by `id` AND `user_id`, so cross-user revisions resolve to 404.
+   - Request body accepts `item_id` (required), optional `title`, `description`, `description_replace` (`[{ find, replace }]` literal pairs), `aspects` (`{ name: string | string[] }`), and `dry_run`. Nothing else is mutated.
+   - Preconditions: 409 `ITEM_NOT_LISTED` when `auction_items.status` is not `Listed`, 409 `EBAY_LINK_FIELDS_MISSING` when `ebay_listing_id`, `ebay_inventory_sku`, or `ebay_offer_id` is empty, 403 `EBAY_WRITE_SCOPE_REQUIRED` when the stored eBay token lacks write scope, 409 `EBAY_INVENTORY_ITEM_NOT_FOUND` / `EBAY_OFFER_NOT_FOUND`, 409 `EBAY_LISTING_ID_MISMATCH` when the live offer does not point at the stored listing.
+2. **Write path**:
+   - Live reads (inventory item, offers by SKU, offer detail) feed a diff of title, description, and aspects; `dry_run` and no-change calls return early with zero eBay writes and zero D1 writes.
+   - Inventory payload is rebuilt from the live item (condition, availability, imageUrls, aspects, description, title) with `sku` stripped; only title, description, and aspects differ from live.
+   - `description_replace` applies literal replacements to the live description (`liveOffer.listingDescription` or `liveInventory.product.description`) and reports per-pair match counts plus `DESCRIPTION_REPLACE_NO_MATCH` warnings.
+   - Aspects merge onto live aspects: existing values preserved, supplied names added or updated, duplicates normalized; canonical equality suppresses no-op writes.
+   - `createOrReplaceInventoryItem` (PUT) runs first; `updateOffer` (PUT) runs only when the description changed and carries a stripped offer payload (no offerId, sku, marketplaceId, format, status, listing). `publishOffer` is never called.
+   - After the writes the handler reads back the inventory item and offer, attaches a Browse snapshot (`snapshot_error` on failure without failing the revision), and syncs D1: `listing_status = Active`, `ebay_offer_synced_at`, `updated_at`, optional `ebay_active_listings.title`, and optional `attributes.ebay_aspects`. Failures surface as `ATTRIBUTES_NOT_JSON` or `D1_SYNC_FAILED` warnings with `d1_updated: false`.
+
 ## Removal of the Legacy Shared OUTPOST_SECRET_KEY Auth Fallback [ACTION ID: HIGH-2 / R2]
 
 - functions/utils/apiIntegrations.js no longer contains the OUTPOST_SECRET_KEY fallback, the DISABLE_OUTPOST_SECRET_KEY gate, the deprecation warning, or checkOutpostSecretKey. Exports are hashSecret, generateIntegrationSecret, and resolveIntegrationUserId.

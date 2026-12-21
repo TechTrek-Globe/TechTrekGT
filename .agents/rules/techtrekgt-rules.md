@@ -25,14 +25,14 @@ Immediately upon completing source code modifications across any application:
 ## 1. Architecture & Navigation (Multi-App)
 * No Root Manifest: The repository contains standalone apps (landing/, finance/, outpost/, bourbon/, wayfinder/, bigworm/). You MUST cd into the specific project directory before executing any npm, Vite, or Wrangler commands.
 * Pure JavaScript (No TypeScript): The project uses pure JS/JSX (React 19, Vite 6, Tailwind 3.4). NEVER attempt to run tsc, enforce type-checking, or generate .ts/.tsx files.
-* Custom SPA Routing: There is NO React Router. The apps use a hand-rolled client-side router (window.history.pushState). Do not import, install, or attempt to configure react-router-dom.
+* Custom SPA Routing: There is NO React Router. The apps use a hand-rolled client-side router (window.history.pushState + popstate). Do not import, install, or attempt to configure react-router-dom. Keep each app inside its own base path (/finance/, /outpost/, /wayfinder/, /bourbon/): never pushState or redirect a subpath to root /. There is no root package.json, so cd into the app directory before any npm, Vite, or Wrangler command.
 * State Management: Use React Context and standard hooks (useState, useReducer) exclusively. Do not introduce Redux, Zustand, or other state libraries.
 
 ---
 
 ## 2. Backend, Database & Cloudflare Workers
 * Worker Routing: API and request logic lives in each app's src/worker.js (Cloudflare Workers ESM format) and functions/api/ (Pages-Functions style endpoints).
-* Shared D1 Database: All apps share a single Cloudflare D1 SQLite database (personal-budget-db). Write SQL migrations directly into the specific project's schema file. Be mindful of single-writer SQLite limits when designing data imports.
+* D1 Databases: Dedicated databases finance-os-db, outpost-db, and wayfinder-db plus the shared personal-budget-db, each bound as env.DB per app wrangler.jsonc (see docs/04_state.md). Write SQL migrations directly into the specific project's schema file. Be mindful of single-writer SQLite limits when designing data imports.
 * Authentication: All React apps share a single SSO JWT secret. Sessions rely exclusively on HttpOnly cookies (credentials: 'include'). Never store auth tokens in localStorage.
 * Local Secrets: Use .dev.vars for local environment variables during wrangler dev. Never commit .dev.vars to version control.
 
@@ -40,20 +40,17 @@ Immediately upon completing source code modifications across any application:
 
 ## 3. Mandatory Build & Deploy Loop
 
-Automated Build Trigger: Immediately upon completing source code modifications, cd into the target app directory and execute the production build (npm run build) using PowerShell. Move to Deploy as next step assuming below rules are met.
+Automated Build Trigger (implementation turns only): Immediately upon completing source code modifications, cd into the target app directory and execute the production build (npm run build) using PowerShell.
 
 Zero-Error Mandate: If the build fails (due to linting, unresolved imports, or bundle misconfigurations), the task is not complete. Surgically fix the regression and rebuild.
 
-Deployment Execution: Upon a successful zero-error build, immediately deploy the application using npm run deploy (which triggers wrangler deploy).
+Deployment Execution (Gated): Run npm run deploy (wrangler deploy) ONLY on implementation turns. Never deploy on read-only diagnostic, scan, or audit turns, and NEVER deploy while a required remote D1 migration is still unapplied (wrangler d1 execute --remote requires explicit user approval first). Use PowerShell 5.1 gated syntax (no && chaining): cd <target-app-dir>; npm run build; if ($LASTEXITCODE -eq 0) { npm run deploy }
 
 Verification: Confirm the deployment completes successfully. Log the deployment status or Cloudflare Worker URL in your final task summary.
-
-Atomic Execution Mandate: Never end a turn or present findings after npm run build without having already executed npm run deploy and verified the live Cloudflare deployment in the exact same turn.
 
 ---
 
 ## 4. Architectural Integrity & Documentation Sync
-FORBIDDEN: Do not search for, read, or generate ARCHITECTURE.md files. The architectural source of truth is strictly distributed across the docs/01_identity.md, docs/02_arch.md, docs/03_features.md, and docs/04_state.md files.
 
 * Always Read First: Before proposing or executing any structural changes (new directories, state providers, database tables, or routing paths), you MUST read the root docs/02_arch.md and target app docs/02_arch.md to ensure your approach aligns with established system architecture.
 * Mandatory Bidirectional Sync: Every code modification requires referencing docs before coding and updating docs immediately after coding across all six applications. Update local docs/03_features.md and docs/04_state.md for app-level changes, and root docs/ for platform infrastructure.

@@ -37,7 +37,7 @@ Immediately upon completing source code modifications across any application:
 ## 3. Mandatory Build & Deploy Loop
 * Automated Build Trigger: Immediately upon completing source code modifications, cd into the target app directory and execute the production build (npm run build) using PowerShell.
 * Zero-Error Mandate: If the build fails (due to linting, unresolved imports, or bundle misconfigurations), the task is not complete. Surgically fix the regression and rebuild.
-* Deployment Execution: Upon a successful zero-error build, immediately deploy the application using npm run deploy (which triggers wrangler deploy).
+* Deployment Execution (Gated): Run npm run deploy (wrangler deploy) ONLY on implementation turns. Never deploy on read-only diagnostic, scan, or audit turns, and NEVER deploy while a required remote D1 migration is still unapplied (wrangler d1 execute --remote requires explicit user approval first). Use PowerShell 5.1 gated syntax (no && chaining): cd <target-app-dir>; npm run build; if ($LASTEXITCODE -eq 0) { npm run deploy }
 * Verification: Confirm the deployment completes successfully. Log the deployment status or Cloudflare Worker URL in your final task summary.
 
 ---

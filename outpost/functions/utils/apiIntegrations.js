@@ -30,20 +30,6 @@ export function generateIntegrationSecret() {
 }
 
 /**
- * Alerts operators if the deprecated OUTPOST_SECRET_KEY binding is still
- * provisioned. Should be called once at the start of each consuming endpoint.
- * @param {Record<string, any>} env
- */
-export function checkOutpostSecretKey(env) {
-  if (env?.OUTPOST_SECRET_KEY) {
-    console.error('[SECURITY] OUTPOST_SECRET_KEY is still bound in this environment. '
-      + 'This deprecated shared secret has been removed from the authentication flow. '
-      + 'Any client presenting it will receive 401 Unauthorized. '
-      + 'Unset it with: wrangler secret delete OUTPOST_SECRET_KEY');
-  }
-}
-
-/**
  * Resolves the authenticated user_id associated with a presented token or secret.
  *
  * Evaluation Order:
@@ -53,8 +39,11 @@ export function checkOutpostSecretKey(env) {
  *    - If record found and revoked_at IS NULL -> returns user_id directly.
  * 3. users.amazon_api_token_hash lookup (legacy hashed per-user extension token).
  *
- * NOTE: Plaintext amazon_api_token and shared OUTPOST_SECRET_KEY fallbacks
- * have been REMOVED. Any client relying on these will receive 401.
+ * NOTE: Plaintext amazon_api_token and the legacy shared-secret fallback
+ * (including its disable flag and operator alert helper) have been REMOVED.
+ * Bearer/secret auth succeeds only through a valid signed JWT, an active
+ * api_integrations row, or a hashed legacy amazon_api_token. Anything else
+ * returns null (401).
  *
  * @param {string} rawToken - Presented token / header value
  * @param {Record<string, any>} env - Cloudflare Worker environment (DB, JWT_SECRET)
@@ -141,24 +130,6 @@ export async function resolveIntegrationUserId(rawToken, env) {
         }
       } catch (_) {
         // Column amazon_api_token_hash might not exist in unmigrated test fixtures
-      }
-    }
-  }
-
-  // 3. Migration fallback: OUTPOST_SECRET_KEY [DEPRECATED: Scheduled for removal on 2026-11-30]
-  if (!env?.DISABLE_OUTPOST_SECRET_KEY && env?.OUTPOST_SECRET_KEY && token === env.OUTPOST_SECRET_KEY) {
-    console.warn('[DEPRECATION WARNING] Request authenticated using legacy shared OUTPOST_SECRET_KEY resolving to oldest user. This fallback is deprecated and scheduled for removal on 2026-11-30. Please migrate to a per-installation secret via POST /api/integrations.');
-    if (env.DB) {
-      try {
-        const primaryUser = await env.DB.prepare(
-          "SELECT id, status FROM users WHERE status != 'Suspended' ORDER BY created_at ASC LIMIT 1"
-        ).first();
-        if (primaryUser?.id) {
-          return primaryUser.id;
-        }
-      } catch (dbErr) {
-        console.error('[resolveIntegrationUserId] D1 read error during OUTPOST_SECRET_KEY fallback:', dbErr);
-        return null;
       }
     }
   }

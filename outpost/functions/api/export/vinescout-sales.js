@@ -1,12 +1,9 @@
-import { resolveIntegrationUserId, checkOutpostSecretKey } from '../../utils/apiIntegrations.js';
+import { resolveIntegrationUserId } from '../../utils/apiIntegrations.js';
 import { getAllTokensFromRequest, hashTokenForLog } from '../../utils/auth.js';
 import { checkRateLimit } from '../../utils/rateLimit.js';
 
 export async function onRequestGet({ request, env }) {
   try {
-    // Alert if deprecated shared secret is still bound
-    checkOutpostSecretKey(env);
-
     // Rate limiting: 30 requests per 60 seconds per IP
     const ip = request.headers.get('CF-Connecting-IP') || 'export-unknown';
     const rl = await checkRateLimit(env?.RATE_LIMIT_KV, `vinescout-sales:${ip}`, 30, 60, false, env?.RATE_LIMIT_DO);

@@ -6,14 +6,31 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { resolveIntegrationUserId, hashSecret } from '../functions/utils/apiIntegrations.js';
+import * as apiIntegrationsModule from '../functions/utils/apiIntegrations.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
+const outpostRoot = path.join(__dirname, '..');
 const financeSchema = fs.readFileSync(path.join(__dirname, '../../finance/schema.sql'), 'utf8');
 const auctionSchema = fs.readFileSync(path.join(__dirname, '../auction-schema.sql'), 'utf8');
 
 const TEST_OUTPOST_SECRET_KEY = 'master-legacy-outpost-secret-key';
-const DEPRECATION_DATE = '2026-11-30';
+
+function collectSourceFiles(dir, exts) {
+  const out = [];
+  const walk = (current) => {
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      const full = path.join(current, entry.name);
+      if (entry.isDirectory()) {
+        walk(full);
+      } else if (exts.some(ext => entry.name.endsWith(ext))) {
+        out.push(full);
+      }
+    }
+  };
+  walk(dir);
+  return out;
+}
 
 function createMockD1() {
   const db = new DatabaseSync(':memory:');
@@ -47,7 +64,7 @@ function createMockD1() {
   };
 }
 
-describe('LOW-1: OUTPOST_SECRET_KEY Deprecation and Migration Roadmap', () => {
+describe('LOW-1: Legacy OUTPOST_SECRET_KEY Removal Guard', () => {
   let mockDb;
   const userAId = 'usr-oldest-primary';
   const userBId = 'usr-newer-device';
@@ -76,10 +93,12 @@ describe('LOW-1: OUTPOST_SECRET_KEY Deprecation and Migration Roadmap', () => {
     `).run(userBId, modernHash);
   });
 
-  test('Legacy OUTPOST_SECRET_KEY emits loud deprecation warning with scheduled removal date', async () => {
-    const warnings = [];
+  test('Legacy OUTPOST_SECRET_KEY bound in env is rejected with null (401) and logs no deprecation warning', async () => {
+    const logs = [];
     const originalWarn = console.warn;
-    console.warn = (...args) => warnings.push(args.join(' '));
+    const originalError = console.error;
+    console.warn = (...args) => logs.push(args.join(' '));
+    console.error = (...args) => logs.push(args.join(' '));
 
     try {
       const env = {
@@ -88,16 +107,11 @@ describe('LOW-1: OUTPOST_SECRET_KEY Deprecation and Migration Roadmap', () => {
       };
 
       const resolvedUserId = await resolveIntegrationUserId(TEST_OUTPOST_SECRET_KEY, env);
-      assert.strictEqual(resolvedUserId, userAId, 'Resolves to oldest created user during deprecation period');
-
-      // Verify deprecation warning was logged
-      assert.strictEqual(warnings.length, 1);
-      assert.ok(warnings[0].includes('[DEPRECATION WARNING]'));
-      assert.ok(warnings[0].includes('OUTPOST_SECRET_KEY'));
-      assert.ok(warnings[0].includes(DEPRECATION_DATE));
-      assert.ok(warnings[0].includes('POST /api/integrations'));
+      assert.strictEqual(resolvedUserId, null, 'Legacy shared secret must return null (401 Unauthorized)');
+      assert.strictEqual(logs.length, 0, 'Removed fallback must not emit deprecation or security logs');
     } finally {
       console.warn = originalWarn;
+      console.error = originalError;
     }
   });
 
@@ -122,19 +136,38 @@ describe('LOW-1: OUTPOST_SECRET_KEY Deprecation and Migration Roadmap', () => {
     }
   });
 
-  test('Simulated post-deprecation removal: unconfigured OUTPOST_SECRET_KEY rejects legacy secret with null (401)', async () => {
-    // When OUTPOST_SECRET_KEY binding is removed on or after deprecation date:
-    const envPostDeprecation = {
+  test('Legacy secret is rejected with or without the OUTPOST_SECRET_KEY binding', async () => {
+    const envWithoutBinding = {
       DB: mockDb
       // OUTPOST_SECRET_KEY intentionally omitted / deleted from env
     };
+    const envWithBinding = {
+      DB: mockDb,
+      OUTPOST_SECRET_KEY: TEST_OUTPOST_SECRET_KEY
+    };
 
-    // Attempting to authenticate with the old shared key fails
-    const resolvedLegacy = await resolveIntegrationUserId(TEST_OUTPOST_SECRET_KEY, envPostDeprecation);
-    assert.strictEqual(resolvedLegacy, null, 'Legacy shared secret must return null (401 Unauthorized)');
+    assert.strictEqual(await resolveIntegrationUserId(TEST_OUTPOST_SECRET_KEY, envWithoutBinding), null, 'Legacy secret rejected without binding');
+    assert.strictEqual(await resolveIntegrationUserId(TEST_OUTPOST_SECRET_KEY, envWithBinding), null, 'Legacy secret rejected even when binding exists');
 
-    // Modern per-installation key continues to resolve normally
-    const resolvedModern = await resolveIntegrationUserId(modernKey, envPostDeprecation);
-    assert.strictEqual(resolvedModern, userBId, 'Modern per-installation key continues working unaffected');
+    assert.strictEqual(await resolveIntegrationUserId(modernKey, envWithoutBinding), userBId, 'Modern per-installation key works without binding');
+    assert.strictEqual(await resolveIntegrationUserId(modernKey, envWithBinding), userBId, 'Modern per-installation key works with binding');
+  });
+
+  test('Outpost functions tree contains zero legacy shared-secret auth references', () => {
+    const files = collectSourceFiles(path.join(outpostRoot, 'functions'), ['.js']);
+    assert.ok(files.length > 20, `expected to scan the outpost functions tree, found ${files.length} files`);
+
+    const forbidden = ['OUTPOST_SECRET_KEY', 'DISABLE_OUTPOST_SECRET_KEY', 'checkOutpostSecretKey'];
+    const offenders = [];
+    for (const file of files) {
+      const text = fs.readFileSync(file, 'utf8');
+      for (const token of forbidden) {
+        if (text.includes(token)) {
+          offenders.push(`${path.relative(outpostRoot, file)}: ${token}`);
+        }
+      }
+    }
+    assert.deepEqual(offenders, [], `Legacy shared-secret auth remnants found:\n${offenders.join('\n')}`);
+    assert.equal(Object.prototype.hasOwnProperty.call(apiIntegrationsModule, 'checkOutpostSecretKey'), false, 'checkOutpostSecretKey export must stay removed');
   });
 });

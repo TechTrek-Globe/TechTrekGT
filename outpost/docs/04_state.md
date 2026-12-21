@@ -464,11 +464,11 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 
 ## eBay Trading API Phase 2C Inventory Write State [ACTION ID: EBAY-015 / MIG-004]
 
-### Schema State (Migration 0020, Local Applied)
+### Schema State (Migration 0020, Applied Locally and Remotely)
 
 - `outpost/migrations/0020_ebay_inventory_offer_state.sql` adds three nullable columns to `auction_items`: `ebay_offer_id TEXT`, `ebay_inventory_sku TEXT`, `ebay_offer_synced_at TEXT`, plus partial indexes `idx_auction_items_ebay_offer` (`WHERE ebay_offer_id IS NOT NULL`) and `idx_auction_items_ebay_inventory_sku` (`WHERE ebay_inventory_sku IS NOT NULL`). Additive only; mirrored into `auction-schema.sql`.
 - No `outpost_sync_settings` merchant location column: the merchant location key is the constant `outpost-default`.
-- Local D1 verification: `npx wrangler d1 execute outpost-db --local --file=./migrations/0020_ebay_inventory_offer_state.sql` succeeded, and `PRAGMA table_info(auction_items)` / `sqlite_master` confirmed the 3 columns and 2 indexes. Remote execution is a pending gated owner step (note `*.sql` is gitignored, so the migration file must be staged with `git add -f`).
+- Local D1 verification: `npx wrangler d1 execute outpost-db --local --file=./migrations/0020_ebay_inventory_offer_state.sql` succeeded, and `PRAGMA table_info(auction_items)` / `sqlite_master` confirmed the 3 columns and 2 indexes. Remote `outpost-db` application of the 3 columns and 2 indexes is confirmed applied (owner-confirmed; remote execution was not re-run in this task). `*.sql` is gitignored, so the migration file must be staged with `git add -f`.
 
 ### Write Path State
 
@@ -496,7 +496,7 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 
 - Invariants preserved: `outpost-db` D1 binding, `env.DB.batch()` with compensating rollbacks (including the SKU copy delete on offer reassignment failure), `AbortSignal.timeout(15000)` via `fetchWithTimeout`, `last_ebay_sync_at` 100 percent success rule, `X-Muse-Api-Key` / Bearer plus SSO cookie auth, `/outpost/` scoping, and no `SELECT *` expansion on hot paths.
 - Test state on branch `outpost/ebay-phase2c-inventory-writes`: `tests/ebay-create-listing.test.js` rewritten to Sell Inventory REST stubs, `tests/ebay-phase2c-inventory-writes.test.js` added (location, chunking, price/SKU/revise, conflicts, fallback gating, migration job, D1 checks, plus batch-level 409 recovery, mixed 207/409 batches, and unrecoverable 409 diagnostics), `tests/item-detail-fields.test.js` and `tests/t05-route-table-shadowing.test.js` updated. Full suite 863 tests, 184 suites, 863 pass; `npm run build` succeeded.
-- Pending gated steps: remote `npx wrangler d1 execute outpost-db --remote --file=./migrations/0020_ebay_inventory_offer_state.sql`, then `npm run deploy`. No remote D1 write and no deploy were executed in this turn. Phase D XML dead-code removal stays deferred until live legacy listings are migrated.
+- Completion state: remote migration 0020 is applied on `outpost-db` (owner-confirmed). Phase D XML dead-code removal shipped in the Phase 2D section below (zero-Trading guard active). Remaining manual owner follow-up: `npx wrangler secret delete OUTPOST_SECRET_KEY` in `outpost/` (not executed by any agent task).
 
 ## eBay Trading API Phase 2D Zero-XML Cleanup State [ACTION ID: EBAY-016 / MIG-005]
 
@@ -528,11 +528,11 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 
 ## eBay Readable Username Display State [ACTION ID: EBAY-017]
 
-### Schema State (Migration 0021, Local Applied Only)
+### Schema State (Migration 0021, Applied Locally and Remotely)
 
 - `outpost/migrations/0021_ebay_oauth_username.sql` adds one nullable column, `ebay_username TEXT`, to `ebay_oauth_tokens`. Additive only: no DROP, no RENAME, no rewrite of existing `ebay_user_id` values. Mirrored into `outpost/auction-schema.sql`.
 - Local D1 verification: `npx wrangler d1 execute outpost-db --local --file=./migrations/0021_ebay_oauth_username.sql` reported 1 command executed successfully, and `PRAGMA table_info(ebay_oauth_tokens)` on the local database listed `ebay_user_id`, `connected_at`, `last_refreshed_at`, and `ebay_username`.
-- Remote execution (`--remote`) and `npm run deploy` are pending gated owner steps. The migration file is covered by the repo `*.sql` ignore rule, so it must be staged with `git add -f` when committing.
+- Remote `outpost-db` application of `ebay_username TEXT` is confirmed applied (owner-confirmed; remote execution was not re-run in this task). The migration file is covered by the repo `*.sql` ignore rule, so it must be staged with `git add -f` when committing.
 
 ### Data Contract State
 
@@ -612,3 +612,12 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - functions/api/ebay/create-listing.js validates condition_descriptors and condition_descriptor_required_ids (400 EBAY_CONDITION_DESCRIPTORS_REQUIRED when a required id is missing; 400 on malformed ids or values before any eBay call) and forwards the tri-state conditionDescriptors (body object, body null, or persisted attributes fallback).
 - Invariants preserved: zero OAuth scope changes (resolveEbayPublicReadToken api_scope only), zero edits outside outpost/, zero D1 schema changes, REST-only eBay calls through fetchWithTimeout (15000ms), positional ? binds unchanged, no Trading XML tokens.
 - Test state: tests/ebay-category-conditions.test.js (18 tests), tests/ebay-condition-policy-ui.test.js (29 tests), tests/ebay-create-listing.test.js (22 tests), tests/ebay-phase2c-inventory-writes.test.js (35 tests). Full suite: 934 tests, 934 pass; npm run build succeeded. No deploy and no D1 write were executed in this turn.
+
+## API Integration Auth Hardening State [ACTION ID: HIGH-2 / R2]
+
+- Removed legacy shared-secret authentication from functions/utils/apiIntegrations.js: the OUTPOST_SECRET_KEY fallback block, the DISABLE_OUTPOST_SECRET_KEY gate, the deprecation warning, and the checkOutpostSecretKey helper are deleted.
+- resolveIntegrationUserId now authenticates only via: 1. signed JWT session token (token_version and Suspended checks), 2. active api_integrations row matched by SHA-256 secret_hash (revoked_at NULL plus active user), 3. users.amazon_api_token_hash legacy hashed token. Everything else returns null (401).
+- Callers cleaned: functions/api/import/amazon.js, functions/api/export/vinescout-inventory.js, functions/api/export/vinescout-sales.js no longer import or call checkOutpostSecretKey. wrangler.jsonc never declared OUTPOST_SECRET_KEY, so no config change was required.
+- Tests: tests/low-1-outpost-secret-key-deprecation.test.js rewritten to assert the legacy secret is rejected with and without the binding plus a static source guard; tests/high-2-api-integrations.test.js fallback test replaced with 401 rejection assertions.
+- Manual owner follow-up (not executed by agents, no deploy): npx wrangler secret delete OUTPOST_SECRET_KEY (then npx wrangler secret list to confirm removal).
+

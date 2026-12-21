@@ -8,7 +8,7 @@ import {
   enforceMinShippingCost
 } from '../../utils/constants.js';
 import { generateSku, generateUniqueSku } from '../utils/sku.js';
-import { resolveIntegrationUserId, checkOutpostSecretKey } from '../../utils/apiIntegrations.js';
+import { resolveIntegrationUserId } from '../../utils/apiIntegrations.js';
 import {
   ALL_ITEM_CATEGORIES,
   ITEM_TYPES,
@@ -43,9 +43,6 @@ export async function onRequestPost(context) {
   const { request, env } = context;
   return withAuth(async () => {
     if (!env.DB) return err('Database binding unavailable', 500);
-
-    // Alert if deprecated shared secret is still bound
-    checkOutpostSecretKey(env);
 
     // --- Auth via Webhook Secret or Bearer API token ---
     const vineScoutAuth = (request.headers.get('X-VineScout-Auth') || '').trim();

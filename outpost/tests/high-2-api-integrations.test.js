@@ -355,19 +355,28 @@ describe('[HIGH-2] Per-Installation API Integration Secrets', () => {
     assert.strictEqual(resSales.status, 401);
   });
 
-  test('OUTPOST_SECRET_KEY functions as fallback for migration during transition', async () => {
+  test('Legacy OUTPOST_SECRET_KEY no longer authenticates anywhere', async () => {
     const env = { DB: mockDb, JWT_SECRET: TEST_JWT_SECRET, OUTPOST_SECRET_KEY: TEST_OUTPOST_SECRET_KEY };
 
-    // With master OUTPOST_SECRET_KEY and no matching api_integrations hash, it resolves oldest user (userAId)
-    const resolvedFallback = await resolveIntegrationUserId(TEST_OUTPOST_SECRET_KEY, env);
-    assert.strictEqual(resolvedFallback, userAId);
+    // Even with the legacy binding present, the shared secret resolves to nobody
+    const resolvedLegacy = await resolveIntegrationUserId(TEST_OUTPOST_SECRET_KEY, env);
+    assert.strictEqual(resolvedLegacy, null);
 
-    // Calls with master OUTPOST_SECRET_KEY succeed as user A
+    // Export endpoint rejects the legacy shared secret with 401
     const reqExport = new Request('https://techtrekgt.com/api/export/vinescout-inventory', {
       headers: { 'X-VineScout-Auth': TEST_OUTPOST_SECRET_KEY }
     });
     const resExport = await vinescoutInventoryGet({ request: reqExport, env });
-    assert.strictEqual(resExport.status, 200);
+    assert.strictEqual(resExport.status, 401);
+
+    // Import endpoint rejects the legacy shared secret with 401
+    const reqImport = new Request('https://techtrekgt.com/api/import/amazon', {
+      method: 'POST',
+      headers: { 'Authorization': `Bearer ${TEST_OUTPOST_SECRET_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ asin: 'B0LEGACYKEY', title: 'Legacy Secret Item' })
+    });
+    const resImport = await amazonImportPost({ request: reqImport, env });
+    assert.strictEqual(resImport.status, 401);
   });
 
   test('GET /api/integrations lists only integrations belonging to the authenticated user', async () => {

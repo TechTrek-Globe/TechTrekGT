@@ -683,7 +683,7 @@ Comprehensive edge router hardening, fail-closed authentication lifecycle govern
    - Token Version Enforcement: Invalidate stale sessions when `tokenTv < user.token_version` and increment `token_version` on email changes.
    - Database Fail-Closed Protection: Catches D1 query errors during authentication and returns HTTP 503 rather than failing open.
    - Pre-fetch Token Protection: `GET /api/auth/verify-email` handles HTML pre-fetch requests safely by redirecting to `/outpost?verified=true` without consuming tokens or mutating user records.
-   - Deprecated Key Isolation: Legacy `OUTPOST_SECRET_KEY` fallback is isolated behind `!env.DISABLE_OUTPOST_SECRET_KEY` with strict non-suspended checks.
+   - Legacy Shared Secret Removed (R2): the `OUTPOST_SECRET_KEY` fallback, the `DISABLE_OUTPOST_SECRET_KEY` gate, and the `checkOutpostSecretKey` helper are gone. `bearer_or_secret` routes authenticate only via signed JWT, active `api_integrations` rows (SHA-256 hash), or `users.amazon_api_token_hash`.
    - Registration Invariants: Sets `created_app = 'outpost'` on user registration and provisions default platforms atomically via `env.DB.batch()`.
 3. **Multi-Tenant Uniqueness Scoping & Anti-Takeover Guards**:
    - User-Scoped Uniqueness: Scoped `ebay_listing_id` and `sku` uniqueness checks strictly to `user_id = ?` in `functions/api/items/[id].js`, `functions/api/ebay/sync-item.js`, and `functions/api/import/batch.js`, stripping foreign tenant row metadata from collision responses.
@@ -1211,7 +1211,7 @@ Replaced the two remaining legacy Trading XML order lookups in Outpost with the 
 3. **Additive D1 Migration (`migrations/0019_ebay_order_id_dual_format.sql`)**:
    - Adds nullable `ebay_order_id_legacy` and `ebay_order_id_source` to `auction_sales`, `ebay_order_id_legacy` to `ebay_fee_reconciliations` and `ebay_reconciliation_fee_lines`, and a partial index `idx_auction_sales_ebay_order_legacy`.
    - No existing `ebay_order_id` values or unique indexes were rewritten. Metadata writes are best-effort so databases without the columns yet continue working.
-   - Applied and verified on the local `outpost-db` only. Remote D1 application is pending explicit owner approval.
+   - Applied and verified on local and remote `outpost-db` (remote confirmation recorded in 04_state.md).
 
 
 ## eBay Trading API Phase 2A: Inventory-First Read Migration [ACTION ID: EBAY-013 / MIG-002]
@@ -1278,7 +1278,7 @@ Expanded the eBay OAuth consent scope list to request Sell Inventory write acces
 1. **Additive D1 Migration 0020 (`outpost/migrations/0020_ebay_inventory_offer_state.sql`)**:
    - Adds nullable `ebay_offer_id`, `ebay_inventory_sku`, and `ebay_offer_synced_at` columns to `auction_items` plus partial indexes `idx_auction_items_ebay_offer` and `idx_auction_items_ebay_inventory_sku`.
    - Mirrored into `auction-schema.sql`; no `outpost_sync_settings` location column (the merchant location key is the constant `outpost-default`).
-   - Applied and verified against the local D1 database only. Remote execution is a gated owner step.
+   - Applied and verified on local and remote `outpost-db` (owner-confirmed).
 
 2. **Sell Inventory REST Write Helpers (`outpost/functions/api/ebay/tokenHelper.js`)**:
    - `ensureInventoryLocation` checks `GET /sell/inventory/v1/location/outpost-default`, then creates the location with the existing Decatur, GA 30033 defaults and calls `/enable` when missing.
@@ -1315,8 +1315,8 @@ Expanded the eBay OAuth consent scope list to request Sell Inventory write acces
    - `tests/ebay-phase2c-inventory-writes.test.js` covers location create/enable, 5-item migration chunking, price/SKU/revise flows, SKU conflict 409, Trading fallback flag gating, `migrate-listings` dry_run, 7-item batch migration, partial failure logging, scope preflight 403, and D1 0020 column checks.
    - `tests/item-detail-fields.test.js` adds a 0020 column budget check; `tests/t05-route-table-shadowing.test.js` asserts 99 routes. Full suite: 860 tests, 184 suites, 860 pass.
 
-7. **Pending Owner Steps (Gated)**:
-   - Remote D1 migration 0020 has not been executed and `npm run deploy` has not been run. Phase D (XML dead-code removal) remains deferred until live legacy listings are migrated.
+7. **Completion State**:
+   - Remote D1 migration 0020 is applied on `outpost-db` (owner-confirmed). Phase D XML dead-code removal is complete (see the Phase 2D section below). Manual owner follow-up only: `npx wrangler secret delete OUTPOST_SECRET_KEY`.
 
 ## eBay Trading API Phase 2D: Trading XML Removal & Zero-Trading Guard [ACTION ID: EBAY-016 / MIG-005]
 
@@ -1422,3 +1422,11 @@ Integrated the eBay Sell Metadata API get_item_condition_policies endpoint so Ou
 - matchConditionOption now excludes descriptor-based and specialized options (requires_descriptors true, or labels Graded and Ungraded) from the Inventory enum fallback. Generic Outpost labels such as Mint, Near Mint, Like New, and Very Good no longer silently match Graded (2750) on descriptor categories like 261328; they return null and trigger the amber disallowed-condition warning with the one-click Use button. Exact label matches (Graded matches Graded, Ungraded matches Ungraded) and generic enum matches (Good matches Used) still work.
 - pickAllowedConditionLabel now prefers the Ungraded option when suggesting a replacement for raw-grade labels (Mint, Near Mint, Like New, Very Good) and the policy has an Ungraded option, since Graded requires grader and grade descriptors a raw card cannot satisfy. Clicking Use Ungraded sets condition to Ungraded, clears the amber warning, and shows the green confirmation note.
 - Tests: tests/ebay-condition-policy-ui.test.js updates the Mint plus 261328 case (matchConditionOption returns null against Graded, Used, Ungraded; pickAllowedConditionLabel returns Ungraded; Graded and Ungraded exact matches preserved; Good maps to Used; the suggestion resolves to an allowed option so the warning clears). The React #310 hook-order guard test still passes. Full suite: 916 tests, 916 pass; npm run build succeeded.
+
+## Removal of the Legacy Shared OUTPOST_SECRET_KEY Auth Fallback [ACTION ID: HIGH-2 / R2]
+
+- functions/utils/apiIntegrations.js no longer contains the OUTPOST_SECRET_KEY fallback, the DISABLE_OUTPOST_SECRET_KEY gate, the deprecation warning, or checkOutpostSecretKey. Exports are hashSecret, generateIntegrationSecret, and resolveIntegrationUserId.
+- All bearer_or_secret endpoints (POST /api/import/amazon, GET /api/export/vinescout-inventory, GET /api/export/vinescout-sales) accept only signed JWTs, active api_integrations secrets (op_sec_ prefix, SHA-256 hashed), or legacy hashed users.amazon_api_token values. A bound OUTPOST_SECRET_KEY is ignored and returns 401.
+- VineScout already stores a per-user Secret Key pasted from Outpost Settings > API Integrations (op_sec_ prefix); no VineScout change was needed.
+- Regression coverage: tests/low-1-outpost-secret-key-deprecation.test.js (rejection with and without the binding, static source guard) and tests/high-2-api-integrations.test.js (401 on legacy secret for resolveIntegrationUserId plus import and export endpoints).
+

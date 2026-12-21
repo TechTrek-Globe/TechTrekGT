@@ -600,6 +600,9 @@ export const fetchEbayTaxonomySuggest = (query, options = {}) =>
 export const fetchEbayTaxonomyAspects = (categoryId, options = {}) =>
   apiFetch(`/api/ebay/taxonomy/aspects?category_id=${encodeURIComponent(String(categoryId || '').trim())}`, options);
 
+export const fetchEbayCategoryConditions = (categoryId, options = {}) =>
+  apiFetch(`/api/ebay/category-conditions?category_id=${encodeURIComponent(String(categoryId || '').trim())}`, options);
+
 export const fetchEbayAccountPolicies = (force = false, options = {}) =>
   apiFetch(`/api/ebay/account-policies${force ? '?force=1' : ''}`, options);
 

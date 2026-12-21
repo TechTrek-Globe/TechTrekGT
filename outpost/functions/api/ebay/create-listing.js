@@ -6,6 +6,7 @@ import { generateAiListingDetails } from '../ai/generate-ebay-details.js';
 import { generateEbayListingHtml } from '../../../src/utils/ebayTemplate.js';
 import { generateEbayCopy } from '../../../src/utils/listingCopyGenerator.js';
 import { resolveDefaultItemCondition, resolveDefaultConditionNotes } from '../../../src/utils/itemCategories.js';
+import { INVENTORY_CONDITION_ENUMS } from '../../utils/ebayConditionPolicy.js';
 
 /**
  * POST /api/ebay/create-listing
@@ -28,6 +29,11 @@ import { resolveDefaultItemCondition, resolveDefaultConditionNotes } from '../..
  *   use_ai?: boolean - whether to invoke Gemini AI for Condition & Key Details cards (default true)
  *   shipping_cost?: number - buyer shipping charge
  *   free_shipping?: boolean - whether shipping is free
+ *   condition?: string - Outpost condition label override from the listing modal
+ *   condition_id?: string - numeric eBay condition id (for example '3000')
+ *   condition_enum?: string - Sell Inventory condition enum (for example USED_EXCELLENT)
+ *   condition_description?: string - buyer-facing condition description (max 1000 chars)
+ *   condition_policy_allowed?: string[] - Inventory enums allowed by the category condition policy
  */
 export async function onRequestPost(context) {
   const { request, env } = context;
@@ -121,10 +127,27 @@ export async function onRequestPost(context) {
       ).bind(itemSku, itemId, userId).run();
     }
 
+    // 5d. Optional modal condition edits (unsaved modal edits are never stale on publish)
+    const bodyCondition = String(body.condition || '').trim();
+    const rawConditionId = body.condition_id == null ? '' : String(body.condition_id).trim();
+    if (rawConditionId && !/^\d{1,14}$/.test(rawConditionId)) {
+      return err('condition_id must be a numeric eBay condition id.', 400);
+    }
+    const rawConditionEnum = String(body.condition_enum || '').trim().toUpperCase();
+    if (rawConditionEnum && !INVENTORY_CONDITION_ENUMS.includes(rawConditionEnum)) {
+      return err('Invalid condition_enum.', 400);
+    }
+    const bodyConditionDescription = String(body.condition_description || '').trim().slice(0, 1000);
+    const conditionPolicyEnums = Array.isArray(body.condition_policy_allowed)
+      ? Array.from(new Set(body.condition_policy_allowed
+        .map(v => String(v || '').trim().toUpperCase())
+        .filter(v => INVENTORY_CONDITION_ENUMS.includes(v)))).slice(0, 50)
+      : [];
+
     // 6. Resolve HTML Description & Title
     let descriptionHtml = String(body.description_html || '').trim();
     const useAi = body.use_ai !== false;
-    const effectiveCondition = item.item_condition || item.condition || attrs.condition || resolveDefaultItemCondition(item) || '';
+    const effectiveCondition = bodyCondition || item.item_condition || item.condition || attrs.condition || resolveDefaultItemCondition(item) || '';
 
     // If description not provided, generate via Gemini AI + HTML template
     if (!descriptionHtml) {
@@ -230,6 +253,10 @@ export async function onRequestPost(context) {
       price: listingPrice,
       sku: itemSku,
       condition: effectiveCondition || undefined,
+      conditionId: rawConditionId || undefined,
+      conditionEnum: rawConditionEnum || undefined,
+      conditionDescription: bodyConditionDescription || String(item.condition_notes || '').trim() || String(attrs.condition_subheader || '').trim() || undefined,
+      conditionPolicyEnums: conditionPolicyEnums.length > 0 ? conditionPolicyEnums : undefined,
       category: item.category,
       categoryId: body.category_id || item.category_id || attrs.category_id,
       imageUrl: pictureUrls[0] || null,

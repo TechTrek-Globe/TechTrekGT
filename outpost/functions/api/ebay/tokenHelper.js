@@ -23,6 +23,13 @@ import {
   calculateEbayCategoryFees as resolveEbayCategoryFees,
   getActiveFeeSchedule
 } from '../../utils/ebayFeeSchedule.js';
+import {
+  INVENTORY_CONDITION_ENUMS,
+  emptyConditionPolicy,
+  normalizeConditionPolicy,
+  resolveEbayConditionId,
+  resolveInventoryConditionEnum
+} from '../../utils/ebayConditionPolicy.js';
 
 // --- Token Crypto (AES-GCM, re-exported from canonical outpost/functions/utils/tokenCrypto.js) ---
 import {
@@ -47,6 +54,13 @@ export {
   deriveKey,
   decryptToken,
   encryptToken
+};
+
+// Shared condition mapping re-exports: canonical implementations live in
+// outpost/functions/utils/ebayConditionPolicy.js. Existing tokenHelper imports keep working.
+export {
+  resolveEbayConditionId,
+  resolveInventoryConditionEnum
 };
 
 export const DEFAULT_EXTERNAL_TIMEOUT_MS = 15000;
@@ -597,6 +611,75 @@ export async function publishOffer(env, accessToken, offerId, timeoutMs = DEFAUL
   return ebayRestSendJson(accessToken, 'POST', url, {}, timeoutMs);
 }
 
+/**
+ * Fetches eBay Sell Metadata get_item_condition_policies for the EBAY_US marketplace.
+ * 204, 404, and error 46003 return an empty fallback policy. 429 and 503 propagate as errors
+ * with statusCode. All calls route through fetchWithTimeout(..., timeoutMs).
+ */
+export async function fetchEbayItemConditionPolicies(env, accessToken, categoryId, timeoutMs = 15000) {
+  const cleanId = String(categoryId == null ? '' : categoryId).trim();
+  if (!/^\d{1,14}$/.test(cleanId)) {
+    throw Object.assign(new Error('Valid numeric categoryId is required'), {
+      statusCode: 400,
+      code: 'EBAY_CATEGORY_ID_INVALID'
+    });
+  }
+
+  const filter = encodeURIComponent(`categoryIds:{${cleanId}}`);
+  const url = `${getEbayApiBase(env)}/sell/metadata/v1/marketplace/EBAY_US/get_item_condition_policies?filter=${filter}`;
+  const res = await fetchWithTimeout(url, {
+    method: 'GET',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json'
+    }
+  }, timeoutMs);
+
+  if (res.status === 204) {
+    return emptyConditionPolicy(cleanId, true);
+  }
+  if (res.status === 404) {
+    return emptyConditionPolicy(cleanId);
+  }
+
+  const payload = await res.json().catch(() => null);
+
+  if (res.status === 429 || res.status === 503) {
+    throw buildEbayRestError(res.status, payload, `eBay Metadata API rate limited or unavailable (${res.status})`);
+  }
+
+  if (!res.ok) {
+    const errors = Array.isArray(payload?.errors) ? payload.errors : [];
+    const noPolicyError = errors.some(e => String(e?.errorId) === '46003');
+    if (noPolicyError) return emptyConditionPolicy(cleanId);
+    throw buildEbayRestError(res.status, payload, `eBay condition policy lookup failed (${res.status})`);
+  }
+
+  const policy = normalizeConditionPolicy(payload);
+  return { ...policy, category_id: policy.category_id || cleanId };
+}
+
+/** Resolves the Inventory condition enum for a listing payload, honoring an explicit conditionEnum. */
+function resolveListingConditionEnum(listingData = {}) {
+  const explicitEnum = String(listingData.conditionEnum || '').trim().toUpperCase();
+  if (explicitEnum && INVENTORY_CONDITION_ENUMS.includes(explicitEnum)) return explicitEnum;
+  return resolveInventoryConditionEnum(listingData.conditionId, listingData.condition);
+}
+
+/** Rejects a condition enum that is not in the category policy allow-list (HTTP 400). */
+function assertConditionAllowedByPolicy(conditionEnum, { policyEnums = null, categoryId = '' } = {}) {
+  if (!Array.isArray(policyEnums) || policyEnums.length === 0) return;
+  const allowed = policyEnums.map(v => String(v || '').trim().toUpperCase()).filter(Boolean);
+  if (allowed.length === 0) return;
+  const target = String(conditionEnum || '').trim().toUpperCase();
+  if (allowed.includes(target)) return;
+  const categoryLabel = String(categoryId || '').trim() || 'unknown';
+  const err = new Error(`Condition '${target || 'UNKNOWN'}' is not allowed for eBay category ${categoryLabel}. Allowed conditions: ${allowed.join(', ')}.`);
+  err.statusCode = 400;
+  err.code = 'EBAY_CONDITION_NOT_ALLOWED';
+  throw err;
+}
+
 /** Normalizes one eBay error object while preserving the diagnostic fields. */
 function normalizeEbayError(errorItem) {
   if (!errorItem || typeof errorItem !== 'object') {
@@ -818,23 +901,6 @@ async function ensureSkuNotOwnedByOtherListing(env, accessToken, sku, allowedLis
   }
 }
 
-const INVENTORY_CONDITION_BY_ID = {
-  '1000': 'NEW',
-  '1500': 'NEW_OTHER',
-  '2750': 'LIKE_NEW',
-  '3000': 'USED_GOOD',
-  '4000': 'USED_VERY_GOOD',
-  '5000': 'USED_GOOD',
-  '6000': 'USED_ACCEPTABLE',
-  '7000': 'FOR_PARTS_OR_NOT_WORKING'
-};
-
-/** Maps the legacy numeric ConditionID / condition text onto a Sell Inventory condition enum. */
-export function resolveInventoryConditionEnum(conditionId, conditionText) {
-  const id = resolveEbayConditionId(conditionId, conditionText);
-  return INVENTORY_CONDITION_BY_ID[String(id)] || 'USED_GOOD';
-}
-
 /** Builds the Sell Inventory product.aspects object from the shared item specifics list. */
 function buildInventoryAspects(listingData = {}, cleanSku = '') {
   const aspects = {};
@@ -849,15 +915,18 @@ function buildInventoryAspects(listingData = {}, cleanSku = '') {
 }
 
 /** Builds the PUT /sell/inventory/v1/inventory_item/{sku} payload for a new listing. */
-function buildInventoryItemPayload({ title, descriptionHtml, pictureUrls, quantity, conditionEnum, aspects }) {
+function buildInventoryItemPayload({ title, descriptionHtml, pictureUrls, quantity, conditionEnum, conditionDescription, aspects }) {
   const product = { title, description: descriptionHtml };
   if (Array.isArray(pictureUrls) && pictureUrls.length > 0) product.imageUrls = pictureUrls.slice(0, 24);
   if (aspects && Object.keys(aspects).length > 0) product.aspects = aspects;
-  return {
+  const payload = {
     availability: { shipToLocationAvailability: { quantity } },
     condition: conditionEnum,
     product
   };
+  const cleanConditionDescription = String(conditionDescription || '').trim();
+  if (cleanConditionDescription) payload.conditionDescription = cleanConditionDescription.slice(0, 1000);
+  return payload;
 }
 
 /** Maps a Sell Inventory offer status onto the Outpost listing status vocabulary. */
@@ -1828,40 +1897,6 @@ function normalizeEbayListingTitle(rawTitle) {
 }
 
 /**
- * Resolves numeric eBay ConditionID from explicit ID or human-readable condition text.
- */
-export function resolveEbayConditionId(explicitId, conditionText) {
-  if (explicitId) return String(explicitId);
-  const c = String(conditionText || '').toLowerCase();
-  if (
-    c.includes('authentic used') ||
-    c.includes('game-used') ||
-    c.includes('game used') ||
-    c.includes('game-worn') ||
-    c.includes('game worn') ||
-    c.includes('stage-played') ||
-    c.includes('stage played') ||
-    c.includes('stage-used') ||
-    c.includes('actual played') ||
-    c === 'used'
-  ) {
-    return '3000';
-  }
-  if (c.includes('like new') || c.includes('near mint') || c.includes('mint')) {
-    return '2750';
-  }
-  if (c.includes('brand new') || c === 'new' || c.includes('unopened') || c.includes('in box')) {
-    return '1000';
-  }
-  if (c.includes('open box')) return '1500';
-  if (c.includes('very good')) return '4000';
-  if (c.includes('good')) return '5000';
-  if (c.includes('acceptable')) return '6000';
-  if (c.includes('part') || c.includes('repair')) return '7000';
-  return c.includes('used') ? '3000' : '1000';
-}
-
-/**
  * Builds ItemSpecifics XML from core listing attributes and custom specifics pairs.
  */
 function resolveEbayObjectType(listingData = {}) {
@@ -2075,7 +2110,7 @@ async function resolveSellerBusinessProfiles(env, accessToken, { isFreeShipping,
  * Merges listing revisions into the existing Sell Inventory item and replaces it by SKU.
  * Retries without product.aspects when eBay rejects a category-specific aspect payload.
  */
-async function updateInventoryItemForRevise(env, accessToken, inventorySku, { title, descriptionHtml, pictureUrls, quantity, conditionEnum, aspects }) {
+async function updateInventoryItemForRevise(env, accessToken, inventorySku, { title, descriptionHtml, pictureUrls, quantity, conditionEnum, conditionDescription, aspects }) {
   const existing = await getInventoryItemBySku(env, accessToken, inventorySku);
   if (!existing) {
     const err = new Error(`eBay inventory item for SKU '${inventorySku}' was not found. Run Sync or migrate the listing first.`);
@@ -2096,6 +2131,8 @@ async function updateInventoryItemForRevise(env, accessToken, inventorySku, { ti
   const payload = { ...existing, product: mergedProduct };
   delete payload.sku;
   if (conditionEnum) payload.condition = conditionEnum;
+  const cleanConditionDescription = String(conditionDescription || '').trim();
+  if (cleanConditionDescription) payload.conditionDescription = cleanConditionDescription.slice(0, 1000);
   if (quantity != null) {
     payload.availability = {
       ...(existing.availability || {}),
@@ -2174,9 +2211,14 @@ export async function reviseEbayListing(env, accessToken, listingId, listingData
     throw err;
   }
 
-  const conditionEnum = (listingData.conditionId != null || listingData.condition)
-    ? resolveInventoryConditionEnum(listingData.conditionId, listingData.condition)
+  const explicitCategoryId = String(listingData.categoryId || listingData.category_id || '').trim();
+  const conditionEnum = (listingData.conditionId != null || listingData.condition || listingData.conditionEnum)
+    ? resolveListingConditionEnum(listingData)
     : null;
+  assertConditionAllowedByPolicy(conditionEnum, {
+    policyEnums: listingData.conditionPolicyEnums,
+    categoryId: explicitCategoryId
+  });
   const aspects = buildInventoryAspects(listingData, inventorySku);
 
   await updateInventoryItemForRevise(env, accessToken, inventorySku, {
@@ -2185,10 +2227,9 @@ export async function reviseEbayListing(env, accessToken, listingId, listingData
     pictureUrls,
     quantity,
     conditionEnum,
+    conditionDescription: listingData.conditionDescription,
     aspects
   });
-
-  const explicitCategoryId = String(listingData.categoryId || listingData.category_id || '').trim();
   const offerUpdate = {};
   if (formattedPrice) offerUpdate.pricingSummary = { price: { currency: 'USD', value: formattedPrice } };
   if (descriptionHtml) offerUpdate.listingDescription = descriptionHtml;
@@ -2296,7 +2337,8 @@ export async function createEbayListing(env, accessToken, listingData = {}) {
     const cat = String(listingData.category || '').toLowerCase();
     const ttl = title.toLowerCase();
     if (cat.includes('card') || ttl.includes('card') || ttl.includes('psa') || ttl.includes('bgs') || ttl.includes('beckett')) {
-      categoryId = '213';
+      // Leaf category "Trading Card Singles"; non-leaf 213 makes Taxonomy aspects return HTTP 400.
+      categoryId = '261328';
     } else if (cat.includes('media') || cat.includes('book') || cat.includes('dvd')) {
       categoryId = '267';
     } else if (cat.includes('electronic') || cat.includes('computer')) {
@@ -2338,7 +2380,11 @@ export async function createEbayListing(env, accessToken, listingData = {}) {
     throw locErr;
   }
 
-  const conditionEnum = resolveInventoryConditionEnum(listingData.conditionId, listingData.condition);
+  const conditionEnum = resolveListingConditionEnum(listingData);
+  assertConditionAllowedByPolicy(conditionEnum, {
+    policyEnums: listingData.conditionPolicyEnums,
+    categoryId
+  });
   const aspects = buildInventoryAspects(listingData, cleanSku);
 
   await createOrReplaceInventoryItem(env, accessToken, cleanSku, buildInventoryItemPayload({
@@ -2347,6 +2393,7 @@ export async function createEbayListing(env, accessToken, listingData = {}) {
     pictureUrls,
     quantity,
     conditionEnum,
+    conditionDescription: listingData.conditionDescription,
     aspects
   }));
 

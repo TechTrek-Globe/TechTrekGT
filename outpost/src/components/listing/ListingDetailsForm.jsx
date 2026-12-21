@@ -4,6 +4,11 @@ import {
   RefreshCw, Loader2, CheckCircle2, AlertCircle, ShieldCheck, Check, Save
 } from 'lucide-react';
 import { ITEM_CONDITIONS } from '../../utils/itemCategories';
+import {
+  buildConditionPolicyOptions,
+  matchConditionOption,
+  pickAllowedConditionLabel
+} from '../../../functions/utils/ebayConditionPolicy.js';
 import { ITEM_TYPE_GROUPS, resolveListingFormConfig } from '../../utils/listingFormConfig';
 import { PhotoDropExtractor } from './PhotoDropExtractor';
 
@@ -38,6 +43,11 @@ export function ListingDetailsForm({
   setConditionHeader,
   conditionSubheader,
   setConditionSubheader,
+  ebayCategoryId,
+  categoryConditions,
+  loadingCategoryConditions,
+  conditionPolicyMessage,
+  onApplyPolicyCondition,
   generatingAiDetails,
   handleGenerateAiDetails,
   generatingReport,
@@ -99,6 +109,17 @@ export function ListingDetailsForm({
   ]);
 
   const { placeholders } = formConfig;
+
+  const policyOptions = useMemo(
+    () => buildConditionPolicyOptions(categoryConditions),
+    [categoryConditions]
+  );
+
+  const hasCategoryPolicyOptions = policyOptions.length > 0;
+  const conditionOptionLabels = hasCategoryPolicyOptions ? policyOptions.map(o => o.label) : ITEM_CONDITIONS;
+  const currentConditionAllowed = !hasCategoryPolicyOptions || !condition || Boolean(matchConditionOption(categoryConditions, condition));
+  const suggestedPolicyLabel = hasCategoryPolicyOptions ? pickAllowedConditionLabel(categoryConditions, condition) : '';
+  const policyMessageIsConfirmation = Boolean(conditionPolicyMessage && /^Condition set to /i.test(conditionPolicyMessage));
 
   return (
     <div className="p-3.5 sm:p-4 rounded-2xl bg-slate-900/90 border border-slate-700/80 space-y-4 shadow-inner">
@@ -363,16 +384,59 @@ export function ListingDetailsForm({
               </label>
             )}
           </div>
+          {loadingCategoryConditions && (
+            <div className="flex items-center gap-1.5 text-[10px] text-slate-400">
+              <Loader2 className="w-3 h-3 animate-spin" />
+              <span>Loading eBay category conditions...</span>
+            </div>
+          )}
           <select
             value={condition}
             onChange={e => setCondition(e.target.value)}
             className="w-full max-w-full min-w-0 truncate pr-8 px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs font-semibold text-slate-200 focus:outline-none focus:border-amber-500"
           >
-            {condition && !ITEM_CONDITIONS.includes(condition) && (
+            {condition && !conditionOptionLabels.includes(condition) && (
               <option value={condition}>{condition}</option>
             )}
-            {ITEM_CONDITIONS.map(c => <option key={c} value={c}>{c}</option>)}
+            {conditionOptionLabels.map(c => <option key={c} value={c}>{c}</option>)}
           </select>
+          {hasCategoryPolicyOptions && !currentConditionAllowed && (
+            <div className="p-2 rounded-lg text-[11px] border bg-amber-950/50 border-amber-500/40 text-amber-200 flex flex-wrap items-center justify-between gap-2">
+              <span className="min-w-0 break-words">
+                {`"${condition}" is not allowed for this eBay category. Allowed: ${conditionOptionLabels.join(', ')}.`}
+              </span>
+              {onApplyPolicyCondition && suggestedPolicyLabel && (
+                <button
+                  type="button"
+                  onClick={() => onApplyPolicyCondition(suggestedPolicyLabel)}
+                  className="px-2 py-0.5 rounded text-[11px] font-bold bg-amber-400/20 text-amber-100 border border-amber-400/40 hover:bg-amber-400/30 shrink-0 cursor-pointer"
+                >
+                  {`Use ${suggestedPolicyLabel}`}
+                </button>
+              )}
+            </div>
+          )}
+          {currentConditionAllowed && (conditionPolicyMessage || hasCategoryPolicyOptions) && (
+            <div className={`p-2 rounded-lg text-[11px] border min-w-0 break-words ${
+              conditionPolicyMessage && !policyMessageIsConfirmation
+                ? 'bg-amber-950/50 border-amber-500/40 text-amber-200'
+                : 'bg-emerald-950/40 border-emerald-500/30 text-emerald-200'
+            }`}>
+              {conditionPolicyMessage
+                ? conditionPolicyMessage
+                : `eBay category ${ebayCategoryId || ''} allows: ${conditionOptionLabels.join(', ')}.`}
+            </div>
+          )}
+          {hasCategoryPolicyOptions && categoryConditions?.requires_descriptors && (
+            <div className="p-2 rounded-lg text-[11px] border bg-sky-950/40 border-sky-500/30 text-sky-200 min-w-0 break-words">
+              eBay may require card or coin condition descriptors for this category. Add them in eBay Seller Hub after publishing.
+            </div>
+          )}
+          {ebayCategoryId && categoryConditions?.policy_not_required && (
+            <div className="p-2 rounded-lg text-[11px] border bg-slate-900/80 border-slate-700/70 text-slate-300 min-w-0 break-words">
+              {`eBay category #${ebayCategoryId} has no condition restrictions. Using standard condition options.`}
+            </div>
+          )}
         </div>
 
         <div className="space-y-1">

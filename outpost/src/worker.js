@@ -49,6 +49,7 @@ import { onRequestGet as ebayActiveListingsHandler } from '../functions/api/ebay
 import { onRequestGet as ebayItemSnapshotHandler } from '../functions/api/ebay/item-snapshot.js';
 import { onRequestGet as ebayTaxonomySuggestHandler } from '../functions/api/ebay/taxonomy/suggest.js';
 import { onRequestGet as ebayTaxonomyAspectsHandler } from '../functions/api/ebay/taxonomy/aspects.js';
+import { onRequestGet as ebayCategoryConditionsHandler } from '../functions/api/ebay/category-conditions.js';
 import { onRequestGet as ebayAccountPoliciesHandler } from '../functions/api/ebay/account-policies.js';
 import { onRequestPost as ebayCreateListingHandler } from '../functions/api/ebay/create-listing.js';
 import { onRequestPost as ebayMigrateListingsHandler } from '../functions/api/ebay/migrate-listings.js';
@@ -283,13 +284,14 @@ export const ROUTES = [
   { method: 'POST',   pattern: '/api/market-alerts/refresh-all', handler: marketAlertsPostHandler, auth: 'session' },
   { method: 'PUT',    pattern: '/api/market-alerts/:id',      handler: marketAlertsPutHandler,    auth: 'session' },
 
-  // eBay Operations & Analytics (19 routes)
+  // eBay Operations & Analytics (20 routes)
   { method: 'GET',    pattern: '/api/ebay/oauth-status',      handler: ebayOAuthStatusHandler,    auth: 'session' },
   { method: 'GET',    pattern: '/api/ebay/find-listings',     handler: ebayFindListingsHandler,   auth: 'session' },
   { method: 'GET',    pattern: '/api/ebay/active-listings',   handler: ebayActiveListingsHandler, auth: 'session' },
   { method: 'GET',    pattern: '/api/ebay/item-snapshot',     handler: ebayItemSnapshotHandler,   auth: 'session' },
   { method: 'GET',    pattern: '/api/ebay/taxonomy/suggest',  handler: ebayTaxonomySuggestHandler, auth: 'session' },
   { method: 'GET',    pattern: '/api/ebay/taxonomy/aspects',  handler: ebayTaxonomyAspectsHandler, auth: 'session' },
+  { method: 'GET',    pattern: '/api/ebay/category-conditions', handler: ebayCategoryConditionsHandler, auth: 'session' },
   { method: 'GET',    pattern: '/api/ebay/account-policies',  handler: ebayAccountPoliciesHandler, auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/create-listing',    handler: ebayCreateListingHandler,  auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/migrate-listings',  handler: ebayMigrateListingsHandler, auth: 'session' },

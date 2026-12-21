@@ -141,7 +141,7 @@ function stubEbayInventoryFetch(options = {}) {
     }
     if (u.includes('/commerce/taxonomy/v1/category_tree/0/get_category_suggestions')) {
       return jsonResponse({
-        categorySuggestions: [{ category: { categoryId: '213', categoryName: 'Sports Trading Cards' } }]
+        categorySuggestions: [{ category: { categoryId: '261328', categoryName: 'Trading Card Singles' } }]
       });
     }
     if (u.includes(`/sell/inventory/v1/location/${EBAY_INVENTORY_LOCATION_KEY}/enable`)) {
@@ -302,7 +302,7 @@ describe('1-Click eBay Listing Creation Engine (Sell Inventory API)', () => {
         assert.equal(offerPost.body.sku, SKU);
         assert.equal(offerPost.body.marketplaceId, 'EBAY_US');
         assert.equal(offerPost.body.format, 'FIXED_PRICE');
-        assert.equal(offerPost.body.categoryId, '213', 'Taxonomy leaf suggestion is used when no categoryId is provided');
+        assert.equal(offerPost.body.categoryId, '261328', 'Taxonomy leaf suggestion is used when no categoryId is provided');
         assert.equal(offerPost.body.merchantLocationKey, EBAY_INVENTORY_LOCATION_KEY);
         assert.equal(offerPost.body.listingPolicies.fulfillmentShippingPolicyId, 'FP_FLAT_995');
         assert.equal(offerPost.body.listingPolicies.returnPolicyId, 'RP_30');
@@ -330,7 +330,7 @@ describe('1-Click eBay Listing Creation Engine (Sell Inventory API)', () => {
           price: 49.95,
           sku: SKU,
           condition: 'New',
-          categoryId: '213',
+          categoryId: '261328',
           imageUrl: ITEM_IMAGE
         });
 
@@ -372,7 +372,7 @@ describe('1-Click eBay Listing Creation Engine (Sell Inventory API)', () => {
             title: 'Business Policy Missing Test Item',
             price: 19.99,
             sku: SKU,
-            categoryId: '213',
+            categoryId: '261328',
             imageUrl: ITEM_IMAGE
           }),
           (err) => {
@@ -404,7 +404,7 @@ describe('1-Click eBay Listing Creation Engine (Sell Inventory API)', () => {
             title: 'Test Item',
             price: 19.99,
             sku: SKU,
-            categoryId: '213',
+            categoryId: '261328',
             imageUrl: ITEM_IMAGE
           }),
           /The category selected is not valid for listing fixed price items/
@@ -420,6 +420,75 @@ describe('1-Click eBay Listing Creation Engine (Sell Inventory API)', () => {
       assert.equal(resolveInventoryConditionEnum(null, 'Used'), 'USED_GOOD');
       assert.equal(resolveInventoryConditionEnum(null, 'Very Good'), 'USED_VERY_GOOD');
       assert.equal(resolveInventoryConditionEnum(null, 'For parts'), 'FOR_PARTS_OR_NOT_WORKING');
+      assert.equal(resolveInventoryConditionEnum(null, 'Excellent'), 'USED_EXCELLENT');
+      assert.equal(resolveInventoryConditionEnum(null, 'Flawed / As-Is'), 'FOR_PARTS_OR_NOT_WORKING');
+      assert.equal(resolveInventoryConditionEnum(null, 'Mint'), 'LIKE_NEW');
+      assert.equal(resolveInventoryConditionEnum(null, 'Near Mint'), 'LIKE_NEW');
+      assert.equal(resolveInventoryConditionEnum(null, 'Authentic Used / Game-Used'), 'USED_GOOD');
+      assert.equal(resolveInventoryConditionEnum(null, 'New / Unopened'), 'NEW');
+      assert.equal(resolveInventoryConditionEnum(null, 'Good'), 'USED_GOOD');
+    });
+
+    it('writes conditionDescription on create and truncates it to 1000 characters', async () => {
+      const stub = stubEbayInventoryFetch({ locationExists: true });
+      try {
+        await createEbayListing(mockEnv, 'ebay-test-token', {
+          title: '2023 Panini Prizm CJ Stroud Rookie Card Silver Prizm #339',
+          price: 149.99,
+          sku: SKU,
+          categoryId: '261328',
+          imageUrl: ITEM_IMAGE,
+          condition: 'Excellent',
+          conditionDescription: 'Minor corner wear'
+        });
+        const firstPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/inventory_item/'));
+        assert.ok(firstPut, 'Must PUT the inventory item');
+        assert.equal(firstPut.body.condition, 'USED_EXCELLENT');
+        assert.equal(firstPut.body.conditionDescription, 'Minor corner wear');
+
+        const longDescription = 'A'.repeat(1200);
+        await createEbayListing(mockEnv, 'ebay-test-token', {
+          title: 'Second listing title',
+          price: 99.99,
+          sku: `${SKU}-2`,
+          categoryId: '261328',
+          imageUrl: ITEM_IMAGE,
+          condition: 'Very Good',
+          conditionDescription: longDescription
+        });
+        const itemPuts = stub.calls.filter(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/inventory_item/'));
+        const secondPut = itemPuts[itemPuts.length - 1];
+        assert.equal(secondPut.body.conditionDescription.length, 1000);
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it('rejects a condition enum outside conditionPolicyEnums before any inventory PUT', async () => {
+      const stub = stubEbayInventoryFetch({ locationExists: true });
+      try {
+        await assert.rejects(
+          () => createEbayListing(mockEnv, 'ebay-test-token', {
+            title: '2023 Panini Prizm CJ Stroud Rookie Card Silver Prizm #339',
+            price: 149.99,
+            sku: SKU,
+            categoryId: '261328',
+            imageUrl: ITEM_IMAGE,
+            condition: 'Used',
+            conditionPolicyEnums: ['LIKE_NEW']
+          }),
+          (err) => {
+            assert.equal(err.statusCode, 400);
+            assert.equal(err.code, 'EBAY_CONDITION_NOT_ALLOWED');
+            assert.match(err.message, /USED_GOOD/);
+            assert.match(err.message, /261328/);
+            return true;
+          }
+        );
+        assert.equal(stub.calls.filter(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/inventory_item/')).length, 0);
+      } finally {
+        stub.restore();
+      }
     });
   });
 
@@ -457,6 +526,48 @@ describe('1-Click eBay Listing Creation Engine (Sell Inventory API)', () => {
       assert.equal(res.status, 404);
       const data = await res.json();
       assert.equal(data.error, 'Item not found in inventory');
+    });
+
+    it('passes modal condition fields through to the inventory payload', async () => {
+      const stub = stubEbayInventoryFetch({ locationExists: true });
+      try {
+        const res = await ebayCreateListingHandler({
+          request: postCreate({
+            item_id: ITEM_ID,
+            price: 149.99,
+            use_ai: false,
+            condition: 'Flawed / As-Is',
+            condition_id: '7000',
+            condition_enum: 'FOR_PARTS_OR_NOT_WORKING',
+            condition_description: 'Cracked display case',
+            condition_policy_allowed: ['FOR_PARTS_OR_NOT_WORKING', 'USED_GOOD']
+          }),
+          env: mockEnv
+        });
+        assert.equal(res.status, 200);
+        const itemPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/inventory_item/'));
+        assert.ok(itemPut, 'Must PUT the inventory item');
+        assert.equal(itemPut.body.condition, 'FOR_PARTS_OR_NOT_WORKING');
+        assert.equal(itemPut.body.conditionDescription, 'Cracked display case');
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it('rejects a non-numeric condition_id with 400 before any eBay call', async () => {
+      const stub = stubEbayInventoryFetch({ locationExists: true });
+      try {
+        const res = await ebayCreateListingHandler({
+          request: postCreate({ item_id: ITEM_ID, price: 149.99, use_ai: false, condition_id: 'abc' }),
+          env: mockEnv
+        });
+        assert.equal(res.status, 400);
+        const data = await res.json();
+        assert.match(data.error, /condition_id must be a numeric/);
+        assert.equal(stub.calls.filter(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/inventory_item/')).length, 0);
+      } finally {
+        stub.restore();
+      }
     });
 
     it('rejects items with zero real image URLs with HTTP 400 before any eBay call', async () => {

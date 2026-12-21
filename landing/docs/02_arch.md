@@ -49,7 +49,7 @@ The routing behavior is governed by route patterns declared in [landing/wrangler
 The worker enforces edge security via the addCorsHeaders function in [landing/src/worker.js](file:///e:/TechTrekGT/landing/src/worker.js):
 
 - HTTPS Enforcement: Automatically redirects insecure http: requests to https: with HTTP 301 status.
-- CORS Origin Gating: Restricts cross-origin requests to an explicit allowlist (https://techtrekgt.com, localhost ports for outpost, finance, wayfinder, vinescout, bigworm, and landing).
+- CORS Origin Gating: Restricts cross-origin requests to an explicit allowlist (https://techtrekgt.com, localhost ports for outpost, finance, wayfinder, bigworm, and landing).
 - Credentialed Sharing: Enforces Access-Control-Allow-Credentials: true and Access-Control-Max-Age: 86400 for browser caching of preflight checks.
 - Transport Security: Injects Strict-Transport-Security: max-age=31536000; includeSubDomains on all production responses.
 - Browser Hardening Headers: X-Content-Type-Options: nosniff, X-Frame-Options: DENY, Referrer-Policy: strict-origin-when-cross-origin, and Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=().

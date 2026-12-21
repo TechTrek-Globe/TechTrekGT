@@ -12,7 +12,6 @@ const CSV_URL = `https://docs.google.com/spreadsheets/d/${SHEET_ID}/gviz/tq?tqx=
 const ALLOWED_ORIGINS = [
   'https://techtrekgt.com',
   'http://localhost:5176',  // bourbon dev
-  'http://localhost:5175',  // vinescout dev
   'http://localhost:5174',  // wayfinder dev
   'http://localhost:3000',  // finance dev
   'http://localhost:3001',  // outpost dev

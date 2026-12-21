@@ -8,15 +8,15 @@ The core engineering objective of TechTrekGT is to deliver enterprise-grade perf
 
 ## 2. The 6-App Portfolio and Landing Hub
 
-The TechTrekGT ecosystem consists of a central landing hub and gateway alongside six domain-specific satellite applications:
+The TechTrekGT ecosystem consists of a central landing hub and gateway alongside five domain-specific satellite applications:
 
 - Landing Hub (landing/): The primary domain root hosted at techtrekgt.com. It serves as the platform showcase, application launcher, and Central API Gateway routing shared external API integrations and proxies.
 - Finance OS (finance/): A comprehensive personal budget tracker, multi-account ledger, and amortization platform mounted at techtrekgt.com/finance/*. Features encrypted cloud vault backups and debounced database synchronization.
 - Outpost Tracker (outpost/): A high-velocity resale inventory, procurement intake, and multi-channel sales reconciliation engine mounted at techtrekgt.com/outpost/*. Features automated SKU assignment, live eBay Sell API integration, and Schedule C tax reporting.
-- VineScout (vinescout/): An Amazon Vine analytics, item cataloging, and Estimated Tax Value (ETV) tracking portal mounted at techtrekgt.com/vinescout/*.
 - Wayfinder (wayfinder/): A curated international travel companion and winter itinerary guide for Poland 2026 mounted at techtrekgt.com/wayfinder/*. Enforces dual-verified venue coordinates and rich local media caching.
 - BigWorm Portal (bigworm/): A secure browser-accessible remote desktop gateway mounted at bigworm.techtrekgt.com. Bridges web clients to internal Apache Guacamole instances via Cloudflare Tunnel.
 - Bourbon Sommelier (bourbon/): A spirits curation guide and unicorn allocation tracker for the Brown Water Society mounted at techtrekgt.com/bourbon/*. Powered by edge-cached spreadsheet catalogs with static fallback data.
+- VineScout: not a hosted satellite application in this monorepo. The Landing Hub Vine Scout card links directly to the external Google Sites page (https://sites.google.com/view/vine-scout/home?authuser=0).
 
 ## 3. Domain Routing and Ingress Architecture
 
@@ -27,14 +27,13 @@ All traffic ingress is managed through Cloudflare DNS and route bindings, mappin
 | Landing Hub | techtrekgt.com and techtrekgt.com/* | techtrek-landing | Static Assets + Central Gateway Worker |
 | Finance OS | techtrekgt.com/finance and techtrekgt.com/finance/* | techtrek-budget | React 19 SPA + Cloudflare Worker |
 | Outpost Tracker | techtrekgt.com/outpost* (and uppercase/legacy aliases) | techtrek-outpost | React 19 SPA + Cloudflare Worker |
-| VineScout | techtrekgt.com/vinescout and techtrekgt.com/vinescout/* | techtrek-vinescout | React 19 SPA + Cloudflare Worker |
 | Wayfinder | techtrekgt.com/wayfinder and techtrekgt.com/wayfinder/* | techtrek-wayfinder | React 19 SPA + Cloudflare Worker |
 | BigWorm Portal | bigworm.techtrekgt.com (custom subdomain) | techtrek-bigworm | React 19 SPA + Guacamole Proxy Worker |
 | Bourbon Sommelier | techtrekgt.com/bourbon and techtrekgt.com/bourbon/* | techtrek-bourbon | React 19 SPA + Cloudflare Worker |
 
 ### 3.1 Subpath Routing Resolution
 
-Satellite applications mounted at subpaths (/finance, /outpost, /vinescout, /wayfinder, /bourbon) execute behind Cloudflare route matching rules. When a user requests a path under a satellite prefix, Cloudflare directs the request to that specific application Worker.
+Satellite applications mounted at subpaths (/finance, /outpost, /wayfinder, /bourbon) execute behind Cloudflare route matching rules. When a user requests a path under a satellite prefix, Cloudflare directs the request to that specific application Worker.
 
 The Landing Worker (techtrek-landing) binds the wildcard root route techtrekgt.com/*. It serves requests not intercepted by satellite subpath routes, resolving marketing pages and static assets, while routing un-prefixed /api/* requests through its Central Gateway engine.
 

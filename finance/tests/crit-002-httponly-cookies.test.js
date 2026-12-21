@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 
 import { sessionCookies, clearedCookies } from '../functions/utils/auth.js';
 import { buildAuthCookie as buildOutpostAuthCookie } from '../../outpost/functions/utils/auth.js';
-import { buildAuthCookie as buildVinescoutAuthCookie } from '../../vinescout/functions/utils/auth.js';
 import { buildAuthCookie as buildLandingAuthCookie } from '../../landing/src/gateway/auth.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -53,13 +52,6 @@ describe('CRIT-002: HttpOnly Secure SameSite=Strict Cookies for Authentication',
       assert.ok(cookie.includes('SameSite=Strict'), `outpost cookie must have SameSite=Strict: ${cookie}`);
     });
 
-    test('vinescout buildAuthCookie emits HttpOnly, Secure, SameSite=Strict', () => {
-      const cookie = buildVinescoutAuthCookie('test-token', 7200);
-      assert.ok(cookie.includes('HttpOnly'), `vinescout cookie must have HttpOnly: ${cookie}`);
-      assert.ok(cookie.includes('Secure'), `vinescout cookie must have Secure: ${cookie}`);
-      assert.ok(cookie.includes('SameSite=Strict'), `vinescout cookie must have SameSite=Strict: ${cookie}`);
-    });
-
     test('landing gateway buildAuthCookie emits HttpOnly, Secure, SameSite=Strict', () => {
       const cookie = buildLandingAuthCookie('test-token', 7200);
       assert.ok(cookie.includes('HttpOnly'), `landing gateway cookie must have HttpOnly: ${cookie}`);
@@ -91,7 +83,6 @@ describe('CRIT-002: HttpOnly Secure SameSite=Strict Cookies for Authentication',
     const authContextFiles = [
       'finance/src/context/AuthContext.jsx',
       'outpost/src/context/AuthContext.jsx',
-      'vinescout/src/context/AuthContext.jsx',
       'wayfinder/src/context/AuthContext.jsx',
       'bigworm/src/context/AuthContext.jsx'
     ];
@@ -137,14 +128,6 @@ describe('CRIT-002: HttpOnly Secure SameSite=Strict Cookies for Authentication',
       );
     });
 
-    test('vinescout apiFetch specifies credentials: include on all requests', () => {
-      const vinescoutApiSrc = fs.readFileSync(path.join(rootDir, 'vinescout/src/utils/api.js'), 'utf-8');
-      assert.ok(
-        vinescoutApiSrc.includes("credentials: 'include'"),
-        'vinescout apiFetch must include credentials'
-      );
-    });
-
     test('wayfinder apiFetch specifies credentials: include on all requests', () => {
       const wayfinderApiSrc = fs.readFileSync(path.join(rootDir, 'wayfinder/src/utils/api.js'), 'utf-8');
       assert.ok(
@@ -163,7 +146,7 @@ describe('CRIT-002: HttpOnly Secure SameSite=Strict Cookies for Authentication',
   });
 
   describe('4. Initial Hydration Checks via /api/auth/me', () => {
-    const apps = ['finance', 'outpost', 'vinescout', 'wayfinder', 'bigworm'];
+    const apps = ['finance', 'outpost', 'wayfinder', 'bigworm'];
 
     for (const app of apps) {
       test(`${app} implements /api/auth/me endpoint for initial session hydration`, () => {

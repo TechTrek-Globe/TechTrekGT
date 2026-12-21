@@ -4,14 +4,14 @@
 
 Landing Hub is the primary domain entry point and central gateway for the TechTrekGT ecosystem, hosted at techtrekgt.com. It fulfills a dual operational role: serving as the public-facing platform showcase and command center, while concurrently operating as the programmatic Central API Gateway for all external third-party integrations across the multi-application platform.
 
-The core mission of Landing Hub is to provide a single, unified digital command center. It presents an intuitive portal connecting users to all satellite applications (Finance OS, Outpost Tracker, VineScout, Wayfinder, BigWorm, and Bourbon Sommelier), while offloading complex third-party API proxying, OAuth handshakes, and transient credential caching away from individual sub-applications into a centralized serverless layer.
+The core mission of Landing Hub is to provide a single, unified digital command center. It presents an intuitive portal connecting users to all satellite applications (Finance OS, Outpost Tracker, Wayfinder, BigWorm, and Bourbon Sommelier, plus the Vine Scout card linking to the external Google Sites page), while offloading complex third-party API proxying, OAuth handshakes, and transient credential caching away from individual sub-applications into a centralized serverless layer.
 
 ## 2. Product Personas and Usage Archetypes
 
 Landing Hub serves two distinct operational personas within the TechTrekGT platform:
 
 - Platform Navigator and Explorer: An end-user seeking immediate access to their personal financial operating system, resale operations, travel logistics, remote workstations, or spirits catalogs. The user expects an instantaneous, zero-latency interface showcasing operational system status and direct navigation paths.
-- Central API Gateway Proxy: A background infrastructure persona that mediates between client-side satellite applications and external third-party services. Sub-applications such as Outpost Tracker and VineScout delegate their external API requests to the gateway, ensuring that API secrets, OAuth access tokens, and rate limits remain secure and centralized.
+- Central API Gateway Proxy: A background infrastructure persona that mediates between client-side satellite applications and external third-party services. Sub-applications such as Outpost Tracker delegate their external API requests to the gateway, ensuring that API secrets, OAuth access tokens, and rate limits remain secure and centralized.
 
 ## 3. Aesthetic Philosophy and Design Tokens
 
@@ -28,7 +28,7 @@ The landing page interface organizes the ecosystem into purpose-built destinatio
 
 - Finance: Direct launch to techtrekgt.com/finance for budget tracking, net worth analytics, and account reconciliations.
 - Outpost: Direct launch to techtrekgt.com/outpost for high-velocity resale intake, SKU assignment, and sales tracking.
-- Vine Scout: Direct launch to techtrekgt.com/vinescout for Amazon Vine cataloging and estimated tax value tracking.
+- Vine Scout: External launch to the VineScout Google Sites page (https://sites.google.com/view/vine-scout/home?authuser=0) for Amazon Vine cataloging and estimated tax value tracking.
 - Wayfinder: Direct launch to techtrekgt.com/wayfinder for curated international travel logistics and winter itineraries.
 - BigWorm: Direct launch to bigworm.techtrekgt.com for secure, browser-based remote desktop access.
 - Bourbon: Direct launch to techtrekgt.com/bourbon for Sprig Bourbon Sommelier curation and secondary value tracking.

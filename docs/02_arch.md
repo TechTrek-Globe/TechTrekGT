@@ -116,7 +116,6 @@ Each application maintains an independent Wrangler configuration ([wrangler.json
 | Landing Hub | landing/ | techtrek-landing | techtrekgt.com and techtrekgt.com/* | ./public |
 | Finance OS | finance/ | techtrek-budget | techtrekgt.com/finance and techtrekgt.com/finance/* | ./dist/client |
 | Outpost Tracker | outpost/ | techtrek-outpost | techtrekgt.com/outpost* (plus aliases) | ./dist/client |
-| VineScout | vinescout/ | techtrek-vinescout | techtrekgt.com/vinescout and techtrekgt.com/vinescout/* | ./dist/client |
 | Wayfinder | wayfinder/ | techtrek-wayfinder | techtrekgt.com/wayfinder and techtrekgt.com/wayfinder/* | ./dist/client |
 | BigWorm Portal | bigworm/ | techtrek-bigworm | bigworm.techtrekgt.com | ./dist/client |
 | Bourbon Sommelier | bourbon/ | techtrek-bourbon | techtrekgt.com/bourbon and techtrekgt.com/bourbon/* | ./dist/client |

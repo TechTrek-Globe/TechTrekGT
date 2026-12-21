@@ -390,6 +390,84 @@ describe('Phase 2C revise, price, and SKU Inventory flows', () => {
     }
   });
 
+  test('reviseEbayListing writes conditionDescription, keeps product fields, and maps Excellent to USED_EXCELLENT', async () => {
+    insertItem(db, { id: 'item-revise-cond', sku: 'OP-P2C-COND', listingId: '555000000010', inventorySku: 'OP-P2C-COND' });
+    const stub = stubEbayRest({
+      offersBySku: {
+        'OP-P2C-COND': [{ offerId: 'OFFER-COND', sku: 'OP-P2C-COND', listing: { listingId: '555000000010' } }]
+      },
+      inventoryItems: {
+        'OP-P2C-COND': {
+          sku: 'OP-P2C-COND',
+          condition: 'USED_GOOD',
+          product: {
+            title: 'Old title',
+            description: 'Old body',
+            imageUrls: ['https://i.ebayimg.com/images/g/cond/s-l1600.jpg'],
+            aspects: { Brand: ['Panini'] }
+          },
+          availability: { shipToLocationAvailability: { quantity: 1 } }
+        }
+      }
+    });
+    try {
+      const result = await reviseEbayListing(env, 'token', '555000000010', {
+        title: 'Crisp title',
+        price: 50,
+        brand: 'Panini',
+        condition: 'Excellent',
+        conditionDescription: 'Light wear on corners'
+      });
+      assert.equal(result.success, true);
+      const itemPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/inventory_item/OP-P2C-COND'));
+      assert.ok(itemPut, 'Must PUT the merged inventory item');
+      assert.equal(itemPut.body.condition, 'USED_EXCELLENT');
+      assert.equal(itemPut.body.conditionDescription, 'Light wear on corners');
+      assert.equal(itemPut.body.product.title, 'Crisp title');
+      assert.deepEqual(itemPut.body.product.aspects.Brand, ['Panini']);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  test('reviseEbayListing rejects a condition enum outside conditionPolicyEnums with 400', async () => {
+    insertItem(db, { id: 'item-revise-policy', sku: 'OP-P2C-POL', listingId: '555000000011', inventorySku: 'OP-P2C-POL' });
+    const stub = stubEbayRest({
+      offersBySku: {
+        'OP-P2C-POL': [{ offerId: 'OFFER-POL', sku: 'OP-P2C-POL', listing: { listingId: '555000000011' } }]
+      },
+      inventoryItems: {
+        'OP-P2C-POL': {
+          sku: 'OP-P2C-POL',
+          condition: 'USED_GOOD',
+          product: { title: 'Policy item', description: 'Body' },
+          availability: { shipToLocationAvailability: { quantity: 1 } }
+        }
+      }
+    });
+    try {
+      await assert.rejects(
+        () => reviseEbayListing(env, 'token', '555000000011', {
+          title: 'Policy item',
+          price: 20,
+          condition: 'Good',
+          categoryId: '213',
+          conditionPolicyEnums: ['NEW']
+        }),
+        (err) => {
+          assert.equal(err.statusCode, 400);
+          assert.equal(err.code, 'EBAY_CONDITION_NOT_ALLOWED');
+          assert.match(err.message, /USED_GOOD/);
+          assert.match(err.message, /213/);
+          return true;
+        }
+      );
+      assert.equal(stub.calls.filter(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/inventory_item/')).length, 0);
+    } finally {
+      stub.restore();
+    }
+  });
+
   test('updateEbayListingSku copies the inventory item to the new SKU and reassigns the offer', async () => {
     insertItem(db, { id: 'item-sku', sku: 'OP-OLD-4', listingId: '555000000004', inventorySku: 'OP-OLD-4' });
     const stub = stubEbayRest({

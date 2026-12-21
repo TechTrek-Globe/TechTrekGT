@@ -21,11 +21,18 @@ import {
 } from '../utils/platformListingRules';
 import { ITEM_TYPES, resolveItemType, resolveDefaultItemCondition, resolveDefaultConditionNotes } from '../utils/itemCategories';
 import { CLIENT_SETTABLE_ATTR_SET, normalizeConditionLabel } from '../../functions/utils/itemTypeSchema';
+import {
+  resolveInventoryConditionEnum,
+  buildConditionPolicyOptions,
+  matchConditionOption,
+  pickAllowedConditionLabel
+} from '../../functions/utils/ebayConditionPolicy.js';
 import { applyExtractionToForm } from '../utils/itemFormMapper';
 import { parseAmazonProductContent } from '../utils/amazonParser';
 import { getFbPickupArea, setFbPickupArea as persistFbPickupArea } from '../utils/userSettings';
 import {
   fetchEbayItemSnapshot,
+  fetchEbayCategoryConditions,
   fetchAmazonProduct,
   generateAiEbayDetails,
   generateAiPlatformListingApi,
@@ -168,6 +175,11 @@ export function ListingCopyModal({
   const [fbCopyNotice, setFbCopyNotice] = useState('');
 
   // Phase 3 Live Pull, Taxonomy & Policy State + Monotonic Race Guards
+  const [categoryConditions, setCategoryConditions] = useState(null);
+  const [loadingCategoryConditions, setLoadingCategoryConditions] = useState(false);
+  const [conditionPolicyMessage, setConditionPolicyMessage] = useState(null);
+  const conditionPolicyReqIdRef = useRef(0);
+  const conditionPolicyTimerRef = useRef(null);
   const [ebayCategoryId, setEbayCategoryId] = useState('');
   const [ebayCategoryPath, setEbayCategoryPath] = useState('');
   const [pulledImageUrl, setPulledImageUrl] = useState('');
@@ -305,6 +317,9 @@ export function ListingCopyModal({
       setFbCopyNotice('');
       setPulledImageUrl('');
       setPulledImages(null);
+      setCategoryConditions(null);
+      setLoadingCategoryConditions(false);
+      setConditionPolicyMessage(null);
     }
   }, [item, isOpen]);
 
@@ -331,6 +346,47 @@ export function ListingCopyModal({
         }
       });
   }, [isOpen, item?.id]);
+
+  // Category-aware eBay condition policy (Sell Metadata get_item_condition_policies).
+  // Debounced 300ms, guarded by a monotonic request id, and fail-open to null on error.
+  useEffect(() => {
+    const cleanCategoryId = String(ebayCategoryId || '').trim();
+    if (!isOpen || !/^\d{1,14}$/.test(cleanCategoryId)) {
+      setCategoryConditions(null);
+      setLoadingCategoryConditions(false);
+      setConditionPolicyMessage(null);
+      return undefined;
+    }
+    const reqId = ++conditionPolicyReqIdRef.current;
+    setLoadingCategoryConditions(true);
+    setConditionPolicyMessage(null);
+    if (conditionPolicyTimerRef.current) clearTimeout(conditionPolicyTimerRef.current);
+    conditionPolicyTimerRef.current = setTimeout(() => {
+      fetchEbayCategoryConditions(cleanCategoryId)
+        .then(firstRes => {
+          // Self-heal a cached transient empty fallback with one forced refresh. Categories with
+          // policy_not_required (204 or explicit empty policy) are stable and never retried.
+          if (firstRes && firstRes.fallback === true && firstRes.policy_not_required !== true) {
+            return fetchEbayCategoryConditions(cleanCategoryId, { force: true }).catch(() => firstRes);
+          }
+          return firstRes;
+        })
+        .then(res => {
+          if (reqId !== conditionPolicyReqIdRef.current) return;
+          setCategoryConditions(res && typeof res === 'object' ? res : null);
+        })
+        .catch(() => {
+          if (reqId !== conditionPolicyReqIdRef.current) return;
+          setCategoryConditions(null);
+        })
+        .finally(() => {
+          if (reqId === conditionPolicyReqIdRef.current) setLoadingCategoryConditions(false);
+        });
+    }, 300);
+    return () => {
+      if (conditionPolicyTimerRef.current) clearTimeout(conditionPolicyTimerRef.current);
+    };
+  }, [isOpen, ebayCategoryId, item?.id]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -1066,6 +1122,13 @@ export function ListingCopyModal({
     return { ebay, facebook, whatnot, mercari, reverb };
   }, [item, generationOptions]);
 
+  // Category condition policy options. This hook must stay above every early return so the
+  // hook count is identical whether isOpen is false or true (React error #310 guard).
+  const policyOptions = useMemo(
+    () => buildConditionPolicyOptions(categoryConditions),
+    [categoryConditions]
+  );
+
   const copyToClipboard = (text, fieldName, noticeText = '') => {
     navigator.clipboard.writeText(text);
     setCopiedField(fieldName);
@@ -1121,8 +1184,40 @@ export function ListingCopyModal({
   const activeValidation = activePlatformData.validation || { passed: true, checks: [], errors: [], warnings: [] };
   const activeTitleUtf16 = computeUtf16Length(activePlatformData.title || '');
 
+  const hasPolicyOptions = policyOptions.length > 0;
+  const matchedConditionOption = hasPolicyOptions
+    ? matchConditionOption(categoryConditions, condition)
+    : null;
+  const currentInventoryCondition = matchedConditionOption
+    ? matchedConditionOption.inventory_condition
+    : resolveInventoryConditionEnum(null, condition);
+  const currentConditionId = matchedConditionOption && /^\d+$/.test(String(matchedConditionOption.condition_id || ''))
+    ? String(matchedConditionOption.condition_id)
+    : null;
+  const isConditionAllowed = !hasPolicyOptions || categoryConditions?.fallback === true || Boolean(matchedConditionOption);
+  const conditionRequiresDescriptors = hasPolicyOptions && (
+    Boolean(matchedConditionOption?.requires_descriptors) || categoryConditions?.requires_descriptors === true
+  );
+  const allowedPolicyLabels = policyOptions.map(o => o.label);
+  const suggestedPolicyLabel = hasPolicyOptions
+    ? pickAllowedConditionLabel(categoryConditions, condition)
+    : '';
+
+  const handleApplyPolicyCondition = (label) => {
+    if (!label) return;
+    setCondition(label);
+    setConditionPolicyMessage(`Condition set to ${label} for this eBay category.`);
+  };
+
   const handlePublishToEbay = async () => {
     if (!item?.id) return;
+    if (hasPolicyOptions && !isConditionAllowed) {
+      setPublishResult({
+        success: false,
+        error: `Condition "${condition}" is not allowed for eBay category ${ebayCategoryId}. Allowed: ${allowedPolicyLabels.join(', ')}.`
+      });
+      return;
+    }
     setPublishingEbay(true);
     setPublishResult(null);
 
@@ -1149,6 +1244,11 @@ export function ListingCopyModal({
         description_html: curEbay.htmlBody,
         price: item.current_list_price || item.suggested_list_price || item.min_sell_price,
         category_id: ebayCategoryId?.trim() || undefined,
+        condition: condition || undefined,
+        condition_id: currentConditionId,
+        condition_enum: currentInventoryCondition,
+        condition_description: (conditionSubheader || conditionHeader || '').trim() || undefined,
+        condition_policy_allowed: hasPolicyOptions ? categoryConditions.allowed_inventory_conditions : undefined,
         use_ai: Boolean(middleSection),
         shipping_cost: item.buyer_shipping_cost || 0,
         free_shipping: item.buyer_shipping_cost === 0
@@ -1317,6 +1417,11 @@ export function ListingCopyModal({
               setConditionHeader={setConditionHeader}
               conditionSubheader={conditionSubheader}
               setConditionSubheader={setConditionSubheader}
+              ebayCategoryId={ebayCategoryId}
+              categoryConditions={categoryConditions}
+              loadingCategoryConditions={loadingCategoryConditions}
+              conditionPolicyMessage={conditionPolicyMessage}
+              onApplyPolicyCondition={handleApplyPolicyCondition}
               generatingAiDetails={generatingAiDetails}
               handleGenerateAiDetails={handleGenerateAiDetails}
               generatingReport={generatingReport}
@@ -1643,6 +1748,27 @@ export function ListingCopyModal({
                     </button>
                   </div>
                 </div>
+
+                {hasPolicyOptions && !isConditionAllowed && (
+                  <div className="p-2.5 rounded-lg bg-amber-950/50 border border-amber-500/40 text-amber-200 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                    <span className="min-w-0 break-words">
+                      {`Condition "${condition}" is not allowed for this eBay category. Allowed: ${allowedPolicyLabels.join(', ')}.`}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => handleApplyPolicyCondition(suggestedPolicyLabel)}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-400/20 text-amber-100 border border-amber-400/40 hover:bg-amber-400/30 shrink-0 cursor-pointer"
+                    >
+                      {`Use ${suggestedPolicyLabel}`}
+                    </button>
+                  </div>
+                )}
+
+                {hasPolicyOptions && conditionRequiresDescriptors && (
+                  <div className="p-2.5 rounded-lg bg-sky-950/40 border border-sky-500/30 text-sky-200 text-[11px] min-w-0 break-words">
+                    eBay may require card or coin condition descriptors for this category. Add them in eBay Seller Hub after publishing.
+                  </div>
+                )}
 
                 {publishResult && (
                   <div className={`p-3 rounded-lg text-xs flex items-center justify-between gap-2 border ${

@@ -550,3 +550,54 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - Invariants preserved: 8 scopes in `EBAY_ACG_SCOPES`, PKCE/state handling, token encryption, `prompt: 'consent'`, `outpost-db` D1 bindings in both workers, positional `?` bindings, and `/outpost/` scoping.
 - Test state: `tests/ebay-phase2b-scope-guard.test.js` gained the `Outpost eBay username display alignment` suite (callback persistence, deletion branch positional binds, `oauth-status` returning `ebay_username` with `ebay_user_id`, and NULL fallback). Full suite 870 tests, 870 pass; `npm run build` succeeded. No remote D1 write and no deploy were executed in this turn.
 
+## eBay Category Condition Policy State [ACTION ID: EBAY-018 / COND-002]
+
+### Route and Cache State
+
+- src/worker.js registers GET /api/ebay/category-conditions with auth: session immediately after GET /api/ebay/taxonomy/aspects. Route count is 100 and assertNoShadowedRoutes passes at module load.
+- Edge cache layer: caches.default synthetic GET key https://outpost.internal/api/ebay/category-conditions?category_id=<id>, stored as a cloned Response with Cache-Control public, max-age=604800 (max-age=300 for empty fallback policies). Guarded by typeof caches !== "undefined" && caches?.default.
+- KV layer: fail-open RATE_LIMIT_KV mirror under ebay_cat_conditions:v1:<categoryId> with expirationTtl 604800 (300 for fallback). force=1 deletes both cache layers before refetching and repopulates them.
+- Upstream call: resolveEbayPublicReadToken (application api_scope token) then fetchEbayItemConditionPolicies(..., 15000). 204, 404, and error 46003 return HTTP 200 with fallback: true and empty arrays; 429 returns 429; timeout (e?.isTimeout) returns 504. No env.DB access and no D1 writes.
+
+### Condition Mapping and Publish State
+
+- functions/utils/ebayConditionPolicy.js is the single source of truth for INVENTORY_CONDITION_BY_ID, resolveEbayConditionId, resolveInventoryConditionEnum, normalizeConditionPolicy, isInventoryConditionAllowed, pickAllowedConditionEnum, and OUTPOST_LABEL_BY_ENUM. tokenHelper.js re-exports resolveEbayConditionId and resolveInventoryConditionEnum so existing imports and tests are unchanged.
+- Mapping fixes: Excellent resolves to USED_EXCELLENT (id 2500), Flawed / As-Is resolves to FOR_PARTS_OR_NOT_WORKING (id 7000). Compatibility preserved: Authentic Used / Game-Used to 3000, Like New to 2750, New / Unopened to 1000, Brand New to 1000, Used to 3000, For parts to 7000, Very Good to 4000.
+- conditionDescription is written on create (buildInventoryItemPayload) and revise (updateInventoryItemForRevise) when supplied, trimmed and capped at 1000 characters. Disallowed enums throw HTTP 400 EBAY_CONDITION_NOT_ALLOWED before any inventory PUT, with the enum and category id in the message.
+- POST /api/ebay/create-listing accepts condition, condition_id, condition_enum, condition_description, and condition_policy_allowed. Invalid condition_id (non-numeric) and invalid condition_enum return 400 before any eBay call.
+
+### Frontend State
+
+- ListingCopyModal owns the category policy fetch keyed on isOpen and ebayCategoryId with a 300ms debounce and monotonic conditionPolicyReqIdRef latch; new modal sessions reset categoryConditions, loadingCategoryConditions, conditionPolicyMessage, and increment the latch. Errors fall back to null so publish stays fail-open.
+- The modal blocks publish before any AI or eBay network call when a loaded policy disallows the current condition, shows an amber warning with allowed labels and a one-click Use {label} action, and shows a non-blocking descriptor note when requires_descriptors is true. ListingDetailsForm renders dynamic options with out-of-list current value preservation, falls back to ITEM_CONDITIONS when policy is null or empty, and renders dark-mode badges with min-w-0 break-words.
+
+### Invariants and Test State
+
+- Invariants preserved: zero OAuth scope changes (application api_scope token only), zero edits to landing/, zero D1 schema changes, no Trading XML tokens, positional ? binds unchanged, fetchWithTimeout(..., 15000) on the Metadata call, and /outpost/ subpath isolation.
+- Phase 3b note: the Graded and Ungraded conditionDescriptors input sub-form is intentionally deferred; only requires_descriptors surfacing and the informational hint ship here.
+- Test state on branch outpost/ebay-category-condition-policies: new tests/ebay-category-conditions.test.js (13 tests), new tests/ebay-condition-policy-ui.test.js (14 tests), updated tests/ebay-create-listing.test.js (+4 tests), tests/ebay-phase2c-inventory-writes.test.js (+2 tests), and tests/t05-route-table-shadowing.test.js (99 to 100 routes, +1 test). Full suite: 905 tests, 905 pass; npm run build succeeded. No remote D1 write and no deploy were executed in this turn.
+### Condition Policy UI Wiring Fix and Leaf Category 261328 Fallback
+
+- functions/utils/ebayConditionPolicy.js adds buildConditionPolicyOptions (eBay conditionDescription labels such as Graded and Ungraded, unique labels, numeric condition_id), matchConditionOption (exact eBay label first, then Inventory enum so Mint matches a 2750 Graded option while Like New stays disallowed when only NEW_OTHER is allowed), and pickAllowedConditionLabel (one-click Use {label} always targets an allowed option).
+- normalizeConditionPolicy reads conditionHelpText into help_text, accepts array or object conditionDescriptors for requires_descriptors, and accepts itemConditions as an array or map. resolveEbayConditionId adds live trading-card heuristics: Graded to 2750, Ungraded to 4000, Poor to 6000.
+- ListingCopyModal policy effect depends on isOpen, ebayCategoryId, and item?.id; the item-switch reset no longer increments conditionPolicyReqIdRef so in-flight responses are not dropped; a cached fallback: true response triggers one forced refetch (force: true) to self-heal stale 300s cache entries; descriptor notes honor the policy-level requires_descriptors flag.
+- ListingDetailsForm renders options from buildConditionPolicyOptions and uses matchConditionOption and pickAllowedConditionLabel for the warning badge and Use button, with min-w-0 break-words wrapping.
+- tokenHelper createEbayListing trading-card category fallback is now leaf category 261328 (Trading Card Singles); non-leaf 213 is no longer assigned.
+- Test state on branch outpost/ebay-category-condition-policies: tests/ebay-condition-policy-ui.test.js (+6 tests) and tests/ebay-category-conditions.test.js (conditionHelpText assertion) updated; tests/ebay-create-listing.test.js fixtures now use 261328. Full suite: 911 tests, 911 pass; npm run build succeeded. No deploy and no D1 write were executed in this turn.
+### Policy Not Required vs Transient Fallback State [ACTION ID: EBAY-018 / COND-003]
+
+- functions/utils/ebayConditionPolicy.js: emptyConditionPolicy(categoryId, policyNotRequired) and normalizeConditionPolicy emit policy_not_required; a 200 with explicit itemConditions: [] and itemConditionRequired: false yields { policy_not_required: true, fallback: true, condition_options: [] } while malformed or missing policies stay policy_not_required: false.
+- functions/api/ebay/tokenHelper.js fetchEbayItemConditionPolicies returns policy_not_required: true for 204; 404 and 46003 remain plain fallbacks.
+- functions/api/ebay/category-conditions.js passes policy_not_required through and caches policy_not_required responses for 604800 seconds in caches.default and RATE_LIMIT_KV; only transient fallbacks keep the 300 second TTL.
+- src/components/ListingCopyModal.jsx force-retries only when firstRes.fallback === true && firstRes.policy_not_required !== true; policy_not_required responses are stored in categoryConditions. src/components/listing/ListingDetailsForm.jsx renders the no-restrictions note when ebayCategoryId is set and policy_not_required is true.
+- Test state on branch outpost/ebay-category-condition-policies: tests/ebay-category-conditions.test.js (15 tests) and tests/ebay-condition-policy-ui.test.js (22 tests) updated. Full suite: 915 tests, 915 pass; npm run build succeeded. No deploy and no D1 write were executed in this turn.
+### Listing Copy Modal React #310 Hook Order State [ACTION ID: LST-002 / UI-008]
+
+- ListingCopyModal.jsx: policyOptions useMemo moved from below the early return (old lines 1180-1183) to lines 1127-1130, above if (!isOpen || !item) return null; (now line 1143). No other hook exists after that early return; ListingDetailsForm.jsx and EbayIntelligenceDrawer.jsx keep all hooks above their returns.
+- Condition-policy derived values remain plain computes: hasPolicyOptions, matchedConditionOption, currentInventoryCondition, currentConditionId, isConditionAllowed, conditionRequiresDescriptors, allowedPolicyLabels, suggestedPolicyLabel.
+- Test state on branch outpost/ebay-category-condition-policies: tests/ebay-condition-policy-ui.test.js (23 tests) adds the static React #310 hook-order guard. Full suite: 916 tests, 916 pass; npm run build succeeded. No deploy and no D1 write were executed in this turn.
+### Strict Label Matching State [ACTION ID: COND-004 / LST-003]
+
+- functions/utils/ebayConditionPolicy.js: isStrictLabelOption marks options with requires_descriptors true or labels graded and ungraded; matchConditionOption applies the Inventory enum fallback only to non-strict options. pickAllowedConditionLabel maps raw-grade labels (mint, near mint, like new, very good or LIKE_NEW / USED_VERY_GOOD) to the Ungraded option when present before falling back to the stable enum preference order.
+- ListingCopyModal.jsx and ListingDetailsForm.jsx keep matchConditionOption for the warning badge and pickAllowedConditionLabel for the Use button; no hook ordering changed (policyOptions useMemo remains above the early return).
+- Test state on branch outpost/ebay-category-condition-policies: tests/ebay-condition-policy-ui.test.js (23 tests) updated. Full suite: 916 tests, 916 pass; npm run build succeeded. No deploy and no D1 write were executed in this turn.

@@ -11,8 +11,8 @@ import {
 } from '../src/worker.js';
 
 describe('T-05: Route Table & Route Shadowing Elimination', () => {
-  it('defines exactly 99 routes in the route table with explicit auth descriptors', () => {
-    assert.equal(ROUTES.length, 99, `Expected exactly 99 routes, found ${ROUTES.length}`);
+  it('defines exactly 100 routes in the route table with explicit auth descriptors', () => {
+    assert.equal(ROUTES.length, 100, `Expected exactly 100 routes, found ${ROUTES.length}`);
     for (const r of ROUTES) {
       assert.ok(r.method, `Route ${r.pattern} must specify HTTP method`);
       assert.ok(r.pattern, `Route must specify pattern`);
@@ -24,8 +24,8 @@ describe('T-05: Route Table & Route Shadowing Elimination', () => {
     }
   });
 
-  it('exports ROUTE_MANIFEST with 99 entries', () => {
-    assert.equal(ROUTE_MANIFEST.length, 99);
+  it('exports ROUTE_MANIFEST with 100 entries', () => {
+    assert.equal(ROUTE_MANIFEST.length, 100);
     for (const item of ROUTE_MANIFEST) {
       assert.ok(item.method);
       assert.ok(item.pattern);
@@ -61,6 +61,20 @@ describe('T-05: Route Table & Route Shadowing Elimination', () => {
     assert.ok(match.handler);
     assert.equal(match.route.pattern, '/api/comps/:id');
     assert.equal(match.params.id, 'comp-12345');
+  });
+
+  it('resolves GET /api/ebay/category-conditions right after the Taxonomy aspects route', () => {
+    const match = matchRoute('GET', '/api/ebay/category-conditions');
+    assert.equal(match.methodNotAllowed, false);
+    assert.equal(typeof match.handler, 'function');
+    assert.equal(match.route.pattern, '/api/ebay/category-conditions');
+    assert.equal(match.route.auth, 'session');
+    assert.deepEqual(match.params, {});
+
+    const aspectIdx = ROUTES.findIndex(r => r.method === 'GET' && r.pattern === '/api/ebay/taxonomy/aspects');
+    const condIdx = ROUTES.findIndex(r => r.method === 'GET' && r.pattern === '/api/ebay/category-conditions');
+    assert.ok(aspectIdx !== -1 && condIdx !== -1);
+    assert.equal(condIdx, aspectIdx + 1, 'category-conditions route must be registered immediately after taxonomy/aspects');
   });
 
   it('returns 405 methodNotAllowed with Allow header when path matches but method does not', () => {

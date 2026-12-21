@@ -125,6 +125,7 @@ Outpost manages over 50 serverless endpoints organized into modular handler file
 - GET /api/ebay/item-snapshot: Pulls live or ended eBay listing snapshot metadata (Browse API primary with Sell Inventory API fallback on 404).
 - GET /api/ebay/taxonomy/suggest: Queries eBay Commerce Taxonomy category suggestions with RATE_LIMIT_KV caching.
 - GET /api/ebay/taxonomy/aspects: Queries required and recommended eBay Item Specifics for a leaf category with RATE_LIMIT_KV caching.
+- GET /api/ebay/category-conditions: Queries eBay Sell Metadata get_item_condition_policies for a category with the application api_scope token, dual-layer caches.default plus RATE_LIMIT_KV caching (force=1 bypass), and returns normalized condition options including requires_descriptors.
 - GET /api/ebay/account-policies: Fetches seller fulfillment, return, and payment Business Policies via Account API.
 - POST /api/ebay/sync-item: Syncs single item price and quantity to eBay.
 - POST /api/ebay/sync-all: Triggers store-wide synchronization.

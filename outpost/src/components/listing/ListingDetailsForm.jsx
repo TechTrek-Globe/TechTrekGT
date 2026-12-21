@@ -48,6 +48,12 @@ export function ListingDetailsForm({
   loadingCategoryConditions,
   conditionPolicyMessage,
   onApplyPolicyCondition,
+  conditionDescriptorDefs = [],
+  conditionDescriptorValues,
+  conditionDescriptorInfo,
+  onDescriptorValueChange,
+  onDescriptorInfoChange,
+  missingDescriptorNames = [],
   generatingAiDetails,
   handleGenerateAiDetails,
   generatingReport,
@@ -119,6 +125,8 @@ export function ListingDetailsForm({
   const conditionOptionLabels = hasCategoryPolicyOptions ? policyOptions.map(o => o.label) : ITEM_CONDITIONS;
   const currentConditionAllowed = !hasCategoryPolicyOptions || !condition || Boolean(matchConditionOption(categoryConditions, condition));
   const suggestedPolicyLabel = hasCategoryPolicyOptions ? pickAllowedConditionLabel(categoryConditions, condition) : '';
+  const matchedDescriptorOption = hasCategoryPolicyOptions ? matchConditionOption(categoryConditions, condition) : null;
+  const hasConditionDescriptors = hasCategoryPolicyOptions && conditionDescriptorDefs.length > 0;
   const policyMessageIsConfirmation = Boolean(conditionPolicyMessage && /^Condition set to /i.test(conditionPolicyMessage));
 
   return (
@@ -427,7 +435,94 @@ export function ListingDetailsForm({
                 : `eBay category ${ebayCategoryId || ''} allows: ${conditionOptionLabels.join(', ')}.`}
             </div>
           )}
-          {hasCategoryPolicyOptions && categoryConditions?.requires_descriptors && (
+          {hasConditionDescriptors && (
+            <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800 space-y-2 min-w-0">
+              <div className="flex flex-wrap items-center justify-between gap-1.5 min-w-0">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 min-w-0 break-words">
+                  {`eBay Condition Details${ebayCategoryId ? ` (#${ebayCategoryId})` : ''}`}
+                </span>
+                {matchedDescriptorOption?.condition_description && (
+                  <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30 shrink-0">
+                    {matchedDescriptorOption.condition_description}
+                  </span>
+                )}
+              </div>
+              {conditionDescriptorDefs.map(def => {
+                const defId = String(def?.condition_descriptor_id || '').trim();
+                const defName = def?.condition_descriptor_name || defId;
+                const values = Array.isArray(def?.values) ? def.values : [];
+                const isFreeText = def?.mode === 'FREE_TEXT' || values.length === 0;
+                const isMulti = !isFreeText && def?.cardinality === 'MULTI';
+                const rawValue = conditionDescriptorValues?.[defId];
+                const currentText = conditionDescriptorInfo?.[defId] || '';
+                const hasValue = isFreeText
+                  ? Boolean(String(currentText).trim())
+                  : (Array.isArray(rawValue)
+                    ? rawValue.some(v => String(v || '').trim())
+                    : Boolean(String(rawValue == null ? '' : rawValue).trim()));
+                const isMissing = def?.required === true && !hasValue;
+                return (
+                  <div key={defId} className="space-y-1 min-w-0">
+                    <label
+                      htmlFor={`listing-condition-descriptor-${defId}`}
+                      className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block min-w-0 break-words"
+                    >
+                      {defName}{def?.required === true ? ' *' : ''}
+                    </label>
+                    {isFreeText ? (
+                      <input
+                        id={`listing-condition-descriptor-${defId}`}
+                        type="text"
+                        value={currentText}
+                        maxLength={def?.max_length || 64}
+                        placeholder={def?.help_text || 'Enter value'}
+                        onChange={e => onDescriptorInfoChange && onDescriptorInfoChange(defId, e.target.value)}
+                        className={`w-full max-w-full min-w-0 px-3 py-2 rounded-xl bg-slate-950 border text-xs font-semibold text-slate-200 focus:outline-none focus:border-amber-500 ${isMissing ? 'border-amber-500/50' : 'border-slate-800'}`}
+                      />
+                    ) : (
+                      <select
+                        id={`listing-condition-descriptor-${defId}`}
+                        multiple={isMulti}
+                        size={isMulti ? Math.min(5, Math.max(2, values.length)) : undefined}
+                        value={isMulti ? (Array.isArray(rawValue) ? rawValue : []) : String(rawValue == null ? '' : rawValue)}
+                        onChange={e => {
+                          if (!onDescriptorValueChange) return;
+                          if (isMulti) {
+                            const picked = Array.from(e.target.selectedOptions || []).map(o => o.value).filter(Boolean);
+                            onDescriptorValueChange(defId, picked);
+                          } else {
+                            onDescriptorValueChange(defId, e.target.value);
+                          }
+                        }}
+                        className={`w-full max-w-full min-w-0 truncate pr-8 px-3 py-2 rounded-xl bg-slate-950 border text-xs font-semibold text-slate-200 focus:outline-none focus:border-amber-500 ${isMulti ? 'overflow-y-auto max-h-24' : ''} ${isMissing ? 'border-amber-500/50' : 'border-slate-800'}`}
+                      >
+                        {!isMulti && <option value="">{`Select ${String(defName).toLowerCase()}...`}</option>}
+                        {values.map(value => (
+                          <option key={`${defId}-${value.id}`} value={value.id} title={value.help_text || value.content}>
+                            {value.content}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+                    {def?.help_text && (
+                      <p className="text-[10px] text-slate-500 min-w-0 break-words">{def.help_text}</p>
+                    )}
+                  </div>
+                );
+              })}
+              {missingDescriptorNames.length > 0 && (
+                <div className="p-2 rounded-lg text-[11px] border bg-amber-950/50 border-amber-500/40 text-amber-200 min-w-0 break-words">
+                  {`Required eBay condition details missing: ${missingDescriptorNames.join(', ')}.`}
+                </div>
+              )}
+              {missingDescriptorNames.length === 0 && (
+                <div className="p-2 rounded-lg text-[11px] border bg-emerald-950/40 border-emerald-500/30 text-emerald-200 min-w-0 break-words">
+                  eBay condition details are ready and will be sent with the listing.
+                </div>
+              )}
+            </div>
+          )}
+          {hasCategoryPolicyOptions && categoryConditions?.requires_descriptors && !hasConditionDescriptors && (
             <div className="p-2 rounded-lg text-[11px] border bg-sky-950/40 border-sky-500/30 text-sky-200 min-w-0 break-words">
               eBay may require card or coin condition descriptors for this category. Add them in eBay Seller Hub after publishing.
             </div>

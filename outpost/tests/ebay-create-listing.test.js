@@ -319,6 +319,80 @@ describe('1-Click eBay Listing Creation Engine (Sell Inventory API)', () => {
       }
     });
 
+    it('serializes Graded (2750) conditionDescriptors into the inventory item PUT payload', async () => {
+      const stub = stubEbayInventoryFetch({ locationExists: true });
+      try {
+        const result = await createEbayListing(mockEnv, 'ebay-test-token', {
+          title: '2023 Panini Prizm CJ Stroud Rookie Card PSA 10',
+          descriptionHtml: '<div><p>Graded card</p></div>',
+          price: 149.99,
+          sku: SKU,
+          conditionId: '2750',
+          conditionEnum: 'LIKE_NEW',
+          category: 'Sports Cards',
+          categoryId: '261328',
+          imageUrl: ITEM_IMAGE,
+          conditionDescriptors: {
+            condition_id: '2750',
+            values: { '10002': '50011', '10001': '50001' },
+            additional_info: { '10003': '91827364' }
+          }
+        });
+        assert.equal(result.success, true);
+        const itemPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes(`/sell/inventory/v1/inventory_item/${SKU}`));
+        assert.ok(itemPut, 'Must PUT the inventory item by SKU');
+        assert.equal(itemPut.body.condition, 'LIKE_NEW');
+        assert.deepEqual(itemPut.body.conditionDescriptors, [
+          { name: '10001', values: ['50001'] },
+          { name: '10002', values: ['50011'] },
+          { name: '10003', additionalInfo: '91827364' }
+        ]);
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it('serializes Ungraded (4000) Card Condition descriptors and omits the field when none are supplied', async () => {
+      const gradedStub = stubEbayInventoryFetch({ locationExists: true });
+      try {
+        const result = await createEbayListing(mockEnv, 'ebay-test-token', {
+          title: '2023 Panini Prizm CJ Stroud Rookie Card',
+          descriptionHtml: '<div><p>Raw card</p></div>',
+          price: 49.99,
+          sku: SKU,
+          conditionId: '4000',
+          conditionEnum: 'USED_VERY_GOOD',
+          category: 'Sports Cards',
+          categoryId: '261328',
+          imageUrl: ITEM_IMAGE,
+          conditionDescriptors: { condition_id: '4000', values: { '40001': '400011' } }
+        });
+        assert.equal(result.success, true);
+        const put = gradedStub.calls.find(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/inventory_item/'));
+        assert.deepEqual(put.body.conditionDescriptors, [{ name: '40001', values: ['400011'] }]);
+      } finally {
+        gradedStub.restore();
+      }
+
+      const plainStub = stubEbayInventoryFetch({ locationExists: true });
+      try {
+        await createEbayListing(mockEnv, 'ebay-test-token', {
+          title: '2023 Panini Prizm CJ Stroud Rookie Card',
+          descriptionHtml: '<div><p>Plain item</p></div>',
+          price: 49.99,
+          sku: SKU,
+          condition: 'Brand New',
+          category: 'Sports Cards',
+          categoryId: '261328',
+          imageUrl: ITEM_IMAGE
+        });
+        const put = plainStub.calls.find(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/inventory_item/'));
+        assert.equal('conditionDescriptors' in put.body, false, 'conditionDescriptors must be omitted when empty');
+      } finally {
+        plainStub.restore();
+      }
+    });
+
     it('enforces title length <= 80 characters with word boundary cut', async () => {
       const stub = stubEbayInventoryFetch();
       try {
@@ -554,6 +628,97 @@ describe('1-Click eBay Listing Creation Engine (Sell Inventory API)', () => {
       }
     });
 
+    it('forwards body condition_descriptors and blocks missing required descriptors with 400', async () => {
+      const stub = stubEbayInventoryFetch({ locationExists: true });
+      try {
+        const blocked = await ebayCreateListingHandler({
+          request: postCreate({
+            item_id: ITEM_ID,
+            price: 149.99,
+            use_ai: false,
+            condition: 'Graded',
+            condition_id: '2750',
+            condition_enum: 'LIKE_NEW',
+            condition_descriptors: { condition_id: '2750', values: { '10001': '50001' } },
+            condition_descriptor_required_ids: ['10001', '10002']
+          }),
+          env: mockEnv
+        });
+        assert.equal(blocked.status, 400);
+        const blockedBody = await blocked.json();
+        assert.equal(blockedBody.code, 'EBAY_CONDITION_DESCRIPTORS_REQUIRED');
+        assert.match(blockedBody.error, /10002/);
+        assert.equal(stub.calls.length, 0, 'No eBay call may run when required descriptors are missing');
+
+        const res = await ebayCreateListingHandler({
+          request: postCreate({
+            item_id: ITEM_ID,
+            price: 149.99,
+            use_ai: false,
+            condition: 'Graded',
+            condition_id: '2750',
+            condition_enum: 'LIKE_NEW',
+            condition_descriptors: {
+              condition_id: '2750',
+              values: { '10001': '50001', '10002': '50011' },
+              additional_info: { '10003': '91827364' }
+            },
+            condition_descriptor_required_ids: ['10001', '10002']
+          }),
+          env: mockEnv
+        });
+        assert.equal(res.status, 200);
+        const itemPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/inventory_item/'));
+        assert.ok(itemPut, 'Must PUT the inventory item');
+        assert.equal(itemPut.body.condition, 'LIKE_NEW');
+        assert.deepEqual(itemPut.body.conditionDescriptors, [
+          { name: '10001', values: ['50001'] },
+          { name: '10002', values: ['50011'] },
+          { name: '10003', additionalInfo: '91827364' }
+        ]);
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it('rejects malformed condition_descriptors with 400 before any eBay call', async () => {
+      const stub = stubEbayInventoryFetch({ locationExists: true });
+      try {
+        const nonNumeric = await ebayCreateListingHandler({
+          request: postCreate({
+            item_id: ITEM_ID,
+            price: 149.99,
+            use_ai: false,
+            condition_descriptors: { values: { grader: '50001' } }
+          }),
+          env: mockEnv
+        });
+        assert.equal(nonNumeric.status, 400);
+        assert.match((await nonNumeric.json()).error, /invalid descriptor id or value/);
+
+        const arrayPayload = await ebayCreateListingHandler({
+          request: postCreate({ item_id: ITEM_ID, price: 149.99, use_ai: false, condition_descriptors: ['10001'] }),
+          env: mockEnv
+        });
+        assert.equal(arrayPayload.status, 400);
+        assert.match((await arrayPayload.json()).error, /condition_descriptors must be an object/);
+
+        const tooManyValues = await ebayCreateListingHandler({
+          request: postCreate({
+            item_id: ITEM_ID,
+            price: 149.99,
+            use_ai: false,
+            condition_descriptors: { values: { '10001': ['1', '2', '3', '4', '5', '6'] } }
+          }),
+          env: mockEnv
+        });
+        assert.equal(tooManyValues.status, 400);
+        assert.equal(stub.calls.length, 0, 'Malformed descriptors must fail before any eBay call');
+      } finally {
+        stub.restore();
+      }
+    });
+
     it('rejects a non-numeric condition_id with 400 before any eBay call', async () => {
       const stub = stubEbayInventoryFetch({ locationExists: true });
       try {
@@ -565,6 +730,33 @@ describe('1-Click eBay Listing Creation Engine (Sell Inventory API)', () => {
         const data = await res.json();
         assert.match(data.error, /condition_id must be a numeric/);
         assert.equal(stub.calls.filter(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/inventory_item/')).length, 0);
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it('falls back to persisted attributes.condition_descriptors when the body omits them', async () => {
+      mockDb._raw.prepare('UPDATE auction_items SET attributes = ? WHERE id = ?').run(
+        JSON.stringify({
+          condition: 'Brand New / Mint',
+          card_grade: 'PSA 10',
+          condition_descriptors: { condition_id: '2750', values: { '10001': '50001', '10002': '50011' } }
+        }),
+        ITEM_ID
+      );
+      const stub = stubEbayInventoryFetch({ locationExists: true });
+      try {
+        const res = await ebayCreateListingHandler({
+          request: postCreate({ item_id: ITEM_ID, price: 149.99, use_ai: false, condition_id: '2750', condition_enum: 'LIKE_NEW' }),
+          env: mockEnv
+        });
+        assert.equal(res.status, 200);
+        const itemPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/inventory_item/'));
+        assert.ok(itemPut, 'Must PUT the inventory item');
+        assert.deepEqual(itemPut.body.conditionDescriptors, [
+          { name: '10001', values: ['50001'] },
+          { name: '10002', values: ['50011'] }
+        ]);
       } finally {
         stub.restore();
       }

@@ -25,7 +25,8 @@ import {
   resolveInventoryConditionEnum,
   buildConditionPolicyOptions,
   matchConditionOption,
-  pickAllowedConditionLabel
+  pickAllowedConditionLabel,
+  matchDescriptorValueId
 } from '../../functions/utils/ebayConditionPolicy.js';
 import { applyExtractionToForm } from '../utils/itemFormMapper';
 import { parseAmazonProductContent } from '../utils/amazonParser';
@@ -187,6 +188,13 @@ export function ListingCopyModal({
   const conditionReqIdRef = useRef(0);
   const amazonReqIdRef = useRef(0);
 
+  // Phase 3b Condition Descriptor State (Graded 2750 / Ungraded 4000)
+  const [conditionDescriptorValues, setConditionDescriptorValues] = useState({});
+  const [conditionDescriptorInfo, setConditionDescriptorInfo] = useState({});
+  const [cardGrade, setCardGrade] = useState('');
+  const descriptorTouchedRef = useRef(new Set());
+  const lastDescriptorConditionIdRef = useRef('');
+
   // Phase 4 Cross-Channel Sync State
   const [platformListings, setPlatformListings] = useState([]);
   const [loadingPlatformListings, setLoadingPlatformListings] = useState(false);
@@ -278,6 +286,7 @@ export function ListingCopyModal({
     setSportOrGenre(item.sport_genre || parsedAttrs.sport_genre || (item.category && item.category !== 'General' ? item.category : ''));
     setAuthenticator(item.authenticator || parsedAttrs.authenticator || '');
     setCertNumber(item.cert_number || parsedAttrs.cert_number || '');
+    setCardGrade(String(item.card_grade || parsedAttrs.card_grade || ''));
     setInscription(item.inscription || parsedAttrs.inscription || '');
     setSize(item.size || parsedAttrs.size || '');
     setIsWearable(Boolean(item.is_wearable ?? parsedAttrs.is_wearable ?? detectedWearable));
@@ -295,6 +304,19 @@ export function ListingCopyModal({
         ? parsedAttrs.channel_meta
         : {}
     );
+    const persistedDescriptors = parsedAttrs.condition_descriptors && typeof parsedAttrs.condition_descriptors === 'object'
+      ? parsedAttrs.condition_descriptors
+      : {};
+    const persistedDescriptorValues = persistedDescriptors.values && typeof persistedDescriptors.values === 'object'
+      ? { ...persistedDescriptors.values }
+      : {};
+    const persistedDescriptorInfo = persistedDescriptors.additional_info && typeof persistedDescriptors.additional_info === 'object'
+      ? { ...persistedDescriptors.additional_info }
+      : {};
+    setConditionDescriptorValues(persistedDescriptorValues);
+    setConditionDescriptorInfo(persistedDescriptorInfo);
+    descriptorTouchedRef.current = new Set();
+    lastDescriptorConditionIdRef.current = String(persistedDescriptors.condition_id || '');
     const isNewSession = !lastSessionRef.current.isOpen || lastSessionRef.current.itemId !== item.id;
     lastSessionRef.current = { itemId: item.id, isOpen: Boolean(isOpen) };
     if (isNewSession) {
@@ -320,6 +342,10 @@ export function ListingCopyModal({
       setCategoryConditions(null);
       setLoadingCategoryConditions(false);
       setConditionPolicyMessage(null);
+      setConditionDescriptorValues(persistedDescriptorValues);
+      setConditionDescriptorInfo(persistedDescriptorInfo);
+      descriptorTouchedRef.current = new Set();
+      lastDescriptorConditionIdRef.current = String(persistedDescriptors.condition_id || '');
     }
   }, [item, isOpen]);
 
@@ -481,6 +507,14 @@ export function ListingCopyModal({
         channel_meta: Object.keys(channelMeta || {}).length > 0 ? channelMeta : null,
         ...(extractedExtraRef.current || {})
       };
+
+      if (conditionDescriptorDefs.length > 0) {
+        mergedAttributes.condition_descriptors = conditionDescriptorPayload;
+      } else if (policyOptions.length > 0) {
+        mergedAttributes.condition_descriptors = null;
+      } else {
+        delete mergedAttributes.condition_descriptors;
+      }
 
       const settableAttributes = {};
       for (const [k, v] of Object.entries(mergedAttributes)) {
@@ -1129,6 +1163,129 @@ export function ListingCopyModal({
     [categoryConditions]
   );
 
+  // Phase 3b condition descriptor hooks. Every hook below must stay above the early return so
+  // the hook count is identical whether isOpen is false or true (React error #310 guard).
+  const matchedPolicyOption = useMemo(
+    () => (policyOptions.length > 0 ? matchConditionOption(categoryConditions, condition) : null),
+    [policyOptions, categoryConditions, condition]
+  );
+  const matchedConditionDescriptorId = matchedPolicyOption ? String(matchedPolicyOption.condition_id || '') : '';
+  const conditionDescriptorDefs = useMemo(
+    () => (matchedPolicyOption && Array.isArray(matchedPolicyOption.condition_descriptors)
+      ? matchedPolicyOption.condition_descriptors
+      : []),
+    [matchedPolicyOption]
+  );
+
+  useEffect(() => {
+    if (!matchedConditionDescriptorId) return;
+    const previousId = lastDescriptorConditionIdRef.current;
+    if (previousId && previousId !== matchedConditionDescriptorId) {
+      setConditionDescriptorValues({});
+      setConditionDescriptorInfo({});
+      descriptorTouchedRef.current = new Set();
+    }
+    lastDescriptorConditionIdRef.current = matchedConditionDescriptorId;
+  }, [matchedConditionDescriptorId]);
+
+  // Graded (2750) auto-prefill from existing Outpost attributes. Ungraded (4000) Card Condition is
+  // never prefilled because Outpost labels are not an eBay card condition claim.
+  useEffect(() => {
+    if (matchedConditionDescriptorId !== '2750' || conditionDescriptorDefs.length === 0) return;
+    const cleanAuthenticator = String(authenticator || '').trim();
+    const cleanCert = String(certNumber || '').trim();
+    const cleanGrade = String(cardGrade || '').trim();
+    const gradeTokens = cleanGrade.split(/\s+/).filter(Boolean);
+    const leadingGraderToken = gradeTokens.length > 1 && /^[A-Za-z]{2,10}$/.test(gradeTokens[0]) ? gradeTokens[0] : '';
+    const strippedGrade = leadingGraderToken ? gradeTokens.slice(1).join(' ') : cleanGrade;
+    const fillValues = {};
+    const fillInfo = {};
+    for (const descriptor of conditionDescriptorDefs) {
+      const id = String(descriptor?.condition_descriptor_id || '').trim();
+      if (!id || descriptorTouchedRef.current.has(id)) continue;
+      const name = String(descriptor?.condition_descriptor_name || '').toLowerCase();
+      const values = Array.isArray(descriptor?.values) ? descriptor.values : [];
+      const isFreeText = descriptor?.mode === 'FREE_TEXT' || values.length === 0;
+      if (isFreeText) {
+        if (name.includes('cert') && cleanCert && !String(conditionDescriptorInfo[id] || '').trim()) {
+          fillInfo[id] = cleanCert.slice(0, descriptor?.max_length || 64);
+        }
+        continue;
+      }
+      const existingValue = conditionDescriptorValues[id];
+      const hasExistingValue = Array.isArray(existingValue)
+        ? existingValue.some(v => String(v || '').trim())
+        : Boolean(String(existingValue == null ? '' : existingValue).trim());
+      if (hasExistingValue) continue;
+      if (name.includes('grader')) {
+        const match = matchDescriptorValueId(values, [leadingGraderToken, cleanAuthenticator].filter(Boolean));
+        if (match) fillValues[id] = match;
+      } else if (name.includes('grade') && !name.includes('auto')) {
+        const match = matchDescriptorValueId(values, [strippedGrade].filter(Boolean));
+        if (match) fillValues[id] = match;
+      } else if (name.includes('cert')) {
+        const match = matchDescriptorValueId(values, [cleanCert].filter(Boolean));
+        if (match) fillValues[id] = match;
+      }
+    }
+    if (Object.keys(fillValues).length > 0) {
+      setConditionDescriptorValues(prev => {
+        const next = { ...(prev || {}) };
+        let changed = false;
+        for (const [id, value] of Object.entries(fillValues)) {
+          const current = next[id];
+          const isEmpty = Array.isArray(current)
+            ? current.every(v => !String(v || '').trim())
+            : !String(current == null ? '' : current).trim();
+          if (isEmpty) {
+            next[id] = value;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+    if (Object.keys(fillInfo).length > 0) {
+      setConditionDescriptorInfo(prev => {
+        const next = { ...(prev || {}) };
+        let changed = false;
+        for (const [id, value] of Object.entries(fillInfo)) {
+          if (!String(next[id] == null ? '' : next[id]).trim()) {
+            next[id] = value;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    }
+  }, [matchedConditionDescriptorId, conditionDescriptorDefs, authenticator, certNumber, cardGrade]);
+
+  const conditionDescriptorPayload = useMemo(() => {
+    if (!matchedConditionDescriptorId || conditionDescriptorDefs.length === 0) return null;
+    const values = {};
+    const additionalInfo = {};
+    for (const descriptor of conditionDescriptorDefs) {
+      const id = String(descriptor?.condition_descriptor_id || '').trim();
+      if (!id) continue;
+      const isFreeText = descriptor?.mode === 'FREE_TEXT'
+        || !(Array.isArray(descriptor?.values) && descriptor.values.length > 0);
+      if (isFreeText) {
+        const text = String(conditionDescriptorInfo[id] == null ? '' : conditionDescriptorInfo[id]).trim();
+        if (text) additionalInfo[id] = text.slice(0, 200);
+        continue;
+      }
+      const rawValue = conditionDescriptorValues[id];
+      if (Array.isArray(rawValue)) {
+        const list = rawValue.map(v => String(v == null ? '' : v).trim()).filter(Boolean).slice(0, 5);
+        if (list.length > 0) values[id] = list;
+      } else {
+        const text = String(rawValue == null ? '' : rawValue).trim();
+        if (text) values[id] = text;
+      }
+    }
+    return { condition_id: matchedConditionDescriptorId, values, additional_info: additionalInfo };
+  }, [matchedConditionDescriptorId, conditionDescriptorDefs, conditionDescriptorValues, conditionDescriptorInfo]);
+
   const copyToClipboard = (text, fieldName, noticeText = '') => {
     navigator.clipboard.writeText(text);
     setCopiedField(fieldName);
@@ -1203,6 +1360,38 @@ export function ListingCopyModal({
     ? pickAllowedConditionLabel(categoryConditions, condition)
     : '';
 
+  const missingDescriptorDefs = conditionDescriptorDefs
+    .filter(descriptor => descriptor.required === true)
+    .filter(descriptor => {
+      const id = String(descriptor.condition_descriptor_id || '').trim();
+      const isFreeText = descriptor.mode === 'FREE_TEXT'
+        || !(Array.isArray(descriptor.values) && descriptor.values.length > 0);
+      if (isFreeText) return !String(conditionDescriptorInfo[id] == null ? '' : conditionDescriptorInfo[id]).trim();
+      const rawValue = conditionDescriptorValues[id];
+      return Array.isArray(rawValue)
+        ? !rawValue.some(v => String(v || '').trim())
+        : !String(rawValue == null ? '' : rawValue).trim();
+    });
+  const missingDescriptorNames = missingDescriptorDefs.map(descriptor => descriptor.condition_descriptor_name || descriptor.condition_descriptor_id);
+  const requiredDescriptorIds = conditionDescriptorDefs
+    .filter(descriptor => descriptor.required === true)
+    .map(descriptor => String(descriptor.condition_descriptor_id || '').trim())
+    .filter(Boolean);
+
+  const handleDescriptorValueChange = (descriptorId, nextValue) => {
+    const id = String(descriptorId || '').trim();
+    if (!id) return;
+    descriptorTouchedRef.current.add(id);
+    setConditionDescriptorValues(prev => ({ ...(prev || {}), [id]: nextValue }));
+  };
+
+  const handleDescriptorInfoChange = (descriptorId, nextText) => {
+    const id = String(descriptorId || '').trim();
+    if (!id) return;
+    descriptorTouchedRef.current.add(id);
+    setConditionDescriptorInfo(prev => ({ ...(prev || {}), [id]: nextText }));
+  };
+
   const handleApplyPolicyCondition = (label) => {
     if (!label) return;
     setCondition(label);
@@ -1215,6 +1404,13 @@ export function ListingCopyModal({
       setPublishResult({
         success: false,
         error: `Condition "${condition}" is not allowed for eBay category ${ebayCategoryId}. Allowed: ${allowedPolicyLabels.join(', ')}.`
+      });
+      return;
+    }
+    if (conditionDescriptorDefs.length > 0 && missingDescriptorNames.length > 0) {
+      setPublishResult({
+        success: false,
+        error: `Missing required eBay condition details: ${missingDescriptorNames.join(', ')}. Fill them in under Condition Details before publishing.`
       });
       return;
     }
@@ -1249,6 +1445,8 @@ export function ListingCopyModal({
         condition_enum: currentInventoryCondition,
         condition_description: (conditionSubheader || conditionHeader || '').trim() || undefined,
         condition_policy_allowed: hasPolicyOptions ? categoryConditions.allowed_inventory_conditions : undefined,
+        condition_descriptors: conditionDescriptorPayload,
+        condition_descriptor_required_ids: requiredDescriptorIds,
         use_ai: Boolean(middleSection),
         shipping_cost: item.buyer_shipping_cost || 0,
         free_shipping: item.buyer_shipping_cost === 0
@@ -1422,6 +1620,12 @@ export function ListingCopyModal({
               loadingCategoryConditions={loadingCategoryConditions}
               conditionPolicyMessage={conditionPolicyMessage}
               onApplyPolicyCondition={handleApplyPolicyCondition}
+              conditionDescriptorDefs={conditionDescriptorDefs}
+              conditionDescriptorValues={conditionDescriptorValues}
+              conditionDescriptorInfo={conditionDescriptorInfo}
+              onDescriptorValueChange={handleDescriptorValueChange}
+              onDescriptorInfoChange={handleDescriptorInfoChange}
+              missingDescriptorNames={missingDescriptorNames}
               generatingAiDetails={generatingAiDetails}
               handleGenerateAiDetails={handleGenerateAiDetails}
               generatingReport={generatingReport}
@@ -1764,7 +1968,7 @@ export function ListingCopyModal({
                   </div>
                 )}
 
-                {hasPolicyOptions && conditionRequiresDescriptors && (
+                {hasPolicyOptions && conditionRequiresDescriptors && conditionDescriptorDefs.length === 0 && (
                   <div className="p-2.5 rounded-lg bg-sky-950/40 border border-sky-500/30 text-sky-200 text-[11px] min-w-0 break-words">
                     eBay may require card or coin condition descriptors for this category. Add them in eBay Seller Hub after publishing.
                   </div>

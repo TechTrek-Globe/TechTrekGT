@@ -24,8 +24,58 @@ const POLICY_261328 = {
       categoryId: '261328',
       itemConditionRequired: true,
       itemConditions: [
-        { conditionId: '2750', conditionDescription: 'Graded', usage: 'OPTIONAL', conditionHelpText: 'Graded by a professional grader', conditionDescriptors: [{ conditionDescriptorId: '10001' }] },
-        { conditionId: '4000', conditionDescription: 'Ungraded', usage: 'OPTIONAL' },
+        {
+          conditionId: '2750',
+          conditionDescription: 'Graded',
+          usage: 'OPTIONAL',
+          conditionHelpText: 'Graded by a professional grader',
+          conditionDescriptors: [
+            {
+              conditionDescriptorId: '10001',
+              conditionDescriptorName: 'Professional Grader',
+              conditionDescriptorHelpText: 'The grading company that encapsulated the card',
+              conditionDescriptorValues: [
+                { conditionDescriptorValueId: '50001', conditionDescriptorValueName: 'PSA' },
+                { conditionDescriptorValueId: '50002', conditionDescriptorValueName: 'BGS' },
+                { conditionDescriptorValueId: '50003', conditionDescriptorValueName: 'SGC' }
+              ],
+              conditionDescriptorConstraint: { mode: 'SELECTION_ONLY', cardinality: 'SINGLE', usage: 'REQUIRED' }
+            },
+            {
+              conditionDescriptorId: '10002',
+              conditionDescriptorName: 'Grade',
+              conditionDescriptorValues: [
+                { conditionDescriptorValueId: '50011', conditionDescriptorValueName: '10', conditionDescriptorValueHelpText: 'Gem Mint' },
+                { conditionDescriptorValueId: '50012', conditionDescriptorValueName: '9.5' },
+                { conditionDescriptorValueId: '50013', conditionDescriptorValueName: '9' }
+              ],
+              conditionDescriptorConstraint: { mode: 'SELECTION_ONLY', cardinality: 'SINGLE', usage: 'REQUIRED' }
+            },
+            {
+              conditionDescriptorId: '10003',
+              conditionDescriptorName: 'Certification Number',
+              conditionDescriptorConstraint: { mode: 'FREE_TEXT', cardinality: 'SINGLE', usage: 'OPTIONAL', maxLength: 12 }
+            }
+          ]
+        },
+        {
+          conditionId: '4000',
+          conditionDescription: 'Ungraded',
+          usage: 'OPTIONAL',
+          conditionDescriptors: [
+            {
+              conditionDescriptorId: '40001',
+              conditionDescriptorName: 'Card Condition',
+              conditionDescriptorValues: [
+                { conditionDescriptorValueId: '400011', conditionDescriptorValueName: 'Near Mint or Better' },
+                { conditionDescriptorValueId: '400012', conditionDescriptorValueName: 'Excellent' },
+                { conditionDescriptorValueId: '400013', conditionDescriptorValueName: 'Very Good' },
+                { conditionDescriptorValueId: '400014', conditionDescriptorValueName: 'Poor' }
+              ],
+              conditionDescriptorConstraint: { mode: 'SELECTION_ONLY', cardinality: 'SINGLE', usage: 'REQUIRED' }
+            }
+          ]
+        },
         { conditionId: '3000', conditionDescription: 'Used', usage: 'OPTIONAL' },
         { conditionId: '1000', conditionDescription: 'New', usage: 'OPTIONAL' }
       ]
@@ -280,8 +330,50 @@ describe('GET /api/ebay/category-conditions (Sell Metadata get_item_condition_po
       assert.equal(body.condition_options[0].condition_description, 'Graded');
       assert.equal(body.condition_options[0].help_text, 'Graded by a professional grader');
       assert.equal(body.condition_options[0].requires_descriptors, true);
-      assert.equal(body.condition_options[1].requires_descriptors, false);
+      assert.equal(body.condition_options[1].requires_descriptors, true);
       assert.deepEqual(body.allowed_inventory_conditions, ['LIKE_NEW', 'USED_VERY_GOOD', 'USED_GOOD', 'NEW']);
+      assert.equal(body.schema_version, 2);
+
+      const gradedDescriptors = body.condition_options[0].condition_descriptors;
+      assert.equal(gradedDescriptors.length, 3);
+      assert.deepEqual(gradedDescriptors[0], {
+        condition_descriptor_id: '10001',
+        condition_descriptor_name: 'Professional Grader',
+        required: true,
+        mode: 'SELECTION_ONLY',
+        cardinality: 'SINGLE',
+        help_text: 'The grading company that encapsulated the card',
+        max_length: 0,
+        values: [
+          { id: '50001', content: 'PSA', help_text: '' },
+          { id: '50002', content: 'BGS', help_text: '' },
+          { id: '50003', content: 'SGC', help_text: '' }
+        ]
+      });
+      assert.equal(gradedDescriptors[1].condition_descriptor_id, '10002');
+      assert.equal(gradedDescriptors[1].condition_descriptor_name, 'Grade');
+      assert.equal(gradedDescriptors[1].required, true);
+      assert.deepEqual(gradedDescriptors[1].values[0], { id: '50011', content: '10', help_text: 'Gem Mint' });
+      assert.deepEqual(gradedDescriptors[2], {
+        condition_descriptor_id: '10003',
+        condition_descriptor_name: 'Certification Number',
+        required: false,
+        mode: 'FREE_TEXT',
+        cardinality: 'SINGLE',
+        help_text: '',
+        max_length: 12,
+        values: []
+      });
+
+      const ungradedDescriptors = body.condition_options[1].condition_descriptors;
+      assert.equal(ungradedDescriptors.length, 1);
+      assert.equal(ungradedDescriptors[0].condition_descriptor_name, 'Card Condition');
+      assert.equal(ungradedDescriptors[0].required, true);
+      assert.equal(ungradedDescriptors[0].mode, 'SELECTION_ONLY');
+      assert.equal(ungradedDescriptors[0].values.length, 4);
+      assert.equal(ungradedDescriptors[0].values[0].content, 'Near Mint or Better');
+      assert.deepEqual(body.condition_options[2].condition_descriptors, []);
+      assert.deepEqual(body.condition_options[3].condition_descriptors, []);
       assert.equal(body.requires_descriptors, true);
       assert.equal(body.fallback, false);
     } finally {
@@ -335,10 +427,11 @@ describe('GET /api/ebay/category-conditions (Sell Metadata get_item_condition_po
       assert.deepEqual(body.condition_options, []);
       assert.deepEqual(body.allowed_inventory_conditions, []);
 
-      const kvEntry = kv._store.get('ebay_cat_conditions:v1:27261');
+      const kvEntry = kv._store.get('ebay_cat_conditions:v2:27261');
       assert.ok(kvEntry, 'KV mirror must be written');
       assert.equal(kvEntry.expirationTtl, 604800);
-      const edgeEntry = edge._store.get('https://outpost.internal/api/ebay/category-conditions?category_id=27261');
+      assert.equal(JSON.parse(kvEntry.value).schema_version, 2);
+      const edgeEntry = edge._store.get('https://outpost.internal/api/ebay/category-conditions?category_id=27261&schema=v2');
       assert.ok(edgeEntry, 'Edge cache entry must be written');
       assert.match(edgeEntry.cacheControl, /max-age=604800/);
     } finally {
@@ -366,7 +459,7 @@ describe('GET /api/ebay/category-conditions (Sell Metadata get_item_condition_po
       assert.equal(body.policy_not_required, true);
       assert.equal(body.item_condition_required, false);
       assert.deepEqual(body.condition_options, []);
-      const kvEntry = kv._store.get('ebay_cat_conditions:v1:27269');
+      const kvEntry = kv._store.get('ebay_cat_conditions:v2:27269');
       assert.equal(kvEntry.expirationTtl, 604800);
     } finally {
       stub.restore();
@@ -388,7 +481,7 @@ describe('GET /api/ebay/category-conditions (Sell Metadata get_item_condition_po
       const body1 = await r1.json();
       assert.equal(body1.fallback, true);
       assert.equal(body1.policy_not_required, false);
-      assert.equal(kv._store.get('ebay_cat_conditions:v1:213').expirationTtl, 300);
+      assert.equal(kv._store.get('ebay_cat_conditions:v2:213').expirationTtl, 300);
       mode = '46003';
       const r2 = await categoryConditionsHandler({ request: makeReq('/api/ebay/category-conditions?category_id=214'), env });
       assert.equal(r2.status, 200);
@@ -414,7 +507,7 @@ describe('GET /api/ebay/category-conditions (Sell Metadata get_item_condition_po
       const body = await res.json();
       assert.equal(body.fallback, true);
       assert.equal(body.policy_not_required, false);
-      assert.equal(kv._store.get('ebay_cat_conditions:v1:27261').expirationTtl, 300);
+      assert.equal(kv._store.get('ebay_cat_conditions:v2:27261').expirationTtl, 300);
     } finally {
       stub.restore();
     }
@@ -453,9 +546,10 @@ describe('GET /api/ebay/category-conditions (Sell Metadata get_item_condition_po
     const kv = createMockKV();
     const edge = createMockEdgeCache();
     globalThis.caches = { default: edge };
-    edge._store.set('https://outpost.internal/api/ebay/category-conditions?category_id=261328', {
+    edge._store.set('https://outpost.internal/api/ebay/category-conditions?category_id=261328&schema=v2', {
       body: JSON.stringify({
         success: true,
+        schema_version: 2,
         category_id: '261328',
         condition_options: [{ condition_id: '3000', condition_description: 'Used', inventory_condition: 'USED_GOOD' }],
         allowed_inventory_conditions: ['USED_GOOD'],
@@ -482,8 +576,9 @@ describe('GET /api/ebay/category-conditions (Sell Metadata get_item_condition_po
 
   it('serves cache hits from the RATE_LIMIT_KV mirror without calling eBay', async () => {
     const kv = createMockKV();
-    await kv.put('ebay_cat_conditions:v1:261328', JSON.stringify({
+    await kv.put('ebay_cat_conditions:v2:261328', JSON.stringify({
       success: true,
+      schema_version: 2,
       category_id: '261328',
       condition_options: [{ condition_id: '3000', condition_description: 'Used', inventory_condition: 'USED_GOOD' }],
       allowed_inventory_conditions: ['USED_GOOD'],
@@ -510,9 +605,10 @@ describe('GET /api/ebay/category-conditions (Sell Metadata get_item_condition_po
     const kv = createMockKV();
     const edge = createMockEdgeCache();
     globalThis.caches = { default: edge };
-    const edgeKey = 'https://outpost.internal/api/ebay/category-conditions?category_id=261328';
+    const edgeKey = 'https://outpost.internal/api/ebay/category-conditions?category_id=261328&schema=v2';
     const staleBody = JSON.stringify({
       success: true,
+      schema_version: 2,
       category_id: '261328',
       condition_options: [{ condition_id: '3000', condition_description: 'Stale', inventory_condition: 'USED_GOOD' }],
       allowed_inventory_conditions: ['USED_GOOD'],
@@ -520,7 +616,7 @@ describe('GET /api/ebay/category-conditions (Sell Metadata get_item_condition_po
       fallback: false
     });
     edge._store.set(edgeKey, { body: staleBody, headers: { 'content-type': 'application/json' } });
-    await kv.put('ebay_cat_conditions:v1:261328', staleBody, { expirationTtl: 604800 });
+    await kv.put('ebay_cat_conditions:v2:261328', staleBody, { expirationTtl: 604800 });
 
     const stub = stubMetadataFetch({ policy: POLICY_261328 });
     try {
@@ -533,10 +629,11 @@ describe('GET /api/ebay/category-conditions (Sell Metadata get_item_condition_po
       assert.equal(body.cached, false);
       assert.equal(body.cache_layer, 'upstream');
       assert.equal(body.allowed_inventory_conditions.length, 4);
+      assert.equal(body.schema_version, 2);
       assert.equal(stub.metadataCalls().length, 1);
       assert.deepEqual(edge._deleted, [edgeKey]);
 
-      const kvEntry = kv._store.get('ebay_cat_conditions:v1:261328');
+      const kvEntry = kv._store.get('ebay_cat_conditions:v2:261328');
       assert.equal(kvEntry.expirationTtl, 604800);
       assert.equal(JSON.parse(kvEntry.value).condition_options.length, 4);
       const edgeEntry = edge._store.get(edgeKey);
@@ -560,6 +657,139 @@ describe('GET /api/ebay/category-conditions (Sell Metadata get_item_condition_po
       const body = await res.json();
       assert.equal(body.category_id, '261328');
       assert.equal(body.condition_options.length, 4);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it('never serves stale v1 cache entries and writes v2 keys instead', async () => {
+    const kv = createMockKV();
+    const edge = createMockEdgeCache();
+    globalThis.caches = { default: edge };
+    const legacyV1Body = JSON.stringify({
+      success: true,
+      category_id: '261328',
+      condition_options: [{ condition_id: '2750', condition_description: 'Graded', inventory_condition: 'LIKE_NEW' }],
+      allowed_inventory_conditions: ['LIKE_NEW'],
+      requires_descriptors: true,
+      fallback: false
+    });
+    await kv.put('ebay_cat_conditions:v1:261328', legacyV1Body, { expirationTtl: 604800 });
+    edge._store.set('https://outpost.internal/api/ebay/category-conditions?category_id=261328', {
+      body: legacyV1Body,
+      headers: { 'content-type': 'application/json' }
+    });
+    const stub = stubMetadataFetch({ policy: POLICY_261328 });
+    try {
+      const res = await categoryConditionsHandler({
+        request: makeReq('/api/ebay/category-conditions?category_id=261328'),
+        env: makeEnv(kv)
+      });
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.cached, false);
+      assert.equal(body.cache_layer, 'upstream');
+      assert.equal(body.schema_version, 2);
+      assert.equal(stub.metadataCalls().length, 1);
+      const v2Entry = kv._store.get('ebay_cat_conditions:v2:261328');
+      assert.ok(v2Entry, 'v2 KV entry must be written');
+      assert.equal(JSON.parse(v2Entry.value).condition_options[0].condition_descriptors.length, 3);
+      assert.ok(edge._store.get('https://outpost.internal/api/ebay/category-conditions?category_id=261328&schema=v2'));
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it('requires schema_version 2 on both cache-hit layers', async () => {
+    const kv = createMockKV();
+    const edge = createMockEdgeCache();
+    globalThis.caches = { default: edge };
+    const legacyBody = JSON.stringify({
+      success: true,
+      category_id: '261328',
+      condition_options: [{ condition_id: '3000', condition_description: 'Legacy', inventory_condition: 'USED_GOOD' }],
+      allowed_inventory_conditions: ['USED_GOOD'],
+      requires_descriptors: false,
+      fallback: false
+    });
+    edge._store.set('https://outpost.internal/api/ebay/category-conditions?category_id=261328&schema=v2', {
+      body: legacyBody,
+      headers: { 'content-type': 'application/json' }
+    });
+    await kv.put('ebay_cat_conditions:v2:261328', legacyBody, { expirationTtl: 604800 });
+    const stub = stubMetadataFetch({ policy: POLICY_261328 });
+    try {
+      const res = await categoryConditionsHandler({
+        request: makeReq('/api/ebay/category-conditions?category_id=261328'),
+        env: makeEnv(kv)
+      });
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.cached, false);
+      assert.equal(body.schema_version, 2);
+      assert.equal(stub.metadataCalls().length, 1);
+      assert.equal(body.condition_options[0].condition_descriptors.length, 3);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  it('normalizes snake_case descriptors and defaults mode, cardinality, and required flags', async () => {
+    const stub = stubMetadataFetch({
+      policy: {
+        itemConditionPolicies: [
+          {
+            category_id: '261328',
+            item_condition_required: true,
+            condition_options: [
+              {
+                condition_id: '2750',
+                condition_description: 'Graded',
+                condition_descriptors: [
+                  {
+                    condition_descriptor_id: '10001',
+                    condition_descriptor_name: 'Professional Grader',
+                    condition_descriptor_values: [
+                      { condition_descriptor_value_id: '50001', condition_descriptor_value_content: 'PSA' }
+                    ]
+                  },
+                  {
+                    condition_descriptor_id: '10003',
+                    condition_descriptor_name: 'Certification Number',
+                    condition_descriptor_constraint: { mode: 'FREE_TEXT', maxLength: 999 }
+                  },
+                  { condition_descriptor_name: 'Descriptor Without Id' }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    });
+    try {
+      const res = await categoryConditionsHandler({
+        request: makeReq('/api/ebay/category-conditions?category_id=261328'),
+        env: makeEnv()
+      });
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      const defs = body.condition_options[0].condition_descriptors;
+      assert.equal(defs.length, 2);
+      assert.deepEqual(defs[0], {
+        condition_descriptor_id: '10001',
+        condition_descriptor_name: 'Professional Grader',
+        required: true,
+        mode: 'SELECTION_ONLY',
+        cardinality: 'SINGLE',
+        help_text: '',
+        max_length: 0,
+        values: [{ id: '50001', content: 'PSA', help_text: '' }]
+      });
+      assert.equal(defs[1].condition_descriptor_id, '10003');
+      assert.equal(defs[1].mode, 'FREE_TEXT');
+      assert.equal(defs[1].required, false);
+      assert.equal(defs[1].max_length, 200);
+      assert.deepEqual(defs[1].values, []);
     } finally {
       stub.restore();
     }

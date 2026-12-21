@@ -384,6 +384,8 @@ export const CLIENT_SETTABLE_ATTR_KEYS = Object.freeze([
   'shipping_policy',
   'return_policy',
   'channel_meta',
+  // Phase 3b: eBay conditionDescriptors selections (Graded 2750 / Ungraded 4000)
+  'condition_descriptors',
   // Phase 2: shipping logistics, UPC, and post-acquisition add-on cost keys
   ...PHASE2_ATTR_KEYS
 ]);

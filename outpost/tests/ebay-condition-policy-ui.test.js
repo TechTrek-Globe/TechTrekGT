@@ -16,9 +16,10 @@ import {
   pickAllowedConditionEnum,
   buildConditionPolicyOptions,
   matchConditionOption,
-  pickAllowedConditionLabel
+  pickAllowedConditionLabel,
+  matchDescriptorValueId
 } from '../functions/utils/ebayConditionPolicy.js';
-import { ITEM_CONDITIONS } from '../functions/utils/itemTypeSchema.js';
+import { ITEM_CONDITIONS, CLIENT_SETTABLE_ATTR_KEYS } from '../functions/utils/itemTypeSchema.js';
 import * as tokenHelper from '../functions/api/ebay/tokenHelper.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -230,6 +231,139 @@ describe('Shared eBay condition policy helpers', () => {
     assert.equal(options[1].condition_id, '1500');
   });
 
+  test('normalizeConditionPolicy reads nested conditionDescriptorConstraint for mode, cardinality, usage, and maxLength', () => {
+    const policy = normalizeConditionPolicy({
+      itemConditionPolicies: [{
+        categoryId: '261328',
+        itemConditionRequired: true,
+        itemConditions: [
+          {
+            conditionId: '2750',
+            conditionDescription: 'Graded',
+            conditionDescriptors: [
+              {
+                conditionDescriptorId: '10001',
+                conditionDescriptorName: 'Professional Grader',
+                conditionDescriptorHelpText: 'Grading company',
+                conditionDescriptorValues: [
+                  { conditionDescriptorValueId: '50001', conditionDescriptorValueName: 'PSA', conditionDescriptorValueHelpText: 'Leading grader' },
+                  { conditionDescriptorValueId: '50002', conditionDescriptorValueContent: 'BGS' }
+                ],
+                conditionDescriptorConstraint: { mode: 'SELECTION_ONLY', cardinality: 'MULTI', usage: 'REQUIRED' }
+              },
+              {
+                conditionDescriptorId: '10003',
+                conditionDescriptorName: 'Certification Number',
+                conditionDescriptorHelpText: 'Slab cert number',
+                conditionDescriptorConstraint: { mode: 'FREE_TEXT', cardinality: 'SINGLE', usage: 'OPTIONAL', maxLength: 12 }
+              }
+            ]
+          },
+          {
+            conditionId: '4000',
+            conditionDescription: 'Ungraded',
+            conditionDescriptors: [
+              {
+                conditionDescriptorId: '40001',
+                conditionDescriptorName: 'Card Condition',
+                conditionDescriptorValues: [
+                  { conditionDescriptorValueId: '400011', conditionDescriptorValueName: 'Near Mint or Better' }
+                ]
+              },
+              { conditionDescriptorName: 'Descriptor without an id' }
+            ]
+          }
+        ]
+      }]
+    });
+
+    const graded = policy.condition_options[0].condition_descriptors;
+    assert.equal(graded.length, 2);
+    assert.deepEqual(graded[0], {
+      condition_descriptor_id: '10001',
+      condition_descriptor_name: 'Professional Grader',
+      required: true,
+      mode: 'SELECTION_ONLY',
+      cardinality: 'MULTI',
+      help_text: 'Grading company',
+      max_length: 0,
+      values: [
+        { id: '50001', content: 'PSA', help_text: 'Leading grader' },
+        { id: '50002', content: 'BGS', help_text: '' }
+      ]
+    });
+    assert.deepEqual(graded[1], {
+      condition_descriptor_id: '10003',
+      condition_descriptor_name: 'Certification Number',
+      required: false,
+      mode: 'FREE_TEXT',
+      cardinality: 'SINGLE',
+      help_text: 'Slab cert number',
+      max_length: 12,
+      values: []
+    });
+
+    const ungraded = policy.condition_options[1].condition_descriptors;
+    assert.equal(ungraded.length, 1, 'descriptors without an id must be dropped');
+    assert.equal(ungraded[0].condition_descriptor_id, '40001');
+    assert.equal(ungraded[0].mode, 'SELECTION_ONLY', 'mode defaults to SELECTION_ONLY when values exist');
+    assert.equal(ungraded[0].cardinality, 'SINGLE');
+    assert.equal(ungraded[0].required, true, 'SELECTION_ONLY descriptors on 4000 default to required');
+  });
+
+  test('buildConditionPolicyOptions forwards condition_descriptors per option', () => {
+    const policy = normalizeConditionPolicy({
+      itemConditionPolicies: [{
+        categoryId: '261328',
+        itemConditionRequired: true,
+        itemConditions: [
+          {
+            conditionId: '2750',
+            conditionDescription: 'Graded',
+            conditionDescriptors: [
+              {
+                conditionDescriptorId: '10001',
+                conditionDescriptorName: 'Professional Grader',
+                conditionDescriptorValues: [{ conditionDescriptorValueId: '50001', conditionDescriptorValueName: 'PSA' }]
+              }
+            ]
+          },
+          { conditionId: '3000', conditionDescription: 'Used' }
+        ]
+      }]
+    });
+    const options = buildConditionPolicyOptions(policy);
+    assert.equal(options[0].condition_descriptors.length, 1);
+    assert.equal(options[0].condition_descriptors[0].condition_descriptor_name, 'Professional Grader');
+    assert.equal(options[0].condition_descriptors[0].values[0].content, 'PSA');
+    assert.deepEqual(options[1].condition_descriptors, []);
+  });
+
+  test('matchDescriptorValueId prefers exact content, then id, then a leading token prefix', () => {
+    const values = [
+      { id: '50011', content: '10', help_text: '' },
+      { id: '50012', content: '9.5', help_text: '' },
+      { id: '50013', content: '10 GEM MT', help_text: '' }
+    ];
+    assert.equal(matchDescriptorValueId(values, ['10']), '50011');
+    assert.equal(matchDescriptorValueId(values, ['9.5']), '50012');
+    assert.equal(matchDescriptorValueId([{ id: '50013', content: '10 GEM MT' }], ['10']), '50013');
+    assert.equal(matchDescriptorValueId([{ id: 'psa', content: 'Professional Sports Authenticator' }], ['PSA']), 'psa');
+    assert.equal(
+      matchDescriptorValueId([{ id: '50001', content: 'PSA' }, { id: '50009', content: 'PSA/DNA' }], ['PSA']),
+      '50001'
+    );
+    assert.equal(matchDescriptorValueId(values, ['']), '');
+    assert.equal(matchDescriptorValueId([], ['10']), '');
+  });
+
+  test('CLIENT_SETTABLE_ATTR_KEYS allows condition_descriptors and keeps server-managed keys excluded', () => {
+    assert.ok(CLIENT_SETTABLE_ATTR_KEYS.includes('condition_descriptors'));
+    for (const key of ['sale_price', 'sold_at', 'source', 'ebay_order_id', 'outpost_liquidated']) {
+      assert.equal(CLIENT_SETTABLE_ATTR_KEYS.includes(key), false, `${key} must never be client-settable`);
+    }
+  });
+
   test('label collision regression: Like New is disallowed when only NEW_OTHER is allowed', () => {
     const policy = normalizeConditionPolicy({
       itemConditionPolicies: [{
@@ -331,6 +465,69 @@ describe('Category condition policy frontend wiring (source-level)', () => {
     );
   });
 
+  test('ListingCopyModal wires Phase 3b descriptor state, prefill, save, and publish payload', () => {
+    const source = readOutpostFile('src/components/ListingCopyModal.jsx');
+    for (const token of [
+      'conditionDescriptorValues',
+      'conditionDescriptorInfo',
+      'descriptorTouchedRef',
+      'lastDescriptorConditionIdRef',
+      'matchedConditionDescriptorId',
+      'conditionDescriptorDefs',
+      'conditionDescriptorPayload',
+      'missingDescriptorNames',
+      'condition_descriptors: conditionDescriptorPayload',
+      'condition_descriptor_required_ids: requiredDescriptorIds',
+      'mergedAttributes.condition_descriptors = conditionDescriptorPayload',
+      'mergedAttributes.condition_descriptors = null',
+      'matchDescriptorValueId',
+      'Missing required eBay condition details',
+      'conditionDescriptorDefs={conditionDescriptorDefs}',
+      'conditionDescriptorValues={conditionDescriptorValues}',
+      'conditionDescriptorInfo={conditionDescriptorInfo}',
+      'onDescriptorValueChange={handleDescriptorValueChange}',
+      'onDescriptorInfoChange={handleDescriptorInfoChange}',
+      'missingDescriptorNames={missingDescriptorNames}',
+      "matchedConditionDescriptorId !== '2750'",
+      'persistedDescriptors.condition_id'
+    ]) {
+      assert.ok(source.includes(token), `ListingCopyModal.jsx must include ${token}`);
+    }
+    assert.ok(
+      source.includes('if (conditionDescriptorDefs.length > 0 && missingDescriptorNames.length > 0)'),
+      'publish must be blocked before any network call when required descriptors are missing'
+    );
+    assert.ok(
+      source.includes('previousId && previousId !== matchedConditionDescriptorId'),
+      'descriptor maps must only clear when the previous condition id is non-empty and differs'
+    );
+  });
+
+  test('ListingDetailsForm renders the compact descriptor sub-form with responsive safety', () => {
+    const source = readOutpostFile('src/components/listing/ListingDetailsForm.jsx');
+    for (const token of [
+      'conditionDescriptorDefs = []',
+      'conditionDescriptorValues',
+      'conditionDescriptorInfo',
+      'onDescriptorValueChange',
+      'onDescriptorInfoChange',
+      'missingDescriptorNames = []',
+      'hasConditionDescriptors',
+      'bg-slate-950/70 border border-slate-800',
+      'eBay Condition Details',
+      'mode === \'FREE_TEXT\'',
+      "cardinality === 'MULTI'",
+      'maxLength={def?.max_length || 64}',
+      'multiple={isMulti}',
+      'Required eBay condition details missing:',
+      'eBay condition details are ready and will be sent with the listing.',
+      '!hasConditionDescriptors',
+      'min-w-0 break-words'
+    ]) {
+      assert.ok(source.includes(token), `ListingDetailsForm.jsx must include ${token}`);
+    }
+  });
+
   test('ListingDetailsForm renders dynamic policy options and policy badges', () => {
     const source = readOutpostFile('src/components/listing/ListingDetailsForm.jsx');
     for (const token of [
@@ -387,6 +584,24 @@ describe('Category condition policy frontend wiring (source-level)', () => {
       policyMemoIndex < earlyReturnIndex,
       `policyOptions useMemo (line ${policyMemoIndex + 1}) must run before the early return (line ${earlyReturnIndex + 1})`
     );
+
+    // Phase 3b descriptor hooks must also stay above the early return.
+    for (const marker of [
+      'const matchedPolicyOption = useMemo(',
+      'const conditionDescriptorDefs = useMemo(',
+      'const conditionDescriptorPayload = useMemo(',
+      'descriptorTouchedRef.current.add(id);'
+    ]) {
+      const markerIndex = modalLines.findIndex(line => line.includes(marker));
+      assert.ok(markerIndex !== -1, `ListingCopyModal.jsx must include ${marker}`);
+      const isHook = marker.includes('useMemo(');
+      if (isHook) {
+        assert.ok(
+          markerIndex < earlyReturnIndex,
+          `${marker} (line ${markerIndex + 1}) must run before the early return (line ${earlyReturnIndex + 1})`
+        );
+      }
+    }
   });
 
   test('worker registers GET /api/ebay/category-conditions with session auth', () => {
@@ -406,8 +621,11 @@ describe('Category condition policy frontend wiring (source-level)', () => {
       'src/utils/auctionApi.js',
       'src/components/ListingCopyModal.jsx',
       'src/components/listing/ListingDetailsForm.jsx',
+      'functions/utils/itemTypeSchema.js',
       'tests/ebay-category-conditions.test.js',
-      'tests/ebay-condition-policy-ui.test.js'
+      'tests/ebay-condition-policy-ui.test.js',
+      'tests/ebay-create-listing.test.js',
+      'tests/ebay-phase2c-inventory-writes.test.js'
     ];
     const offenders = files.filter(relativePath => readOutpostFile(relativePath).includes('\u2014'));
     assert.deepEqual(offenders, []);

@@ -190,6 +190,163 @@ function hasDescriptorRequirement(option) {
   return flag === true || flag === 'true';
 }
 
+const CARD_DESCRIPTOR_CONDITION_IDS = new Set(['2750', '4000']);
+const MAX_DESCRIPTOR_TEXT_LENGTH = 200;
+
+function descriptorText(value) {
+  return String(value == null ? '' : value).trim();
+}
+
+function parseDescriptorRequiredFlag(raw) {
+  if (raw === true) return true;
+  if (raw === false) return false;
+  const text = descriptorText(raw).toUpperCase();
+  if (!text) return null;
+  if (text === 'REQUIRED' || text === 'TRUE' || text === 'MANDATORY') return true;
+  if (text === 'OPTIONAL' || text === 'RECOMMENDED' || text === 'FALSE' || text === 'NONE') return false;
+  return null;
+}
+
+function normalizeDescriptorValue(rawValue) {
+  if (!rawValue || typeof rawValue !== 'object') return null;
+  const id = descriptorText(firstDefined(rawValue, [
+    'conditionDescriptorValueId',
+    'condition_descriptor_value_id',
+    'valueId',
+    'value_id',
+    'id'
+  ]));
+  const content = descriptorText(firstDefined(rawValue, [
+    'conditionDescriptorValueName',
+    'conditionDescriptorValueContent',
+    'condition_descriptor_value_name',
+    'condition_descriptor_value_content',
+    'valueName',
+    'value_name',
+    'name',
+    'content'
+  ])) || id;
+  if (!id && !content) return null;
+  return {
+    id: id || content,
+    content,
+    help_text: descriptorText(firstDefined(rawValue, [
+      'conditionDescriptorValueHelpText',
+      'condition_descriptor_value_help_text',
+      'valueHelpText',
+      'helpText',
+      'help_text'
+    ]))
+  };
+}
+
+/**
+ * Normalizes the conditionDescriptors of one itemConditions entry. The eBay Metadata schema nests
+ * mode, cardinality, usage, and maxLength under conditionDescriptorConstraint, so the nested
+ * constraint object is read first and top-level camelCase or snake_case keys are fallbacks.
+ */
+function normalizeConditionDescriptors(option, optionConditionId) {
+  const rawDescriptors = firstDefined(option, [
+    'conditionDescriptors',
+    'condition_descriptors',
+    'conditionDescriptorConstraints',
+    'condition_descriptor_constraints'
+  ]);
+  if (!rawDescriptors || typeof rawDescriptors !== 'object') return [];
+  const entries = Array.isArray(rawDescriptors) ? rawDescriptors : Object.values(rawDescriptors);
+  const normalized = [];
+  const seen = new Set();
+
+  for (const entry of entries) {
+    if (!entry || typeof entry !== 'object') continue;
+    const constraint = entry.conditionDescriptorConstraint && typeof entry.conditionDescriptorConstraint === 'object'
+      ? entry.conditionDescriptorConstraint
+      : (entry.condition_descriptor_constraint && typeof entry.condition_descriptor_constraint === 'object'
+        ? entry.condition_descriptor_constraint
+        : {});
+    const id = descriptorText(firstDefined(entry, [
+      'conditionDescriptorId',
+      'condition_descriptor_id',
+      'descriptorId',
+      'id'
+    ]));
+    if (!id || seen.has(id)) continue;
+
+    const rawValues = firstDefined(entry, [
+      'conditionDescriptorValues',
+      'condition_descriptor_values',
+      'descriptorValues',
+      'values'
+    ]);
+    const rawValueList = Array.isArray(rawValues)
+      ? rawValues
+      : ((rawValues && typeof rawValues === 'object') ? Object.values(rawValues) : []);
+    const values = rawValueList.map(normalizeDescriptorValue).filter(Boolean);
+
+    const rawMode = descriptorText(
+      firstDefined(constraint, ['mode', 'conditionDescriptorMode', 'condition_descriptor_mode'])
+      ?? firstDefined(entry, ['conditionDescriptorMode', 'condition_descriptor_mode', 'mode'])
+    ).toUpperCase();
+    const mode = (rawMode === 'SELECTION_ONLY' || rawMode === 'FREE_TEXT')
+      ? rawMode
+      : (values.length > 0 ? 'SELECTION_ONLY' : 'FREE_TEXT');
+
+    const rawCardinality = descriptorText(
+      firstDefined(constraint, ['cardinality', 'conditionDescriptorCardinality', 'condition_descriptor_cardinality'])
+      ?? firstDefined(entry, ['conditionDescriptorCardinality', 'condition_descriptor_cardinality', 'cardinality'])
+    ).toUpperCase();
+    const cardinality = (rawCardinality === 'SINGLE' || rawCardinality === 'MULTI') ? rawCardinality : 'SINGLE';
+
+    const rawUsage = firstDefined(constraint, ['usage', 'conditionDescriptorUsage', 'condition_descriptor_usage', 'required'])
+      ?? firstDefined(entry, [
+        'conditionDescriptorUsage',
+        'condition_descriptor_usage',
+        'conditionDescriptorRequired',
+        'condition_descriptor_required',
+        'usage',
+        'required',
+        'isRequired'
+      ]);
+    const parsedRequired = parseDescriptorRequiredFlag(rawUsage);
+    const required = parsedRequired === null
+      ? (mode === 'SELECTION_ONLY' && CARD_DESCRIPTOR_CONDITION_IDS.has(optionConditionId))
+      : parsedRequired;
+
+    const rawMaxLength = firstDefined(constraint, ['maxLength', 'max_length'])
+      ?? firstDefined(entry, ['conditionDescriptorMaxLength', 'maxLength', 'max_length']);
+    const parsedMaxLength = Number(rawMaxLength);
+    const maxLength = Number.isFinite(parsedMaxLength) && parsedMaxLength > 0
+      ? Math.min(Math.trunc(parsedMaxLength), MAX_DESCRIPTOR_TEXT_LENGTH)
+      : 0;
+
+    const name = descriptorText(firstDefined(entry, [
+      'conditionDescriptorName',
+      'condition_descriptor_name',
+      'descriptorName',
+      'name'
+    ])) || id;
+
+    seen.add(id);
+    normalized.push({
+      condition_descriptor_id: id,
+      condition_descriptor_name: name,
+      required,
+      mode,
+      cardinality,
+      help_text: descriptorText(firstDefined(entry, [
+        'conditionDescriptorHelpText',
+        'condition_descriptor_help_text',
+        'helpText',
+        'help_text'
+      ])),
+      max_length: maxLength,
+      values
+    });
+  }
+
+  return normalized;
+}
+
 /**
  * Normalizes a Sell Metadata get_item_condition_policies response (or a single policy)
  * into the Outpost policy shape. Tolerates camelCase and snake_case raw keys.
@@ -234,7 +391,8 @@ export function normalizeConditionPolicy(raw) {
     const helpText = String(
       firstDefined(option, ['conditionHelpText', 'helpText', 'help_text', 'condition_help_text']) || ''
     ).trim();
-    const requiresDescriptors = hasDescriptorRequirement(option);
+    const conditionDescriptors = normalizeConditionDescriptors(option, conditionId);
+    const requiresDescriptors = hasDescriptorRequirement(option) || conditionDescriptors.length > 0;
     const inventoryCondition = (conditionId && INVENTORY_CONDITION_BY_ID[conditionId])
       || resolveInventoryConditionEnum(conditionId || null, description);
 
@@ -244,7 +402,8 @@ export function normalizeConditionPolicy(raw) {
       inventory_condition: inventoryCondition,
       usage,
       help_text: helpText,
-      requires_descriptors: requiresDescriptors
+      requires_descriptors: requiresDescriptors,
+      condition_descriptors: conditionDescriptors
     });
     if (!allowed.includes(inventoryCondition)) allowed.push(inventoryCondition);
   }
@@ -322,10 +481,42 @@ export function buildConditionPolicyOptions(policy) {
       inventory_condition: enumValue,
       condition_id: /^\d{1,14}$/.test(conditionId) ? conditionId : '',
       condition_description: description,
-      requires_descriptors: Boolean(option.requires_descriptors)
+      requires_descriptors: Boolean(option.requires_descriptors),
+      condition_descriptors: Array.isArray(option.condition_descriptors) ? option.condition_descriptors : []
     });
   }
   return mapped;
+}
+
+/**
+ * Finds the descriptor value id that best matches one of the candidate texts. Exact
+ * case-insensitive content match wins, then an id match, then a leading token prefix match
+ * (for example '10' matching '10 GEM MT'). Returns '' when nothing matches.
+ */
+export function matchDescriptorValueId(values, candidates = []) {
+  const list = Array.isArray(values) ? values : [];
+  if (list.length === 0) return '';
+  const texts = (Array.isArray(candidates) ? candidates : [candidates])
+    .map(candidate => String(candidate == null ? '' : candidate).trim().toLowerCase())
+    .filter(Boolean);
+  if (texts.length === 0) return '';
+
+  for (const text of texts) {
+    const exact = list.find(value => String(value?.content ?? '').trim().toLowerCase() === text);
+    if (exact?.id) return String(exact.id);
+  }
+  for (const text of texts) {
+    const byId = list.find(value => String(value?.id ?? '').trim().toLowerCase() === text);
+    if (byId?.id) return String(byId.id);
+  }
+  for (const text of texts) {
+    const prefix = list.find(value => {
+      const content = String(value?.content ?? '').trim().toLowerCase();
+      return content.startsWith(`${text} `) || content.startsWith(`${text}(`) || content.startsWith(`${text}/`);
+    });
+    if (prefix?.id) return String(prefix.id);
+  }
+  return '';
 }
 
 const SPECIALIZED_CONDITION_LABELS = new Set(['graded', 'ungraded']);

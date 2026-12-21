@@ -8,14 +8,15 @@ import { emptyConditionPolicy } from '../../utils/ebayConditionPolicy.js';
 const CONDITIONS_CACHE_TTL_SECONDS = 604800; // 7 days
 const CONDITIONS_FALLBACK_TTL_SECONDS = 300; // 5 minutes for empty fallback policies
 const EDGE_CACHE_ORIGIN = 'https://outpost.internal';
-const KV_KEY_PREFIX = 'ebay_cat_conditions:v1:';
+const KV_KEY_PREFIX = 'ebay_cat_conditions:v2:';
+const CACHE_SCHEMA_VERSION = 2;
 
 function getEdgeCache() {
   return (typeof caches !== 'undefined' && caches && caches.default) ? caches.default : null;
 }
 
 function buildEdgeCacheKey(categoryId) {
-  return `${EDGE_CACHE_ORIGIN}/api/ebay/category-conditions?category_id=${categoryId}`;
+  return `${EDGE_CACHE_ORIGIN}/api/ebay/category-conditions?category_id=${categoryId}&schema=v2`;
 }
 
 /**
@@ -24,7 +25,9 @@ function buildEdgeCacheKey(categoryId) {
  * Queries eBay Sell Metadata API get_item_condition_policies for EBAY_US using the
  * api_scope application token. Dual-layer cache: caches.default synthetic GET key
  * (7 days, 300s for fallback) plus a fail-open RATE_LIMIT_KV mirror under
- * ebay_cat_conditions:v1:<categoryId>. force=1 clears both layers before refetching.
+ * ebay_cat_conditions:v2:<categoryId>. force=1 clears both layers before refetching.
+ * Schema v2 carries per-option condition_descriptors definitions and stamps schema_version 2
+ * so pre-Phase-3b cached bodies without descriptor definitions are never served.
  */
 export async function onRequestGet(context) {
   const { request, env } = context;
@@ -63,7 +66,7 @@ export async function onRequestGet(context) {
           const cachedRes = await edgeCache.match(edgeKeyRequest);
           if (cachedRes) {
             const cachedBody = await cachedRes.json().catch(() => null);
-            if (cachedBody && Array.isArray(cachedBody.condition_options)) {
+            if (cachedBody && Number(cachedBody.schema_version) === CACHE_SCHEMA_VERSION && Array.isArray(cachedBody.condition_options)) {
               return ok({ ...cachedBody, cached: true, cache_layer: 'cache_api' });
             }
           }
@@ -75,7 +78,7 @@ export async function onRequestGet(context) {
       if (env?.RATE_LIMIT_KV) {
         try {
           const cached = await env.RATE_LIMIT_KV.get(kvKey, { type: 'json' });
-          if (cached && Array.isArray(cached.condition_options)) {
+          if (cached && Number(cached.schema_version) === CACHE_SCHEMA_VERSION && Array.isArray(cached.condition_options)) {
             return ok({ ...cached, cached: true, cache_layer: 'kv' });
           }
         } catch (_) {
@@ -104,6 +107,7 @@ export async function onRequestGet(context) {
 
       const responseBody = {
         success: true,
+        schema_version: CACHE_SCHEMA_VERSION,
         category_id: cleanCategoryId,
         marketplace_id: 'EBAY_US',
         token_type: tokenType,

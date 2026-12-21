@@ -8,6 +8,60 @@ import { generateEbayCopy } from '../../../src/utils/listingCopyGenerator.js';
 import { resolveDefaultItemCondition, resolveDefaultConditionNotes } from '../../../src/utils/itemCategories.js';
 import { INVENTORY_CONDITION_ENUMS } from '../../utils/ebayConditionPolicy.js';
 
+const DESCRIPTOR_ID_PATTERN = /^\d{1,14}$/;
+const MAX_DESCRIPTOR_ENTRIES = 12;
+const MAX_DESCRIPTOR_VALUES = 5;
+const MAX_DESCRIPTOR_TEXT = 200;
+
+/**
+ * Validates the modal condition descriptor payload { condition_id, values, additional_info }.
+ * Returns the pruned object, or null when any descriptor id or value is invalid.
+ */
+function sanitizeConditionDescriptors(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const rawValues = raw.values == null ? {} : raw.values;
+  const rawInfo = raw.additional_info == null ? {} : raw.additional_info;
+  if (typeof rawValues !== 'object' || Array.isArray(rawValues)) return null;
+  if (typeof rawInfo !== 'object' || Array.isArray(rawInfo)) return null;
+
+  const values = {};
+  const additionalInfo = {};
+  for (const [key, value] of Object.entries(rawValues)) {
+    const id = String(key == null ? '' : key).trim();
+    if (!DESCRIPTOR_ID_PATTERN.test(id)) return null;
+    if (Array.isArray(value)) {
+      if (value.length > MAX_DESCRIPTOR_VALUES) return null;
+      const list = value.map(v => String(v == null ? '' : v).trim()).filter(Boolean);
+      if (list.length === 0) continue;
+      if (list.some(v => v.length > MAX_DESCRIPTOR_TEXT)) return null;
+      values[id] = list;
+    } else {
+      if (value != null && typeof value === 'object') return null;
+      const text = String(value == null ? '' : value).trim();
+      if (!text) continue;
+      if (text.length > MAX_DESCRIPTOR_TEXT) return null;
+      values[id] = text;
+    }
+  }
+  for (const [key, value] of Object.entries(rawInfo)) {
+    const id = String(key == null ? '' : key).trim();
+    if (!DESCRIPTOR_ID_PATTERN.test(id)) return null;
+    if (value != null && typeof value === 'object') return null;
+    const text = String(value == null ? '' : value).trim();
+    if (!text) continue;
+    if (text.length > MAX_DESCRIPTOR_TEXT) return null;
+    additionalInfo[id] = text;
+  }
+
+  const descriptorIds = new Set([...Object.keys(values), ...Object.keys(additionalInfo)]);
+  if (descriptorIds.size > MAX_DESCRIPTOR_ENTRIES) return null;
+  const cleanConditionId = String(raw.condition_id == null ? '' : raw.condition_id).trim();
+  if (cleanConditionId && !DESCRIPTOR_ID_PATTERN.test(cleanConditionId)) return null;
+  const sanitized = { values, additional_info: additionalInfo };
+  if (cleanConditionId) sanitized.condition_id = cleanConditionId;
+  return sanitized;
+}
+
 /**
  * POST /api/ebay/create-listing
  *
@@ -34,6 +88,8 @@ import { INVENTORY_CONDITION_ENUMS } from '../../utils/ebayConditionPolicy.js';
  *   condition_enum?: string - Sell Inventory condition enum (for example USED_EXCELLENT)
  *   condition_description?: string - buyer-facing condition description (max 1000 chars)
  *   condition_policy_allowed?: string[] - Inventory enums allowed by the category condition policy
+ *   condition_descriptors?: object|null - modal eBay condition descriptor selections
+ *   condition_descriptor_required_ids?: string[] - descriptor ids required by the matched option
  */
 export async function onRequestPost(context) {
   const { request, env } = context;
@@ -143,6 +199,44 @@ export async function onRequestPost(context) {
         .map(v => String(v || '').trim().toUpperCase())
         .filter(v => INVENTORY_CONDITION_ENUMS.includes(v)))).slice(0, 50)
       : [];
+
+    // 5e. Phase 3b: optional eBay condition descriptor selections (Graded 2750 / Ungraded 4000)
+    const hasBodyDescriptors = Object.prototype.hasOwnProperty.call(body, 'condition_descriptors');
+    const rawBodyDescriptors = hasBodyDescriptors ? body.condition_descriptors : undefined;
+    if (rawBodyDescriptors !== null && rawBodyDescriptors !== undefined
+      && (typeof rawBodyDescriptors !== 'object' || Array.isArray(rawBodyDescriptors))) {
+      return err('condition_descriptors must be an object of descriptor ids to values, or null.', 400);
+    }
+    const sanitizedBodyDescriptors = rawBodyDescriptors && typeof rawBodyDescriptors === 'object'
+      ? sanitizeConditionDescriptors(rawBodyDescriptors)
+      : null;
+    if (rawBodyDescriptors && typeof rawBodyDescriptors === 'object' && !sanitizedBodyDescriptors) {
+      return err('condition_descriptors contains an invalid descriptor id or value.', 400);
+    }
+    const requiredDescriptorIds = Array.isArray(body.condition_descriptor_required_ids)
+      ? Array.from(new Set(body.condition_descriptor_required_ids
+        .map(v => String(v == null ? '' : v).trim())
+        .filter(v => DESCRIPTOR_ID_PATTERN.test(v)))).slice(0, MAX_DESCRIPTOR_ENTRIES)
+      : [];
+    if (requiredDescriptorIds.length > 0) {
+      const presentValues = sanitizedBodyDescriptors ? sanitizedBodyDescriptors.values : {};
+      const presentInfo = sanitizedBodyDescriptors ? sanitizedBodyDescriptors.additional_info : {};
+      const missingDescriptorIds = requiredDescriptorIds.filter(id => {
+        const rawValue = presentValues[id];
+        const hasValue = Array.isArray(rawValue)
+          ? rawValue.some(v => String(v || '').trim())
+          : Boolean(String(rawValue == null ? '' : rawValue).trim());
+        const hasInfo = Boolean(String(presentInfo[id] == null ? '' : presentInfo[id]).trim());
+        return !hasValue && !hasInfo;
+      });
+      if (missingDescriptorIds.length > 0) {
+        return ok({
+          success: false,
+          error: `Missing required eBay condition details for descriptor ids: ${missingDescriptorIds.join(', ')}.`,
+          code: 'EBAY_CONDITION_DESCRIPTORS_REQUIRED'
+        }, 400);
+      }
+    }
 
     // 6. Resolve HTML Description & Title
     let descriptionHtml = String(body.description_html || '').trim();
@@ -257,6 +351,11 @@ export async function onRequestPost(context) {
       conditionEnum: rawConditionEnum || undefined,
       conditionDescription: bodyConditionDescription || String(item.condition_notes || '').trim() || String(attrs.condition_subheader || '').trim() || undefined,
       conditionPolicyEnums: conditionPolicyEnums.length > 0 ? conditionPolicyEnums : undefined,
+      conditionDescriptors: hasBodyDescriptors
+        ? sanitizedBodyDescriptors
+        : (attrs.condition_descriptors === undefined || attrs.condition_descriptors === null
+          ? undefined
+          : attrs.condition_descriptors),
       category: item.category,
       categoryId: body.category_id || item.category_id || attrs.category_id,
       imageUrl: pictureUrls[0] || null,

@@ -914,8 +914,41 @@ function buildInventoryAspects(listingData = {}, cleanSku = '') {
   return aspects;
 }
 
+/**
+ * Serializes stored Outpost condition descriptor selections into the eBay Sell Inventory
+ * ConditionDescriptor array sorted by numeric descriptor id. SELECTION_ONLY entries emit
+ * { name, values } and FREE_TEXT entries emit { name, additionalInfo } with values omitted.
+ */
+export function buildInventoryConditionDescriptors(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return [];
+  const valuesMap = input.values && typeof input.values === 'object' ? input.values : {};
+  const infoMap = input.additional_info && typeof input.additional_info === 'object' ? input.additional_info : {};
+  const ids = new Set([...Object.keys(valuesMap), ...Object.keys(infoMap)]);
+  const entries = [];
+  for (const rawId of ids) {
+    const name = String(rawId == null ? '' : rawId).trim();
+    if (!/^\d{1,14}$/.test(name)) continue;
+    const rawValue = valuesMap[rawId];
+    const valueList = (Array.isArray(rawValue) ? rawValue : [rawValue])
+      .map(v => String(v == null ? '' : v).trim())
+      .filter(Boolean)
+      .slice(0, 5);
+    const additionalInfo = String(infoMap[rawId] == null ? '' : infoMap[rawId]).trim().slice(0, 100);
+    if (valueList.length > 0) {
+      entries.push({ id: name, descriptor: { name, values: valueList } });
+    } else if (additionalInfo) {
+      entries.push({ id: name, descriptor: { name, additionalInfo } });
+    }
+  }
+  entries.sort((a, b) => {
+    if (a.id === b.id) return 0;
+    return Number(a.id) - Number(b.id);
+  });
+  return entries.map(entry => entry.descriptor);
+}
+
 /** Builds the PUT /sell/inventory/v1/inventory_item/{sku} payload for a new listing. */
-function buildInventoryItemPayload({ title, descriptionHtml, pictureUrls, quantity, conditionEnum, conditionDescription, aspects }) {
+function buildInventoryItemPayload({ title, descriptionHtml, pictureUrls, quantity, conditionEnum, conditionDescription, aspects, conditionDescriptors }) {
   const product = { title, description: descriptionHtml };
   if (Array.isArray(pictureUrls) && pictureUrls.length > 0) product.imageUrls = pictureUrls.slice(0, 24);
   if (aspects && Object.keys(aspects).length > 0) product.aspects = aspects;
@@ -926,6 +959,9 @@ function buildInventoryItemPayload({ title, descriptionHtml, pictureUrls, quanti
   };
   const cleanConditionDescription = String(conditionDescription || '').trim();
   if (cleanConditionDescription) payload.conditionDescription = cleanConditionDescription.slice(0, 1000);
+  if (Array.isArray(conditionDescriptors) && conditionDescriptors.length > 0) {
+    payload.conditionDescriptors = conditionDescriptors;
+  }
   return payload;
 }
 
@@ -2110,7 +2146,7 @@ async function resolveSellerBusinessProfiles(env, accessToken, { isFreeShipping,
  * Merges listing revisions into the existing Sell Inventory item and replaces it by SKU.
  * Retries without product.aspects when eBay rejects a category-specific aspect payload.
  */
-async function updateInventoryItemForRevise(env, accessToken, inventorySku, { title, descriptionHtml, pictureUrls, quantity, conditionEnum, conditionDescription, aspects }) {
+async function updateInventoryItemForRevise(env, accessToken, inventorySku, { title, descriptionHtml, pictureUrls, quantity, conditionEnum, conditionDescription, aspects, conditionDescriptors }) {
   const existing = await getInventoryItemBySku(env, accessToken, inventorySku);
   if (!existing) {
     const err = new Error(`eBay inventory item for SKU '${inventorySku}' was not found. Run Sync or migrate the listing first.`);
@@ -2141,6 +2177,17 @@ async function updateInventoryItemForRevise(env, accessToken, inventorySku, { ti
         quantity
       }
     };
+  }
+  // Condition descriptor tri-state: array sets, empty array or explicit null clears a stale
+  // descriptor set, undefined leaves the existing inventory item field untouched.
+  if (Array.isArray(conditionDescriptors)) {
+    if (conditionDescriptors.length > 0) {
+      payload.conditionDescriptors = conditionDescriptors;
+    } else {
+      delete payload.conditionDescriptors;
+    }
+  } else if (conditionDescriptors === null) {
+    delete payload.conditionDescriptors;
   }
 
   try {
@@ -2220,6 +2267,10 @@ export async function reviseEbayListing(env, accessToken, listingId, listingData
     categoryId: explicitCategoryId
   });
   const aspects = buildInventoryAspects(listingData, inventorySku);
+  const rawConditionDescriptors = listingData.conditionDescriptors;
+  const conditionDescriptors = rawConditionDescriptors === null
+    ? null
+    : (rawConditionDescriptors === undefined ? undefined : buildInventoryConditionDescriptors(rawConditionDescriptors));
 
   await updateInventoryItemForRevise(env, accessToken, inventorySku, {
     title,
@@ -2228,7 +2279,8 @@ export async function reviseEbayListing(env, accessToken, listingId, listingData
     quantity,
     conditionEnum,
     conditionDescription: listingData.conditionDescription,
-    aspects
+    aspects,
+    conditionDescriptors
   });
   const offerUpdate = {};
   if (formattedPrice) offerUpdate.pricingSummary = { price: { currency: 'USD', value: formattedPrice } };
@@ -2386,6 +2438,7 @@ export async function createEbayListing(env, accessToken, listingData = {}) {
     categoryId
   });
   const aspects = buildInventoryAspects(listingData, cleanSku);
+  const conditionDescriptors = buildInventoryConditionDescriptors(listingData.conditionDescriptors);
 
   await createOrReplaceInventoryItem(env, accessToken, cleanSku, buildInventoryItemPayload({
     title,
@@ -2394,7 +2447,8 @@ export async function createEbayListing(env, accessToken, listingData = {}) {
     quantity,
     conditionEnum,
     conditionDescription: listingData.conditionDescription,
-    aspects
+    aspects,
+    conditionDescriptors
   }));
 
   const createdOffer = await createOffer(env, accessToken, {

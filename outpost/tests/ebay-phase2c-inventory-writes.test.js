@@ -13,7 +13,8 @@ import {
   createEbayListing,
   updateEbayListingPrice,
   updateEbayListingSku,
-  reviseEbayListing
+  reviseEbayListing,
+  buildInventoryConditionDescriptors
 } from '../functions/api/ebay/tokenHelper.js';
 import { onRequestPost as migrateListingsPost } from '../functions/api/ebay/migrate-listings.js';
 import { onRequestPost as pushSkuPost } from '../functions/api/ebay/push-sku.js';
@@ -425,6 +426,149 @@ describe('Phase 2C revise, price, and SKU Inventory flows', () => {
       assert.equal(itemPut.body.conditionDescription, 'Light wear on corners');
       assert.equal(itemPut.body.product.title, 'Crisp title');
       assert.deepEqual(itemPut.body.product.aspects.Brand, ['Panini']);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  test('buildInventoryConditionDescriptors sorts by descriptor id and separates selection from free text', () => {
+    const built = buildInventoryConditionDescriptors({
+      condition_id: '2750',
+      values: { '10002': '50011', '10001': '50001', 'bad-id': '1', '10004': [] },
+      additional_info: { '10003': '  91827364  ', '10005': '   ' }
+    });
+    assert.deepEqual(built, [
+      { name: '10001', values: ['50001'] },
+      { name: '10002', values: ['50011'] },
+      { name: '10003', additionalInfo: '91827364' }
+    ]);
+    assert.deepEqual(
+      buildInventoryConditionDescriptors({ values: { '40001': ['400011', '400012'] } }),
+      [{ name: '40001', values: ['400011', '400012'] }]
+    );
+    assert.deepEqual(buildInventoryConditionDescriptors(null), []);
+    assert.deepEqual(buildInventoryConditionDescriptors(undefined), []);
+    assert.deepEqual(buildInventoryConditionDescriptors({}), []);
+  });
+
+  test('reviseEbayListing writes conditionDescriptors and preserves them through the aspects retry', async () => {
+    insertItem(db, { id: 'item-revise-desc', sku: 'OP-P2C-DESC', listingId: '555000000020', inventorySku: 'OP-P2C-DESC' });
+    let itemPutCount = 0;
+    const stub = stubEbayRest({
+      offersBySku: {
+        'OP-P2C-DESC': [{ offerId: 'OFFER-DESC', sku: 'OP-P2C-DESC', listing: { listingId: '555000000020' } }]
+      },
+      inventoryItems: {
+        'OP-P2C-DESC': {
+          sku: 'OP-P2C-DESC',
+          condition: 'USED_GOOD',
+          product: { title: 'Old title', description: 'Old body', imageUrls: ['https://i.ebayimg.com/images/g/desc/s-l1600.jpg'] },
+          availability: { shipToLocationAvailability: { quantity: 1 } }
+        }
+      },
+      extra: ({ method, url, body }) => {
+        if (method === 'PUT' && url.includes('/sell/inventory/v1/inventory_item/OP-P2C-DESC')) {
+          itemPutCount += 1;
+          if (itemPutCount === 1 && body?.product?.aspects) {
+            return jsonResponse({ errors: [{ errorId: 25002, message: 'A required aspect for this category is missing.' }] }, 400);
+          }
+        }
+        return null;
+      }
+    });
+    try {
+      const result = await reviseEbayListing(env, 'token', '555000000020', {
+        title: 'Graded card',
+        price: 199.99,
+        conditionId: '2750',
+        conditionEnum: 'LIKE_NEW',
+        brand: 'Panini',
+        conditionDescriptors: {
+          condition_id: '2750',
+          values: { '10002': '50011', '10001': '50001' },
+          additional_info: { '10003': '91827364' }
+        }
+      });
+      assert.equal(result.success, true);
+      const itemPuts = stub.calls.filter(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/inventory_item/OP-P2C-DESC'));
+      assert.equal(itemPuts.length, 2, 'Must retry the inventory item PUT without aspects');
+      const expected = [
+        { name: '10001', values: ['50001'] },
+        { name: '10002', values: ['50011'] },
+        { name: '10003', additionalInfo: '91827364' }
+      ];
+      assert.equal(itemPuts[0].body.condition, 'LIKE_NEW');
+      assert.deepEqual(itemPuts[0].body.conditionDescriptors, expected);
+      assert.deepEqual(itemPuts[1].body.conditionDescriptors, expected, 'Aspects retry must keep conditionDescriptors');
+      assert.equal(Object.prototype.hasOwnProperty.call(itemPuts[1].body.product, 'aspects'), false);
+    } finally {
+      stub.restore();
+    }
+  });
+
+  test('reviseEbayListing deletes stale conditionDescriptors when the payload passes null', async () => {
+    insertItem(db, { id: 'item-revise-clear', sku: 'OP-P2C-CLR', listingId: '555000000021', inventorySku: 'OP-P2C-CLR' });
+    const stub = stubEbayRest({
+      offersBySku: {
+        'OP-P2C-CLR': [{ offerId: 'OFFER-CLR', sku: 'OP-P2C-CLR', listing: { listingId: '555000000021' } }]
+      },
+      inventoryItems: {
+        'OP-P2C-CLR': {
+          sku: 'OP-P2C-CLR',
+          condition: 'LIKE_NEW',
+          conditionDescriptors: [{ name: '10001', values: ['50001'] }],
+          product: { title: 'Graded card', description: 'Body', imageUrls: ['https://i.ebayimg.com/images/g/clr/s-l1600.jpg'] },
+          availability: { shipToLocationAvailability: { quantity: 1 } }
+        }
+      }
+    });
+    try {
+      const result = await reviseEbayListing(env, 'token', '555000000021', {
+        title: 'Ungraded card',
+        price: 29.99,
+        condition: 'Very Good',
+        conditionDescriptors: null
+      });
+      assert.equal(result.success, true);
+      const itemPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/inventory_item/OP-P2C-CLR'));
+      assert.ok(itemPut, 'Must PUT the merged inventory item');
+      assert.equal(itemPut.body.condition, 'USED_VERY_GOOD');
+      assert.equal(
+        Object.prototype.hasOwnProperty.call(itemPut.body, 'conditionDescriptors'),
+        false,
+        'Stale conditionDescriptors must be removed on an explicit clear'
+      );
+    } finally {
+      stub.restore();
+    }
+  });
+
+  test('reviseEbayListing leaves existing conditionDescriptors untouched when the payload omits them', async () => {
+    insertItem(db, { id: 'item-revise-keep', sku: 'OP-P2C-KEEP', listingId: '555000000022', inventorySku: 'OP-P2C-KEEP' });
+    const existingDescriptors = [{ name: '40001', values: ['400011'] }];
+    const stub = stubEbayRest({
+      offersBySku: {
+        'OP-P2C-KEEP': [{ offerId: 'OFFER-KEEP', sku: 'OP-P2C-KEEP', listing: { listingId: '555000000022' } }]
+      },
+      inventoryItems: {
+        'OP-P2C-KEEP': {
+          sku: 'OP-P2C-KEEP',
+          condition: 'USED_VERY_GOOD',
+          conditionDescriptors: existingDescriptors,
+          product: { title: 'Raw card', description: 'Body', imageUrls: ['https://i.ebayimg.com/images/g/keep/s-l1600.jpg'] },
+          availability: { shipToLocationAvailability: { quantity: 1 } }
+        }
+      }
+    });
+    try {
+      const result = await reviseEbayListing(env, 'token', '555000000022', {
+        title: 'Raw card title',
+        price: 19.99
+      });
+      assert.equal(result.success, true);
+      const itemPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/inventory_item/OP-P2C-KEEP'));
+      assert.ok(itemPut, 'Must PUT the merged inventory item');
+      assert.deepEqual(itemPut.body.conditionDescriptors, existingDescriptors);
     } finally {
       stub.restore();
     }

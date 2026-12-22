@@ -103,9 +103,20 @@ export function ok(data, status = 200) {
   });
 }
 
+/** Whitelisted structured keys that err() may forward to clients (never raw upstream payloads). */
+const ERROR_EXTRA_KEYS = ['code', 'missing', 'missing_descriptor_ids', 'details'];
+
 /** Standard JSON error response. */
-export function err(message, status = 400) {
-  return new Response(JSON.stringify({ error: message }), {
+export function err(message, status = 400, extra = null) {
+  const body = { error: message };
+  if (extra && typeof extra === 'object' && !Array.isArray(extra)) {
+    for (const key of ERROR_EXTRA_KEYS) {
+      const value = extra[key];
+      if (value === undefined || value === null) continue;
+      body[key] = value;
+    }
+  }
+  return new Response(JSON.stringify(body), {
     status,
     headers: { 'Content-Type': 'application/json' }
   });

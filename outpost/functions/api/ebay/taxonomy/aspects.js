@@ -2,6 +2,7 @@ import { requireAuth, withAuth, ok, err } from '../../../utils/guard.js';
 import {
   fetchWithTimeout,
   getEbayApiBase,
+  resolveEbayCategoryNameAndPath,
   resolveEbayPublicReadToken
 } from '../tokenHelper.js';
 
@@ -56,7 +57,36 @@ export async function onRequestGet(context) {
       try {
         const cached = await env.RATE_LIMIT_KV.get(cacheKey, { type: 'json' });
         if (cached && Array.isArray(cached.required)) {
-          return ok({ ...cached, cached: true });
+          let categoryPath = String(cached.category_path || '').trim();
+          let categoryPathVersion = cached.category_path_v;
+          const needsPathBackfill = (!categoryPath || (!categoryPath.includes(' > ') && categoryPathVersion !== 2)) && treeId === '0';
+          if (needsPathBackfill) {
+            try {
+              const { token } = await resolveEbayPublicReadToken(env, auth.userId);
+              const meta = await resolveEbayCategoryNameAndPath(env, token, cleanCategoryId);
+              if (meta?.path) {
+                categoryPath = meta.path;
+                categoryPathVersion = 2;
+                try {
+                  await env.RATE_LIMIT_KV.put(
+                    cacheKey,
+                    JSON.stringify({ ...cached, category_path: categoryPath, category_path_v: 2 }),
+                    { expirationTtl: ASPECTS_CACHE_TTL_SECONDS }
+                  );
+                } catch (_) {
+                  // Fail-open on KV write failure
+                }
+              }
+            } catch (_) {
+              // Fail-open on best-effort breadcrumb hydration
+            }
+          }
+          return ok({
+            ...cached,
+            ...(categoryPath ? { category_path: categoryPath } : {}),
+            ...(categoryPathVersion === 2 ? { category_path_v: 2 } : {}),
+            cached: true
+          });
         }
       } catch (_) {
         // Fail-open on KV read failure
@@ -109,10 +139,21 @@ export async function onRequestGet(context) {
         return 0;
       });
 
+      let categoryPath = '';
+      if (treeId === '0') {
+        try {
+          const meta = await resolveEbayCategoryNameAndPath(env, token, cleanCategoryId);
+          if (meta?.path) categoryPath = meta.path;
+        } catch (_) {
+          // Fail-open on best-effort breadcrumb hydration
+        }
+      }
+
       const responseBody = {
         success: true,
         category_id: cleanCategoryId,
         category_tree_id: treeId,
+        ...(categoryPath ? { category_path: categoryPath, category_path_v: 2 } : {}),
         token_type: tokenType,
         required,
         recommended: recommended.slice(0, 25),

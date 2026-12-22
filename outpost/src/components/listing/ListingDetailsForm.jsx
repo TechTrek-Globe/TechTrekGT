@@ -11,6 +11,9 @@ import {
 } from '../../../functions/utils/ebayConditionPolicy.js';
 import { ITEM_TYPE_GROUPS, resolveListingFormConfig } from '../../utils/listingFormConfig';
 import { PhotoDropExtractor } from './PhotoDropExtractor';
+import { EbayCategoryPicker } from './EbayCategoryPicker';
+import { EbayAspectFields } from './EbayAspectFields';
+import { formatTargetNetInput } from '../../utils/ebayEnrichment';
 
 export function ListingDetailsForm({
   itemId,
@@ -44,6 +47,17 @@ export function ListingDetailsForm({
   conditionSubheader,
   setConditionSubheader,
   ebayCategoryId,
+  ebayCategoryPath = '',
+  onChangeEbayCategory,
+  onSuggestCategory,
+  categorySuggestions = [],
+  loadingCategorySuggest = false,
+  aspectDefs = [],
+  aspectValues = {},
+  onChangeAspect,
+  missingAspectNames = [],
+  loadingAspects = false,
+  aspectsError = '',
   categoryConditions,
   loadingCategoryConditions,
   conditionPolicyMessage,
@@ -107,11 +121,26 @@ export function ListingDetailsForm({
     isWearable,
     isCustomJersey,
     isPickguardSignedGuitar,
-    isVinescout
+    isVinescout,
+    categoryId: ebayCategoryId,
+    categoryPath: ebayCategoryPath,
+    fieldValues: {
+      size,
+      athlete,
+      teamOrBand,
+      sportOrGenre,
+      authenticator,
+      inscription,
+      brand,
+      asinInput,
+      compatibility
+    }
   }), [
     itemType, itemCategory, productType, title, asinInput, compatibility,
     athlete, authenticator, isWearable, isCustomJersey,
-    isPickguardSignedGuitar, isVinescout
+    isPickguardSignedGuitar, isVinescout,
+    ebayCategoryId, ebayCategoryPath,
+    size, teamOrBand, sportOrGenre, inscription, brand
   ]);
 
   const { placeholders } = formConfig;
@@ -161,6 +190,16 @@ export function ListingDetailsForm({
           </select>
         </div>
       </div>
+
+      {/* eBay leaf category: drives condition policies and required Item Specifics */}
+      <EbayCategoryPicker
+        ebayCategoryId={ebayCategoryId}
+        ebayCategoryPath={ebayCategoryPath}
+        onChangeCategory={onChangeEbayCategory}
+        onSuggest={onSuggestCategory}
+        suggestions={categorySuggestions}
+        loadingSuggest={loadingCategorySuggest}
+      />
 
       {/* Photo Drop-In AI Interpreter */}
       <PhotoDropExtractor
@@ -522,7 +561,7 @@ export function ListingDetailsForm({
               )}
             </div>
           )}
-          {hasCategoryPolicyOptions && categoryConditions?.requires_descriptors && !hasConditionDescriptors && (
+          {hasCategoryPolicyOptions && currentConditionAllowed && categoryConditions?.requires_descriptors && !hasConditionDescriptors && (
             <div className="p-2 rounded-lg text-[11px] border bg-sky-950/40 border-sky-500/30 text-sky-200 min-w-0 break-words">
               eBay may require card or coin condition descriptors for this category. Add them in eBay Seller Hub after publishing.
             </div>
@@ -605,6 +644,20 @@ export function ListingDetailsForm({
             className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500 font-mono leading-relaxed"
           />
         </div>
+
+        {ebayCategoryId && (
+          <div className="md:col-span-2">
+            <EbayAspectFields
+              aspectDefs={aspectDefs}
+              aspectValues={aspectValues}
+              onChangeAspect={onChangeAspect}
+              missingRequired={missingAspectNames}
+              loadingAspects={loadingAspects}
+              error={aspectsError}
+              categoryId={ebayCategoryId}
+            />
+          </div>
+        )}
 
         <div className={`space-y-1 ${formConfig.showVehicleCompatibility ? '' : 'md:col-span-2'}`}>
           <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
@@ -748,11 +801,10 @@ export function ListingDetailsForm({
                   Target Net Payout ($)
                 </label>
                 <input
-                  type="number"
-                  min="1"
-                  step="1"
-                  value={targetNet}
-                  onChange={e => setTargetNet(e.target.value)}
+                  type="text"
+                  inputMode="decimal"
+                  value={formatTargetNetInput(targetNet)}
+                  onChange={e => setTargetNet(e.target.value.replace(/[^\d.]/g, '').replace(/(\..*)\./g, '$1'))}
                   placeholder="e.g. 200"
                   className="w-full px-3 py-1.5 rounded-lg bg-slate-950 border border-slate-800 text-xs text-slate-200 font-mono tabular-nums focus:outline-none focus:border-amber-500"
                 />

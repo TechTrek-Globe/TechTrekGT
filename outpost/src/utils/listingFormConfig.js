@@ -169,6 +169,23 @@ const RETAIL_PLACEHOLDERS = {
 };
 
 /**
+ * Derives category-driven visibility flags from an eBay category path
+ * (e.g. "Collectibles > Sports Memorabilia > ... > Trading Cards"). An empty path
+ * returns all false so the legacy item_type + regex heuristics run unchanged.
+ */
+export function deriveCategoryVisibility(categoryPath = '') {
+  const path = String(categoryPath || '');
+  if (!path.trim()) {
+    return { isTradingCardCategory: false, isMemorabiliaCategory: false, isRetailCategory: false };
+  }
+  return {
+    isTradingCardCategory: /trading cards?|sports cards?|sports trading cards?/i.test(path),
+    isMemorabiliaCategory: /memorabilia|autograph|game[- ]used|signed/i.test(path),
+    isRetailCategory: /^everything else|consumer electronics|clothing, shoes|home & garden/i.test(path)
+  };
+}
+
+/**
  * Resolves visible sections, fields, checkboxes, and category-appropriate placeholders
  * for the Multi-Channel Listing Creator details form.
  */
@@ -184,7 +201,10 @@ export function resolveListingFormConfig({
   isWearable = false,
   isCustomJersey = false,
   isPickguardSignedGuitar = false,
-  isVinescout = false
+  isVinescout = false,
+  categoryId = '',
+  categoryPath = '',
+  fieldValues = {}
 } = {}) {
   const effectiveCategory = productType || category || '';
   const resolvedType = (itemType && ITEM_TYPE_PROFILES[itemType])
@@ -193,6 +213,8 @@ export function resolveListingFormConfig({
 
   const profile = ITEM_TYPE_PROFILES[resolvedType] || ITEM_TYPE_PROFILES.general_resale_merchandise;
   const contextText = `${effectiveCategory} ${title}`.trim();
+  const categoryVisibility = deriveCategoryVisibility(categoryPath);
+  const hasValue = (key) => Boolean(String((fieldValues || {})[key] ?? '').trim());
 
   const isMemorabilia = Boolean(profile.isMemorabilia);
   const isApparelType = resolvedType === ITEM_TYPES.AUTOGRAPHED_APPAREL;
@@ -200,7 +222,7 @@ export function resolveListingFormConfig({
   const isInstrumentType = resolvedType === ITEM_TYPES.AUTOGRAPHED_MUSIC_INSTRUMENT;
   const isMediaType = resolvedType === ITEM_TYPES.AUTOGRAPHED_MUSIC_MEDIA;
   const isPhotoType = resolvedType === ITEM_TYPES.AUTOGRAPHED_PHOTO_PRINT;
-  const isCardType = resolvedType === ITEM_TYPES.TRADING_CARD_SLAB;
+  const isCardType = resolvedType === ITEM_TYPES.TRADING_CARD_SLAB || categoryVisibility.isTradingCardCategory;
   const isFunkoSignedType = resolvedType === ITEM_TYPES.SIGNED_FUNKO_COLLECTIBLE;
   const isComicType = resolvedType === ITEM_TYPES.SIGNED_COMIC_BOOK;
   const isGameUsedType = resolvedType === ITEM_TYPES.GAME_USED_EPHEMERA;
@@ -211,12 +233,15 @@ export function resolveListingFormConfig({
 
   const showAmazonLookup = isRetailType || Boolean(String(asinInput || '').trim());
   const showVehicleCompatibility = isAutomotive || Boolean(String(compatibility || '').trim());
-  const showMemorabiliaSection = isMemorabilia || Boolean(String(athlete || '').trim() || String(authenticator || '').trim());
-  const showWearableControls = isApparelType || isClothingRetail || Boolean(isWearable || isCustomJersey);
+  const showMemorabiliaSection = (categoryVisibility.isMemorabiliaCategory && !categoryVisibility.isTradingCardCategory)
+    || isMemorabilia
+    || Boolean(String(athlete || '').trim() || String(authenticator || '').trim())
+    || hasValue('teamOrBand') || hasValue('sportOrGenre') || hasValue('inscription');
+  const showWearableControls = isApparelType || isClothingRetail || Boolean(isWearable || isCustomJersey) || hasValue('size');
   const showSizeField = showWearableControls;
   const showCustomJerseyCheckbox = isApparelType || Boolean(isCustomJersey);
   const showPickguardGuitarCheckbox = isInstrumentType || GUITAR_RE.test(contextText) || Boolean(isPickguardSignedGuitar);
-  const showInscriptionField = showMemorabiliaSection && !isCardType;
+  const showInscriptionField = (showMemorabiliaSection && !isCardType) || hasValue('inscription');
 
   let placeholders = {
     title: 'e.g. Brand Model Product Name Key Feature',

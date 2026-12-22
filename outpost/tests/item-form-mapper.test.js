@@ -91,3 +91,55 @@ describe('Checkpoint C: itemFormMapper & Dirty-Check Normalization', () => {
     assert.equal(payload.attributes, undefined, 'payload must not leak raw existing attributes containing source');
   });
 });
+
+describe('Live listing status hydration', () => {
+  test('resolveDisplayedListingStatus overrides a stale Draft with live evidence', async () => {
+    const { resolveDisplayedListingStatus } = await import('../src/utils/ebayEnrichment.js');
+    assert.equal(resolveDisplayedListingStatus({ listing_status: 'Draft', ebay_listing_id: '160987654321' }), 'Active');
+    assert.equal(resolveDisplayedListingStatus({ listing_status: 'Draft', status: 'Listed' }), 'Active');
+    assert.equal(resolveDisplayedListingStatus({ listing_status: 'Draft', status: 'Available' }), 'Draft');
+    assert.equal(resolveDisplayedListingStatus({ listing_status: '', status: 'Available' }), 'Draft');
+    assert.equal(resolveDisplayedListingStatus({ listing_status: 'Sold', ebay_listing_id: '160987654321' }), 'Sold');
+    assert.equal(resolveDisplayedListingStatus({ listing_status: 'Unsold' }), 'Unsold');
+    assert.equal(resolveDisplayedListingStatus({ status: 'Available', effective_listing_status: 'Active' }), 'Active');
+    assert.equal(resolveDisplayedListingStatus({}), 'Draft');
+  });
+
+  test('buildFormFromItem hydrates Active for already-live rows stored at Draft', () => {
+    const form = buildFormFromItem({
+      item_name: 'Ronald Acuna Jr. Signed Card',
+      category: 'Sports Cards',
+      status: 'Listed',
+      listing_status: 'Draft',
+      ebay_listing_id: '160987654321',
+      attributes: '{}'
+    });
+    assert.equal(form.listing_status, 'Active');
+
+    const liveByUrl = buildFormFromItem({
+      item_name: 'Simpsons Signed Poster',
+      category: 'Poster',
+      status: 'Available',
+      listing_status: 'Draft',
+      attributes: JSON.stringify({}),
+      ebay_url: 'https://www.ebay.com/itm/110999888777'
+    });
+    assert.equal(liveByUrl.listing_status, 'Active');
+
+    const sold = buildFormFromItem({
+      item_name: 'Sold Item',
+      status: 'Sold',
+      listing_status: 'Sold',
+      attributes: '{}'
+    });
+    assert.equal(sold.listing_status, 'Sold');
+
+    const draft = buildFormFromItem({
+      item_name: 'Not Yet Listed',
+      status: 'Available',
+      listing_status: 'Draft',
+      attributes: '{}'
+    });
+    assert.equal(draft.listing_status, 'Draft');
+  });
+});

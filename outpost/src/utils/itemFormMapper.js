@@ -3,6 +3,7 @@
  * Shared across EditItemModal, EditTabDetails, and ListingCopyModal.
  */
 import { round2 } from './formulaPreview.js';
+import { resolveDisplayedListingStatus, roundTargetNet } from './ebayEnrichment.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
@@ -174,7 +175,7 @@ export function buildFormFromItem(item = {}) {
 
     status: item.status || 'Available',
     listing_format: item.listing_format || 'Fixed Price',
-    listing_status: item.listing_status || (item.status === 'Listed' ? 'Active' : item.status === 'Sold' ? 'Sold' : 'Draft'),
+    listing_status: resolveDisplayedListingStatus(item),
     platform: item.platform || 'eBay',
     platform_fee_pct: item.platform_fee_pct != null
       ? String(parseFloat((Number(item.platform_fee_pct) * 100).toFixed(2)))
@@ -228,7 +229,7 @@ export function buildFormFromItem(item = {}) {
     is_wearable: Boolean(item.is_wearable ?? parsedAttrs.is_wearable ?? detectedWearable),
     is_custom_jersey: Boolean(item.is_custom_jersey ?? parsedAttrs.is_custom_jersey ?? detectedCustomJersey),
     is_pickguard_guitar: Boolean(item.is_pickguard_guitar ?? parsedAttrs.is_pickguard_guitar ?? detectedPickguard),
-    target_net: item.target_net != null ? String(item.target_net) : (parsedAttrs.target_net != null ? String(parsedAttrs.target_net) : ''),
+    target_net: item.target_net != null ? String(roundTargetNet(item.target_net)) : (parsedAttrs.target_net != null ? String(roundTargetNet(parsedAttrs.target_net)) : ''),
 
     // Category-specific memorabilia & product attributes
     color: item.color || parsedAttrs.color || '',
@@ -359,7 +360,7 @@ export function buildItemPayloadFromForm(form) {
     is_wearable: Boolean(form.is_wearable),
     is_custom_jersey: Boolean(form.is_custom_jersey),
     is_pickguard_guitar: Boolean(form.is_pickguard_guitar),
-    target_net: (form.target_net !== '' && form.target_net != null) ? parseFloat(form.target_net) : null,
+    target_net: (form.target_net !== '' && form.target_net != null && !isNaN(Number(form.target_net))) ? roundTargetNet(form.target_net) : null,
 
     // Category-specific memorabilia & product attributes
     color: form.color?.trim() || null,

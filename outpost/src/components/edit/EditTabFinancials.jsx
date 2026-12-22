@@ -17,6 +17,7 @@ import {
 } from '../../../functions/utils/constants.js';
 import { MarginHealthBadge } from '../inventory/MarginHealthBadge';
 import { createEbayListingApi } from '../../utils/auctionApi';
+import { formatEbayPublishError } from '../../utils/ebayAspectsForm';
 import { BundleTieCard } from './BundleTieCard';
 import { PlatformListingsCard } from './PlatformListingsCard';
 
@@ -39,7 +40,8 @@ export function EditTabFinancials({
   setEbaySearch,
   fetchActiveListings,
   handlePairEbayListing,
-  onBundleUpdated
+  onBundleUpdated,
+  onOpenCopyModal
 }) {
   const [showFormulas, setShowFormulas] = useState(false);
   const [appliedSuggested, setAppliedSuggested] = useState(false);
@@ -70,6 +72,7 @@ export function EditTabFinancials({
       if (res?.success) {
         updateField('ebay_listing_id', res.listing_id);
         updateField('status', 'Listed');
+        updateField('listing_status', 'Active');
         updateField('platform', 'eBay');
         setCreateListingMsg({
           type: 'success',
@@ -78,13 +81,16 @@ export function EditTabFinancials({
       } else {
         setCreateListingMsg({
           type: 'error',
-          text: res?.error || 'Failed to create listing'
+          text: formatEbayPublishError(res, 'Failed to create listing').join('\n'),
+          needsCreator: String(res?.code || '').startsWith('EBAY_CONDITION_DESCRIPTORS') || res?.code === 'EBAY_ASPECTS_REQUIRED'
         });
       }
     } catch (e) {
+      const code = String(e?.code || '');
       setCreateListingMsg({
         type: 'error',
-        text: e.message || 'Error creating eBay listing'
+        text: formatEbayPublishError(e, 'Error creating eBay listing').join('\n'),
+        needsCreator: code === 'EBAY_CONDITION_DESCRIPTORS_REQUIRED' || code === 'EBAY_ASPECTS_REQUIRED'
       });
     } finally {
       setCreatingListing(false);
@@ -911,7 +917,18 @@ export function EditTabFinancials({
                   ? 'bg-emerald-950/60 text-emerald-200 border-emerald-500/40'
                   : 'bg-rose-950/60 text-rose-200 border-rose-500/40'
               }`}>
-                <span>{createListingMsg.text}</span>
+                <span className="whitespace-pre-line flex-1 min-w-0 break-words">
+                  {createListingMsg.text}
+                  {createListingMsg.needsCreator && onOpenCopyModal && (
+                    <button
+                      type="button"
+                      onClick={onOpenCopyModal}
+                      className="ml-2 px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 font-bold whitespace-nowrap cursor-pointer"
+                    >
+                      Open Multi-Channel Listing Creator
+                    </button>
+                  )}
+                </span>
                 <button
                   type="button"
                   onClick={() => setCreateListingMsg(null)}

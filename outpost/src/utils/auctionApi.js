@@ -51,6 +51,19 @@ function getTimeoutSignal(optionsSignal, timeoutMs = 15000) {
   return undefined;
 }
 
+/** Attaches structured server error fields onto a thrown Error (code, details, missing ids). */
+function attachApiError(error, data, status) {
+  if (!error) return error;
+  if (data && typeof data === 'object') {
+    if (data.code) error.code = data.code;
+    if (data.details) error.details = data.details;
+    if (Array.isArray(data.missing)) error.missing = data.missing;
+    if (Array.isArray(data.missing_descriptor_ids)) error.missing_descriptor_ids = data.missing_descriptor_ids;
+  }
+  error.status = status;
+  return error;
+}
+
 export async function apiFetch(path, options = {}) {
   const signal = getTimeoutSignal(options.signal, options.timeoutMs || 15000);
   const res = await fetch(getApiUrl(path), { ...OPTS, cache: 'no-store', signal, ...options });
@@ -63,10 +76,10 @@ export async function apiFetch(path, options = {}) {
         : { type: 'outpost:unauthorized', detail: { path, status: res.status, error: data.error } };
       window.dispatchEvent(evt);
     }
-    throw new Error(getAuthErrorMessage(res.status, data.error, path));
+    throw attachApiError(new Error(getAuthErrorMessage(res.status, data.error, path)), data, res.status);
   }
   if (data && data.success === false) {
-    throw new Error(data.error || 'Request failed');
+    throw attachApiError(new Error(data.error || 'Request failed'), data, res.status);
   }
   return data;
 }

@@ -94,6 +94,9 @@ export async function onRequestGet(context) {
       WHEN 'returned' THEN 6
       ELSE 7
     END`;
+    // Live listing evidence (eBay id or status Listed) overrides a stale stored 'Draft'
+    // so already-live rows match the Active filter without a data repair.
+    const EFFECTIVE_LISTING_STATUS_SQL = "CASE WHEN i.listing_status IN ('Sold','Unsold') THEN i.listing_status WHEN (i.ebay_listing_id IS NOT NULL AND TRIM(i.ebay_listing_id) <> '') OR LOWER(TRIM(i.status)) = 'listed' THEN 'Active' ELSE COALESCE(NULLIF(TRIM(i.listing_status), ''), 'Draft') END";
 
     let orderByClause;
     if (sortByParam === 'status') {
@@ -137,7 +140,7 @@ export async function onRequestGet(context) {
       bindings.push(listingFormat);
     }
     if (listingStatus && listingStatus !== 'All') {
-      conditions.push('i.listing_status = ?');
+      conditions.push(`${EFFECTIVE_LISTING_STATUS_SQL} = ?`);
       bindings.push(listingStatus);
     }
     if (prepStatus && prepStatus !== 'All') {
@@ -175,7 +178,7 @@ export async function onRequestGet(context) {
       statusBindings.push(listingFormat);
     }
     if (listingStatus && listingStatus !== 'All') {
-      statusConditions.push('i.listing_status = ?');
+      statusConditions.push(`${EFFECTIVE_LISTING_STATUS_SQL} = ?`);
       statusBindings.push(listingStatus);
     }
     if (prepStatus && prepStatus !== 'All') {
@@ -201,6 +204,7 @@ export async function onRequestGet(context) {
 
     const rowsSql = 'SELECT '
       + 'i.*, '
+      + EFFECTIVE_LISTING_STATUS_SQL + ' AS effective_listing_status, '
       + 'inv.invoice_ref, '
       + "json_object('inv_discount', inv.discount, 'inv_shipping', inv.shipping, 'inv_tax', inv.tax, 'inv_buyers_premium', inv.buyers_premium) AS _inv_json, "
       + "json_object('comp_id', c.id, 'comp_1', c.comp_1, 'comp_2', c.comp_2, 'comp_3', c.comp_3, 'manual_avg', c.manual_avg, 'live_avg', c.live_avg, 'active_comp_1', c.active_comp_1, 'active_comp_2', c.active_comp_2, 'active_comp_3', c.active_comp_3, 'active_avg', c.active_avg, 'sold_count', c.sold_count, 'comp_ebay_search_url', c.ebay_search_url, 'recommended_list_price', c.recommended_list_price, 'comp_updated_at', c.updated_at) AS _comp_json, "

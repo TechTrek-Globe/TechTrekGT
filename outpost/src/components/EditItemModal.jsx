@@ -944,6 +944,7 @@ export function EditItemModal({
                   }
                 } catch (_) {}
               }}
+              onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
             />
           )}
 

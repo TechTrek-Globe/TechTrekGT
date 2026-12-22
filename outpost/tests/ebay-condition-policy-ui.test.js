@@ -614,20 +614,91 @@ describe('Category condition policy frontend wiring (source-level)', () => {
   test('no edited or new file contains an em dash', () => {
     const files = [
       'functions/utils/ebayConditionPolicy.js',
+      'functions/utils/ebayAspects.js',
+      'functions/utils/guard.js',
       'functions/api/ebay/tokenHelper.js',
       'functions/api/ebay/create-listing.js',
       'functions/api/ebay/category-conditions.js',
+      'functions/api/items/enriched.js',
       'src/worker.js',
       'src/utils/auctionApi.js',
+      'src/utils/ebayAspectsForm.js',
+      'src/utils/ebayEnrichment.js',
+      'src/utils/listingFormConfig.js',
+      'src/utils/itemFormMapper.js',
       'src/components/ListingCopyModal.jsx',
       'src/components/listing/ListingDetailsForm.jsx',
+      'src/components/listing/EbayCategoryPicker.jsx',
+      'src/components/listing/EbayAspectFields.jsx',
+      'src/components/edit/EditTabFinancials.jsx',
+      'src/components/EditItemModal.jsx',
       'functions/utils/itemTypeSchema.js',
       'tests/ebay-category-conditions.test.js',
       'tests/ebay-condition-policy-ui.test.js',
       'tests/ebay-create-listing.test.js',
+      'tests/ebay-publish-aspects.test.js',
+      'tests/ebay-aspects-form.test.js',
+      'tests/listing-form-config-category.test.js',
       'tests/ebay-phase2c-inventory-writes.test.js'
     ];
     const offenders = files.filter(relativePath => readOutpostFile(relativePath).includes('\u2014'));
     assert.deepEqual(offenders, []);
+  });
+
+  test('category-driven aspect wiring: one descriptor UI, non-destructive category switch, guarded aspects', () => {
+    const modal = readOutpostFile('src/components/ListingCopyModal.jsx');
+    const details = readOutpostFile('src/components/listing/ListingDetailsForm.jsx');
+    const editFin = readOutpostFile('src/components/edit/EditTabFinancials.jsx');
+    const editDetails = readOutpostFile('src/components/edit/EditTabDetails.jsx');
+
+    // Descriptor UI stays in one place only.
+    assert.ok(modal.includes('conditionDescriptorDefs'));
+    assert.ok(details.includes('conditionDescriptorDefs'));
+    assert.equal(editFin.includes('conditionDescriptorDefs'), false);
+    assert.equal(editDetails.includes('conditionDescriptorDefs'), false);
+
+    // Category picker and aspect block live in the main form modal.
+    assert.ok(details.includes('<EbayCategoryPicker'));
+    assert.ok(details.includes('<EbayAspectFields'));
+    assert.ok(modal.includes('fetchEbayTaxonomyAspects('));
+    assert.ok(modal.includes('fetchEbayTaxonomySuggest('));
+    assert.ok(modal.includes('aspectTouchedRef.current.add(cleanName)'));
+
+    // 1-Click path must route users to the creator on descriptor/aspect blocks.
+    assert.ok(editFin.includes('EBAY_CONDITION_DESCRIPTORS_REQUIRED'));
+    assert.ok(editFin.includes('Open Multi-Channel Listing Creator'));
+
+    // Category switch handler only sets id + path.
+    const switchMatch = modal.match(/const handleChangeCategory = \(categoryId, categoryPath = ''\) => \{([\s\S]*?)\n  \};/);
+    assert.ok(switchMatch, 'handleChangeCategory must exist');
+    const switchBody = switchMatch[1];
+    assert.ok(switchBody.includes('setEbayCategoryId('));
+    assert.ok(switchBody.includes('setEbayCategoryPath('));
+    for (const forbidden of ['setPulledImageUrl', 'setPulledImages', 'setSpecs', 'setTargetNet', 'setSize', 'quantity']) {
+      assert.equal(switchBody.includes(forbidden), false, `category switch must not touch ${forbidden}`);
+    }
+
+    // Aspect fetch effect must not touch price, quantity, shipping, or photos.
+    const aspectEffectMatch = modal.match(/\/\/ Category-aware eBay Item Specifics[\s\S]*?\}, \[isOpen, ebayCategoryId, item\?\.id\]\);/);
+    assert.ok(aspectEffectMatch, 'aspect fetch effect must exist');
+    for (const forbidden of ['setPulledImageUrl', 'setPulledImages', 'setTargetNet', 'buyer_shipping_cost', 'shippingPolicy', 'setSize', 'quantity']) {
+      assert.equal(aspectEffectMatch[0].includes(forbidden), false, `aspect effect must not touch ${forbidden}`);
+    }
+    assert.ok(aspectEffectMatch[0].includes('aspectTouchedRef.current.has(name)'), 'aspect prefill must honor the touch guard');
+
+    // Save path must never rewrite user specs or description text with aspects.
+    const saveMatch = modal.match(/const handleSaveItem = async \(\) => \{([\s\S]*?)\n  \};/);
+    assert.ok(saveMatch, 'handleSaveItem must exist');
+    assert.equal(saveMatch[1].includes('setSpecs('), false, 'save must not rewrite the specs textarea');
+    assert.equal(saveMatch[1].includes('mergeAspectsIntoSpecsText'), false, 'save must not merge aspects into specs');
+    assert.ok(saveMatch[1].includes('specs: specs?.trim() || null'), 'save must persist the user specs text verbatim');
+    assert.equal(modal.includes('mergeAspectsIntoSpecsText'), false, 'the modal must not import a specs merge helper');
+    assert.ok(modal.includes('aspects: aspectDefs.length > 0 ? sanitizeAspectValues(aspectDefs, aspectValues) : undefined'));
+
+    // Multi-select aspects must render a real multi-select control.
+    const aspectFields = readOutpostFile('src/components/listing/EbayAspectFields.jsx');
+    assert.ok(aspectFields.includes('isMultiSelectAspect(def)'));
+    assert.ok(aspectFields.includes('multiple={isMulti}'));
+    assert.ok(aspectFields.includes('Array.from(e.target.selectedOptions || []).map(o => o.value)'));
   });
 });

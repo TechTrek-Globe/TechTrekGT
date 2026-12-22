@@ -34,6 +34,8 @@ import { getFbPickupArea, setFbPickupArea as persistFbPickupArea } from '../util
 import {
   fetchEbayItemSnapshot,
   fetchEbayCategoryConditions,
+  fetchEbayTaxonomySuggest,
+  fetchEbayTaxonomyAspects,
   fetchAmazonProduct,
   generateAiEbayDetails,
   generateAiPlatformListingApi,
@@ -46,8 +48,20 @@ import {
 import {
   resolveLiveEbayListingId,
   mergeAspectsIntoSpecs,
-  upsertSpecLine
+  upsertSpecLine,
+  resolveCategoryPathForId,
+  roundTargetNet
 } from '../utils/ebayEnrichment';
+import {
+  normalizeAspectDefs,
+  coerceAspectValue,
+  sanitizeAspectValues,
+  findMissingRequiredAspects,
+  mergeAspectPrefill,
+  normalizeAspectsForPayload,
+  resolveAspectFieldForName,
+  formatEbayPublishError
+} from '../utils/ebayAspectsForm';
 import { ListingPricingBar } from './listing/ListingPricingBar';
 import { LiveCompsMarginDrawer } from './listing/LiveCompsMarginDrawer';
 import { EbayTitleBuilder } from './listing/EbayTitleBuilder';
@@ -195,6 +209,16 @@ export function ListingCopyModal({
   const descriptorTouchedRef = useRef(new Set());
   const lastDescriptorConditionIdRef = useRef('');
 
+  // Phase 3c Category Aspect State (required/recommended eBay Item Specifics)
+  const [aspectDefs, setAspectDefs] = useState([]);
+  const [aspectValues, setAspectValues] = useState({});
+  const [aspectsLoading, setAspectsLoading] = useState(false);
+  const [aspectsError, setAspectsError] = useState('');
+  const [categorySuggestions, setCategorySuggestions] = useState([]);
+  const [loadingCategorySuggest, setLoadingCategorySuggest] = useState(false);
+  const aspectsReqIdRef = useRef(0);
+  const aspectTouchedRef = useRef(new Set());
+
   // Phase 4 Cross-Channel Sync State
   const [platformListings, setPlatformListings] = useState([]);
   const [loadingPlatformListings, setLoadingPlatformListings] = useState(false);
@@ -293,7 +317,7 @@ export function ListingCopyModal({
     setIsCustomJersey(Boolean(item.is_custom_jersey ?? parsedAttrs.is_custom_jersey ?? detectedCustomJersey));
     setIsPickguardSignedGuitar(Boolean(item.is_pickguard_guitar ?? parsedAttrs.is_pickguard_guitar ?? detectedPickguard));
     const seedPrice = item.target_net ?? parsedAttrs.target_net ?? item.min_sell_price ?? item.suggested_list_price ?? item.current_list_price ?? item.unit_price ?? '';
-    setTargetNet(seedPrice ? String(seedPrice) : '');
+    setTargetNet(seedPrice ? String(roundTargetNet(seedPrice)) : '');
     setAiGeneratedMiddleSection(parsedAttrs.ai_middle_section || '');
     setEbayCategoryId(String(item.category_id || parsedAttrs.category_id || ''));
     setEbayCategoryPath(String(item.category_path || parsedAttrs.category_path || ''));
@@ -317,6 +341,17 @@ export function ListingCopyModal({
     setConditionDescriptorInfo(persistedDescriptorInfo);
     descriptorTouchedRef.current = new Set();
     lastDescriptorConditionIdRef.current = String(persistedDescriptors.condition_id || '');
+    const persistedAspects = parsedAttrs.ebay_aspects && typeof parsedAttrs.ebay_aspects === 'object' && !Array.isArray(parsedAttrs.ebay_aspects)
+      ? parsedAttrs.ebay_aspects
+      : {};
+    const hydratedAspectValues = {};
+    for (const [name, raw] of Object.entries(persistedAspects)) {
+      const list = (Array.isArray(raw) ? raw : [raw]).map(v => String(v == null ? '' : v).trim()).filter(Boolean);
+      if (list.length === 0) continue;
+      hydratedAspectValues[name] = list.length === 1 ? list[0] : list;
+    }
+    setAspectValues(hydratedAspectValues);
+    aspectTouchedRef.current = new Set();
     const isNewSession = !lastSessionRef.current.isOpen || lastSessionRef.current.itemId !== item.id;
     lastSessionRef.current = { itemId: item.id, isOpen: Boolean(isOpen) };
     if (isNewSession) {
@@ -346,6 +381,12 @@ export function ListingCopyModal({
       setConditionDescriptorInfo(persistedDescriptorInfo);
       descriptorTouchedRef.current = new Set();
       lastDescriptorConditionIdRef.current = String(persistedDescriptors.condition_id || '');
+      setAspectDefs([]);
+      setAspectsLoading(false);
+      setAspectsError('');
+      setCategorySuggestions([]);
+      setAspectValues(hydratedAspectValues);
+      aspectTouchedRef.current = new Set();
     }
   }, [item, isOpen]);
 
@@ -400,6 +441,10 @@ export function ListingCopyModal({
         .then(res => {
           if (reqId !== conditionPolicyReqIdRef.current) return;
           setCategoryConditions(res && typeof res === 'object' ? res : null);
+          const resolvedPath = resolveCategoryPathForId(cleanCategoryId, { conditions: res });
+          if (resolvedPath) {
+            setEbayCategoryPath(prev => (!prev || (!prev.includes(' > ') && resolvedPath.includes(' > '))) ? resolvedPath : prev);
+          }
         })
         .catch(() => {
           if (reqId !== conditionPolicyReqIdRef.current) return;
@@ -414,6 +459,93 @@ export function ListingCopyModal({
     };
   }, [isOpen, ebayCategoryId, item?.id]);
 
+  // Guardrail snapshot used for aspect prefill. Reads the current modal form fields first, then
+  // the item record columns and attributes, so prefill works before and after a save.
+  const aspectItemFieldState = useMemo(() => {
+    let parsedAttrs = {};
+    try {
+      parsedAttrs = item?.attributes
+        ? (typeof item.attributes === 'string' ? JSON.parse(item.attributes) : item.attributes)
+        : {};
+    } catch (_) {}
+    return {
+      athlete: athlete || item?.athlete_person || parsedAttrs.athlete_person || '',
+      team_or_band: teamOrBand || item?.team_or_band || parsedAttrs.team_or_band || '',
+      sport_genre: sportOrGenre || item?.sport_genre || parsedAttrs.sport_genre || '',
+      authenticator: authenticator || item?.authenticator || parsedAttrs.authenticator || '',
+      cert_number: certNumber || item?.cert_number || parsedAttrs.cert_number || '',
+      inscription: inscription || item?.inscription || parsedAttrs.inscription || '',
+      size: size || item?.size || parsedAttrs.size || '',
+      brand: brand || item?.brand || parsedAttrs.brand || '',
+      color: item?.color || parsedAttrs.color || parsedAttrs.colorway || '',
+      jersey_number: item?.jersey_number || parsedAttrs.jersey_number || '',
+      card_set: item?.card_set || parsedAttrs.card_set || '',
+      card_year: item?.card_year || parsedAttrs.card_year || '',
+      card_number: item?.card_number || parsedAttrs.card_number || '',
+      parallel_serial: item?.parallel_serial || parsedAttrs.parallel_serial || '',
+      specs: specs || '',
+      isCustomJersey: Boolean(isCustomJersey),
+      isPickguardSignedGuitar: Boolean(isPickguardSignedGuitar)
+    };
+  }, [item, athlete, teamOrBand, sportOrGenre, authenticator, certNumber, inscription, size, brand, specs, isCustomJersey, isPickguardSignedGuitar]);
+
+  // Category-aware eBay Item Specifics (Taxonomy get_item_aspects_for_category).
+  // Guarded by a monotonic request id; untouched values prefill from persisted aspects,
+  // specs lines, then Outpost item fields. User-typed values never get overwritten.
+  useEffect(() => {
+    const cleanCategoryId = String(ebayCategoryId || '').trim();
+    if (!isOpen || !/^\d{1,14}$/.test(cleanCategoryId)) {
+      setAspectDefs([]);
+      setAspectsLoading(false);
+      setAspectsError('');
+      return undefined;
+    }
+    const reqId = ++aspectsReqIdRef.current;
+    let cancelled = false;
+    setAspectsLoading(true);
+    setAspectsError('');
+
+    fetchEbayTaxonomyAspects(cleanCategoryId)
+      .then(res => {
+        if (cancelled || reqId !== aspectsReqIdRef.current) return;
+        const defs = normalizeAspectDefs(res?.required, res?.recommended);
+        setAspectDefs(defs);
+        const resolvedAspectPath = resolveCategoryPathForId(cleanCategoryId, { aspects: res });
+        if (resolvedAspectPath) {
+          setEbayCategoryPath(prev => (!prev || (!prev.includes(' > ') && resolvedAspectPath.includes(' > '))) ? resolvedAspectPath : prev);
+        }
+        setAspectValues(prev => mergeAspectPrefill(defs, {
+          existing: prev,
+          specs: specs || '',
+          itemState: aspectItemFieldState,
+          isTouched: name => aspectTouchedRef.current.has(name)
+        }));
+      })
+      .catch(err => {
+        if (cancelled || reqId !== aspectsReqIdRef.current) return;
+        setAspectDefs([]);
+        setAspectsError(err?.message || 'Failed to load eBay item specifics for this category.');
+      })
+      .finally(() => {
+        if (!cancelled && reqId === aspectsReqIdRef.current) setAspectsLoading(false);
+      });
+
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, ebayCategoryId, item?.id]);
+
+  // Re-run the untouched aspect prefill when the taxonomy defs finish loading or the guardrail
+  // fields hydrate, so a manual leaf id entry and late field edits both land in the inputs.
+  useEffect(() => {
+    if (!isOpen || aspectDefs.length === 0) return;
+    setAspectValues(prev => mergeAspectPrefill(aspectDefs, {
+      existing: prev,
+      specs: specs || '',
+      itemState: aspectItemFieldState,
+      touched: aspectTouchedRef.current
+    }));
+  }, [isOpen, aspectDefs, aspectItemFieldState, specs]);
+
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e) => {
@@ -424,6 +556,50 @@ export function ListingCopyModal({
   }, [isOpen, onClose]);
 
   // Persist all user-edited listing fields directly to the item in SQLite D1
+  const handleChangeCategory = (categoryId, categoryPath = '') => {
+    const cleanId = String(categoryId || '').trim();
+    setEbayCategoryId(cleanId);
+    setEbayCategoryPath(resolveCategoryPathForId(cleanId, {
+      categoryPath,
+      currentCategoryId: ebayCategoryId,
+      currentCategoryPath: ebayCategoryPath,
+      suggestions: categorySuggestions
+    }));
+  };
+
+  const handleSuggestCategory = async (queryText = '') => {
+    const query = String(queryText || title || '').trim();
+    if (!query) return;
+    setLoadingCategorySuggest(true);
+    setCategorySuggestions([]);
+    try {
+      const res = await fetchEbayTaxonomySuggest(query);
+      const list = Array.isArray(res?.suggestions) ? res.suggestions : [];
+      setCategorySuggestions(list.slice(0, 8));
+    } catch (_) {
+      setCategorySuggestions([]);
+    } finally {
+      setLoadingCategorySuggest(false);
+    }
+  };
+
+  const handleChangeAspect = (name, rawValue) => {
+    const cleanName = String(name || '').trim();
+    if (!cleanName) return;
+    const def = aspectDefs.find(d => d.name === cleanName) || null;
+    const coerced = def ? coerceAspectValue(def, rawValue) : rawValue;
+    aspectTouchedRef.current.add(cleanName);
+    setAspectValues(prev => {
+      const next = { ...(prev || {}) };
+      const empty = Array.isArray(coerced)
+        ? coerced.length === 0
+        : !String(coerced == null ? '' : coerced).trim();
+      if (empty) delete next[cleanName];
+      else next[cleanName] = coerced;
+      return next;
+    });
+  };
+
   const handleSaveItem = async () => {
     if (!item?.id) return;
     setSavingItem(true);
@@ -438,6 +614,26 @@ export function ListingCopyModal({
             ? JSON.parse(item.attributes)
             : (item.attributes || {});
         } catch (_) {}
+      }
+
+      // Phase 3c: taxonomy aspects persist in attributes.ebay_aspects and publish via the
+      // Inventory API aspects object. User specs and description text are never rewritten.
+      // Matching Outpost item fields write back only for values the user actually edited.
+      const cleanAspectValues = aspectDefs.length > 0 ? sanitizeAspectValues(aspectDefs, aspectValues) : {};
+      const aspectFieldWriteBack = {};
+      const aspectAttrWriteBack = {};
+      if (aspectDefs.length > 0) {
+        const topLevelAspectFields = ['athlete_person', 'team_or_band', 'authenticator', 'cert_number', 'inscription', 'size', 'brand'];
+        for (const [name, raw] of Object.entries(cleanAspectValues)) {
+          if (!aspectTouchedRef.current.has(name)) continue;
+          const field = resolveAspectFieldForName(name);
+          if (!field) continue;
+          if (field === 'brand' && (isCustomJersey || isPickguardSignedGuitar)) continue;
+          const value = (Array.isArray(raw) ? raw.join(', ') : String(raw == null ? '' : raw)).trim();
+          if (!value) continue;
+          if (topLevelAspectFields.includes(field)) aspectFieldWriteBack[field] = value;
+          else aspectAttrWriteBack[field] = value;
+        }
       }
 
       const listingFields = {
@@ -455,7 +651,7 @@ export function ListingCopyModal({
         is_wearable: Boolean(isWearable),
         is_custom_jersey: Boolean(isCustomJersey),
         is_pickguard_guitar: Boolean(isPickguardSignedGuitar),
-        target_net: (targetNet !== '' && targetNet != null && !isNaN(Number(targetNet))) ? parseFloat(targetNet) : null,
+        target_net: (targetNet !== '' && targetNet != null && !isNaN(Number(targetNet))) ? roundTargetNet(targetNet) : null,
         asin: asinInput?.trim() || null,
         item_condition: condition?.trim() || null,
         condition_notes: conditionSubheader?.trim() || null,
@@ -510,10 +706,21 @@ export function ListingCopyModal({
 
       if (conditionDescriptorDefs.length > 0) {
         mergedAttributes.condition_descriptors = conditionDescriptorPayload;
+        mergedAttributes.condition_descriptor_required_ids = requiredDescriptorIds;
       } else if (policyOptions.length > 0) {
         mergedAttributes.condition_descriptors = null;
+        delete mergedAttributes.condition_descriptor_required_ids;
       } else {
         delete mergedAttributes.condition_descriptors;
+        delete mergedAttributes.condition_descriptor_required_ids;
+      }
+
+      Object.assign(mergedAttributes, aspectAttrWriteBack);
+      if (aspectDefs.length > 0) {
+        Object.assign(mergedAttributes, normalizeAspectsForPayload(
+          cleanAspectValues,
+          aspectDefs.filter(def => def.required).map(def => def.name)
+        ));
       }
 
       const settableAttributes = {};
@@ -534,6 +741,7 @@ export function ListingCopyModal({
         ...preservedDraftFields,
         ...extraTopLevel,
         ...listingFields,
+        ...aspectFieldWriteBack,
         attributes: settableAttributes
       };
 
@@ -728,7 +936,8 @@ export function ListingCopyModal({
       setCustomEbayTitle(String(snapshot.title).trim().slice(0, 80));
     }
     if (selectedFields.price && snapshot.price != null && Number(snapshot.price) > 0) {
-      setTargetNet(Number(snapshot.price).toFixed(2));
+      const roundedPrice = roundTargetNet(snapshot.price);
+      setTargetNet(roundedPrice !== '' ? String(roundedPrice) : '');
     }
     if (selectedFields.condition) {
       if (snapshot.condition) setConditionHeader(String(snapshot.condition));
@@ -1017,7 +1226,7 @@ export function ListingCopyModal({
         isWearable,
         isCustomJersey,
         isPickguardSignedGuitar,
-        targetNet: targetNet ? Number(targetNet) : null,
+        targetNet: (targetNet !== '' && targetNet != null && roundTargetNet(targetNet) !== '') ? roundTargetNet(targetNet) : null,
         min_sell_price: item.min_sell_price,
         suggested_list_price: item.suggested_list_price,
         current_list_price: item.current_list_price
@@ -1130,7 +1339,7 @@ export function ListingCopyModal({
       isWearable,
       isCustomJersey,
       isPickguardSignedGuitar,
-      targetNet: targetNet ? Number(targetNet) : undefined,
+      targetNet: (targetNet !== '' && targetNet != null && roundTargetNet(targetNet) !== '') ? roundTargetNet(targetNet) : undefined,
       deliveryMode: fbDeliveryMode,
       pickupLocation: fbPickupArea,
       localPrice: fbCustomLocalPrice !== '' && Number(fbCustomLocalPrice) > 0 ? Number(fbCustomLocalPrice) : undefined
@@ -1373,6 +1582,7 @@ export function ListingCopyModal({
         : !String(rawValue == null ? '' : rawValue).trim();
     });
   const missingDescriptorNames = missingDescriptorDefs.map(descriptor => descriptor.condition_descriptor_name || descriptor.condition_descriptor_id);
+  const missingAspectNames = findMissingRequiredAspects(aspectDefs, aspectValues);
   const requiredDescriptorIds = conditionDescriptorDefs
     .filter(descriptor => descriptor.required === true)
     .map(descriptor => String(descriptor.condition_descriptor_id || '').trim())
@@ -1410,7 +1620,16 @@ export function ListingCopyModal({
     if (conditionDescriptorDefs.length > 0 && missingDescriptorNames.length > 0) {
       setPublishResult({
         success: false,
-        error: `Missing required eBay condition details: ${missingDescriptorNames.join(', ')}. Fill them in under Condition Details before publishing.`
+        error: `Missing required eBay condition details: ${missingDescriptorNames.join(', ')}. Fill them in under Condition Details before publishing.`,
+        errorLines: [`Missing required eBay condition details: ${missingDescriptorNames.join(', ')}`]
+      });
+      return;
+    }
+    if (aspectDefs.length > 0 && missingAspectNames.length > 0) {
+      setPublishResult({
+        success: false,
+        error: `Missing required eBay item specifics: ${missingAspectNames.join(', ')}. Fill them in under eBay Item Specifics before publishing.`,
+        errorLines: [`Missing required eBay item specifics: ${missingAspectNames.join(', ')}`]
       });
       return;
     }
@@ -1447,6 +1666,8 @@ export function ListingCopyModal({
         condition_policy_allowed: hasPolicyOptions ? categoryConditions.allowed_inventory_conditions : undefined,
         condition_descriptors: conditionDescriptorPayload,
         condition_descriptor_required_ids: requiredDescriptorIds,
+        aspects: aspectDefs.length > 0 ? sanitizeAspectValues(aspectDefs, aspectValues) : undefined,
+        required_aspects: aspectDefs.filter(def => def.required).map(def => def.name),
         use_ai: Boolean(middleSection),
         shipping_cost: item.buyer_shipping_cost || 0,
         free_shipping: item.buyer_shipping_cost === 0
@@ -1466,13 +1687,16 @@ export function ListingCopyModal({
       } else {
         setPublishResult({
           success: false,
-          error: res?.error || 'Failed to create listing on eBay'
+          error: res?.error || 'Failed to create listing on eBay',
+          errorLines: formatEbayPublishError(res)
         });
       }
     } catch (err) {
+      const errorLines = formatEbayPublishError(err, 'Error communicating with eBay API');
       setPublishResult({
         success: false,
-        error: err.message || 'Error communicating with eBay API'
+        error: errorLines.join('\n'),
+        errorLines
       });
     } finally {
       setPublishingEbay(false);
@@ -1616,6 +1840,17 @@ export function ListingCopyModal({
               conditionSubheader={conditionSubheader}
               setConditionSubheader={setConditionSubheader}
               ebayCategoryId={ebayCategoryId}
+              ebayCategoryPath={ebayCategoryPath}
+              onChangeEbayCategory={handleChangeCategory}
+              onSuggestCategory={handleSuggestCategory}
+              categorySuggestions={categorySuggestions}
+              loadingCategorySuggest={loadingCategorySuggest}
+              aspectDefs={aspectDefs}
+              aspectValues={aspectValues}
+              onChangeAspect={handleChangeAspect}
+              missingAspectNames={missingAspectNames}
+              loadingAspects={aspectsLoading}
+              aspectsError={aspectsError}
               categoryConditions={categoryConditions}
               loadingCategoryConditions={loadingCategoryConditions}
               conditionPolicyMessage={conditionPolicyMessage}
@@ -1680,7 +1915,10 @@ export function ListingCopyModal({
             productType={productType}
             authenticator={authenticator}
             targetNet={targetNet}
-            onApplyTargetPrice={setTargetNet}
+            onApplyTargetPrice={val => {
+              const rounded = roundTargetNet(val);
+              setTargetNet(rounded === '' ? '' : String(rounded));
+            }}
           />
 
           {/* Platform Selection Tabs (Amber Tactical 5-Platform Switcher) */}
@@ -1968,7 +2206,7 @@ export function ListingCopyModal({
                   </div>
                 )}
 
-                {hasPolicyOptions && conditionRequiresDescriptors && conditionDescriptorDefs.length === 0 && (
+                {hasPolicyOptions && conditionRequiresDescriptors && isConditionAllowed && conditionDescriptorDefs.length === 0 && (
                   <div className="p-2.5 rounded-lg bg-sky-950/40 border border-sky-500/30 text-sky-200 text-[11px] min-w-0 break-words">
                     eBay may require card or coin condition descriptors for this category. Add them in eBay Seller Hub after publishing.
                   </div>
@@ -1986,10 +2224,12 @@ export function ListingCopyModal({
                       ) : (
                         <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
                       )}
-                      <span>
+                      <span className="whitespace-pre-line min-w-0 break-words">
                         {publishResult.success
                           ? `Successfully ${publishResult.action === 'revised' ? 'updated' : 'created'} eBay listing #${publishResult.listing_id}!${publishResult.warning ? ` (${publishResult.warning})` : ''}`
-                          : (publishResult.error || 'Failed to create listing on eBay')}
+                          : (Array.isArray(publishResult.errorLines) && publishResult.errorLines.length > 0
+                            ? publishResult.errorLines.join('\n')
+                            : (publishResult.error || 'Failed to create listing on eBay'))}
                       </span>
                     </div>
                     {publishResult.success && publishResult.ebay_url && (
@@ -2041,10 +2281,7 @@ export function ListingCopyModal({
                 isPickguardSignedGuitar={isPickguardSignedGuitar}
                 ebayCategoryId={ebayCategoryId}
                 ebayCategoryPath={ebayCategoryPath}
-                onChangeEbayCategory={(cid, cpath) => {
-                  setEbayCategoryId(cid);
-                  if (cpath) setEbayCategoryPath(cpath);
-                }}
+                onChangeEbayCategory={handleChangeCategory}
                 shippingPolicy={shippingPolicy}
                 returnPolicy={returnPolicy}
                 onChangeShippingPolicy={setShippingPolicy}

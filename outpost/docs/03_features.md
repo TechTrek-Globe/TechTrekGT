@@ -1448,3 +1448,44 @@ Integrated the eBay Sell Metadata API get_item_condition_policies endpoint so Ou
 - VineScout already stores a per-user Secret Key pasted from Outpost Settings > API Integrations (op_sec_ prefix); no VineScout change was needed.
 - Regression coverage: tests/low-1-outpost-secret-key-deprecation.test.js (rejection with and without the binding, static source guard) and tests/high-2-api-integrations.test.js (401 on legacy secret for resolveIntegrationUserId plus import and export endpoints).
 
+
+## Category-Driven eBay Listing Form (Phase 3c) [ACTION ID: EBAY-021 / CAT-001]
+
+The Multi-Channel Listing Creator (`ListingCopyModal`) and its details form (`ListingDetailsForm`) are driven by the selected eBay leaf category: the category conditions policy, the condition descriptors, and the required/recommended Item Specifics all come from that category.
+
+### Capabilities
+
+1. **Category Picker**:
+   - `EbayCategoryPicker` renders the active category path and id, a "Suggest from title" action backed by `GET /api/ebay/taxonomy/suggest`, and a manual numeric id fallback. The drawer step 2 category selector still works and drives the same state.
+2. **Taxonomy Aspect Inputs**:
+   - On category change `ListingCopyModal` fetches `GET /api/ebay/taxonomy/aspects?category_id=...` (monotonic request id guard) and renders `EbayAspectFields`: required aspects first, recommended aspects in a collapsible list, `SELECTION_ONLY` aspects as taxonomy-value selects, `MULTI` cardinality as multi-selects.
+   - Required aspects block publish (`Missing required eBay item specifics`) and are enforced server side with HTTP 400 `EBAY_ASPECTS_REQUIRED` plus a `missing` name list before any eBay call.
+3. **Category-Driven Visibility with Data Preservation**:
+   - `resolveListingFormConfig` accepts `categoryId`, `categoryPath`, and `fieldValues`. `deriveCategoryVisibility(categoryPath)` sets trading card / memorabilia / retail hints, and every `show*` flag is ORed with "the field already has data", so a populated field (for example Size XL on a non-wearable profile) always stays a visible input.
+   - Category switches never touch price, quantity, shipping policies, or photos.
+4. **No-Migration Persistence**:
+   - `attributes.ebay_aspects`, `attributes.ebay_aspects_schema_v`, and `attributes.ebay_aspects_required` persist inside `auction_items.attributes` (allowlisted in `CLIENT_SETTABLE_ATTR_KEYS`). `attributes.condition_descriptor_required_ids` persists the 261328 descriptor gate. Zero D1 schema change.
+   - Aspect inputs read existing `Name: Value` lines from the user `specs` text as a read-only prefill source. Saving and publishing never rewrite `specs` or the description: aspects persist only in `attributes.ebay_aspects` and travel to eBay through the Inventory API `aspects` object.
+5. **Bidirectional Aspect Mapping**:
+   - `ASPECT_TO_ITEM_FIELD` (mirrored in `src/utils/ebayAspectsForm.js` and `functions/utils/ebayAspects.js`) maps Player/Athlete, Team, Professional Grader, Certification Number, Size, Color, Brand, Jersey Number, Card Set, Season, Card Number, Parallel/Variety, and Inscription to Outpost fields. It powers category-load prefill, user-touched write-back on save, and the live-pull snapshot specifics in `tokenHelper.js`.
+   - `aspectTouchedRef` is a session-scoped Set: category loads and switches never overwrite user-typed aspect values.
+   - `mergeAspectPrefill` runs on taxonomy defs load and again when the guardrail snapshot hydrates, and `matchAspectAllowedValue` maps Outpost shorthand onto SELECTION_ONLY allowed values (exact case-insensitive, curated authenticator aliases, single unambiguous token or suffix match) so prefilled selects show the matched value instead of the "Select ..." placeholder. Sport maps to `sport_genre`.
+6. **Aspect-Aware Publish**:
+   - `create-listing.js` builds `listingPayload.aspects` (body over persisted, per name), and `buildInventoryAspects` merges explicit aspects over heuristic-derived specifics (explicit wins) for both create and revise.
+   - `revise-item.js` already accepts body `aspects`; no route change was needed.
+7. **Verbatim eBay Errors**:
+   - `guard.js` `err(message, status, extra)` forwards only whitelisted keys (`code`, `missing`, `missing_descriptor_ids`, `details`). `create-listing.js` maps `ebayErr.ebayErrors` to at most 5 entries with `errorId`, message, and `aspectName` from the eBay error `parameters`. `apiFetch` attaches `code`, `details`, `missing`, `missing_descriptor_ids`. `formatEbayPublishError` renders multi-line errors in the rose alert banner.
+8. **Condition Descriptor Path Unification**:
+   - There is exactly one descriptor UI (the modal). The 1-Click button in `EditTabFinancials` now sets `listing_status = 'Active'` on success, formats eBay errors with the shared formatter, and on `EBAY_CONDITION_DESCRIPTORS_REQUIRED` / `EBAY_ASPECTS_REQUIRED` offers "Open Multi-Channel Listing Creator" (reusing `onOpenCopyModal`).
+9. **Live Listing Status Hydration**:
+   - `resolveDisplayedListingStatus(item)` treats an eBay listing id or `status = 'Listed'` as live evidence, so rows stored at `Draft` display and filter as Active. `enriched.js` applies `EFFECTIVE_LISTING_STATUS_SQL` to both `listing_status` filters and projects `effective_listing_status`. `create-listing.js` writes `listing_status = 'Active'` on publish, and `PUT /api/items/:id` coerces a stale `Draft` when live evidence exists.
+10. **Manual Leaf Id Breadcrumb, Warning Gating and Modal Polish**:
+   - `resolveCategoryPathForId` (`src/utils/ebayEnrichment.js`) hydrates `category_path` for a manually entered leaf id from a suggestion match, a category-conditions field, or a taxonomy aspects field, and clears a stale path from a previous leaf id; the path persists in `attributes.category_path`.
+   - `GET /api/ebay/taxonomy/aspects` (for `treeId === '0'`) best-effort resolves `category_path` via the exported `resolveEbayCategoryNameAndPath` helper in `tokenHelper.js` (isolate memory cache + in-flight dedup + 7-day `RATE_LIMIT_KV` cache under `ebay_taxonomy_tree:v2:0` + `fetchWithTimeout(..., 15000)`, deriving parent links from `node.category.categoryId` recursion and `parentCategoryTreeNodeHref` fallback rather than nonexistent `categoryTreeNodeId` / `parentCategoryTreeNodeId` fields, and skipping the Root node id `0`). Both fresh upstream fetches and cached entries missing `category_path` or holding a pre-v2 leaf-only path (no ` > ` and `category_path_v !== 2`) are backfilled in KV. `ListingCopyModal` upgrades any stale leaf-only `ebayCategoryPath` when a multi-segment path arrives.
+   - The legacy "add in eBay Seller Hub" descriptor warning renders only while the selected condition is allowed, so a disallowed condition (for example Like New on 261328) shows the amber disallowed warning and the Use button, and real descriptor inputs appear once Graded or Ungraded is chosen.
+   - `roundTargetNet` and `formatTargetNetInput` (`src/utils/ebayEnrichment.js`) round Target Net to 2 decimals across `ListingCopyModal`, `itemFormMapper.js`, and both `ListingDetailsForm` and `EditTabDetails` input value props (preserving in-progress user entries). Both Target Net inputs use `type="text" inputMode="decimal"` with decimal-only `onChange` sanitization so Chromium's accessibility tree (`AXNodeData::kValueForRange` float32 on `type="number"` spinbuttons) never exposes `38.68000030517578` or `27.309999465942383` instead of `"38.68"` / `"27.31"`. Helper text in `EbayCategoryPicker` and `EbayAspectFields` uses readable dark-theme contrast (`text-slate-400` / `text-slate-300`).
+11. **FREE_TEXT Aspect Suggestions and Active Pro-Team Aliases**:
+   - `EbayAspectFields.jsx` renders a strict `<select>` only for `SELECTION_ONLY` aspects with values; `FREE_TEXT` aspects with suggested `values[]` (such as Player on category 27269) render `<input type="text">` paired with a `<datalist>` so custom values like "Marcus Smart" are never dropped or hidden.
+   - `matchAspectAllowedValue` runs `SELECTION_ONLY` dropping only when `mode === 'SELECTION_ONLY'`; for `FREE_TEXT` it normalizes confident matches while preserving custom text.
+   - `TEAM_SHORTHAND_ALIASES` resolves common active pro-team shorthands (such as "Lakers" to "Los Angeles Lakers" even when "Minneapolis Lakers" or "South Bay Lakers" exist) while keeping cross-sport ambiguous nicknames (such as Giants, Jets, Cardinals, Kings, Rangers, Panthers) unmapped to preserve the ambiguity guard.
+

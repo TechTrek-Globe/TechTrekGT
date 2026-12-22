@@ -408,13 +408,27 @@ export function computeListingCompleteness(item = {}, options = {}) {
         fix: { tab: 'financial', action: 'pull_image' }
       });
     }
+    const pv = options.photoVerification && typeof options.photoVerification === 'object'
+      ? options.photoVerification
+      : null;
     categories.push({
       key: 'photos',
       label: 'Photos',
       earned,
       max,
       deductions,
-      meta: { photo_count: count, photo_source: photoInfo.photoSource }
+      meta: {
+        photo_count: count,
+        photo_source: photoInfo.photoSource,
+        ...(pv ? {
+          health_status: pv.health_status || 'unchecked',
+          broken_url_count: Number(pv.broken_url_count || 0),
+          low_res_url_count: Number(pv.low_res_url_count || 0),
+          parity_status: pv.parity_status || 'unknown',
+          visual_status: pv.visual_status || 'unverified',
+          health_checked_at: pv.health_checked_at || null
+        } : {})
+      }
     });
   }
 
@@ -554,6 +568,10 @@ export function computeListingCompleteness(item = {}, options = {}) {
     .sort((a, b) => b.points - a.points)
     .slice(0, 3);
 
+  const pv = options.photoVerification && typeof options.photoVerification === 'object'
+    ? options.photoVerification
+    : null;
+
   return {
     score,
     grade,
@@ -562,7 +580,13 @@ export function computeListingCompleteness(item = {}, options = {}) {
     photo_count: photoInfo.photoCount,
     photo_source: photoInfo.photoSource,
     ops_checklist: {
-      storage_location_set: Boolean(String(item?.storage_location || '').trim())
+      storage_location_set: Boolean(String(item?.storage_location || '').trim()),
+      ...(pv ? {
+        photo_health_status: pv.health_status || 'unchecked',
+        photo_health_passed: pv.health_status === 'ok' || pv.health_status === 'warning',
+        photo_visual_status: pv.visual_status || 'unverified',
+        photo_visual_verified: pv.visual_status === 'verified' || pv.visual_status === 'not_applicable'
+      } : {})
     },
     scored_at: options.nowIso || new Date().toISOString().replace(/\.000Z$/, 'Z')
   };

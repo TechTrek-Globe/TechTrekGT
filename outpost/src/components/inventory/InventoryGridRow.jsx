@@ -15,32 +15,46 @@ import { computeListingReadiness } from '../../utils/listingReadiness';
 import { useInventory } from '../../context/InventoryContext';
 import { daysBetween } from '../../../functions/utils/auction.js';
 
-function ItemThumbnailCell({ item, onShowTooltip, onHideTooltip, onClick }) {
+function ItemThumbnailCell({ item, photoStatus, onShowTooltip, onHideTooltip, onClick }) {
   const [imgError, setImgError] = useState(false);
   const attrs = extractSafeAttributes(item);
   const direct = resolveItemImage(item, attrs);
   const cacheKey = item?.id || item?.ebay_listing_id || attrs?.asin || item?.asin || item?.item_name;
   const cached = PREVIEW_CACHE?.get?.(cacheKey);
   const resolvedUrl = (!imgError && (direct?.imageUrl || cached?.imageUrl)) ? (direct?.imageUrl || cached?.imageUrl) : null;
+  const isBroken = Number(photoStatus?.broken_url_count || 0) > 0;
+  const isMismatch = photoStatus?.visual_status === 'mismatch_flagged';
+  const dotCls = isBroken ? 'bg-rose-500 border-slate-950' : (isMismatch ? 'bg-amber-400 border-slate-950' : null);
+  const dotTitle = isBroken
+    ? `${photoStatus.broken_url_count} broken photo URL(s)`
+    : (isMismatch ? 'Photo hologram / cert mismatch flagged' : '');
 
   return (
     <div
       onClick={onClick}
       onMouseEnter={(e) => onShowTooltip && onShowTooltip('item_image', item, e)}
       onMouseLeave={() => onHideTooltip && onHideTooltip()}
-      title={resolvedUrl ? 'Click to view details (hover to zoom)' : 'No image available (click to view details)'}
-      className="w-8 h-8 rounded border border-slate-700/60 bg-slate-900/90 overflow-hidden flex items-center justify-center flex-shrink-0 cursor-pointer hover:border-amber-500/60 hover:ring-1 hover:ring-amber-500/40 transition-all shadow-sm group/thumb"
+      title={dotTitle ? `${dotTitle} (click to inspect)` : (resolvedUrl ? 'Click to view details (hover to zoom)' : 'No image available (click to view details)')}
+      className="relative w-8 h-8 rounded border border-slate-700/60 bg-slate-900/90 overflow-visible flex items-center justify-center flex-shrink-0 cursor-pointer hover:border-amber-500/60 hover:ring-1 hover:ring-amber-500/40 transition-all shadow-sm group/thumb"
     >
-      {resolvedUrl ? (
-        <img
-          src={resolvedUrl}
-          alt={item.item_name || 'Item thumbnail'}
-          className="w-full h-full object-cover group-hover/thumb:scale-110 transition-transform duration-200"
-          loading="lazy"
-          onError={() => setImgError(true)}
+      <div className="w-full h-full rounded overflow-hidden flex items-center justify-center">
+        {resolvedUrl ? (
+          <img
+            src={resolvedUrl}
+            alt={item.item_name || 'Item thumbnail'}
+            className="w-full h-full object-cover group-hover/thumb:scale-110 transition-transform duration-200"
+            loading="lazy"
+            onError={() => setImgError(true)}
+          />
+        ) : (
+          <Package className="w-3.5 h-3.5 text-slate-600 group-hover/thumb:text-slate-400 transition-colors" />
+        )}
+      </div>
+      {dotCls && (
+        <span
+          className={`absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border ${dotCls}`}
+          aria-label={dotTitle}
         />
-      ) : (
-        <Package className="w-3.5 h-3.5 text-slate-600 group-hover/thumb:text-slate-400 transition-colors" />
       )}
     </div>
   );
@@ -271,6 +285,7 @@ export function InventoryGridRow({
           <div className="flex items-center justify-center">
             <ItemThumbnailCell
               item={item}
+              photoStatus={invCtx?.photoSummaryByItem?.[item.id] || null}
               onShowTooltip={onShowTooltip}
               onHideTooltip={onHideTooltip}
               onClick={() => onOpenEditModal ? onOpenEditModal(item) : (onOpenQuickEdit && onOpenQuickEdit(item))}

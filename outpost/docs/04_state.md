@@ -760,4 +760,20 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Timestamp & cooldown invariant**: Both `parseUtcTimestampMs` (`src/worker.js`) and the browser fallback check (`src/context/InventoryContext.jsx`) normalize SQLite `"YYYY-MM-DD HH:MM:SS"` strings to ISO UTC before calculating elapsed minutes, preventing 5-hour EST drift.
 - **Failure invariant**: Partial or failed pulls (`executeEbayPull` / `recordSyncRun`) preserve the existing `last_ebay_sync_at` timestamp; only `status === 'success'` advances it and auto-resolves `scheduled_pull_overdue` via `post_pull` Attention evaluation.
 
+## Photo Verification (Rec #5) & Migration 0027 State [ACTION ID: REC5-001 / AUDIT-014]
+
+- **Migration `0027_photo_verification.sql`** (additive only, mirrored in `outpost/auction-schema.sql`, `num_tables: 41`; remember `git add -f outpost/migrations/0027_photo_verification.sql` due to repo `*.sql` ignore rule):
+  - Creates `item_photo_verifications` (`UNIQUE(user_id, item_id)`) plus 3 indexes (`idx_photo_verif_user_health`, `idx_photo_verif_user_visual`, `idx_photo_verif_user_checked`). Zero existing tables altered or rebuilt; dormant `auction_item_images` left untouched.
+  - Local validation passed (`PRAGMA foreign_key_check` empty).
+  - Pre-0027 remote Time Travel bookmark: `00000167-00000000-00005149-573accd611424440c94036bdf668e9c6`.
+  - Post-0027 remote Time Travel bookmark: `00000167-00000006-00005149-159dca617a79bb06b50848634822c62a`.
+  - Post-apply remote verification: `total_tables = 41` (`name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'`), `PRAGMA foreign_key_check` empty, `photo_verif_rows = 0`, existing counts unchanged (`items: 64`, `sales: 23`, `audit_rows: 74`).
+- **Route count, rules, tests & deploy**: `134 -> 138` routes in `src/worker.js` (+4 Rec #5 routes), `42 -> 46` Attention rules (`d1_only` evaluated `39` rules at `0` subrequests). Full `npm test`: **`1,141 / 1,141` passing** across `216` suites (`0` failures, `crit-001-d1-parameterization.test.js`, `ebay-phase2d-zero-trading.test.js`, `t05-route-table-shadowing.test.js`, `pricing-comps-completeness-rec4.test.js`, and `photo-verification-rec5.test.js` green). Gated `npm run build` and `npm run deploy` succeeded: Worker `techtrek-outpost` Version ID **`e66f5d72-2db9-40d1-b2ca-f971a8c6e83d`**.
+- **Live read-only acceptance telemetry (Ari Lehman mask `336679216292`, `OP-260624-SR2B`, `item-a931dd4a-451c-44b3-bda3-1f7e1adfda7b`)**:
+  - `POST /api/items/item-a931dd4a-451c-44b3-bda3-1f7e1adfda7b/photo-verify`: `health=ok`, `urls=1`, `healthy=1`, `broken=0`, `blocked=0`, `lowres=0`, `parity=outpost_primary_only`, `subreqs=1/16`, `op=phv_321e91d6-eb83-4d17-bd83-34ff0a87518f`.
+  - `GET /api/photos/summary`: `active=42`, `checked=1`, `broken=0`, `parity_drift=0`, `mismatch=0`, `dup_groups=0`, `subreqs=0`.
+  - `POST /api/attention/run` (`mode: "d1_only"`, `det_9cbb2999-ac75-4dd9-afcd-7f8a6a70babd`): `rules_evaluated: 39`, `items_opened: 0`, `items_updated: 55`, `items_auto_resolved: 0`, `subrequest_count: 0`, `errors: []`.
+- **375px verification**: Headless Chrome CDP check against compiled CSS (`index-NErEAQdo.css`): `docScrollWidth: 375`, `clientWidth: 375`, `overflow: false`, `consoleErrors: 0`.
+- **Guardrails verified intact**: `items: 64`, `sales: 23`, `ebay_auto_sync = 1`, `ebay_sync_interval_m = 30`, `ari_price = 39`, `ari_cert = 1W482933`, `tucker_cert = WB833066`.
+
 

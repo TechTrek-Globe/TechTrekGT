@@ -11,7 +11,8 @@ import {
   dismissAttentionItem,
   snoozeAttentionItem,
   reopenAttentionItem,
-  refreshBatchComps
+  refreshBatchComps,
+  verifyPhotosBatch
 } from '../utils/auctionApi';
 import { formatEasternDateTime } from '../utils/dateFormat';
 import { fmtCurrency } from '../utils/formulaPreview';
@@ -97,6 +98,7 @@ export function AttentionView({ onNavigate }) {
   const [reconcileOpen, setReconcileOpen] = useState(false);
   const [reviewPriceTarget, setReviewPriceTarget] = useState(null);
   const [refreshingComps, setRefreshingComps] = useState(false);
+  const [checkingPhotosBatch, setCheckingPhotosBatch] = useState(false);
 
   // Dismiss modal state (with Escape close and focus return)
   const [dismissTarget, setDismissTarget] = useState(null);
@@ -526,6 +528,9 @@ export function AttentionView({ onNavigate }) {
                           if (['price_above_market', 'price_below_market'].includes(item.rule) && setPendingCommandAction) {
                             setPendingCommandAction({ type: 'open_item_tab', item_id: item.item_id, sku: item.sku, tab: 'comps' });
                             onNavigate?.('inventory');
+                          } else if (['photo_url_broken', 'photo_duplicate_across_items', 'photo_ebay_parity_drift', 'photo_hologram_mismatch'].includes(item.rule) && setPendingCommandAction) {
+                            setPendingCommandAction({ type: 'open_item_tab', item_id: item.item_id, sku: item.sku, tab: 'details' });
+                            onNavigate?.('inventory');
                           } else {
                             handleOpenItem(item.item_id, item.sku);
                           }
@@ -547,6 +552,32 @@ export function AttentionView({ onNavigate }) {
                         className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/35 flex items-center gap-1 cursor-pointer"
                       >
                         <CheckCircle2 className="w-3 h-3" /> Review price change
+                      </button>
+                    )}
+                    {(item.rule === 'photo_url_broken' || item.rule === 'photo_ebay_parity_drift') && (
+                      <button
+                        type="button"
+                        disabled={checkingPhotosBatch}
+                        onClick={async () => {
+                          setCheckingPhotosBatch(true);
+                          setError('');
+                          try {
+                            const res = await verifyPhotosBatch({ primary_only: true });
+                            setBanner({
+                              type: 'success',
+                              message: `Checked photo health on ${res?.checked ?? 0} item(s) (${res?.broken_found ?? 0} broken, ${res?.subrequest_count ?? 0} subrequests).`
+                            });
+                            await loadQueue();
+                          } catch (e) {
+                            setError(e?.message || 'Batch photo health check failed.');
+                          } finally {
+                            setCheckingPhotosBatch(false);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                      >
+                        {checkingPhotosBatch ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                        Check Photo Health (Max 10)
                       </button>
                     )}
                     {item.rule === 'comp_snapshot_stale' && (

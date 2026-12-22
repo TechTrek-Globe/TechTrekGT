@@ -1665,6 +1665,30 @@ Replaces ambiguous bare "Sync" operations across UI, API, and logs with four exp
 - **SQLite UTC normalization & interval gating (`outpost/src/worker.js`)**: `parseUtcTimestampMs` normalizes space-separated SQLite UTC strings (`"YYYY-MM-DD HH:MM:SS"`) by replacing the space with `'T'` and appending `'Z'`. `isScheduledPullDue` skips `ebay_auto_sync = 0` users and applies a 2-minute early-fire grace buffer. `runScheduledPullCron` executes at most `1` due user per invocation (oldest `last_ebay_sync_at` first) with `actor: 'system_job'`.
 - **Cooldown-safe browser polling (`outpost/src/context/InventoryContext.jsx`)**: Open-tab `setInterval` normalizes `last_ebay_sync_at` to UTC and skips calling `POST /api/ebay/sync-all` when the Worker cron already completed a fresh pull, refreshing `getSyncSettings()` instead.
 
+## Photo Verification (Rec #5) [ACTION ID: REC5-001 / AUDIT-014]
+
+### Confirmed Decisions (D1-D5) & Edge Hardening
+- **D1**: `POST /api/photos/verify-batch` defaults to `primary_only: true` (max 10 items, hard 25-subrequest ceiling, 5m per-user cooldown unless `force: true`).
+- **D2**: `photo_duplicate_across_items` compares primary photo identity only across non-Sold, non-bundle items.
+- **D3**: `photo_ebay_parity_drift` suppresses `outpost_primary_only` and `unknown` states (fires only on `cover_mismatch`, `count_mismatch`, or `set_mismatch` with a valid `ebay_sync_snapshots` baseline).
+- **D4**: `visual_status` stays strictly decoupled from `auction_items.cert_verified` and `cert_number` (zero silent cross-column writes).
+- **D5**: v1 is 100% deterministic + human-in-the-loop (no automatic Gemini Vision hologram OCR calls).
+- **SSRF & HTTPS Allowlist**: `validateAllowedPhotoUrl` enforces strict `https:` and matches hostnames against Worker CSP `img-src` suffixes; blocks loopback/private/IP/credentialed/non-allowlisted URLs and redirect escapes with zero fetches.
+- **Connection Cleanup & Column Isolation**: `probePhotoUrl` cancels every `HEAD`/`Range GET` response body (`await res.body?.cancel?.()`). `item_photo_verifications` upserts are strictly column-isolated (`photo-verify` never touches visual review columns; `photo-review` never touches health/parity columns). All D1 queries remain static positional `?` bindings (zero `${...}` interpolation).
+
+### Backend, Attention (`42 -> 46` rules) & Completeness Integration
+- **Pure module (`functions/utils/photoVerification.js`)** and **API handler (`functions/api/photos/verification.js`, `134 -> 138` routes)**: Adds `GET /api/photos/summary`, `POST /api/items/:id/photo-verify`, `PUT /api/items/:id/photo-review`, and `POST /api/photos/verify-batch`. Logs `photo_health_checked`, `photo_health_batch_checked`, and `photo_review_updated` in `sync_audit`.
+- **Additive Migration `0027_photo_verification.sql`** (mirrored in `auction-schema.sql`, `40 -> 41` tables): Adds `item_photo_verifications` with 3 indexes; dormant `auction_item_images` remains untouched.
+- **Attention Queue (`attentionEngine.js`, all D1-only, `+0` nightly subrequests)**: Added `photo_url_broken` (warning, mode-switching), `photo_duplicate_across_items` (warning, per-identity group), `photo_ebay_parity_drift` (info, mode-switching), and `photo_hologram_mismatch` (warning, per-item) with `no such table` schema guard.
+- **Completeness (`listingCompleteness.js`)**: All 8 category weights and Rec #4 score baselines unchanged; enriches `categories[photos].meta` and unscored `ops_checklist` when cached `photoVerification` is passed.
+
+### React UI Components
+- **`src/components/photos/PhotoVerificationPanel.jsx`** (mounted in `EditTabDetails.jsx`): Side-by-side Outpost vs eBay photo strip, per-URL probe badges, `Check Photo Health` button with Eastern timestamps and subrequest readout, memorabilia/hologram checklist, `Observed Cert #` + required mismatch notes, non-destructive guardrail notice, monotonic `fetchRequestIdRef`, and inline alert banners (zero `alert()`).
+- **`DashboardView.jsx`**: Compact Photo Verification summary strip with deep links and `Check Batch (Max 10)` button.
+- **`InventoryGridRow.jsx`**: Subtle indicator dot on `ItemThumbnailCell` (rose for broken URL, amber for mismatch flagged).
+- **`CompletenessBreakdownCard.jsx`**: Unscored `Photo health` and `Visual review` pills in `Ops checklist` footer.
+- **`AttentionView.jsx`**: Deep links to item `Details` tab for all 4 photo rules plus `Check Photo Health (Max 10)` button on broken/parity findings.
+
 
 
 

@@ -77,13 +77,31 @@ export function CompletenessBreakdownCard({ completeness, onSwitchTab }) {
         </div>
       )}
 
-      <div className="flex items-center justify-between text-[11px] pt-1 border-t border-slate-800/80 text-slate-400">
-        <span className="flex items-center gap-1.5">
-          {completeness.ops_checklist?.storage_location_set
-            ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-            : <Circle className="w-3.5 h-3.5 text-slate-600" />}
-          Ops checklist (unscored): storage location {completeness.ops_checklist?.storage_location_set ? 'set' : 'missing'}
-        </span>
+      <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1 border-t border-slate-800/80 text-slate-400">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <span className="flex items-center gap-1.5">
+            {completeness.ops_checklist?.storage_location_set
+              ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+              : <Circle className="w-3.5 h-3.5 text-slate-600" />}
+            Ops checklist (unscored): storage {completeness.ops_checklist?.storage_location_set ? 'set' : 'missing'}
+          </span>
+          {completeness.ops_checklist?.photo_health_status && (
+            <span className="flex items-center gap-1">
+              {completeness.ops_checklist.photo_health_passed
+                ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                : <Circle className="w-3.5 h-3.5 text-amber-400" />}
+              Photo health: {completeness.ops_checklist.photo_health_status}
+            </span>
+          )}
+          {completeness.ops_checklist?.photo_visual_status && (
+            <span className="flex items-center gap-1">
+              {completeness.ops_checklist.photo_visual_verified
+                ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                : <Circle className="w-3.5 h-3.5 text-slate-500" />}
+              Visual review: {completeness.ops_checklist.photo_visual_status.replace(/_/g, ' ')}
+            </span>
+          )}
+        </div>
         <span className="text-[10px] text-slate-500">
           Photos: {completeness.photo_count} ({completeness.photo_source})
         </span>

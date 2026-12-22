@@ -913,6 +913,36 @@ export const applyRepricePreviewOrCommit = (payload = {}) =>
     body: JSON.stringify(payload)
   });
 
+// --- Recommendation #5: Photo Verification ---
+export const getPhotoVerificationSummary = (params = {}) => {
+  const qs = new URLSearchParams();
+  if (params?.item_id) qs.set('item_id', params.item_id);
+  const query = qs.toString();
+  return apiFetch(`/api/photos/summary${query ? `?${query}` : ''}`);
+};
+
+export const verifyItemPhotos = (itemId) =>
+  apiFetch(`/api/items/${encodeURIComponent(itemId)}/photo-verify`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 45000
+  });
+
+export const saveItemPhotoReview = (itemId, payload = {}) =>
+  apiFetch(`/api/items/${encodeURIComponent(itemId)}/photo-review`, {
+    method: 'PUT',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload)
+  });
+
+export const verifyPhotosBatch = (payload = { primary_only: true }) =>
+  apiFetch('/api/photos/verify-batch', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 60000,
+    body: JSON.stringify(payload)
+  });
+
 
 
 

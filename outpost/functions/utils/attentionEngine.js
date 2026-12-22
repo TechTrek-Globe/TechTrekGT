@@ -17,6 +17,7 @@ import { normalizeAuthenticatorForSnapshot, normalizeListingStatusForSnapshot } 
 import { parseAttributesObject, buildEbayComparableState } from './syncPreview.js';
 import { toIsoUtc, parseUtcDate } from '../../src/utils/dateFormat.js';
 import { computeListingCompleteness, resolveItemPhotoInfo, getNonOverlappingSpecificsIssues } from './listingCompleteness.js';
+import { findDuplicatePrimaryPhotos } from './photoVerification.js';
 import { evaluatePricingGuidance } from './pricingComps.js';
 import { COMP_STALE_RULE_MIN_PRICE, COMP_STALE_DAYS } from './constants.js';
 
@@ -67,7 +68,12 @@ export const ATTENTION_RULES = Object.freeze({
   PRICE_ABOVE_MARKET: 'price_above_market',
   PRICE_BELOW_MARKET: 'price_below_market',
   COMP_SNAPSHOT_STALE: 'comp_snapshot_stale',
-  LISTING_SPECIFICS_INCOMPLETE: 'listing_specifics_incomplete'
+  LISTING_SPECIFICS_INCOMPLETE: 'listing_specifics_incomplete',
+  // Recommendation #5 (Photo Verification - all D1-only, +0 nightly subrequests)
+  PHOTO_URL_BROKEN: 'photo_url_broken',
+  PHOTO_DUPLICATE_ACROSS_ITEMS: 'photo_duplicate_across_items',
+  PHOTO_EBAY_PARITY_DRIFT: 'photo_ebay_parity_drift',
+  PHOTO_HOLOGRAM_MISMATCH: 'photo_hologram_mismatch'
 });
 
 export const RULE_LABELS = Object.freeze({
@@ -112,7 +118,11 @@ export const RULE_LABELS = Object.freeze({
   [ATTENTION_RULES.PRICE_ABOVE_MARKET]: 'Priced Above Market Comps',
   [ATTENTION_RULES.PRICE_BELOW_MARKET]: 'Priced Below Market Comps',
   [ATTENTION_RULES.COMP_SNAPSHOT_STALE]: 'Stale or Missing Pricing Comps',
-  [ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE]: 'Listing Specifics Incomplete'
+  [ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE]: 'Listing Specifics Incomplete',
+  [ATTENTION_RULES.PHOTO_URL_BROKEN]: 'Broken Listing Photo URL',
+  [ATTENTION_RULES.PHOTO_DUPLICATE_ACROSS_ITEMS]: 'Duplicate Primary Photo Across Items',
+  [ATTENTION_RULES.PHOTO_EBAY_PARITY_DRIFT]: 'Outpost vs eBay Photo Parity Drift',
+  [ATTENTION_RULES.PHOTO_HOLOGRAM_MISMATCH]: 'Photo Hologram / Cert Mismatch Flagged'
 });
 
 const GROUPED_MEMBER_RULES = new Set([
@@ -124,7 +134,9 @@ const GROUPED_MEMBER_RULES = new Set([
   ATTENTION_RULES.MISSING_EBAY_TITLE,
   ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT,
   ATTENTION_RULES.COMP_SNAPSHOT_STALE,
-  ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE
+  ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE,
+  ATTENTION_RULES.PHOTO_URL_BROKEN,
+  ATTENTION_RULES.PHOTO_EBAY_PARITY_DRIFT
 ]);
 
 const D1_ONLY_RULES = new Set([
@@ -161,7 +173,11 @@ const D1_ONLY_RULES = new Set([
   ATTENTION_RULES.PRICE_ABOVE_MARKET,
   ATTENTION_RULES.PRICE_BELOW_MARKET,
   ATTENTION_RULES.COMP_SNAPSHOT_STALE,
-  ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE
+  ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE,
+  ATTENTION_RULES.PHOTO_URL_BROKEN,
+  ATTENTION_RULES.PHOTO_DUPLICATE_ACROSS_ITEMS,
+  ATTENTION_RULES.PHOTO_EBAY_PARITY_DRIFT,
+  ATTENTION_RULES.PHOTO_HOLOGRAM_MISMATCH
 ]);
 
 const POST_PULL_EBAY_RULES = new Set([
@@ -318,6 +334,8 @@ export function evaluateAttentionRules({
   marketComps = [],
   syncSnapshots = [],
   compsTablesAvailable = false,
+  photoVerifications = [],
+  photoVerifTableAvailable = false,
   mode = 'full',
   nowMs = Date.now()
 }) {
@@ -1754,6 +1772,170 @@ export function evaluateAttentionRules({
         });
       }
     }
+
+    // ------------------------------------------------------------------
+    // 8. RECOMMENDATION #5 PHOTO VERIFICATION RULES (D1-ONLY, +0 SUBREQS)
+    // ------------------------------------------------------------------
+    // 8a. Duplicate primary photo identity across non-Sold, non-bundle items (D2)
+    evaluatedRules.add(ATTENTION_RULES.PHOTO_DUPLICATE_ACROSS_ITEMS);
+    const dupPhotoGroups = findDuplicatePrimaryPhotos(items);
+    for (const grp of dupPhotoGroups) {
+      pushFinding({
+        rule: ATTENTION_RULES.PHOTO_DUPLICATE_ACROSS_ITEMS,
+        severity: 'warning',
+        fingerprint: `dup:photo:${grp.identity}`,
+        item_id: grp.items[0]?.item_id || null,
+        title: `Duplicate primary photo shared across ${grp.items.length} active items`,
+        evidence: {
+          photo_identity: grp.identity,
+          count: grp.items.length,
+          items: grp.items,
+          clears_when: 'Ensure fewer than 2 active non-bundle items share this primary photo.'
+        }
+      });
+    }
+
+    // 8b. Table-backed photo verification rules (gracefully skip when Migration 0027 absent)
+    if (photoVerifTableAvailable) {
+      const verifByItem = new Map();
+      for (const vr of photoVerifications) {
+        if (vr?.item_id) verifByItem.set(vr.item_id, vr);
+      }
+
+      const baselineByItem = new Map();
+      for (const ss of syncSnapshots) {
+        if (ss?.item_id && ss?.ebay_snapshot_json) baselineByItem.set(ss.item_id, ss.ebay_snapshot_json);
+      }
+
+      evaluatedRules.add(ATTENTION_RULES.PHOTO_URL_BROKEN);
+      evaluatedRules.add(ATTENTION_RULES.PHOTO_EBAY_PARITY_DRIFT);
+      evaluatedRules.add(ATTENTION_RULES.PHOTO_HOLOGRAM_MISMATCH);
+
+      const brokenRows = [];
+      const parityDriftRows = [];
+
+      for (const it of items) {
+        if (!it || it.status === 'Sold') continue;
+        const vr = verifByItem.get(it.id);
+        if (!vr) continue;
+
+        if ((it.status === 'Listed' || it.status === 'Available') && Number(vr.broken_url_count || 0) > 0) {
+          brokenRows.push({
+            item_id: it.id,
+            sku: it.sku || null,
+            item_name: it.item_name || null,
+            status: it.status,
+            health_status: vr.health_status,
+            broken_url_count: Number(vr.broken_url_count || 0),
+            total_urls_checked: Number(vr.total_urls_checked || 0),
+            health_checked_at: vr.health_checked_at || null
+          });
+        }
+
+        // D3: Only flag parity drift on Listed items with a valid eBay snapshot baseline
+        // and explicitly suppress outpost_primary_only and unknown states.
+        if (
+          it.status === 'Listed' &&
+          baselineByItem.has(it.id) &&
+          (vr.parity_status === 'cover_mismatch' || vr.parity_status === 'count_mismatch' || vr.parity_status === 'set_mismatch')
+        ) {
+          parityDriftRows.push({
+            item_id: it.id,
+            sku: it.sku || null,
+            item_name: it.item_name || null,
+            parity_status: vr.parity_status,
+            outpost_photo_count: Number(vr.outpost_photo_count || 0),
+            ebay_photo_count: Number(vr.ebay_photo_count || 0),
+            health_checked_at: vr.health_checked_at || null
+          });
+        }
+
+        if (vr.visual_status === 'mismatch_flagged') {
+          pushFinding({
+            rule: ATTENTION_RULES.PHOTO_HOLOGRAM_MISMATCH,
+            severity: 'warning',
+            fingerprint: `item:${ATTENTION_RULES.PHOTO_HOLOGRAM_MISMATCH}:${it.id}`,
+            item_id: it.id,
+            title: `${it.sku || it.id}: Photo hologram / cert mismatch flagged`,
+            evidence: {
+              item_id: it.id,
+              sku: it.sku || null,
+              item_name: it.item_name || null,
+              record_cert_number: it.cert_number || null,
+              observed_cert_number: vr.observed_cert_number || null,
+              review_notes: vr.review_notes || null,
+              visual_reviewed_at: vr.visual_reviewed_at || null,
+              safeguard: 'Review only. Never auto-edits cert_number or cert_verified.',
+              clears_when: 'Update photo visual review status after confirming the physical item.'
+            }
+          });
+        }
+      }
+
+      if (brokenRows.length >= GROUP_SWITCH_THRESHOLD) {
+        pushFinding({
+          rule: ATTENTION_RULES.PHOTO_URL_BROKEN,
+          severity: 'warning',
+          fingerprint: `group:${ATTENTION_RULES.PHOTO_URL_BROKEN}`,
+          item_id: null,
+          title: `${brokenRows.length} active item(s) have broken photo URL(s)`,
+          evidence: {
+            grouped: true,
+            mode: 'grouped',
+            count: brokenRows.length,
+            items: brokenRows,
+            clears_when: 'Replace broken photo URLs and re-run Check Photo Health.'
+          }
+        });
+      } else {
+        for (const row of brokenRows) {
+          pushFinding({
+            rule: ATTENTION_RULES.PHOTO_URL_BROKEN,
+            severity: 'warning',
+            fingerprint: `item:${ATTENTION_RULES.PHOTO_URL_BROKEN}:${row.item_id}`,
+            item_id: row.item_id,
+            title: `${row.sku || row.item_id}: ${row.broken_url_count} broken photo URL(s)`,
+            evidence: {
+              mode: 'per_item',
+              ...row,
+              clears_when: 'Replace broken photo URLs and re-run Check Photo Health.'
+            }
+          });
+        }
+      }
+
+      if (parityDriftRows.length >= GROUP_SWITCH_THRESHOLD) {
+        pushFinding({
+          rule: ATTENTION_RULES.PHOTO_EBAY_PARITY_DRIFT,
+          severity: 'info',
+          fingerprint: `group:${ATTENTION_RULES.PHOTO_EBAY_PARITY_DRIFT}`,
+          item_id: null,
+          title: `${parityDriftRows.length} Listed item(s) have Outpost vs eBay photo parity drift`,
+          evidence: {
+            grouped: true,
+            mode: 'grouped',
+            count: parityDriftRows.length,
+            items: parityDriftRows,
+            clears_when: 'Reconcile Outpost gallery with eBay snapshot and re-run Check Photo Health.'
+          }
+        });
+      } else {
+        for (const row of parityDriftRows) {
+          pushFinding({
+            rule: ATTENTION_RULES.PHOTO_EBAY_PARITY_DRIFT,
+            severity: 'info',
+            fingerprint: `item:${ATTENTION_RULES.PHOTO_EBAY_PARITY_DRIFT}:${row.item_id}`,
+            item_id: row.item_id,
+            title: `${row.sku || row.item_id}: Photo parity drift (${row.parity_status.replace(/_/g, ' ')})`,
+            evidence: {
+              mode: 'per_item',
+              ...row,
+              clears_when: 'Reconcile Outpost gallery with eBay snapshot and re-run Check Photo Health.'
+            }
+          });
+        }
+      }
+    }
   }
 
   return { findings, evaluatedRules };
@@ -2001,6 +2183,21 @@ export async function runAttentionDetection(env, userId, options = {}) {
     syncSnapshots = ssRes?.results || [];
   } catch (_) {}
 
+  // 3d. Load Rec #5 photo verifications (0 subrequests; gracefully skip on schemas lacking Migration 0027)
+  let photoVerifTableAvailable = false;
+  let photoVerifications = [];
+  try {
+    const pvRes = await db.prepare(
+      'SELECT * FROM item_photo_verifications WHERE user_id = ?'
+    ).bind(userId).all();
+    photoVerifications = pvRes?.results || [];
+    photoVerifTableAvailable = true;
+  } catch (pvErr) {
+    if (!String(pvErr?.message || '').includes('no such table')) {
+      errors.push({ stage: 'photo_verifications_load', message: pvErr?.message || 'Photo verifications load failed' });
+    }
+  }
+
   // 4. Evaluate rules
   const { findings, evaluatedRules } = evaluateAttentionRules({
     items,
@@ -2023,6 +2220,8 @@ export async function runAttentionDetection(env, userId, options = {}) {
     marketComps,
     syncSnapshots,
     compsTablesAvailable,
+    photoVerifications,
+    photoVerifTableAvailable,
     mode,
     nowMs
   });

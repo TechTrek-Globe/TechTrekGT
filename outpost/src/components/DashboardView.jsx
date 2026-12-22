@@ -5,7 +5,7 @@ import {
   ShieldCheck, ShoppingBag, Layers, Tag, ArrowRight,
   TrendingDown, Sparkles, Plus, Lock, CheckCircle2
 } from 'lucide-react';
-import { getDashboard, runAttentionDetection, getOperationsSummary } from '../utils/auctionApi';
+import { getDashboard, runAttentionDetection, getOperationsSummary, verifyPhotosBatch } from '../utils/auctionApi';
 import { fmtCurrency, fmtPct } from '../utils/formulaPreview';
 import { formatEasternDate, formatEasternDateTime } from '../utils/dateFormat';
 import { MarketAlertsPanel } from './dashboard/MarketAlertsPanel';
@@ -37,8 +37,12 @@ export function DashboardView({ onNavigate }) {
   const attentionSummary = inventoryCtx?.attentionSummary || null;
   const refreshAttentionSummary = inventoryCtx?.refreshAttentionSummary;
   const completenessSummary = inventoryCtx?.completenessSummary || null;
+  const photoSummary = inventoryCtx?.photoSummary || null;
+  const refreshPhotoSummary = inventoryCtx?.refreshPhotoSummary;
   const setDataHealthFilter = inventoryCtx?.setDataHealthFilter;
   const [runningAttention, setRunningAttention] = useState(false);
+  const [checkingPhotosBatch, setCheckingPhotosBatch] = useState(false);
+  const [photoBatchMsg, setPhotoBatchMsg] = useState(null);
   const [opsSummary, setOpsSummary] = useState(null);
   const opsReqIdRef = useRef(0);
 
@@ -65,6 +69,24 @@ export function DashboardView({ onNavigate }) {
       setError(e?.message || 'Attention detection failed.');
     } finally {
       setRunningAttention(false);
+    }
+  };
+
+  const handleCheckPhotosBatch = async () => {
+    setCheckingPhotosBatch(true);
+    setPhotoBatchMsg(null);
+    try {
+      const res = await verifyPhotosBatch({ primary_only: true });
+      setPhotoBatchMsg({
+        type: 'success',
+        text: `Checked ${res?.checked ?? 0} item(s): ${res?.broken_found ?? 0} broken (${res?.subrequest_count ?? 0}/${res?.subrequest_ceiling ?? 25} subrequests).`
+      });
+      await refreshPhotoSummary?.();
+      await refreshAttentionSummary?.();
+    } catch (e) {
+      setPhotoBatchMsg({ type: 'error', text: e?.message || 'Batch photo health check failed.' });
+    } finally {
+      setCheckingPhotosBatch(false);
     }
   };
 
@@ -411,6 +433,72 @@ export function DashboardView({ onNavigate }) {
           </div>
         );
       })()}
+
+      {/* 1d. Compact Photo Verification Summary Strip (Rec #5) */}
+      {photoSummary && (
+        <div className="rounded-xl p-3 bg-slate-900/60 border border-slate-800 space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="font-bold uppercase tracking-wider text-slate-200">Photo Verification</span>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-slate-800 text-slate-200 border border-slate-700">
+                {photoSummary.checked ?? 0} checked
+              </span>
+              <button
+                type="button"
+                onClick={() => onNavigate?.('attention?rule=photo_url_broken')}
+                className={`px-2 py-0.5 rounded-full text-[11px] font-mono border cursor-pointer ${
+                  (photoSummary.broken || 0) > 0 ? 'bg-red-500/20 text-red-200 border-red-500/40' : 'bg-slate-800 text-slate-300 border-slate-700'
+                }`}
+              >
+                {photoSummary.broken ?? 0} broken
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate?.('attention?rule=photo_ebay_parity_drift')}
+                className="px-2 py-0.5 rounded-full text-[11px] font-mono bg-cyan-500/15 text-cyan-200 border border-cyan-500/35 cursor-pointer"
+              >
+                {photoSummary.parity_drift ?? 0} parity drift
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate?.('attention?rule=photo_hologram_mismatch')}
+                className={`px-2 py-0.5 rounded-full text-[11px] font-mono border cursor-pointer ${
+                  (photoSummary.mismatch_flagged || 0) > 0 ? 'bg-amber-500/20 text-amber-200 border-amber-500/40' : 'bg-slate-800 text-slate-300 border-slate-700'
+                }`}
+              >
+                {photoSummary.mismatch_flagged ?? 0} mismatch
+              </button>
+              <button
+                type="button"
+                onClick={() => onNavigate?.('attention?rule=photo_duplicate_across_items')}
+                className={`px-2 py-0.5 rounded-full text-[11px] font-mono border cursor-pointer ${
+                  (photoSummary.duplicate_groups || 0) > 0 ? 'bg-amber-500/20 text-amber-200 border-amber-500/40' : 'bg-slate-800 text-slate-300 border-slate-700'
+                }`}
+              >
+                {photoSummary.duplicate_groups ?? 0} duplicates
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={handleCheckPhotosBatch}
+              disabled={checkingPhotosBatch}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${checkingPhotosBatch ? 'animate-spin' : ''}`} />
+              <span>{checkingPhotosBatch ? 'Checking...' : 'Check Batch (Max 10)'}</span>
+            </button>
+          </div>
+          {photoBatchMsg && (
+            <div className={`text-[11px] px-2.5 py-1.5 rounded-lg border break-words ${
+              photoBatchMsg.type === 'error'
+                ? 'bg-red-500/10 border-red-500/35 text-red-200'
+                : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-200'
+            }`}>
+              {photoBatchMsg.text}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Listing Quality & Pricing Summary Card (Rec #4) */}
       {completenessSummary && completenessSummary.total > 0 && (

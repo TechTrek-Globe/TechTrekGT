@@ -44,7 +44,10 @@ export const SYNC_OPERATIONS = Object.freeze({
   ATTENTION_RUN_FAILED: 'attention_run_failed',
   PULL_EBAY_COMPS: 'pull_ebay_comps',
   COMP_LOGGED: 'comp_logged',
-  COMP_UPDATED: 'comp_updated'
+  COMP_UPDATED: 'comp_updated',
+  PHOTO_HEALTH_CHECKED: 'photo_health_checked',
+  PHOTO_HEALTH_BATCH_CHECKED: 'photo_health_batch_checked',
+  PHOTO_REVIEW_UPDATED: 'photo_review_updated'
 });
 
 export const OPERATION_LABELS = Object.freeze({
@@ -80,7 +83,10 @@ export const OPERATION_LABELS = Object.freeze({
   [SYNC_OPERATIONS.ATTENTION_RUN_FAILED]: 'Attention detection run failed',
   [SYNC_OPERATIONS.PULL_EBAY_COMPS]: 'Refresh market comps',
   [SYNC_OPERATIONS.COMP_LOGGED]: 'Market comp logged',
-  [SYNC_OPERATIONS.COMP_UPDATED]: 'Market comp updated'
+  [SYNC_OPERATIONS.COMP_UPDATED]: 'Market comp updated',
+  [SYNC_OPERATIONS.PHOTO_HEALTH_CHECKED]: 'Photo health checked',
+  [SYNC_OPERATIONS.PHOTO_HEALTH_BATCH_CHECKED]: 'Batch photo health checked',
+  [SYNC_OPERATIONS.PHOTO_REVIEW_UPDATED]: 'Photo visual review updated'
 });
 
 export const DIRECTION_LABELS = Object.freeze({

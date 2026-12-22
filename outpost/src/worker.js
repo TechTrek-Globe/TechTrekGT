@@ -18,6 +18,12 @@ import { onRequestPost as itemsAutoSkuHandler } from '../functions/api/items/aut
 import { onRequestGet as itemImagePreviewHandler, onRequestPost as itemImagePreviewPostHandler } from '../functions/api/items/image-preview.js';
 import { onRequestGet as itemGetHandler, onRequestPut as itemPutHandler, onRequestDelete as itemDeleteHandler } from '../functions/api/items/[id].js';
 import { onRequestGet as itemHistoryHandler } from '../functions/api/items/[id]/history.js';
+import {
+  onRequestSummaryGet as photosSummaryHandler,
+  onRequestVerifyItemPost as itemPhotoVerifyHandler,
+  onRequestReviewItemPut as itemPhotoReviewHandler,
+  onRequestVerifyBatchPost as photosVerifyBatchHandler
+} from '../functions/api/photos/verification.js';
 import { onRequestGet as itemPlatformListingsGetHandler, onRequestPost as itemPlatformListingsPostHandler, onRequestPut as itemPlatformListingsPutHandler, onRequestDelete as itemPlatformListingsDeleteHandler } from '../functions/api/items/[id]/platform-listings.js';
 import { onRequestGet as repriceCandidatesHandler } from '../functions/api/items/reprice-candidates.js';
 import { onRequestPost as repriceApplyHandler } from '../functions/api/items/reprice-apply.js';
@@ -270,6 +276,8 @@ export const ROUTES = [
   { method: 'POST',   pattern: '/api/items/bulk-update',        handler: itemsBulkUpdateHandler,    auth: 'session' },
   { method: 'GET',    pattern: '/api/items',                  handler: itemsListHandler,            auth: 'session' },
   { method: 'GET',    pattern: '/api/items/:id/history',      handler: itemHistoryHandler,          auth: 'session' },
+  { method: 'POST',   pattern: '/api/items/:id/photo-verify', handler: itemPhotoVerifyHandler,      auth: 'session' },
+  { method: 'PUT',    pattern: '/api/items/:id/photo-review', handler: itemPhotoReviewHandler,      auth: 'session' },
   { method: 'GET',    pattern: '/api/items/:id',              handler: itemGetHandler,              auth: 'session' },
   { method: 'PUT',    pattern: '/api/items/:id',              handler: itemPutHandler,            auth: 'session' },
   { method: 'DELETE', pattern: '/api/items/:id',              handler: itemDeleteHandler,         auth: 'session' },
@@ -382,6 +390,10 @@ export const ROUTES = [
 
   // AI Listing Generation (1 route)
   { method: 'POST',   pattern: '/api/ai/generate-ebay-details', handler: generateEbayDetailsHandler, auth: 'session' },
+
+  // Photo Verification (Rec #5 - 2 collection routes; 2 item routes above)
+  { method: 'GET',    pattern: '/api/photos/summary',         handler: photosSummaryHandler,      auth: 'session' },
+  { method: 'POST',   pattern: '/api/photos/verify-batch',    handler: photosVerifyBatchHandler,  auth: 'session' },
 
   // Attention Queue (5 routes)
   { method: 'GET',    pattern: '/api/attention',              handler: attentionGetHandler,       auth: 'session' },

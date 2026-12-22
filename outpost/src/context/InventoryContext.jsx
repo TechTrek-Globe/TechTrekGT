@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from 'react';
-import { getEnrichedItems, getPlatforms, updateItem, getSyncSettings, updateSyncSettings, syncAllEbayItems, getVineScoutCatalog, getAttention, getItemsCompleteness } from '../utils/auctionApi';
+import { getEnrichedItems, getPlatforms, updateItem, getSyncSettings, updateSyncSettings, syncAllEbayItems, getVineScoutCatalog, getAttention, getItemsCompleteness, getPhotoVerificationSummary } from '../utils/auctionApi';
 import { getApiUrl } from '../utils/api';
 import { getStoredUserSettings, DEFAULT_CATEGORIES } from '../utils/userSettings';
 import { computeFeeBreakdown } from '../utils/feeEngine';
@@ -53,6 +53,9 @@ export function InventoryProvider({ children }) {
   const [completenessMap, setCompletenessMap] = useState({});
   const [completenessSummary, setCompletenessSummary] = useState(null);
   const completenessReqIdRef = useRef(0);
+  const [photoSummary, setPhotoSummary] = useState(null);
+  const [photoSummaryByItem, setPhotoSummaryByItem] = useState({});
+  const photoReqIdRef = useRef(0);
 
   // Debounce search input (300ms)
   const debounceTimerRef = useRef(null);
@@ -281,12 +284,29 @@ export function InventoryProvider({ children }) {
     }
   }, []);
 
+  const refreshPhotoSummary = useCallback(async () => {
+    const reqId = ++photoReqIdRef.current;
+    try {
+      const res = await getPhotoVerificationSummary();
+      if (reqId !== photoReqIdRef.current) return null;
+      setPhotoSummary(res?.counts || null);
+      setPhotoSummaryByItem(res?.by_item_id || {});
+      return res;
+    } catch (e) {
+      if (reqId === photoReqIdRef.current) {
+        console.warn('[InventoryContext] refreshPhotoSummary failed:', e);
+      }
+      return null;
+    }
+  }, []);
+
   // Initial data load
   useEffect(() => {
     let active = true;
     fetchPlatforms();
     refreshAttentionSummary();
     refreshCompleteness();
+    refreshPhotoSummary();
     getSyncSettings()
       .then(d => {
         if (active) setSyncSettings(d.settings || d);
@@ -297,7 +317,7 @@ export function InventoryProvider({ children }) {
     return () => {
       active = false;
     };
-  }, [fetchPlatforms, refreshAttentionSummary, refreshCompleteness]);
+  }, [fetchPlatforms, refreshAttentionSummary, refreshCompleteness, refreshPhotoSummary]);
 
   useEffect(() => {
     fetchItems(1);
@@ -509,6 +529,7 @@ export function InventoryProvider({ children }) {
     handleSyncEbay, handleSyncVScout,
     attentionSummary, refreshAttentionSummary,
     completenessMap, completenessSummary, refreshCompleteness,
+    photoSummary, photoSummaryByItem, refreshPhotoSummary,
     // Actions
     fetchItems,
     fetchPlatforms,
@@ -525,6 +546,7 @@ export function InventoryProvider({ children }) {
     syncSettings, ebaySyncing, vscoutSyncing, handleSyncEbay, handleSyncVScout,
     attentionSummary, refreshAttentionSummary,
     completenessMap, completenessSummary, refreshCompleteness,
+    photoSummary, photoSummaryByItem, refreshPhotoSummary,
     fetchItems, fetchPlatforms, refreshAll, updateItemLocal, handleFieldSave, handleSort,
   ]);
 

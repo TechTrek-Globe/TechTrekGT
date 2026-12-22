@@ -30,6 +30,7 @@ import {
 import { applyExtractionToForm } from '../../utils/itemFormMapper';
 import { DynamicItemFields } from '../forms/DynamicItemFields';
 import { PhotoDropExtractor } from '../listing/PhotoDropExtractor';
+import { PhotoVerificationPanel } from '../photos/PhotoVerificationPanel';
 import { mergeAspectsIntoSpecs } from '../../utils/ebayEnrichment';
 
 function normalizeHttps(url) {
@@ -404,6 +405,9 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
           </div>
         )}
       </div>
+
+      {/* Recommendation #5: Photo Health, eBay Parity & Memorabilia Hologram Review */}
+      <PhotoVerificationPanel item={item} form={form} />
 
       {/* Auto-fill banner when fields were recently populated */}
       {recentlyAutoFilled.size > 0 && (

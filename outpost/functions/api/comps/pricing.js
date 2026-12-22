@@ -927,8 +927,17 @@ export async function onRequestSnapshotsGet(context) {
       loadBaselineSnapshotJson(env.DB, userId, itemId)
     ]);
 
+    let photoVerif = null;
+    try {
+      photoVerif = await env.DB.prepare(
+        'SELECT health_status, broken_url_count, low_res_url_count, parity_status, visual_status, health_checked_at FROM item_photo_verifications WHERE user_id = ? AND item_id = ? LIMIT 1'
+      ).bind(userId, itemId).first();
+    } catch (_) {
+      // gracefully skip if table absent
+    }
+
     const photoInfo = resolveItemPhotoInfo(item, baselineSnap);
-    const completeness = computeListingCompleteness(item, photoInfo);
+    const completeness = computeListingCompleteness(item, { ...photoInfo, photoVerification: photoVerif });
     const guidance = evaluatePricingGuidance({ item, activeSnapshot: latestSuccessful, soldComps });
     const defaultQuery = latestSuccessful?.query_text || buildDefaultItemQuery(item);
 
@@ -1015,7 +1024,7 @@ export async function onRequestCompletenessGet(context) {
       rows = (fallbackRes?.results || []).filter(r => includeAll || allowedStatusSet.has(r.status));
     }
 
-    // Load valid sold comps once for benchmark checks
+    // Load valid sold comps and Rec #5 photo verification once (0 subrequests)
     let soldByItem = new Map();
     try {
       const soldRes = await env.DB.prepare(`
@@ -1031,6 +1040,18 @@ export async function onRequestCompletenessGet(context) {
       // skip if unavailable
     }
 
+    const photoVerifByItem = new Map();
+    try {
+      const pvRes = await env.DB.prepare(
+        'SELECT item_id, health_status, broken_url_count, low_res_url_count, parity_status, visual_status, health_checked_at FROM item_photo_verifications WHERE user_id = ?'
+      ).bind(userId).all();
+      for (const pv of pvRes?.results || []) {
+        if (pv?.item_id) photoVerifByItem.set(pv.item_id, pv);
+      }
+    } catch (_) {
+      // gracefully skip if table absent
+    }
+
     const byGrade = { Excellent: 0, Good: 0, 'Needs Work': 0, Poor: 0 };
     let scoreSum = 0;
     let aboveMarket = 0;
@@ -1043,7 +1064,7 @@ export async function onRequestCompletenessGet(context) {
     const itemsOut = rows.map((row) => {
       const baselineJson = row.ebay_snapshot_json ? safeJsonParse(row.ebay_snapshot_json) : null;
       const photoInfo = resolveItemPhotoInfo(row, baselineJson);
-      const comp = computeListingCompleteness(row, photoInfo);
+      const comp = computeListingCompleteness(row, { ...photoInfo, photoVerification: photoVerifByItem.get(row.id) || null });
       scoreSum += comp.score;
       byGrade[comp.grade] = (byGrade[comp.grade] || 0) + 1;
 

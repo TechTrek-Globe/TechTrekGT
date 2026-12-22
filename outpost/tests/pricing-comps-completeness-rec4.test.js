@@ -322,8 +322,8 @@ describe('Rec #4: Browse Comp Parsing, Filtering, Stats & Floor-Safe Guidance', 
 });
 
 describe('Rec #4: Attention Engine Rules (46 rules total after Rec #5, no-overlap)', () => {
-  it('registers all 46 rules and fires price_above_market, price_below_market, comp_snapshot_stale, listing_specifics_incomplete with severity info', () => {
-    assert.equal(Object.keys(ATTENTION_RULES).length, 46);
+  it('registers all 50 rules and fires price_above_market, price_below_market, comp_snapshot_stale, listing_specifics_incomplete with severity info', () => {
+    assert.equal(Object.keys(ATTENTION_RULES).length, 50);
     const nowMs = Date.parse('2026-12-22T18:00:00Z');
     const items = [
       { id: 'above', sku: 'SKU-A', status: 'Listed', current_list_price: 150, floor_price: 60, item_condition: 'New', attributes: JSON.stringify({ ebay_description: 'short desc' }) },

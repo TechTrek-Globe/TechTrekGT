@@ -1,12 +1,13 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { Globe, Plus, Trash2, ExternalLink, Loader2, AlertTriangle } from 'lucide-react';
-import { getItemPlatformListings, upsertItemPlatformListing, deleteItemPlatformListing } from '../../utils/auctionApi';
+import { getItemPlatformListings, upsertItemPlatformListing, deleteItemPlatformListing, getFacebookChannelListing } from '../../utils/auctionApi';
 
 const CROSS_PLATFORMS = ['Facebook', 'Mercari', 'Whatnot', 'Reverb', 'OfferUp', 'COMC', 'MySlabs', 'Poshmark', 'Depop', 'eBay'];
 const LISTING_STATUSES = ['Listed', 'Ended', 'Needs Delist', 'Sold'];
 
-export function PlatformListingsCard({ itemId }) {
+export function PlatformListingsCard({ itemId, onOpenFacebookPanel }) {
   const [listings, setListings] = useState([]);
+  const [fbSummary, setFbSummary] = useState(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState('');
@@ -18,8 +19,12 @@ export function PlatformListingsCard({ itemId }) {
     if (!itemId) return;
     setLoading(true);
     try {
-      const res = await getItemPlatformListings(itemId);
+      const [res, fbRes] = await Promise.all([
+        getItemPlatformListings(itemId),
+        getFacebookChannelListing(itemId).catch(() => null)
+      ]);
       setListings(res?.listings || []);
+      setFbSummary(fbRes?.channel_listing || null);
     } catch (_) {
       setListings([]);
     } finally {
@@ -90,6 +95,32 @@ export function PlatformListingsCard({ itemId }) {
 
       {error && (
         <div className="p-2 rounded-lg bg-red-950/60 border border-red-500/40 text-xs text-red-300">{error}</div>
+      )}
+
+      {fbSummary && (
+        <div className="px-3 py-2 rounded-xl bg-sky-950/40 border border-sky-500/30 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <span className="font-bold text-sky-300">Facebook Marketplace</span>
+            <span className="px-1.5 py-0.5 rounded bg-sky-500/15 border border-sky-500/30 text-[10px] font-bold text-sky-200 uppercase">
+              {String(fbSummary.channel_status || 'draft').replace(/_/g, ' ')}
+            </span>
+            {fbSummary.list_price != null && Number(fbSummary.list_price) > 0 && (
+              <span className="font-mono text-slate-200">${Number(fbSummary.list_price).toFixed(2)}</span>
+            )}
+            <span className="text-[11px] text-slate-400">
+              {fbSummary.delivery_mode === 'local_pickup' ? 'Local (0%)' : fbSummary.delivery_mode === 'shipping' ? 'Shipped (5%)' : 'Local + Ship'}
+            </span>
+          </div>
+          {onOpenFacebookPanel && (
+            <button
+              type="button"
+              onClick={onOpenFacebookPanel}
+              className="text-[11px] font-bold text-sky-300 hover:text-sky-200 underline cursor-pointer"
+            >
+              Manage in FB Builder
+            </button>
+          )}
+        </div>
       )}
 
       <form onSubmit={handleAdd} className="grid grid-cols-1 sm:grid-cols-4 gap-2">

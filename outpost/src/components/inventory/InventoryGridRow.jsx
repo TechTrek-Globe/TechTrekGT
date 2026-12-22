@@ -229,10 +229,34 @@ export function InventoryGridRow({
             {/* Listing Copy Button */}
             <button
               onClick={() => onOpenCopyModal && onOpenCopyModal(item)}
-              title="Generate listing copy"
-              className="w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center text-slate-500 hover:text-amber-400 hover:bg-slate-800/80 transition-all"
+              title={
+                item.fb_channel_status
+                  ? `Facebook: ${item.fb_channel_status.replace(/_/g, ' ')} (click to manage listing copy)`
+                  : 'Generate listing copy'
+              }
+              className={`w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center transition-all relative ${
+                item.fb_channel_status === 'needs_delist'
+                  ? 'text-amber-300 bg-amber-500/20 border border-amber-500/40'
+                  : item.fb_channel_status === 'active' || item.fb_channel_status === 'pending_pickup'
+                    ? 'text-sky-300 bg-sky-500/15 border border-sky-500/35'
+                    : 'text-slate-500 hover:text-amber-400 hover:bg-slate-800/80'
+              }`}
             >
               <Copy className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
+              {item.fb_channel_status && (
+                <span
+                  aria-hidden="true"
+                  className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full ${
+                    item.fb_channel_status === 'needs_delist'
+                      ? 'bg-amber-400'
+                      : item.fb_channel_status === 'sold'
+                        ? 'bg-purple-400'
+                        : item.fb_channel_status === 'ended'
+                          ? 'bg-slate-500'
+                          : 'bg-sky-400'
+                  }`}
+                />
+              )}
             </button>
 
             {/* Log Sale Button */}

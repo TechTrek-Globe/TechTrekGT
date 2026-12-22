@@ -27,6 +27,7 @@ export function InventoryProvider({ children }) {
   const [prepStatusFilter, setPrepStatusFilter] = useState('All');
   const [sourceTypeFilter, setSourceTypeFilter] = useState('All');
   const [dataHealthFilter, setDataHealthFilter] = useState('All');
+  const [channelFilter, setChannelFilter] = useState('All');
 
   // --- Sort & Sort Presets ---
   // sortPreset: 'default' | 'margin-desc' | 'margin-asc' | 'price-desc' | 'price-asc' | 'date-newest' | 'date-oldest' | 'custom'
@@ -206,6 +207,7 @@ export function InventoryProvider({ children }) {
       if (listingStatusFilter && listingStatusFilter !== 'All') params.listing_status = listingStatusFilter;
       if (prepStatusFilter && prepStatusFilter !== 'All') params.prep_status = prepStatusFilter;
       if (sourceTypeFilter && sourceTypeFilter !== 'All') params.source_type = sourceTypeFilter;
+      if (channelFilter && channelFilter !== 'All') params.channel = channelFilter;
 
       // Server sort mapping
       if (sortConfig.key) {
@@ -236,7 +238,7 @@ export function InventoryProvider({ children }) {
         setLoading(false);
       }
     }
-  }, [debouncedSearch, statusFilter, categoryFilter, listingFormatFilter, listingStatusFilter, prepStatusFilter, sourceTypeFilter, sortConfig]);
+  }, [debouncedSearch, statusFilter, categoryFilter, listingFormatFilter, listingStatusFilter, prepStatusFilter, sourceTypeFilter, channelFilter, sortConfig]);
 
   const fetchPlatforms = useCallback(async () => {
     try {
@@ -321,7 +323,7 @@ export function InventoryProvider({ children }) {
 
   useEffect(() => {
     fetchItems(1);
-  }, [debouncedSearch, statusFilter, categoryFilter, listingFormatFilter, listingStatusFilter, prepStatusFilter, sourceTypeFilter, sortConfig.key, sortConfig.direction]);
+  }, [debouncedSearch, statusFilter, categoryFilter, listingFormatFilter, listingStatusFilter, prepStatusFilter, sourceTypeFilter, channelFilter, sortConfig.key, sortConfig.direction]);
 
   // --- Sync Engine Handlers ---
   const handleSyncEbay = useCallback(async (options = { manual: true }) => {
@@ -513,6 +515,7 @@ export function InventoryProvider({ children }) {
     prepStatusFilter, setPrepStatusFilter,
     sourceTypeFilter, setSourceTypeFilter,
     dataHealthFilter, setDataHealthFilter,
+    channelFilter, setChannelFilter,
     // Sorting
     sortConfig, handleSort,
     sortPreset, applySortPreset,
@@ -539,7 +542,7 @@ export function InventoryProvider({ children }) {
   }), [
     items, sortedItems, platforms, platformOptions, categoryOptions,
     pagination, statusCounts, listedCounts,
-    search, statusFilter, categoryFilter, listingFormatFilter, listingStatusFilter, prepStatusFilter, sourceTypeFilter, dataHealthFilter,
+    search, statusFilter, categoryFilter, listingFormatFilter, listingStatusFilter, prepStatusFilter, sourceTypeFilter, dataHealthFilter, channelFilter,
     sortConfig, sortPreset, applySortPreset,
     loading, error, pendingSaleItem, pendingCommandAction, portfolioKpis,
     userSettings,

@@ -1689,6 +1689,52 @@ Replaces ambiguous bare "Sync" operations across UI, API, and logs with four exp
 - **`CompletenessBreakdownCard.jsx`**: Unscored `Photo health` and `Visual review` pills in `Ops checklist` footer.
 - **`AttentionView.jsx`**: Deep links to item `Details` tab for all 4 photo rules plus `Check Photo Health (Max 10)` button on broken/parity findings.
 
+## Facebook Marketplace Channel Support (Rec #6) [ACTION ID: REC6-001 / AUDIT-015]
+
+### Confirmed Decisions (D1-D5) & API Reality
+- **Meta API Feasibility**: No public consumer REST API exists for personal Facebook Marketplace listings (Commerce/Catalog API requires verified Business Shops/Catalogs). Zero HTML scraping, browser automation, Trading XML, or automatic eBay listing endings are used.
+- **D1**: Additive `channel_listings` table via Migration `0028_facebook_channel_listings.sql` (mirrored verbatim in `auction-schema.sql`, `41 -> 42` tables) with atomic `env.DB.batch()` dual-write of the legacy summary row to `auction_item_platform_listings` (`Facebook`).
+- **D2**: `5%` seller fee (`$0` flat) for Facebook Marketplace (Shipped) alongside `0%` (`$0` flat) for Facebook Marketplace (Local).
+- **D3**: `14`-day renewal stale threshold for `fb_listing_stale_needs_renew`.
+- **D4**: Bidirectional double-sell protection surfaced via Critical Attention + in-panel banner only (never auto-ends eBay listings).
+- **D5**: `FacebookListingPanel.jsx` inside `ListingCopyModal.jsx` is the primary tracker/builder; `PlatformListingsCard.jsx` renders a compact Facebook summary row and shortcut.
+
+### Backend, Attention (`46 -> 50` rules) & Query Integration
+- **Pure helpers (`functions/utils/facebookChannel.js` & `src/utils/facebookPricing.js`)**: `computeFacebookChannelFloor`, `evaluateFacebookListingEconomics`, `evaluateDoubleSellFlags`, `isFacebookRenewalStale`, `validateListingUrl`, `validateFacebookChannelInput`, and 3-column `computeFacebookChannelMatrix` (eBay vs. FB Local 0% vs. FB Shipped 5%).
+- **API handler (`functions/api/channels/facebook.js`, `138 -> 143` routes)**: `GET /api/channels/facebook/summary`, `GET /api/items/:id/channels/facebook`, `PUT /api/items/:id/channels/facebook`, `POST /api/items/:id/channels/facebook/renew`, and `DELETE /api/items/:id/channels/facebook`. All mutations use static positional `?` bindings, `env.DB.batch()`, compensating rollback on mirror JSON sync failure, and `sync_audit` logging (`facebook_channel_updated`, `facebook_channel_renewed`, `facebook_channel_removed`).
+- **Attention Queue (`attentionEngine.js`, all D1-only, `+0` nightly subrequests)**: Added `cross_list_double_sell_fb_active` (critical), `cross_list_double_sell_ebay_active` (critical, strictly suppressed when `sold_outpost_active_ebay` fires on the same item), `fb_listing_price_below_floor` (warning), and `fb_listing_stale_needs_renew` (info, grouped), all wrapped in a `no such table` try/catch guard.
+- **Query extensions**: `enriched.js` adds `?channel=` filter (`ebay_only`, `fb_only`, `cross_listed`, `fb_active`, `fb_needs_delist`, `not_listed`) and safely attaches `fb_*` metadata without row fan-out or modifying `listed_with_ebay_id`. `dashboard.js` adds `channels_summary` and `channel_sales_rollup`. `sales/index.js` adds `?channel_group=ebay|facebook|other`.
+
+### React UI Components
+- **`FacebookListingPanel.jsx` & `ListingCopyModal.jsx`**: D1-backed Facebook status tracker (`draft`, `active`, `pending_pickup`, `needs_delist`, `sold`, `ended`), optional post URL, estimated shipping label, Eastern `posted_at`/`last_renewed_at`, `Mark Renewed` button, Critical double-sell alert banners, and 3-column eBay vs. FB Local (0%) vs. FB Shipped (5%) matrix.
+- **`PlatformListingsCard.jsx`**: Compact Facebook Marketplace summary strip with `Manage in FB Builder` shortcut.
+- **`InventoryCommandBar.jsx` & `InventoryGridRow.jsx`**: Channel filter dropdown and compact status dot indicator on Inventory row copy buttons.
+- **`DashboardView.jsx`**: `eBay Active`, `FB Active`, `Cross-Listed`, `FB Due Renew` strip plus grouped `channel_sales_rollup` chips.
+- **`SalesLogView.jsx`**: Quick channel group filter chips (`All`, `eBay`, `Facebook`) alongside exact per-sale platform dropdown.
+- **`AttentionView.jsx`**: External `Open FB Post` and `Review eBay Listing` deep links on Facebook double-sell rules.
+
+## Attention Card Item Identity Enrichment [ACTION ID: ATT-002 / UI-013]
+
+### Backend Detection & Queue Hydration (`functions/utils/attentionEngine.js`)
+- Added `normalizeImageUrl`, `resolvePrimaryImageUrl`, `shortItemName`, and `formatItemTitlePrefix` helpers to attach human-readable item identity and HTTPS primary thumbnail URLs without extra D1 queries or subrequests.
+- **`sale_fee_discrepancy` (both variants: fee/label drift and unreconciled)**:
+  - Enriches `evidence` with `sku`, `item_name`, `ebay_listing_id`, `gross_sale_price`, `platform`, `buyer_handle`, `sale_date`, `ebay_order_id`, `sale_id`, and `image_url`.
+  - Unreconciled title leads with SKU and short item name (`<SKU> <Short Name>: eBay sale unreconciled since <sale_date>, estimated fees only`); drift title includes SKU and short item name and never falls back to a raw `sale_id` UUID when `ebay_order_id` is absent.
+  - Fingerprint (`sale:sale_fee_discrepancy:<sale_id>`) is unchanged so existing open, snoozed, and dismissed rows update in place without duplicating or losing occurrence counts.
+- **`unmatched_ebay_order`**:
+  - Enriches `evidence` with `title_snapshot`, `ebay_listing_id`, `order_created_at`, `gross_item_amount`, `buyer_handle`, and linked item `image_url`/`item_name` when present.
+  - Title leads with short `title_snapshot` and dollar amount (`<Short Title>: Paid eBay order <oid> ($<amt>) has no linked Outpost sale`). Fingerprint unchanged.
+- **`open_return_or_cancel_action`**:
+  - Enriches `evidence` with `sku`, `item_name`, `buyer_handle`, and `image_url`, and prefixes the title with SKU and short item name when linked.
+- **`getAttentionQueue`**:
+  - Extends item metadata select to include `image_url` and `attributes`, attaching top-level `image_url` on every hydrated attention row.
+
+### Attention Card UI (`src/components/AttentionView.jsx`)
+- Added `AttentionItemThumbnail` (32x32 rounded thumbnail with `<Package />` fallback on missing/failed images).
+- Renders a subtitle line under the card title showing thumbnail, SKU, and item name for every attention item with an `item_id` (regardless of rule).
+- Reordered the evidence grid to display human fields first (`title_snapshot`, `item_name`, `sku`, amounts, `buyer_handle`, `platform`, dates), contextual fields in the middle, and raw IDs (`ebay_listing_id`, `ebay_order_id`, `sale_id`, `case_id`, etc.) last; hides `image_url` from the text grid; formats currency keys with `fmtCurrency`; raises visible entries limit from 10 to 14.
+- Grouped info rules (`aging_listed_*`, `missing_package_weight_dims`, `missing_storage_location`, `comp_snapshot_stale`, `listing_specifics_incomplete`) now show a compact preview of affected item SKUs/names when collapsed (first 5 plus `+N more`) alongside the full expandable table.
+
 
 
 

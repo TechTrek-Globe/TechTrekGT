@@ -99,6 +99,7 @@ export function SalesLogView() {
   const [platforms, setPlatforms] = useState([]);
   const [search, setSearch] = useState('');
   const [platformFilter, setPlatformFilter] = useState('');
+  const [channelGroupFilter, setChannelGroupFilter] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
   const [excludeVine, setExcludeVine] = useState(false);
@@ -220,6 +221,7 @@ export function SalesLogView() {
       const params = { page, limit: 50 };
       if (search) params.q = search;
       if (platformFilter) params.platform = platformFilter;
+      if (channelGroupFilter) params.channel_group = channelGroupFilter;
       if (fromDate) params.from = fromDate;
       if (toDate) params.to = toDate;
       if (excludeVine) params.exclude_vine = 1;
@@ -247,7 +249,7 @@ export function SalesLogView() {
         setLoading(false);
       }
     }
-  }, [search, platformFilter, fromDate, toDate, excludeVine, reconciledOnly]);
+  }, [search, platformFilter, channelGroupFilter, fromDate, toDate, excludeVine, reconciledOnly]);
 
   const fetchPlatforms = useCallback(async () => {
     try {
@@ -629,6 +631,31 @@ export function SalesLogView() {
                 <X className="w-2.5 h-2.5" />
               </button>
             )}
+          </div>
+
+          {/* Channel Group Quick Chips */}
+          <div className="flex items-center gap-1 bg-slate-950 p-0.5 rounded-lg border border-slate-700/80 flex-shrink-0">
+            {[
+              { id: '', label: 'All' },
+              { id: 'ebay', label: 'eBay' },
+              { id: 'facebook', label: 'Facebook' }
+            ].map(ch => (
+              <button
+                key={ch.id || 'all'}
+                type="button"
+                onClick={() => {
+                  setChannelGroupFilter(ch.id);
+                  if (ch.id) setPlatformFilter('');
+                }}
+                className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors cursor-pointer ${
+                  channelGroupFilter === ch.id
+                    ? 'bg-amber-500/20 text-amber-300'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                {ch.label}
+              </button>
+            ))}
           </div>
 
           {/* Platform Filter Dropdown */}

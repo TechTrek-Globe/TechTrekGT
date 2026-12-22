@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   AlertTriangle, AlertCircle, Info, CheckCircle2, RefreshCw, Loader2,
   ChevronDown, ChevronRight, Clock, RotateCcw, EyeOff, ExternalLink,
-  GitCompare, Layers, X, ShieldAlert
+  GitCompare, Layers, X, ShieldAlert, Package
 } from 'lucide-react';
 import {
   getAttention,
@@ -66,18 +66,135 @@ function readInitialFilterParams() {
   };
 }
 
+const EVIDENCE_SKIP_KEYS = new Set([
+  'items', 'pair', 'clears_when', 'grouped', 'bulk_edit_supported',
+  'candidate_only', 'never_auto_merge', 'dismiss_snapshot',
+  'last_member_cleared', 'source', 'safeguard', 'mode', 'image_url', 'deep_link'
+]);
+
+const EVIDENCE_HUMAN_ORDER = [
+  'title_snapshot',
+  'item_name',
+  'ebay_title',
+  'sku',
+  'gross_sale_price',
+  'gross_item_amount',
+  'claim_amount',
+  'refund_amount',
+  'offer_price',
+  'price',
+  'item_landed',
+  'current_list_price',
+  'ebay_price',
+  'outpost_price',
+  'fb_list_price',
+  'fb_floor_price',
+  'fb_sold_price',
+  'floor',
+  'floor_price',
+  'suggested_price',
+  'recorded_platform_fees',
+  'ebay_final_value_fee',
+  'recorded_shipping_cost',
+  'ebay_shipping_label_cost',
+  'buyer_handle',
+  'platform',
+  'sale_platform',
+  'sale_date',
+  'order_created_at',
+  'ship_by_date',
+  'response_due_at',
+  'expires_at'
+];
+
+const EVIDENCE_ID_KEYS = new Set([
+  'ebay_listing_id',
+  'ebay_order_id',
+  'sale_id',
+  'case_id',
+  'offer_id',
+  'run_id',
+  'last_run_id',
+  'snapshot_id',
+  'item_id'
+]);
+
+const EVIDENCE_CURRENCY_KEYS = new Set([
+  'gross_sale_price',
+  'gross_item_amount',
+  'claim_amount',
+  'refund_amount',
+  'offer_price',
+  'price',
+  'item_landed',
+  'current_list_price',
+  'ebay_price',
+  'outpost_price',
+  'fb_list_price',
+  'fb_floor_price',
+  'fb_sold_price',
+  'floor',
+  'floor_price',
+  'suggested_price',
+  'recorded_platform_fees',
+  'ebay_final_value_fee',
+  'recorded_shipping_cost',
+  'ebay_shipping_label_cost',
+  'benchmark',
+  'net_profit_now',
+  'net_profit_at_suggested',
+  'shortfall'
+]);
+
+function evidenceSortRank(key) {
+  const humanIdx = EVIDENCE_HUMAN_ORDER.indexOf(key);
+  if (humanIdx !== -1) return humanIdx;
+  if (EVIDENCE_ID_KEYS.has(key)) return 1000 + Array.from(EVIDENCE_ID_KEYS).indexOf(key);
+  return 500;
+}
+
 function formatEvidenceEntries(evidence) {
   if (!evidence || typeof evidence !== 'object') return [];
-  const skipKeys = new Set(['items', 'pair', 'clears_when', 'grouped', 'bulk_edit_supported', 'candidate_only', 'never_auto_merge', 'dismiss_snapshot', 'last_member_cleared', 'source', 'safeguard', 'mode']);
   return Object.entries(evidence)
-    .filter(([k, v]) => !skipKeys.has(k) && v !== null && v !== undefined && v !== '' && typeof v !== 'object')
-    .slice(0, 10)
-    .map(([k, v]) => ({
-      label: k.replace(/_/g, ' '),
-      value: k.endsWith('_at') || k === 'refresh_token_exp' || k === 'resets_at'
-        ? formatEasternDateTime(String(v))
-        : (typeof v === 'boolean' ? (v ? 'Yes' : 'No') : String(v))
-    }));
+    .filter(([k, v]) => !EVIDENCE_SKIP_KEYS.has(k) && v !== null && v !== undefined && v !== '' && typeof v !== 'object')
+    .sort(([a], [b]) => evidenceSortRank(a) - evidenceSortRank(b))
+    .slice(0, 14)
+    .map(([k, v]) => {
+      let value;
+      if (EVIDENCE_CURRENCY_KEYS.has(k) && Number.isFinite(Number(v))) {
+        value = fmtCurrency(Number(v));
+      } else if (k.endsWith('_at') || k === 'refresh_token_exp' || k === 'resets_at' || k === 'ship_by_date') {
+        value = formatEasternDateTime(String(v));
+      } else if (typeof v === 'boolean') {
+        value = v ? 'Yes' : 'No';
+      } else {
+        value = String(v);
+      }
+      return {
+        label: k.replace(/_/g, ' '),
+        value
+      };
+    });
+}
+
+function AttentionItemThumbnail({ src, alt }) {
+  const [failed, setFailed] = useState(false);
+  if (!src || failed) {
+    return (
+      <div className="w-8 h-8 rounded-lg border border-slate-700/70 bg-slate-900/90 flex items-center justify-center flex-shrink-0">
+        <Package className="w-4 h-4 text-slate-500" />
+      </div>
+    );
+  }
+  return (
+    <img
+      src={src}
+      alt={alt || 'Item thumbnail'}
+      loading="lazy"
+      onError={() => setFailed(true)}
+      className="w-8 h-8 rounded-lg object-cover border border-slate-700/70 bg-slate-900/90 flex-shrink-0"
+    />
+  );
 }
 
 export function AttentionView({ onNavigate }) {
@@ -507,6 +624,26 @@ export function AttentionView({ onNavigate }) {
                         </span>
                       </div>
                       <h3 className="text-sm font-bold text-white break-words">{item.title}</h3>
+                      {item.item_id && !isGrouped && !isFuzzy && (
+                        <div className="flex items-center gap-2 pt-0.5 min-w-0">
+                          <AttentionItemThumbnail
+                            src={ev.image_url || item.image_url || null}
+                            alt={ev.item_name || item.item_name || item.sku || 'Item'}
+                          />
+                          <div className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
+                            {(ev.sku || item.sku) && (
+                              <span className="font-mono font-bold text-amber-300 whitespace-nowrap">
+                                {ev.sku || item.sku}
+                              </span>
+                            )}
+                            {(ev.item_name || item.item_name) && (
+                              <span className="text-slate-200 font-medium break-words">
+                                {ev.item_name || item.item_name}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      )}
                       <div className="text-[11px] text-slate-300 flex flex-wrap gap-x-3 gap-y-0.5">
                         <span>First seen: {formatEasternDateTime(item.first_seen_at)}</span>
                         <span>Last seen: {formatEasternDateTime(item.last_seen_at)}</span>
@@ -539,6 +676,26 @@ export function AttentionView({ onNavigate }) {
                       >
                         <ExternalLink className="w-3 h-3" /> Open Item
                       </button>
+                    )}
+                    {ev?.fb_listing_url && (
+                      <a
+                        href={ev.fb_listing_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border border-sky-500/35 flex items-center gap-1"
+                      >
+                        <ExternalLink className="w-3 h-3" /> Open FB Post
+                      </a>
+                    )}
+                    {ev?.ebay_url && item.rule === 'cross_list_double_sell_ebay_active' && (
+                      <a
+                        href={ev.ebay_url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/35 flex items-center gap-1"
+                      >
+                        <ExternalLink className="w-3 h-3" /> Review eBay Listing
+                      </a>
                     )}
                     {ev?.deep_link?.type === 'review_price_change' && !ev.reprice_locked && ev.suggested_price > 0 && (
                       <button
@@ -735,6 +892,19 @@ export function AttentionView({ onNavigate }) {
                 {/* Expandable Grouped Item Rows */}
                 {isGrouped && (
                   <div className="space-y-2">
+                    {!isExpanded && ev.items.length > 0 && (
+                      <div className="text-[11px] text-slate-300 flex flex-wrap gap-x-2 gap-y-1">
+                        {ev.items.slice(0, 5).map(row => (
+                          <span key={row.item_id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950/70 border border-slate-800 max-w-full">
+                            {row.sku && <span className="font-mono text-amber-300 whitespace-nowrap">{row.sku}</span>}
+                            <span className="truncate max-w-[200px] text-slate-200">{row.item_name || 'Untitled'}</span>
+                          </span>
+                        ))}
+                        {ev.items.length > 5 && (
+                          <span className="text-slate-400 self-center">+{ev.items.length - 5} more</span>
+                        )}
+                      </div>
+                    )}
                     <button
                       type="button"
                       onClick={() => toggleExpand(item.id)}

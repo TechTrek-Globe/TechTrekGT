@@ -35,6 +35,7 @@ export async function onRequestGet(context) {
     const listingStatus  = url.searchParams.get('listing_status') || '';
     const prepStatus     = url.searchParams.get('prep_status') || '';
     const sourceType     = (url.searchParams.get('source_type') || '').toLowerCase();
+    const channelFilter  = (url.searchParams.get('channel') || '').trim().toLowerCase();
     const invoice_id     = url.searchParams.get('invoice_id') || '';
     const q              = url.searchParams.get('q') || '';
     const sortByParam    = url.searchParams.get('sort_by') || 'created_at';
@@ -154,6 +155,27 @@ export async function onRequestGet(context) {
     } else if (sourceType === 'paid') {
       conditions.push(`NOT ${VINE_SOURCE_SQL}`);
     }
+    let channelPredicateSql = null;
+    if (channelFilter === 'facebook') {
+      channelPredicateSql = "EXISTS (SELECT 1 FROM channel_listings cl_f WHERE cl_f.item_id = i.id AND cl_f.user_id = i.user_id AND cl_f.channel = 'facebook_marketplace')";
+    } else if (channelFilter === 'ebay') {
+      channelPredicateSql = "i.ebay_listing_id IS NOT NULL AND TRIM(i.ebay_listing_id) <> ''";
+    } else if (channelFilter === 'ebay_only') {
+      channelPredicateSql = "i.ebay_listing_id IS NOT NULL AND TRIM(i.ebay_listing_id) <> '' AND NOT EXISTS (SELECT 1 FROM channel_listings cl_f WHERE cl_f.item_id = i.id AND cl_f.user_id = i.user_id AND cl_f.channel = 'facebook_marketplace' AND cl_f.channel_status IN ('active', 'pending_pickup', 'needs_delist'))";
+    } else if (channelFilter === 'fb_only') {
+      channelPredicateSql = "(i.ebay_listing_id IS NULL OR TRIM(i.ebay_listing_id) = '') AND EXISTS (SELECT 1 FROM channel_listings cl_f WHERE cl_f.item_id = i.id AND cl_f.user_id = i.user_id AND cl_f.channel = 'facebook_marketplace' AND cl_f.channel_status IN ('active', 'pending_pickup', 'needs_delist', 'draft'))";
+    } else if (channelFilter === 'cross_listed') {
+      channelPredicateSql = "i.ebay_listing_id IS NOT NULL AND TRIM(i.ebay_listing_id) <> '' AND EXISTS (SELECT 1 FROM channel_listings cl_f WHERE cl_f.item_id = i.id AND cl_f.user_id = i.user_id AND cl_f.channel = 'facebook_marketplace' AND cl_f.channel_status IN ('active', 'pending_pickup', 'needs_delist'))";
+    } else if (channelFilter === 'fb_active') {
+      channelPredicateSql = "EXISTS (SELECT 1 FROM channel_listings cl_f WHERE cl_f.item_id = i.id AND cl_f.user_id = i.user_id AND cl_f.channel = 'facebook_marketplace' AND cl_f.channel_status IN ('active', 'pending_pickup'))";
+    } else if (channelFilter === 'fb_needs_delist') {
+      channelPredicateSql = "EXISTS (SELECT 1 FROM channel_listings cl_f WHERE cl_f.item_id = i.id AND cl_f.user_id = i.user_id AND cl_f.channel = 'facebook_marketplace' AND cl_f.channel_status = 'needs_delist')";
+    } else if (channelFilter === 'not_listed' || channelFilter === 'unlisted') {
+      channelPredicateSql = "(i.ebay_listing_id IS NULL OR TRIM(i.ebay_listing_id) = '') AND NOT EXISTS (SELECT 1 FROM channel_listings cl_f WHERE cl_f.item_id = i.id AND cl_f.user_id = i.user_id AND cl_f.channel = 'facebook_marketplace' AND cl_f.channel_status IN ('active', 'pending_pickup', 'needs_delist'))";
+    }
+    if (channelPredicateSql) {
+      conditions.push(channelPredicateSql);
+    }
     if (invoice_id) { conditions.push('i.invoice_id = ?'); bindings.push(invoice_id); }
     if (q) {
       conditions.push("(i.item_name LIKE ? OR i.athlete_person LIKE ? OR i.category LIKE ? OR i.item_type LIKE ? OR i.item_subtype LIKE ? OR i.cert_number LIKE ? OR i.authenticator LIKE ? OR i.sku LIKE ? OR i.storage_location LIKE ? OR i.source_vendor LIKE ? OR (i.attributes IS NOT NULL AND json_valid(i.attributes) AND (json_extract(i.attributes, '$.brand') LIKE ? OR json_extract(i.attributes, '$.model') LIKE ?)))");
@@ -190,6 +212,9 @@ export async function onRequestGet(context) {
       statusConditions.push(VINE_SOURCE_SQL);
     } else if (sourceType === 'paid') {
       statusConditions.push(`NOT ${VINE_SOURCE_SQL}`);
+    }
+    if (channelPredicateSql) {
+      statusConditions.push(channelPredicateSql);
     }
     if (invoice_id) {
       statusConditions.push('i.invoice_id = ?');
@@ -505,8 +530,34 @@ export async function onRequestGet(context) {
 
     const listedCounts = await getListedCountsBreakdown(env.DB, payload.userId).catch(() => null);
 
+    // Attach Facebook Marketplace channel metadata safely (0 fan-out, safe if table missing)
+    let fbByItem = {};
+    try {
+      const fbRes = await env.DB.prepare(
+        'SELECT item_id, channel_status, delivery_mode, list_price, listing_url, posted_at, last_renewed_at FROM channel_listings WHERE user_id = ? AND channel = ?'
+      ).bind(payload.userId, 'facebook_marketplace').all();
+      for (const cl of (fbRes?.results || [])) {
+        fbByItem[cl.item_id] = cl;
+      }
+    } catch (_) {}
+
+    const itemsWithChannels = enrichedItems.map(it => {
+      const fb = fbByItem[it.id] || null;
+      return fb
+        ? {
+            ...it,
+            fb_channel_status: fb.channel_status,
+            fb_delivery_mode: fb.delivery_mode,
+            fb_list_price: fb.list_price,
+            fb_listing_url: fb.listing_url,
+            fb_posted_at: fb.posted_at,
+            fb_last_renewed_at: fb.last_renewed_at
+          }
+        : it;
+    });
+
     return ok({
-      items: enrichedItems,
+      items: itemsWithChannels,
       pagination: {
         total,
         page,

@@ -47,6 +47,7 @@ export function InventoryHubView({ onNavigate }) {
     prepStatusFilter, setPrepStatusFilter,
     sourceTypeFilter, setSourceTypeFilter,
     dataHealthFilter, setDataHealthFilter,
+    channelFilter, setChannelFilter,
     sortConfig, handleSort,
     sortPreset, applySortPreset,
     loading, error,
@@ -383,6 +384,8 @@ export function InventoryHubView({ onNavigate }) {
         setSourceTypeFilter={setSourceTypeFilter}
         dataHealthFilter={dataHealthFilter}
         setDataHealthFilter={setDataHealthFilter}
+        channelFilter={channelFilter}
+        setChannelFilter={setChannelFilter}
         sortPreset={sortPreset}
         applySortPreset={applySortPreset}
         statusFilter={statusFilter}

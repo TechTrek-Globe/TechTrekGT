@@ -777,3 +777,21 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Guardrails verified intact**: `items: 64`, `sales: 23`, `ebay_auto_sync = 1`, `ebay_sync_interval_m = 30`, `ari_price = 39`, `ari_cert = 1W482933`, `tucker_cert = WB833066`.
 
 
+
+## Facebook Marketplace Channel (Rec #6) & Migration 0028 State [ACTION ID: REC6-001 / AUDIT-015]
+
+- **Migration `0028_facebook_channel_listings.sql`** (additive only, mirrored in `outpost/auction-schema.sql`, `num_tables: 42`; note `git add -f outpost/migrations/0028_facebook_channel_listings.sql` due to repo `*.sql` ignore rule):
+  - Creates `channel_listings` (`UNIQUE(user_id, item_id, channel)`) plus 3 indexes (`idx_channel_listings_user_channel_status`, `idx_channel_listings_user_item`, `idx_channel_listings_user_renewed`). Zero existing tables altered or dropped; existing 7 eBay rows in `auction_item_platform_listings` preserved untouched.
+  - Local validation passed (`PRAGMA foreign_key_check` empty, `cl_rows = 0`).
+  - Pre-0028 remote Time Travel bookmark: `0000016e-0000000c-00005149-c360691c5e2d80afcc752edd6e68c7a0`.
+  - Post-0028 remote Time Travel bookmark: `0000016e-0000004c-00005149-f4c643fea655a0937c7f79aa10ca9de5`.
+  - Post-apply remote verification: `total_tables = 42`, `PRAGMA foreign_key_check` empty, `cl_rows = 0`, existing counts unchanged (`items: 64`, `sales: 23`, `plat_rows: 7`, `ebay_auto_sync: 1`, `ebay_sync_interval_m: 30`).
+- **Route count, rules, tests & deploy**: `138 -> 143` routes in `src/worker.js` (+5 Rec #6 routes), `46 -> 50` Attention rules (all 4 new rules D1-only, `+0` nightly subrequests, `no such table` guard). Full `npm test`: **`1,153 / 1,153` passing** across `217` suites (`0` failures, including `facebook-channel-rec6.test.js`, `t05-route-table-shadowing.test.js`, `phase4-cross-channel-sync.test.js`, `crit-001-d1-parameterization.test.js`, and `ebay-phase2d-zero-trading.test.js`). Gated `npm run build` and `npm run deploy` succeeded: Worker `techtrek-outpost` Version ID **`293f0da3-61cf-4d58-92b5-d44b4362c3dd`**.
+- **Live smoke checks**: Unauthenticated `GET /outpost/api/channels/facebook/summary` returns HTTP `401` (auth gate active). Production data untouched (`items: 64`, `sales: 23`, `plat_rows: 7`, `ebay_auto_sync: 1`, `30m`).
+
+## Attention Card Item Identity Fix State [ACTION ID: ATT-002 / UI-013]
+
+- **Zero D1 schema changes / zero migrations / zero new routes**: Keeps existing `143` routes and `42` tables. All rule fingerprints are unchanged (`sale:sale_fee_discrepancy:<sale_id>`, `order:unmatched_ebay_order:<ebay_order_id>`, etc.); titles are excluded from fingerprints so existing open, snoozed, and dismissed items update in place while preserving `occurrence_count`, `dismissed_*`, and `snoozed_until`.
+- **Enriched evidence & titles**: `sale_fee_discrepancy` (both variants), `unmatched_ebay_order`, and `open_return_or_cancel_action` include human identity fields (`sku`, `item_name`, `title_snapshot`, amounts, dates, `buyer_handle`, `platform`, `image_url`) and omit raw UUIDs from titles. `getAttentionQueue` hydrates top-level `image_url`.
+- **UI rendering**: `AttentionView.jsx` renders thumbnail + SKU + item name subtitle for every item-linked card, sorts evidence human-first / IDs-last (currency formatted, `image_url` omitted from text grid), and shows compact collapsed item-name chips on grouped info rules.
+- **Verification**: `tests/attention-queue.test.js` extended (10/10 passing). Full `npm test`: **`1,154 / 1,154` passing** across `217` suites (`0` failures). Gated `npm run build` and `npm run deploy` succeeded: Worker `techtrek-outpost` Version ID **`b78c3c2e-96f4-4aee-92ba-7d935046993e`**.

@@ -20,6 +20,14 @@ import { computeListingCompleteness, resolveItemPhotoInfo, getNonOverlappingSpec
 import { findDuplicatePrimaryPhotos } from './photoVerification.js';
 import { evaluatePricingGuidance } from './pricingComps.js';
 import { COMP_STALE_RULE_MIN_PRICE, COMP_STALE_DAYS } from './constants.js';
+import {
+  FACEBOOK_CHANNEL,
+  FB_LIVE_STATUS_SET,
+  FB_RENEW_STALE_DAYS,
+  computeFacebookChannelFloor,
+  isFacebookRenewalStale,
+  isMissingChannelTableError
+} from './facebookChannel.js';
 
 export const ATTENTION_RULES = Object.freeze({
   // Critical
@@ -73,7 +81,12 @@ export const ATTENTION_RULES = Object.freeze({
   PHOTO_URL_BROKEN: 'photo_url_broken',
   PHOTO_DUPLICATE_ACROSS_ITEMS: 'photo_duplicate_across_items',
   PHOTO_EBAY_PARITY_DRIFT: 'photo_ebay_parity_drift',
-  PHOTO_HOLOGRAM_MISMATCH: 'photo_hologram_mismatch'
+  PHOTO_HOLOGRAM_MISMATCH: 'photo_hologram_mismatch',
+  // Recommendation #6 (Facebook Marketplace Channel - all D1-only, +0 nightly subrequests)
+  CROSS_LIST_DOUBLE_SELL_FB_ACTIVE: 'cross_list_double_sell_fb_active',
+  CROSS_LIST_DOUBLE_SELL_EBAY_ACTIVE: 'cross_list_double_sell_ebay_active',
+  FB_LISTING_PRICE_BELOW_FLOOR: 'fb_listing_price_below_floor',
+  FB_LISTING_STALE_NEEDS_RENEW: 'fb_listing_stale_needs_renew'
 });
 
 export const RULE_LABELS = Object.freeze({
@@ -122,7 +135,11 @@ export const RULE_LABELS = Object.freeze({
   [ATTENTION_RULES.PHOTO_URL_BROKEN]: 'Broken Listing Photo URL',
   [ATTENTION_RULES.PHOTO_DUPLICATE_ACROSS_ITEMS]: 'Duplicate Primary Photo Across Items',
   [ATTENTION_RULES.PHOTO_EBAY_PARITY_DRIFT]: 'Outpost vs eBay Photo Parity Drift',
-  [ATTENTION_RULES.PHOTO_HOLOGRAM_MISMATCH]: 'Photo Hologram / Cert Mismatch Flagged'
+  [ATTENTION_RULES.PHOTO_HOLOGRAM_MISMATCH]: 'Photo Hologram / Cert Mismatch Flagged',
+  [ATTENTION_RULES.CROSS_LIST_DOUBLE_SELL_FB_ACTIVE]: 'Double-Sell Risk: Sold in Outpost, Active on Facebook',
+  [ATTENTION_RULES.CROSS_LIST_DOUBLE_SELL_EBAY_ACTIVE]: 'Double-Sell Risk: Sold on Facebook, Active on eBay',
+  [ATTENTION_RULES.FB_LISTING_PRICE_BELOW_FLOOR]: 'Facebook Listing Price Below Floor',
+  [ATTENTION_RULES.FB_LISTING_STALE_NEEDS_RENEW]: 'Facebook Listing Due for Renew (>14d)'
 });
 
 const GROUPED_MEMBER_RULES = new Set([
@@ -136,7 +153,8 @@ const GROUPED_MEMBER_RULES = new Set([
   ATTENTION_RULES.COMP_SNAPSHOT_STALE,
   ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE,
   ATTENTION_RULES.PHOTO_URL_BROKEN,
-  ATTENTION_RULES.PHOTO_EBAY_PARITY_DRIFT
+  ATTENTION_RULES.PHOTO_EBAY_PARITY_DRIFT,
+  ATTENTION_RULES.FB_LISTING_STALE_NEEDS_RENEW
 ]);
 
 const D1_ONLY_RULES = new Set([
@@ -177,7 +195,11 @@ const D1_ONLY_RULES = new Set([
   ATTENTION_RULES.PHOTO_URL_BROKEN,
   ATTENTION_RULES.PHOTO_DUPLICATE_ACROSS_ITEMS,
   ATTENTION_RULES.PHOTO_EBAY_PARITY_DRIFT,
-  ATTENTION_RULES.PHOTO_HOLOGRAM_MISMATCH
+  ATTENTION_RULES.PHOTO_HOLOGRAM_MISMATCH,
+  ATTENTION_RULES.CROSS_LIST_DOUBLE_SELL_FB_ACTIVE,
+  ATTENTION_RULES.CROSS_LIST_DOUBLE_SELL_EBAY_ACTIVE,
+  ATTENTION_RULES.FB_LISTING_PRICE_BELOW_FLOOR,
+  ATTENTION_RULES.FB_LISTING_STALE_NEEDS_RENEW
 ]);
 
 const POST_PULL_EBAY_RULES = new Set([
@@ -197,6 +219,57 @@ const FULL_EBAY_RULES = new Set([
 const UNCERTIFIED_AUTH_SET = new Set(['', 'none', 'raw', 'uncertified', 'n/a', 'na', 'unlabeled']);
 const ENDED_OR_DRAFT_STATUSES = new Set(['ended', 'draft', 'unsold', 'completed', 'out_of_stock', 'out of stock', 'unpublished']);
 const GROUP_SWITCH_THRESHOLD = 5;
+
+function normalizeImageUrl(raw) {
+  if (!raw || typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('//')) return `https:${trimmed}`;
+  if (/^http:\/\//i.test(trimmed)) return trimmed.replace(/^http:\/\//i, 'https://');
+  return /^https:\/\//i.test(trimmed) ? trimmed : null;
+}
+
+function resolvePrimaryImageUrl(item) {
+  if (!item || typeof item !== 'object') return null;
+  let raw = item.image_url || item.ebay_image_url || null;
+  if (!raw && item.attributes) {
+    const attrs = parseAttributesObject(item.attributes).value || {};
+    raw = attrs.ebay_image_url || attrs.image_url || null;
+    if (!raw && Array.isArray(attrs.image_urls) && typeof attrs.image_urls[0] === 'string') {
+      raw = attrs.image_urls[0];
+    } else if (!raw && typeof attrs.image_urls === 'string') {
+      try {
+        const parsed = JSON.parse(attrs.image_urls);
+        if (Array.isArray(parsed) && typeof parsed[0] === 'string') raw = parsed[0];
+      } catch (_) {}
+    }
+    if (!raw && Array.isArray(attrs.images) && typeof attrs.images[0] === 'string') {
+      raw = attrs.images[0];
+    }
+  }
+  if (!raw && item.notes) {
+    const m = String(item.notes).match(/Image:\s*(https?:\/\/[^\s\n\r|]+)/i) ||
+      String(item.notes).match(/(https?:\/\/(?:m\.media-amazon\.com|i\.ebayimg\.com)[^\s\n\r|]+)/i);
+    if (m && m[1]) raw = m[1];
+  }
+  return normalizeImageUrl(raw);
+}
+
+function shortItemName(name, maxLen = 48) {
+  const s = String(name || '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  if (s.length <= maxLen) return s;
+  const cut = s.slice(0, maxLen).replace(/\s+\S*$/, '').trim();
+  return cut.length >= 16 ? `${cut}...` : `${s.slice(0, maxLen).trim()}...`;
+}
+
+function formatItemTitlePrefix(sku, itemName, maxLen = 48) {
+  const parts = [];
+  if (sku && String(sku).trim()) parts.push(String(sku).trim());
+  const short = shortItemName(itemName, maxLen);
+  if (short) parts.push(short);
+  return parts.length > 0 ? `${parts.join(' ')}: ` : '';
+}
 
 function safeJsonParse(raw, fallback = {}) {
   if (raw && typeof raw === 'object') return raw;
@@ -336,6 +409,8 @@ export function evaluateAttentionRules({
   compsTablesAvailable = false,
   photoVerifications = [],
   photoVerifTableAvailable = false,
+  channelListings = [],
+  channelListingsTableAvailable = false,
   mode = 'full',
   nowMs = Date.now()
 }) {
@@ -346,6 +421,10 @@ export function evaluateAttentionRules({
   const salesByItem = new Map();
   for (const s of sales) {
     if (s?.item_id && !salesByItem.has(s.item_id)) salesByItem.set(s.item_id, s);
+  }
+  const itemsById = new Map();
+  for (const it of items) {
+    if (it?.id) itemsById.set(it.id, it);
   }
 
   const lookup = hasCanonical ? buildCanonicalLookup(canonical) : null;
@@ -1395,17 +1474,28 @@ export function evaluateAttentionRules({
       if (isPaid && !isCanceled && !o.sale_id) {
         const ageDays = o.order_created_at ? daysSince(o.order_created_at, nowMs) : 0;
         if (ageDays <= 90) {
+          const linkedItem = o.item_id ? itemsById.get(o.item_id) || null : null;
+          const grossAmt = Number(o.gross_item_amount || 0);
+          const orderTitle = shortItemName(o.title_snapshot || linkedItem?.item_name || '', 56);
+          const orderCreatedIso = o.order_created_at ? toIsoUtc(o.order_created_at) : null;
           pushFinding({
             rule: ATTENTION_RULES.UNMATCHED_EBAY_ORDER,
             severity: 'warning',
             fingerprint: `order:${ATTENTION_RULES.UNMATCHED_EBAY_ORDER}:${oid}`,
             item_id: o.item_id || null,
-            title: `Paid eBay order ${oid} has no linked Outpost sale`,
+            title: orderTitle
+              ? `${orderTitle}: Paid eBay order ${oid} ($${grossAmt.toFixed(2)}) has no linked Outpost sale`
+              : `Paid eBay order ${oid} ($${grossAmt.toFixed(2)}) has no linked Outpost sale`,
             evidence: {
-              ebay_order_id: oid,
-              sku: o.sku || null,
+              title_snapshot: o.title_snapshot || linkedItem?.item_name || null,
+              sku: o.sku || linkedItem?.sku || null,
+              item_name: linkedItem?.item_name || null,
+              gross_item_amount: grossAmt,
               buyer_handle: o.buyer_handle || null,
-              gross_item_amount: Number(o.gross_item_amount || 0),
+              order_created_at: orderCreatedIso,
+              ebay_listing_id: o.ebay_listing_id || linkedItem?.ebay_listing_id || null,
+              ebay_order_id: oid,
+              image_url: linkedItem ? resolvePrimaryImageUrl(linkedItem) : null,
               tab: 'shipping',
               clears_when: 'Order is linked to an auction_sales record.'
             }
@@ -1440,20 +1530,26 @@ export function evaluateAttentionRules({
     for (const c of opsCases) {
       const cStatus = String(c.case_status || '').toUpperCase();
       if (Number(c.requires_action) === 1 && openCaseStatusSet.has(cStatus)) {
+        const linkedItem = c.item_id ? itemsById.get(c.item_id) || null : null;
+        const prefix = formatItemTitlePrefix(linkedItem?.sku, linkedItem?.item_name, 44);
         pushFinding({
           rule: ATTENTION_RULES.OPEN_RETURN_OR_CANCEL_ACTION,
           severity: 'critical',
           fingerprint: `case:${ATTENTION_RULES.OPEN_RETURN_OR_CANCEL_ACTION}:${c.case_source}:${c.external_case_id}`,
           item_id: c.item_id || null,
-          title: `Action needed: ${c.case_type} on order ${c.ebay_order_id || c.external_case_id}`,
+          title: `${prefix}Action needed: ${c.case_type} on order ${c.ebay_order_id || c.external_case_id}`,
           evidence: {
-            case_id: c.id,
-            case_source: c.case_source,
+            sku: linkedItem?.sku || null,
+            item_name: linkedItem?.item_name || null,
+            claim_amount: Number(c.claim_amount || 0),
+            buyer_handle: c.buyer_handle || null,
             case_type: c.case_type,
             case_status: cStatus,
-            ebay_order_id: c.ebay_order_id || null,
             response_due_at: c.response_due_at ? toIsoUtc(c.response_due_at) : null,
-            claim_amount: Number(c.claim_amount || 0),
+            ebay_order_id: c.ebay_order_id || null,
+            case_source: c.case_source,
+            case_id: c.id,
+            image_url: linkedItem ? resolvePrimaryImageUrl(linkedItem) : null,
             tab: 'returns',
             clears_when: 'Resolve the case in eBay Seller Hub or mark reconciled locally.'
           }
@@ -1518,6 +1614,24 @@ export function evaluateAttentionRules({
     evaluatedRules.add(ATTENTION_RULES.SALE_FEE_DISCREPANCY);
     for (const s of sales) {
       if (!String(s.platform || '').toLowerCase().includes('ebay')) continue;
+      const linkedItem = s.item_id ? itemsById.get(s.item_id) || null : null;
+      const itemSku = linkedItem?.sku || null;
+      const itemName = linkedItem?.item_name || null;
+      const prefix = formatItemTitlePrefix(itemSku, itemName, 44);
+      const grossSalePrice = s.gross_sale_price != null ? Number(s.gross_sale_price) : null;
+      const sharedSaleEvidence = {
+        sku: itemSku,
+        item_name: itemName,
+        gross_sale_price: grossSalePrice,
+        sale_date: s.sale_date || null,
+        platform: s.platform || null,
+        buyer_handle: s.buyer_handle || null,
+        ebay_listing_id: linkedItem?.ebay_listing_id || null,
+        ebay_order_id: s.ebay_order_id || null,
+        sale_id: s.id,
+        image_url: linkedItem ? resolvePrimaryImageUrl(linkedItem) : null,
+        tab: 'fees'
+      };
       const rec = reconBySaleId.get(s.id);
       if (rec) {
         const fvfPlusReg = Math.round((Number(rec.final_value_fee || 0) + Number(rec.regulatory_fee || 0)) * 100) / 100;
@@ -1527,20 +1641,19 @@ export function evaluateAttentionRules({
         const feeDiff = Math.abs(fvfPlusReg - platAmt);
         const shipDiff = shipLabel > 0 ? Math.abs(shipLabel - shipRec) : 0;
         if (feeDiff >= 1.00 || shipDiff >= 0.50) {
+          const orderPart = s.ebay_order_id ? `order ${s.ebay_order_id}` : 'eBay sale';
           pushFinding({
             rule: ATTENTION_RULES.SALE_FEE_DISCREPANCY,
             severity: 'warning',
             fingerprint: `sale:${ATTENTION_RULES.SALE_FEE_DISCREPANCY}:${s.id}`,
             item_id: s.item_id || null,
-            title: `Sale fee/label drift on order ${s.ebay_order_id || s.id} (fee diff $${feeDiff.toFixed(2)}, label diff $${shipDiff.toFixed(2)})`,
+            title: `${prefix}Sale fee/label drift on ${orderPart} (fee diff $${feeDiff.toFixed(2)}, label diff $${shipDiff.toFixed(2)})`,
             evidence: {
-              sale_id: s.id,
-              ebay_order_id: s.ebay_order_id || null,
+              ...sharedSaleEvidence,
               recorded_platform_fees: platAmt,
               ebay_final_value_fee: fvfPlusReg,
               recorded_shipping_cost: shipRec,
               ebay_shipping_label_cost: shipLabel,
-              tab: 'fees',
               clears_when: 'Preview and apply fee reconciliation in Sales > Fees & Payouts.'
             }
           });
@@ -1551,12 +1664,9 @@ export function evaluateAttentionRules({
           severity: 'warning',
           fingerprint: `sale:${ATTENTION_RULES.SALE_FEE_DISCREPANCY}:${s.id}`,
           item_id: s.item_id || null,
-          title: `eBay sale ${s.id} unreconciled (>7d old, estimated fees only)`,
+          title: `${prefix}eBay sale unreconciled since ${s.sale_date}, estimated fees only`,
           evidence: {
-            sale_id: s.id,
-            sale_date: s.sale_date,
-            ebay_order_id: s.ebay_order_id || null,
-            tab: 'fees',
+            ...sharedSaleEvidence,
             clears_when: 'Link eBay order ID and pull Finances fee data.'
           }
         });
@@ -1938,6 +2048,152 @@ export function evaluateAttentionRules({
     }
   }
 
+  // 9. Recommendation #6: Facebook Marketplace Channel rules (all D1-only, +0 nightly subrequests)
+  if (channelListingsTableAvailable) {
+    const soldOutpostActiveEbayItemIds = new Set(
+      findings
+        .filter(f => f.rule === ATTENTION_RULES.SOLD_OUTPOST_ACTIVE_EBAY && f.item_id)
+        .map(f => f.item_id)
+    );
+    const itemsById = new Map(items.map(it => [it.id, it]));
+    const fbByItem = new Map();
+    for (const cl of channelListings) {
+      if (cl?.channel === FACEBOOK_CHANNEL && cl.item_id) {
+        fbByItem.set(cl.item_id, cl);
+      }
+    }
+
+    evaluatedRules.add(ATTENTION_RULES.CROSS_LIST_DOUBLE_SELL_FB_ACTIVE);
+    evaluatedRules.add(ATTENTION_RULES.CROSS_LIST_DOUBLE_SELL_EBAY_ACTIVE);
+    evaluatedRules.add(ATTENTION_RULES.FB_LISTING_PRICE_BELOW_FLOOR);
+    evaluatedRules.add(ATTENTION_RULES.FB_LISTING_STALE_NEEDS_RENEW);
+
+    const staleRenewRows = [];
+
+    for (const [itemId, fb] of fbByItem.entries()) {
+      const it = itemsById.get(itemId);
+      if (!it) continue;
+      const fbStatus = String(fb.channel_status || '').trim().toLowerCase();
+      const sale = salesByItem.get(it.id) || null;
+      const hasEbayId = Boolean(String(it.ebay_listing_id || '').trim());
+      const ebayLocalActive = String(it.listing_status || '').trim().toLowerCase() === 'active';
+
+      // 9a. Sold in Outpost while Facebook listing is still live (critical)
+      if (it.status === 'Sold' && FB_LIVE_STATUS_SET.has(fbStatus)) {
+        pushFinding({
+          rule: ATTENTION_RULES.CROSS_LIST_DOUBLE_SELL_FB_ACTIVE,
+          severity: 'critical',
+          fingerprint: `item:${ATTENTION_RULES.CROSS_LIST_DOUBLE_SELL_FB_ACTIVE}:${it.id}`,
+          item_id: it.id,
+          title: `${it.sku || it.id}: Sold in Outpost while Facebook listing is still ${fb.channel_status}`,
+          evidence: {
+            sku: it.sku || null,
+            item_name: it.item_name || null,
+            item_status: it.status,
+            fb_channel_status: fb.channel_status,
+            fb_listing_url: fb.listing_url || null,
+            fb_list_price: fb.list_price != null ? Number(fb.list_price) : null,
+            sale_id: sale?.id || null,
+            sale_platform: sale?.platform || null,
+            sale_date: sale?.sale_date || it.date_sold || null,
+            ebay_listing_id: it.ebay_listing_id || null,
+            deep_link: { type: 'facebook_channel', item_id: it.id, tab: 'facebook', listing_url: fb.listing_url || null },
+            safeguard: 'Double-sell risk. Remove or mark Sold on Facebook Marketplace immediately.',
+            clears_when: 'Facebook channel status changes to ended or sold.'
+          }
+        });
+      }
+
+      // 9b. Sold on Facebook while eBay listing is still Active (critical, strictly no overlap with sold_outpost_active_ebay)
+      if (
+        fbStatus === 'sold' &&
+        it.status !== 'Sold' &&
+        hasEbayId &&
+        ebayLocalActive &&
+        !soldOutpostActiveEbayItemIds.has(it.id)
+      ) {
+        pushFinding({
+          rule: ATTENTION_RULES.CROSS_LIST_DOUBLE_SELL_EBAY_ACTIVE,
+          severity: 'critical',
+          fingerprint: `item:${ATTENTION_RULES.CROSS_LIST_DOUBLE_SELL_EBAY_ACTIVE}:${it.id}`,
+          item_id: it.id,
+          title: `${it.sku || it.id}: Sold on Facebook while eBay listing #${it.ebay_listing_id} is Active`,
+          evidence: {
+            sku: it.sku || null,
+            item_name: it.item_name || null,
+            item_status: it.status,
+            fb_channel_status: fb.channel_status,
+            fb_sold_at: fb.sold_at || null,
+            fb_sold_price: fb.sold_price != null ? Number(fb.sold_price) : null,
+            ebay_listing_id: it.ebay_listing_id,
+            ebay_listing_status: it.listing_status,
+            ebay_url: `https://www.ebay.com/itm/${it.ebay_listing_id}`,
+            deep_link: { type: 'facebook_channel', item_id: it.id, tab: 'facebook', ebay_listing_id: it.ebay_listing_id },
+            safeguard: 'Double-sell risk. Review and end the eBay listing manually in Seller Hub (never auto-ended).',
+            clears_when: 'eBay listing is ended and local status updated, or Facebook status corrected.'
+          }
+        });
+      }
+
+      // 9c. Facebook ask price below channel break-even floor (warning)
+      if (it.status !== 'Sold' && (fbStatus === 'active' || fbStatus === 'pending_pickup')) {
+        const fbPrice = Number(fb.list_price || 0);
+        const fbFloor = computeFacebookChannelFloor(it, fb);
+        if (fbPrice > 0 && fbFloor > 0 && Math.round(fbPrice * 100) < Math.round(fbFloor * 100)) {
+          pushFinding({
+            rule: ATTENTION_RULES.FB_LISTING_PRICE_BELOW_FLOOR,
+            severity: 'warning',
+            fingerprint: `item:${ATTENTION_RULES.FB_LISTING_PRICE_BELOW_FLOOR}:${it.id}`,
+            item_id: it.id,
+            title: `${it.sku || it.id}: Facebook ask $${fbPrice.toFixed(2)} below $${fbFloor.toFixed(2)} ${fb.delivery_mode === 'local_pickup' ? 'local' : 'shipped'} floor`,
+            evidence: {
+              sku: it.sku || null,
+              item_name: it.item_name || null,
+              delivery_mode: fb.delivery_mode,
+              fb_list_price: fbPrice,
+              fb_floor_price: fbFloor,
+              est_shipping_cost: Number(fb.est_shipping_cost || 0),
+              deep_link: { type: 'facebook_channel', item_id: it.id, tab: 'facebook' },
+              clears_when: 'Raise Facebook list price to at least the channel break-even floor, or end the Facebook listing.'
+            }
+          });
+        }
+      }
+
+      // 9d. Active Facebook listing stale >= 14 days (info, grouped)
+      if (it.status !== 'Sold' && isFacebookRenewalStale(fb, nowMs, FB_RENEW_STALE_DAYS)) {
+        const refDate = fb.last_renewed_at || fb.posted_at || fb.updated_at;
+        staleRenewRows.push({
+          item_id: it.id,
+          sku: it.sku || null,
+          item_name: it.item_name || null,
+          fb_list_price: fb.list_price != null ? Number(fb.list_price) : null,
+          fb_listing_url: fb.listing_url || null,
+          last_renewed_at: refDate || null,
+          days_since_renew: daysSince(refDate, nowMs)
+        });
+      }
+    }
+
+    if (staleRenewRows.length > 0) {
+      staleRenewRows.sort((a, b) => b.days_since_renew - a.days_since_renew);
+      pushFinding({
+        rule: ATTENTION_RULES.FB_LISTING_STALE_NEEDS_RENEW,
+        severity: 'info',
+        fingerprint: `group:${ATTENTION_RULES.FB_LISTING_STALE_NEEDS_RENEW}`,
+        item_id: null,
+        title: `${staleRenewRows.length} Facebook Marketplace listing(s) due for renew (>14 days)`,
+        evidence: {
+          grouped: true,
+          mode: 'grouped',
+          count: staleRenewRows.length,
+          items: staleRenewRows,
+          clears_when: 'Renew or relist on Facebook Marketplace and click Mark Renewed in Outpost.'
+        }
+      });
+    }
+  }
+
   return { findings, evaluatedRules };
 }
 
@@ -2198,6 +2454,21 @@ export async function runAttentionDetection(env, userId, options = {}) {
     }
   }
 
+  // 3e. Load Rec #6 Facebook Marketplace channel listings (0 subrequests; safe on minimal mock schemas)
+  let channelListingsTableAvailable = false;
+  let channelListings = [];
+  try {
+    const clRes = await db.prepare(
+      'SELECT * FROM channel_listings WHERE user_id = ? AND channel = ?'
+    ).bind(userId, FACEBOOK_CHANNEL).all();
+    channelListings = clRes?.results || [];
+    channelListingsTableAvailable = true;
+  } catch (clErr) {
+    if (!isMissingChannelTableError(clErr)) {
+      errors.push({ stage: 'channel_listings_load', message: clErr?.message || 'Channel listings load failed' });
+    }
+  }
+
   // 4. Evaluate rules
   const { findings, evaluatedRules } = evaluateAttentionRules({
     items,
@@ -2222,6 +2493,8 @@ export async function runAttentionDetection(env, userId, options = {}) {
     compsTablesAvailable,
     photoVerifications,
     photoVerifTableAvailable,
+    channelListings,
+    channelListingsTableAvailable,
     mode,
     nowMs
   });
@@ -2618,7 +2891,7 @@ export async function getAttentionQueue(db, userId, filters = {}) {
         first_seen_at ASC
     `).bind(userId),
     db.prepare('SELECT * FROM detection_runs WHERE user_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1').bind(userId),
-    db.prepare('SELECT id, sku, item_name, ebay_listing_id, status, listing_status FROM auction_items WHERE user_id = ?').bind(userId)
+    db.prepare('SELECT id, sku, item_name, ebay_listing_id, status, listing_status, image_url, attributes FROM auction_items WHERE user_id = ?').bind(userId)
   ]);
 
   const allRows = allRowsRes?.results || [];
@@ -2686,7 +2959,8 @@ export async function getAttentionQueue(db, userId, filters = {}) {
         updated_at: toIsoUtc(r.updated_at),
         sku: meta?.sku || null,
         item_name: meta?.item_name || null,
-        ebay_listing_id: meta?.ebay_listing_id || null
+        ebay_listing_id: meta?.ebay_listing_id || null,
+        image_url: meta ? resolvePrimaryImageUrl(meta) : null
       };
     });
 

@@ -1,6 +1,17 @@
-import React from 'react';
-import { MapPin, Copy, Check, Tag, DollarSign, Truck, AlertTriangle, CheckCircle2, X } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
+import {
+  MapPin, Copy, Check, Tag, DollarSign, Truck, AlertTriangle,
+  CheckCircle2, X, RefreshCw, ExternalLink, Loader2, Trash2, Save
+} from 'lucide-react';
 import { computeUtf16Length } from '../../utils/platformListingRules';
+import { computeFacebookChannelMatrix } from '../../utils/facebookPricing';
+import {
+  getFacebookChannelListing,
+  saveFacebookChannelListing,
+  renewFacebookChannelListing,
+  deleteFacebookChannelListing
+} from '../../utils/auctionApi';
+import { formatEasternDateTime } from '../../utils/dateFormat';
 
 const DELIVERY_MODES = [
   { id: 'local_pickup', label: 'Local Pickup' },
@@ -8,7 +19,34 @@ const DELIVERY_MODES = [
   { id: 'local_and_shipping', label: 'Local + Shipping' }
 ];
 
+const CHANNEL_STATUS_OPTIONS = [
+  { id: 'draft', label: 'Draft' },
+  { id: 'active', label: 'Active' },
+  { id: 'pending_pickup', label: 'Pending Pickup' },
+  { id: 'needs_delist', label: 'Needs Delist' },
+  { id: 'sold', label: 'Sold' },
+  { id: 'ended', label: 'Ended' }
+];
+
+function statusPillClasses(status) {
+  switch (status) {
+    case 'active':
+      return 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35';
+    case 'pending_pickup':
+      return 'bg-sky-500/15 text-sky-300 border-sky-500/35';
+    case 'needs_delist':
+      return 'bg-amber-500/20 text-amber-300 border-amber-500/40';
+    case 'sold':
+      return 'bg-purple-500/15 text-purple-300 border-purple-500/35';
+    case 'ended':
+      return 'bg-slate-800 text-slate-300 border-slate-700';
+    default:
+      return 'bg-blue-500/15 text-blue-300 border-blue-500/35';
+  }
+}
+
 export function FacebookListingPanel({
+  item = null,
   curFacebook,
   deliveryMode,
   onChangeDeliveryMode,
@@ -35,6 +73,134 @@ export function FacebookListingPanel({
     tagsText ? `\nTags: ${tagsText}` : ''
   ].filter(Boolean).join('\n');
 
+  // D1-backed Facebook channel tracking state
+  const reqIdRef = useRef(0);
+  const [channelRow, setChannelRow] = useState(null);
+  const [doubleSell, setDoubleSell] = useState({ fb_active_while_sold: false, ebay_active_while_fb_sold: false, has_double_sell_risk: false });
+  const [staleRenew, setStaleRenew] = useState(false);
+  const [loadingChannel, setLoadingChannel] = useState(false);
+  const [savingChannel, setSavingChannel] = useState(false);
+  const [channelFeedback, setChannelFeedback] = useState(null);
+
+  const [fbStatus, setFbStatus] = useState('draft');
+  const [fbListingUrl, setFbListingUrl] = useState('');
+  const [fbEstShip, setFbEstShip] = useState('6.95');
+  const [fbNotes, setFbNotes] = useState('');
+
+  const loadChannelState = useCallback(async () => {
+    if (!item?.id) return;
+    const reqId = ++reqIdRef.current;
+    setLoadingChannel(true);
+    try {
+      const res = await getFacebookChannelListing(item.id);
+      if (reqId !== reqIdRef.current) return;
+      const row = res?.channel_listing || null;
+      setChannelRow(row);
+      setDoubleSell(res?.double_sell || { fb_active_while_sold: false, ebay_active_while_fb_sold: false, has_double_sell_risk: false });
+      setStaleRenew(Boolean(res?.stale_renew_14d));
+      if (row) {
+        setFbStatus(row.channel_status || 'draft');
+        setFbListingUrl(row.listing_url || '');
+        setFbEstShip(row.est_shipping_cost != null ? String(row.est_shipping_cost) : '0');
+        setFbNotes(row.notes || '');
+        if (row.delivery_mode && row.delivery_mode !== deliveryMode && onChangeDeliveryMode) {
+          onChangeDeliveryMode(row.delivery_mode);
+        }
+        if (row.list_price != null && Number(row.list_price) > 0 && !customLocalPrice && onChangeCustomLocalPrice) {
+          onChangeCustomLocalPrice(String(row.list_price));
+        }
+      } else {
+        setFbStatus('draft');
+        setFbListingUrl('');
+        setFbEstShip(item?.est_shipping_cost != null ? String(item.est_shipping_cost) : '6.95');
+        setFbNotes('');
+      }
+    } catch (_) {
+      if (reqId !== reqIdRef.current) return;
+    } finally {
+      if (reqId === reqIdRef.current) setLoadingChannel(false);
+    }
+  }, [item?.id]);
+
+  useEffect(() => {
+    loadChannelState();
+  }, [loadChannelState]);
+
+  const channelMatrix = useMemo(() => {
+    const parsedShip = Number(fbEstShip);
+    return computeFacebookChannelMatrix(item || {}, {
+      localPrice: customLocalPrice || (channelRow?.list_price != null ? channelRow.list_price : undefined),
+      estShippingCost: Number.isFinite(parsedShip) && parsedShip >= 0 ? parsedShip : (item?.est_shipping_cost ?? 0)
+    });
+  }, [item, customLocalPrice, channelRow?.list_price, fbEstShip]);
+
+  const handleSaveChannel = async (overrideStatus) => {
+    if (!item?.id) return;
+    setSavingChannel(true);
+    setChannelFeedback(null);
+    try {
+      const targetStatus = overrideStatus || fbStatus;
+      const numericPrice = customLocalPrice !== '' && customLocalPrice != null
+        ? Number(customLocalPrice)
+        : (channelMatrix.askPrice > 0 ? channelMatrix.askPrice : null);
+      const numericShip = Number(fbEstShip);
+      const res = await saveFacebookChannelListing(item.id, {
+        channel_status: targetStatus,
+        delivery_mode: deliveryMode || 'local_pickup',
+        list_price: numericPrice !== null && Number.isFinite(numericPrice) ? numericPrice : null,
+        est_shipping_cost: deliveryMode === 'local_pickup' ? 0 : (Number.isFinite(numericShip) && numericShip >= 0 ? numericShip : 0),
+        listing_url: fbListingUrl.trim() || null,
+        pickup_area: pickupArea || null,
+        notes: fbNotes.trim() || null
+      });
+      setChannelRow(res?.channel_listing || null);
+      setFbStatus(res?.channel_listing?.channel_status || targetStatus);
+      setDoubleSell(res?.double_sell || { fb_active_while_sold: false, ebay_active_while_fb_sold: false, has_double_sell_risk: false });
+      setStaleRenew(Boolean(res?.stale_renew_14d));
+      setChannelFeedback({ type: 'success', text: `Saved Facebook status: ${targetStatus.replace(/_/g, ' ')}.` });
+    } catch (err) {
+      setChannelFeedback({ type: 'error', text: err?.message || 'Failed to save Facebook channel status.' });
+    } finally {
+      setSavingChannel(false);
+    }
+  };
+
+  const handleRenewChannel = async () => {
+    if (!item?.id) return;
+    setSavingChannel(true);
+    setChannelFeedback(null);
+    try {
+      const res = await renewFacebookChannelListing(item.id);
+      setChannelRow(res?.channel_listing || null);
+      setStaleRenew(false);
+      setChannelFeedback({ type: 'success', text: 'Marked Facebook listing renewed today.' });
+    } catch (err) {
+      setChannelFeedback({ type: 'error', text: err?.message || 'Failed to mark listing renewed.' });
+    } finally {
+      setSavingChannel(false);
+    }
+  };
+
+  const handleDeleteChannel = async () => {
+    if (!item?.id) return;
+    setSavingChannel(true);
+    setChannelFeedback(null);
+    try {
+      await deleteFacebookChannelListing(item.id);
+      setChannelRow(null);
+      setFbStatus('draft');
+      setFbListingUrl('');
+      setFbNotes('');
+      setStaleRenew(false);
+      setDoubleSell({ fb_active_while_sold: false, ebay_active_while_fb_sold: false, has_double_sell_risk: false });
+      setChannelFeedback({ type: 'info', text: 'Removed Facebook Marketplace tracking for this item.' });
+    } catch (err) {
+      setChannelFeedback({ type: 'error', text: err?.message || 'Failed to remove Facebook tracking.' });
+    } finally {
+      setSavingChannel(false);
+    }
+  };
+
   return (
     <div className="space-y-4">
       {fbCopyNotice && (
@@ -49,6 +215,192 @@ export function FacebookListingPanel({
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Critical Double-Sell Alert Banner (never auto-ends eBay) */}
+      {doubleSell?.fb_active_while_sold && (
+        <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-500/50 text-rose-100 text-xs space-y-1.5">
+          <div className="flex items-center gap-2 font-bold text-rose-300">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+            <span>Double-Sell Risk: Sold in Outpost while Facebook listing is still {channelRow?.channel_status?.replace(/_/g, ' ')}</span>
+          </div>
+          <p className="text-rose-200/90 leading-relaxed">
+            Remove this post on Facebook Marketplace and update its status to Ended or Sold below.
+          </p>
+          {channelRow?.listing_url && (
+            <a
+              href={channelRow.listing_url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-rose-300 hover:text-white font-semibold underline"
+            >
+              Open Facebook Post <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
+        </div>
+      )}
+
+      {doubleSell?.ebay_active_while_fb_sold && (
+        <div className="p-3 rounded-xl bg-rose-950/70 border border-rose-500/50 text-rose-100 text-xs space-y-1.5">
+          <div className="flex items-center gap-2 font-bold text-rose-300">
+            <AlertTriangle className="w-4 h-4 shrink-0 text-rose-400" />
+            <span>Double-Sell Risk: Sold on Facebook while eBay listing #{item?.ebay_listing_id} is Active</span>
+          </div>
+          <p className="text-rose-200/90 leading-relaxed">
+            Outpost never auto-ends eBay listings. Open Seller Hub to review and end listing #{item?.ebay_listing_id} manually.
+          </p>
+          {item?.ebay_listing_id && (
+            <a
+              href={`https://www.ebay.com/itm/${item.ebay_listing_id}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1 text-rose-300 hover:text-white font-semibold underline"
+            >
+              Open eBay Listing <ExternalLink className="w-3 h-3" />
+            </a>
+          )}
+        </div>
+      )}
+
+      {/* Facebook Marketplace Channel Tracking Card (D1-backed) */}
+      {item?.id && (
+        <div className="p-3.5 rounded-xl bg-slate-900/85 border border-sky-500/25 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="text-xs font-bold text-sky-300">Facebook Channel Status</span>
+              {loadingChannel ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-400" />
+              ) : (
+                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${statusPillClasses(channelRow?.channel_status || 'draft')}`}>
+                  {channelRow ? channelRow.channel_status.replace(/_/g, ' ').toUpperCase() : 'NOT TRACKED'}
+                </span>
+              )}
+              {staleRenew && (
+                <span className="px-2 py-0.5 rounded text-[10px] font-bold border bg-amber-500/20 text-amber-300 border-amber-500/40">
+                  Due for Renew (&gt;14d)
+                </span>
+              )}
+            </div>
+            {channelRow?.listing_url && (
+              <a
+                href={channelRow.listing_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[11px] font-semibold text-sky-300 hover:text-sky-200 inline-flex items-center gap-1"
+              >
+                Open FB Post <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            <div className="space-y-1">
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Status</label>
+              <select
+                value={fbStatus}
+                onChange={e => setFbStatus(e.target.value)}
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
+              >
+                {CHANNEL_STATUS_OPTIONS.map(opt => (
+                  <option key={opt.id} value={opt.id}>{opt.label}</option>
+                ))}
+              </select>
+            </div>
+            <div className="space-y-1 sm:col-span-2">
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Facebook Post URL (Optional)</label>
+              <input
+                type="url"
+                value={fbListingUrl}
+                onChange={e => setFbListingUrl(e.target.value)}
+                placeholder="https://www.facebook.com/marketplace/item/..."
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-sky-500"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {deliveryMode !== 'local_pickup' && (
+              <div className="space-y-1">
+                <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Est. Ship Label ($)</label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={fbEstShip}
+                  onChange={e => setFbEstShip(e.target.value)}
+                  className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs font-mono text-slate-200"
+                />
+              </div>
+            )}
+            <div className={`space-y-1 ${deliveryMode !== 'local_pickup' ? 'sm:col-span-2' : 'sm:col-span-3'}`}>
+              <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Channel Notes (Pickup window, buyer offer, etc.)</label>
+              <input
+                type="text"
+                value={fbNotes}
+                onChange={e => setFbNotes(e.target.value)}
+                placeholder="Optional internal note for Facebook Marketplace"
+                className="w-full bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200 placeholder-slate-500"
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="text-[11px] text-slate-400 space-x-3">
+              {channelRow?.posted_at && (
+                <span>Posted: <strong className="text-slate-300">{formatEasternDateTime(channelRow.posted_at)}</strong></span>
+              )}
+              {channelRow?.last_renewed_at && (
+                <span>Renewed: <strong className="text-slate-300">{formatEasternDateTime(channelRow.last_renewed_at)}</strong></span>
+              )}
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {channelRow?.channel_status === 'active' && (
+                <button
+                  type="button"
+                  disabled={savingChannel}
+                  onClick={handleRenewChannel}
+                  className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Mark Renewed
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={savingChannel}
+                onClick={() => handleSaveChannel()}
+                className="px-3 py-1.5 rounded-lg text-[11px] font-bold text-slate-950 bg-sky-400 hover:bg-sky-300 inline-flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+              >
+                {savingChannel ? <Loader2 className="w-3 h-3 animate-spin" /> : <Save className="w-3 h-3" />}
+                Save FB Tracking
+              </button>
+              {channelRow && (
+                <button
+                  type="button"
+                  disabled={savingChannel}
+                  onClick={handleDeleteChannel}
+                  className="p-1.5 rounded-lg text-slate-400 hover:text-rose-400 hover:bg-slate-800 border border-slate-700 disabled:opacity-50 cursor-pointer"
+                  aria-label="Remove Facebook tracking"
+                  title="Remove Facebook tracking"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          </div>
+
+          {channelFeedback && (
+            <div className={`p-2 rounded-lg text-xs border ${
+              channelFeedback.type === 'success'
+                ? 'bg-emerald-950/50 border-emerald-500/40 text-emerald-200'
+                : channelFeedback.type === 'info'
+                  ? 'bg-blue-950/50 border-blue-500/40 text-blue-200'
+                  : 'bg-rose-950/50 border-rose-500/40 text-rose-200'
+            }`}>
+              {channelFeedback.text}
+            </div>
+          )}
         </div>
       )}
 
@@ -94,61 +446,103 @@ export function FacebookListingPanel({
         )}
       </div>
 
-      {/* Fee-Adjusted Local Cash Pricing Comparison */}
+      {/* 3-Channel Economics Matrix: eBay vs FB Local (0%) vs FB Shipped (5%) */}
       <div className="p-3.5 rounded-xl bg-slate-900/80 border border-amber-500/25 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
             <DollarSign className="w-4 h-4 text-amber-400" />
-            <span>Fee-Adjusted Local Cash vs. eBay Net Comparison</span>
+            <span>eBay vs. FB Local (0%) vs. FB Shipped (5%)</span>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => onCopy(activePriceStr, 'fb_price', `Copied Facebook price (${activePriceStr}) to clipboard.`)}
-              className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 flex items-center gap-1 cursor-pointer"
-            >
-              {copiedField === 'fb_price' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-              <span>{copiedField === 'fb_price' ? 'Copied!' : 'Copy Price'}</span>
-            </button>
-          </div>
+          <button
+            type="button"
+            onClick={() => onCopy(activePriceStr, 'fb_price', `Copied Facebook price (${activePriceStr}) to clipboard.`)}
+            className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 flex items-center gap-1 cursor-pointer"
+          >
+            {copiedField === 'fb_price' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+            <span>{copiedField === 'fb_price' ? 'Copied!' : 'Copy Price'}</span>
+          </button>
         </div>
 
-        {pricing.needsCostBasisPrompt && (
+        {channelMatrix.needsCostBasisPrompt && (
           <div className="p-2 rounded-lg bg-amber-950/50 border border-amber-500/30 text-[11px] text-amber-200 flex items-center gap-2">
             <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-400" />
-            <span>{pricing.costBasisNotice}</span>
+            <span>{channelMatrix.costBasisNotice}</span>
           </div>
         )}
 
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono tabular-nums">
-          <div className="p-2 rounded-lg bg-slate-950 border border-slate-800">
-            <div className="text-[10px] text-slate-500 uppercase">eBay List Price</div>
-            <div className="font-bold text-slate-200">
-              {pricing.ebayListPrice > 0 ? `$${pricing.ebayListPrice.toFixed(2)}` : '--'}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs font-mono tabular-nums">
+          <div className="p-2.5 rounded-lg bg-slate-950 border border-slate-800 space-y-1">
+            <div className="text-[10px] font-sans font-bold uppercase text-slate-400">eBay Reference</div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">List:</span>
+              <span className="text-slate-200 font-bold">{channelMatrix.ebay.listPrice > 0 ? `$${channelMatrix.ebay.listPrice.toFixed(2)}` : '--'}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Fees+Ship:</span>
+              <span className="text-rose-300">{channelMatrix.ebay.feesAndShip > 0 ? `-$${channelMatrix.ebay.feesAndShip.toFixed(2)}` : '$0.00'}</span>
+            </div>
+            <div className="flex justify-between pt-1 border-t border-slate-800">
+              <span className="text-slate-400">Est. Net:</span>
+              <span className="text-slate-200 font-bold">{channelMatrix.ebay.netProceeds > 0 ? `$${channelMatrix.ebay.netProceeds.toFixed(2)}` : '--'}</span>
+            </div>
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-400">Floor:</span>
+              <span className="text-slate-300">{channelMatrix.ebay.floorPrice > 0 ? `$${channelMatrix.ebay.floorPrice.toFixed(2)}` : '--'}</span>
             </div>
           </div>
-          <div className="p-2 rounded-lg bg-slate-950 border border-slate-800">
-            <div className="text-[10px] text-slate-500 uppercase">Est. eBay Net</div>
-            <div className="font-bold text-slate-300">
-              {pricing.ebayNetProceeds > 0 ? `$${pricing.ebayNetProceeds.toFixed(2)}` : '--'}
+
+          <div className="p-2.5 rounded-lg bg-slate-950 border border-emerald-500/35 space-y-1">
+            <div className="text-[10px] font-sans font-bold uppercase text-emerald-300">FB Local (0% Fee)</div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Ask:</span>
+              <span className="text-emerald-300 font-bold">{channelMatrix.fbLocal.listPrice > 0 ? `$${channelMatrix.fbLocal.listPrice.toFixed(2)}` : '--'}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Fees+Ship:</span>
+              <span className="text-emerald-400">$0.00</span>
+            </div>
+            <div className="flex justify-between pt-1 border-t border-slate-800">
+              <span className="text-slate-400">Net Proceeds:</span>
+              <span className="text-emerald-300 font-bold">{channelMatrix.fbLocal.netProceeds > 0 ? `$${channelMatrix.fbLocal.netProceeds.toFixed(2)}` : '--'}</span>
+            </div>
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-400">Floor / vs eBay:</span>
+              <span className="text-amber-300">
+                {channelMatrix.fbLocal.floorPrice > 0 ? `$${channelMatrix.fbLocal.floorPrice.toFixed(2)}` : '--'}
+                {' / '}
+                {channelMatrix.fbLocal.extraVsEbay >= 0 ? `+$${channelMatrix.fbLocal.extraVsEbay.toFixed(2)}` : `-$${Math.abs(channelMatrix.fbLocal.extraVsEbay).toFixed(2)}`}
+              </span>
             </div>
           </div>
-          <div className="p-2 rounded-lg bg-slate-950 border border-emerald-500/30">
-            <div className="text-[10px] text-emerald-400/80 uppercase">FB Local Target</div>
-            <div className="font-bold text-emerald-400">{activePriceStr}</div>
-          </div>
-          <div className="p-2 rounded-lg bg-slate-950 border border-slate-800">
-            <div className="text-[10px] text-slate-500 uppercase">Buyer Saves / Extra Net</div>
-            <div className="font-bold text-amber-300">
-              {pricing.buyerSavings > 0 ? `-$${pricing.buyerSavings.toFixed(0)} (${pricing.buyerSavingsPct.toFixed(0)}%)` : '$0'}
-              {pricing.extraSellerProfit > 0 ? ` / +$${pricing.extraSellerProfit.toFixed(2)}` : ''}
+
+          <div className="p-2.5 rounded-lg bg-slate-950 border border-sky-500/30 space-y-1">
+            <div className="text-[10px] font-sans font-bold uppercase text-sky-300">FB Shipped (5% Fee)</div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">Ask:</span>
+              <span className="text-sky-200 font-bold">{channelMatrix.fbShipped.listPrice > 0 ? `$${channelMatrix.fbShipped.listPrice.toFixed(2)}` : '--'}</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-400">5% + Label:</span>
+              <span className="text-rose-300">{channelMatrix.fbShipped.feesAndShip > 0 ? `-$${channelMatrix.fbShipped.feesAndShip.toFixed(2)}` : '$0.00'}</span>
+            </div>
+            <div className="flex justify-between pt-1 border-t border-slate-800">
+              <span className="text-slate-400">Net Proceeds:</span>
+              <span className="text-sky-200 font-bold">{channelMatrix.fbShipped.netProceeds > 0 ? `$${channelMatrix.fbShipped.netProceeds.toFixed(2)}` : '--'}</span>
+            </div>
+            <div className="flex justify-between text-[11px]">
+              <span className="text-slate-400">Floor / vs eBay:</span>
+              <span className="text-amber-300">
+                {channelMatrix.fbShipped.floorPrice > 0 ? `$${channelMatrix.fbShipped.floorPrice.toFixed(2)}` : '--'}
+                {' / '}
+                {channelMatrix.fbShipped.extraVsEbay >= 0 ? `+$${channelMatrix.fbShipped.extraVsEbay.toFixed(2)}` : `-$${Math.abs(channelMatrix.fbShipped.extraVsEbay).toFixed(2)}`}
+              </span>
             </div>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-            Custom Local Ask ($):
+            Custom FB Ask ($):
           </label>
           <input
             type="number"
@@ -169,7 +563,7 @@ export function FacebookListingPanel({
             </button>
           )}
           <span className="text-[11px] text-slate-400 ml-auto font-mono">
-            Min Floor: ${pricing.minimumAcceptablePrice > 0 ? pricing.minimumAcceptablePrice.toFixed(2) : '--'}
+            Min Local Floor: ${pricing.minimumAcceptablePrice > 0 ? pricing.minimumAcceptablePrice.toFixed(2) : '--'}
           </span>
         </div>
       </div>

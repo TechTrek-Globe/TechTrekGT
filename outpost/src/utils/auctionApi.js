@@ -599,6 +599,29 @@ export const deleteItemPlatformListing = (itemId, platformName) =>
     method: 'DELETE'
   });
 
+// --- Recommendation #6: Facebook Marketplace Channel Tracking ---
+export const getFacebookChannelSummary = () =>
+  apiFetch('/api/channels/facebook/summary');
+
+export const getFacebookChannelListing = (itemId) =>
+  apiFetch(`/api/items/${encodeURIComponent(itemId)}/channels/facebook`);
+
+export const saveFacebookChannelListing = (itemId, data) =>
+  apiFetch(`/api/items/${encodeURIComponent(itemId)}/channels/facebook`, {
+    method: 'PUT',
+    body: JSON.stringify(data)
+  });
+
+export const renewFacebookChannelListing = (itemId) =>
+  apiFetch(`/api/items/${encodeURIComponent(itemId)}/channels/facebook/renew`, {
+    method: 'POST'
+  });
+
+export const deleteFacebookChannelListing = (itemId) =>
+  apiFetch(`/api/items/${encodeURIComponent(itemId)}/channels/facebook`, {
+    method: 'DELETE'
+  });
+
 export const bulkUpdateItems = (itemIds, patch) =>
   apiFetch('/api/items/bulk-update', {
     method: 'POST',

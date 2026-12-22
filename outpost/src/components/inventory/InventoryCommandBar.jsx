@@ -32,6 +32,8 @@ export function InventoryCommandBar({
   setSourceTypeFilter,
   dataHealthFilter = 'All',
   setDataHealthFilter,
+  channelFilter = 'All',
+  setChannelFilter,
   sortPreset,
   applySortPreset,
   statusFilter,
@@ -100,7 +102,8 @@ export function InventoryCommandBar({
   const hasQuickFilters = (
     (prepStatusFilter && prepStatusFilter !== 'All') ||
     (sourceTypeFilter && sourceTypeFilter !== 'All') ||
-    (dataHealthFilter && dataHealthFilter !== 'All')
+    (dataHealthFilter && dataHealthFilter !== 'All') ||
+    (channelFilter && channelFilter !== 'All')
   );
 
   // Focus search on '/' key press
@@ -318,6 +321,31 @@ export function InventoryCommandBar({
           </select>
         )}
 
+        {/* Channel Filter */}
+        {setChannelFilter && (
+          <select
+            id="inventory-channel-filter"
+            value={channelFilter}
+            onChange={e => setChannelFilter(e.target.value)}
+            className={`bg-slate-950 border rounded-lg py-1 px-2 text-xs outline-none transition-colors cursor-pointer flex-shrink-0 ${
+              channelFilter && channelFilter !== 'All'
+                ? 'border-sky-500/50 text-sky-300 font-semibold bg-sky-500/10'
+                : 'border-slate-700/80 text-slate-300 focus:border-sky-500'
+            }`}
+            title="Filter by selling channel"
+          >
+            <option value="All">Channel: All</option>
+            <option value="ebay">eBay (Linked)</option>
+            <option value="facebook">Facebook (Tracked)</option>
+            <option value="ebay_only">eBay Only</option>
+            <option value="fb_only">Facebook Only</option>
+            <option value="cross_listed">Cross-Listed (eBay + FB)</option>
+            <option value="fb_active">FB Active / Pickup</option>
+            <option value="fb_needs_delist">FB Needs Delist</option>
+            <option value="unlisted">Unlisted</option>
+          </select>
+        )}
+
         {hasQuickFilters && (
           <button
             type="button"
@@ -325,6 +353,7 @@ export function InventoryCommandBar({
               setPrepStatusFilter?.('All');
               setSourceTypeFilter?.('All');
               setDataHealthFilter?.('All');
+              setChannelFilter?.('All');
             }}
             className="px-2 py-1 rounded-lg text-[11px] font-semibold text-amber-300 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/30 transition-colors cursor-pointer"
             title="Reset prep, source, and health filters"

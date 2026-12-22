@@ -106,3 +106,91 @@ export function computeFacebookLocalPricing(item = {}, options = {}) {
     extraSellerProfit
   };
 }
+
+/**
+ * Side-by-side 3-channel economics matrix for Outpost Rec #6:
+ *   1. eBay (FVF + flat + promoted ad fee + shipping label)
+ *   2. Facebook Marketplace (Local Pickup): 0% fee, $0 flat, $0 shipping
+ *   3. Facebook Marketplace (Shipped): 5% seller fee, $0 flat + shipping label
+ */
+export function computeFacebookChannelMatrix(item = {}, options = {}) {
+  const local = computeFacebookLocalPricing(item, options);
+  const landedCost = local.landedCost;
+  const hasCostBasis = local.hasCostBasis;
+
+  const rawShip = options.estShippingCost ?? item?.est_shipping_cost ?? 0;
+  const estShippingCost = Math.max(0, round2(Number(rawShip) || 0));
+  const rawBuyerShip = options.buyerShippingCost ?? item?.buyer_shipping_cost ?? 0;
+  const buyerShippingCost = Math.max(0, round2(Number(rawBuyerShip) || 0));
+
+  const askPrice = local.activeLocalPrice > 0 ? local.activeLocalPrice : local.ebayListPrice;
+  const shippedFeePct = 0.05;
+  const shippedFlatFee = 0;
+
+  const shippedBreakdown = askPrice > 0
+    ? computeFeeBreakdown({
+        sellPrice: askPrice,
+        cogs: landedCost,
+        platform_fee_pct: shippedFeePct,
+        platform_flat_fee: shippedFlatFee,
+        ebay_promoted_rate: 0,
+        buyer_shipping_cost: buyerShippingCost,
+        est_shipping_cost: estShippingCost
+      })
+    : { netProceeds: 0, netProfit: 0, platformFees: 0, estShippingCost };
+
+  const shippedFloorPrice = (hasCostBasis || estShippingCost > 0)
+    ? round2(Math.max(0, (landedCost + estShippingCost - buyerShippingCost * (1 - shippedFeePct)) / (1 - shippedFeePct)))
+    : 0;
+
+  const shippedNetProceeds = Number.isFinite(shippedBreakdown.netProceeds) ? round2(shippedBreakdown.netProceeds) : 0;
+  const shippedNetProfit = (askPrice > 0 && hasCostBasis && Number.isFinite(shippedBreakdown.netProfit))
+    ? round2(shippedBreakdown.netProfit)
+    : null;
+  const shippedExtraVsEbay = (local.ebayListPrice > 0 && askPrice > 0)
+    ? round2(shippedNetProceeds - local.ebayNetProceeds)
+    : 0;
+
+  return {
+    askPrice,
+    landedCost,
+    hasCostBasis,
+    needsCostBasisPrompt: local.needsCostBasisPrompt,
+    costBasisNotice: local.costBasisNotice,
+    ebay: {
+      label: 'eBay',
+      listPrice: local.ebayListPrice,
+      feesAndShip: local.ebayFeeAndShipDrag,
+      netProceeds: local.ebayNetProceeds,
+      netProfit: local.ebayNetProfit,
+      floorPrice: local.breakEvenFloor
+    },
+    fbLocal: {
+      label: 'FB Local (0% Fee)',
+      feePct: 0,
+      flatFee: 0,
+      listPrice: askPrice,
+      feesAndShip: 0,
+      netProceeds: local.localNetProceeds,
+      netProfit: local.localNetProfit,
+      floorPrice: landedCost,
+      extraVsEbay: local.extraSellerProfit,
+      buyerSavings: local.buyerSavings,
+      buyerSavingsPct: local.buyerSavingsPct
+    },
+    fbShipped: {
+      label: 'FB Shipped (5% Fee)',
+      feePct: shippedFeePct,
+      flatFee: shippedFlatFee,
+      listPrice: askPrice,
+      platformFees: round2(shippedBreakdown.totalFees ?? shippedBreakdown.finalValueFee ?? 0),
+      estShippingCost,
+      buyerShippingCost,
+      feesAndShip: round2((shippedBreakdown.totalFees ?? shippedBreakdown.finalValueFee ?? 0) + estShippingCost),
+      netProceeds: shippedNetProceeds,
+      netProfit: shippedNetProfit,
+      floorPrice: shippedFloorPrice,
+      extraVsEbay: shippedExtraVsEbay
+    }
+  };
+}

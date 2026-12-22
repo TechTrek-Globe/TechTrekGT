@@ -95,6 +95,13 @@ import { onRequestPost as ebaySyncApplyHandler } from '../functions/api/ebay/syn
 import { onRequestPost as ebaySyncUndoHandler } from '../functions/api/ebay/sync-undo.js';
 import { onRequestGet as syncAuditGetHandler } from '../functions/api/sync/audit.js';
 import {
+  onRequestGetSummary as fbChannelSummaryHandler,
+  onRequestGetItem as fbChannelGetItemHandler,
+  onRequestPutItem as fbChannelPutItemHandler,
+  onRequestRenewItem as fbChannelRenewItemHandler,
+  onRequestDeleteItem as fbChannelDeleteItemHandler
+} from '../functions/api/channels/facebook.js';
+import {
   onRequestGet as attentionGetHandler,
   onRequestRun as attentionRunHandler,
   onRequestDismiss as attentionDismissHandler,
@@ -394,6 +401,13 @@ export const ROUTES = [
   // Photo Verification (Rec #5 - 2 collection routes; 2 item routes above)
   { method: 'GET',    pattern: '/api/photos/summary',         handler: photosSummaryHandler,      auth: 'session' },
   { method: 'POST',   pattern: '/api/photos/verify-batch',    handler: photosVerifyBatchHandler,  auth: 'session' },
+
+  // Facebook Marketplace Channel (Rec #6 - 5 routes)
+  { method: 'GET',    pattern: '/api/channels/facebook/summary',         handler: fbChannelSummaryHandler,    auth: 'session' },
+  { method: 'GET',    pattern: '/api/items/:id/channels/facebook',       handler: fbChannelGetItemHandler,    auth: 'session' },
+  { method: 'PUT',    pattern: '/api/items/:id/channels/facebook',       handler: fbChannelPutItemHandler,    auth: 'session' },
+  { method: 'POST',   pattern: '/api/items/:id/channels/facebook/renew', handler: fbChannelRenewItemHandler,  auth: 'session' },
+  { method: 'DELETE', pattern: '/api/items/:id/channels/facebook',       handler: fbChannelDeleteItemHandler, auth: 'session' },
 
   // Attention Queue (5 routes)
   { method: 'GET',    pattern: '/api/attention',              handler: attentionGetHandler,       auth: 'session' },

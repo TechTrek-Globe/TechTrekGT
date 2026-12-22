@@ -11,8 +11,8 @@ import {
 } from '../src/worker.js';
 
 describe('T-05: Route Table & Route Shadowing Elimination', () => {
-  it('defines exactly 138 routes in the route table with explicit auth descriptors', () => {
-    assert.equal(ROUTES.length, 138, `Expected exactly 138 routes, found ${ROUTES.length}`);
+  it('defines exactly 143 routes in the route table with explicit auth descriptors', () => {
+    assert.equal(ROUTES.length, 143, `Expected exactly 143 routes, found ${ROUTES.length}`);
     for (const r of ROUTES) {
       assert.ok(r.method, `Route ${r.pattern} must specify HTTP method`);
       assert.ok(r.pattern, `Route must specify pattern`);
@@ -24,8 +24,8 @@ describe('T-05: Route Table & Route Shadowing Elimination', () => {
     }
   });
 
-  it('exports ROUTE_MANIFEST with 138 entries', () => {
-    assert.equal(ROUTE_MANIFEST.length, 138);
+  it('exports ROUTE_MANIFEST with 143 entries', () => {
+    assert.equal(ROUTE_MANIFEST.length, 143);
     for (const item of ROUTE_MANIFEST) {
       assert.ok(item.method);
       assert.ok(item.pattern);
@@ -52,6 +52,22 @@ describe('T-05: Route Table & Route Shadowing Elimination', () => {
       assert.equal(m.methodNotAllowed, false, `${method} ${path} should match`);
       assert.equal(m.route?.pattern, expectedPattern);
       assert.equal(m.route?.auth, 'session');
+    }
+  });
+
+  it('resolves Recommendation #6 Facebook channel routes cleanly without shadowing', () => {
+    for (const [method, path, expectedPattern, expectedParams] of [
+      ['GET', '/api/channels/facebook/summary', '/api/channels/facebook/summary', {}],
+      ['GET', '/api/items/item-123/channels/facebook', '/api/items/:id/channels/facebook', { id: 'item-123' }],
+      ['PUT', '/api/items/item-123/channels/facebook', '/api/items/:id/channels/facebook', { id: 'item-123' }],
+      ['POST', '/api/items/item-123/channels/facebook/renew', '/api/items/:id/channels/facebook/renew', { id: 'item-123' }],
+      ['DELETE', '/api/items/item-123/channels/facebook', '/api/items/:id/channels/facebook', { id: 'item-123' }]
+    ]) {
+      const m = matchRoute(method, path);
+      assert.equal(m.methodNotAllowed, false, `${method} ${path} should match`);
+      assert.equal(m.route?.pattern, expectedPattern);
+      assert.equal(m.route?.auth, 'session');
+      assert.deepEqual(m.params, expectedParams);
     }
   });
 

@@ -2432,6 +2432,7 @@ export function ListingCopyModal({
           {/* Facebook Marketplace / Local Pickup Tab Content */}
           {platform === 'facebook' && (
             <FacebookListingPanel
+              item={item}
               curFacebook={curFacebook}
               deliveryMode={fbDeliveryMode}
               onChangeDeliveryMode={setFbDeliveryMode}

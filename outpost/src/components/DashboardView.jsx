@@ -1012,8 +1012,41 @@ export function DashboardView({ onNavigate }) {
               <ShoppingBag className="w-4 h-4 text-emerald-400" />
               Sales Channels &amp; Platform Velocity
             </h3>
-            <span className="text-xs text-slate-500">{platformStats.length} channels</span>
+            <span className="text-xs text-slate-400">{platformStats.length} channels</span>
           </div>
+
+          {data?.channels_summary && (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-3 text-[11px]">
+              <div className="p-2 rounded-xl bg-slate-950/70 border border-slate-800">
+                <div className="text-slate-400">eBay Active</div>
+                <div className="font-mono font-bold text-emerald-300">{data.channels_summary.ebay_active ?? 0}</div>
+              </div>
+              <div className="p-2 rounded-xl bg-slate-950/70 border border-sky-500/25">
+                <div className="text-slate-400">FB Active</div>
+                <div className="font-mono font-bold text-sky-300">{data.channels_summary.fb_active ?? 0}</div>
+              </div>
+              <div className="p-2 rounded-xl bg-slate-950/70 border border-amber-500/25">
+                <div className="text-slate-400">Cross-Listed</div>
+                <div className="font-mono font-bold text-amber-300">{data.channels_summary.cross_listed ?? 0}</div>
+              </div>
+              <div className="p-2 rounded-xl bg-slate-950/70 border border-slate-800">
+                <div className="text-slate-400">FB Due Renew</div>
+                <div className={`font-mono font-bold ${(data.channels_summary.fb_stale_renew || 0) > 0 ? 'text-amber-300' : 'text-slate-300'}`}>
+                  {data.channels_summary.fb_stale_renew ?? 0}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {Array.isArray(data?.channel_sales_rollup) && data.channel_sales_rollup.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 mb-3">
+              {data.channel_sales_rollup.map(ch => (
+                <span key={ch.label} className="px-2 py-0.5 rounded-lg bg-slate-900 border border-slate-700 text-[10px] font-semibold text-slate-300">
+                  {ch.label}: {ch.sales_count} ({fmtCurrency(ch.gross_volume)})
+                </span>
+              ))}
+            </div>
+          )}
 
           {platformStats.length === 0 ? (
             <div className="p-8 text-center text-xs text-slate-600">

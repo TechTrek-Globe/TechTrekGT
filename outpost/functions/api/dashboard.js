@@ -306,7 +306,50 @@ export async function onRequestGet(context) {
       null
     );
 
+    let channelsSummary = {
+      ebay_active: Number(invStats?.listed_items) || 0,
+      fb_active: 0,
+      fb_draft: 0,
+      fb_pending_pickup: 0,
+      fb_needs_delist: 0,
+      cross_listed: 0,
+      fb_stale_renew: 0
+    };
+    try {
+      const chRes = await db.prepare(`
+        SELECT cl.channel_status, cl.last_renewed_at, cl.posted_at, cl.updated_at, i.ebay_listing_id
+        FROM channel_listings cl
+        JOIN auction_items i ON i.id = cl.item_id AND i.user_id = cl.user_id
+        WHERE cl.user_id = ? AND cl.channel = 'facebook_marketplace'
+      `).bind(userId).all();
+      const nowMs = Date.now();
+      const fourteenDaysMs = 14 * 24 * 60 * 60 * 1000;
+      for (const r of (chRes?.results || [])) {
+        const st = String(r.channel_status || '').toLowerCase();
+        if (st === 'active') channelsSummary.fb_active++;
+        else if (st === 'draft') channelsSummary.fb_draft++;
+        else if (st === 'pending_pickup') channelsSummary.fb_pending_pickup++;
+        else if (st === 'needs_delist') channelsSummary.fb_needs_delist++;
+        if ((st === 'active' || st === 'pending_pickup' || st === 'needs_delist') && r.ebay_listing_id && String(r.ebay_listing_id).trim()) {
+          channelsSummary.cross_listed++;
+        }
+        if (st === 'active') {
+          const ref = r.last_renewed_at || r.posted_at || r.updated_at;
+          if (ref) {
+            const iso = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(String(ref).trim())
+              ? `${String(ref).trim().replace(' ', 'T')}Z`
+              : String(ref).trim();
+            const ts = Date.parse(iso);
+            if (Number.isFinite(ts) && (nowMs - ts) >= fourteenDaysMs) {
+              channelsSummary.fb_stale_renew++;
+            }
+          }
+        }
+      }
+    } catch (_) {}
+
     return ok({
+      channels_summary: channelsSummary,
       inventory: {
         total_items: invStats?.total_items || 0,
         available_items: invStats?.available_items || 0,
@@ -349,6 +392,22 @@ export async function onRequestGet(context) {
       recent_sales: recentSalesRes?.results || [],
       recent_acquisitions: recentAcquisitionsRes?.results || [],
       non_vine_pnl: nonVinePnl,
+      channel_sales_rollup: (() => {
+        const rollup = {
+          ebay: { label: 'eBay', sales_count: 0, gross_volume: 0, net_profit: 0, total_fees: 0 },
+          facebook: { label: 'Facebook Marketplace', sales_count: 0, gross_volume: 0, net_profit: 0, total_fees: 0 },
+          other: { label: 'Other', sales_count: 0, gross_volume: 0, net_profit: 0, total_fees: 0 }
+        };
+        for (const p of (platformSalesRes?.results || [])) {
+          const name = String(p.platform || '').toLowerCase();
+          const bucket = name.includes('facebook') ? rollup.facebook : (name.includes('ebay') ? rollup.ebay : rollup.other);
+          bucket.sales_count += Number(p.sales_count || 0);
+          bucket.gross_volume = round2(bucket.gross_volume + Number(p.gross_volume || 0));
+          bucket.net_profit = round2(bucket.net_profit + Number(p.net_profit || 0));
+          bucket.total_fees = round2(bucket.total_fees + Number(p.total_fees || 0));
+        }
+        return [rollup.ebay, rollup.facebook, rollup.other].filter(b => b.sales_count > 0);
+      })(),
       attribution: {
         by_category: (attrCatRes?.results || []).map(r => {
           const ic = Number(r.item_count) || 0;

@@ -17,6 +17,7 @@ export async function onRequestGet(context) {
 
     const url = new URL(request.url);
     const platform = url.searchParams.get('platform') || '';
+    const channelGroup = (url.searchParams.get('channel_group') || '').trim().toLowerCase();
     const q = url.searchParams.get('q') || '';
     const fromDate = (url.searchParams.get('from') || '').trim();
     const toDate = (url.searchParams.get('to') || '').trim();
@@ -33,6 +34,13 @@ export async function onRequestGet(context) {
     if (platform) {
       conditions.push('s.platform = ?');
       bindings.push(platform);
+    }
+    if (channelGroup === 'facebook') {
+      conditions.push("LOWER(s.platform) LIKE '%facebook%'");
+    } else if (channelGroup === 'ebay') {
+      conditions.push("LOWER(s.platform) LIKE '%ebay%'");
+    } else if (channelGroup === 'other') {
+      conditions.push("LOWER(s.platform) NOT LIKE '%ebay%' AND LOWER(s.platform) NOT LIKE '%facebook%'");
     }
     if (fromDate && /^\d{4}-\d{2}-\d{2}$/.test(fromDate)) {
       conditions.push('s.sale_date >= ?');

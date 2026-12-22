@@ -753,3 +753,11 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - **Attention `d1_only` run (`det_34070b1c-d9ce-43fa-a055-38aa8cc1dcc6`)**: `HTTP 200`, `rules_evaluated: 35`, `items_opened: 2`, `items_updated: 53`, `items_auto_resolved: 0`, `errors: []`, `subrequest_count: 0`.
 - **Guardrails verified intact**: `ari_price_after = 39`, `auction_items = 64`, `auction_sales = 23`, `ebay_auto_sync = 1`, `ebay_sync_interval_m = 30`, `comp_snaps = 1`, `market_comps = 50`, `landing/` untouched, `reprice-apply.js` untouched.
 
+## Server-Side Scheduled Pull Cron State [ACTION ID: CRON-001]
+
+- **Zero D1 schema changes / zero migrations**: Reuses existing `outpost_sync_settings` (`ebay_auto_sync`, `ebay_sync_interval_m`, `last_ebay_sync_at`, `last_ebay_sync_status`, `last_ebay_sync_error`), `outpost_sync_history`, and `attention_items`.
+- **Cron triggers (`outpost/wrangler.jsonc`)**: `["0 10 * * *", "0 11 * * *", "*/30 * * * *"]`. Nightly Attention stays strictly at 6:00 AM `America/New_York` (DST-safe); Scheduled Pull runs every 30 minutes on its own invocation budget (`~30-33` subrequests, capped at `1` due user per tick).
+- **Timestamp & cooldown invariant**: Both `parseUtcTimestampMs` (`src/worker.js`) and the browser fallback check (`src/context/InventoryContext.jsx`) normalize SQLite `"YYYY-MM-DD HH:MM:SS"` strings to ISO UTC before calculating elapsed minutes, preventing 5-hour EST drift.
+- **Failure invariant**: Partial or failed pulls (`executeEbayPull` / `recordSyncRun`) preserve the existing `last_ebay_sync_at` timestamp; only `status === 'success'` advances it and auto-resolves `scheduled_pull_overdue` via `post_pull` Attention evaluation.
+
+

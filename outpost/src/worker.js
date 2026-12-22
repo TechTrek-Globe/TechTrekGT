@@ -97,7 +97,7 @@ import {
 } from '../functions/api/attention.js';
 import { runAttentionDetection } from '../functions/utils/attentionEngine.js';
 import { onRequestPost as ebaySyncItemHandler } from '../functions/api/ebay/sync-item.js';
-import { onRequestPost as ebaySyncAllHandler } from '../functions/api/ebay/sync-all.js';
+import { onRequestPost as ebaySyncAllHandler, executeEbayPull } from '../functions/api/ebay/sync-all.js';
 import { onRequestGet as matchSoldVinescoutGetHandler, onRequestPost as matchSoldVinescoutPostHandler } from '../functions/api/ebay/match-sold-vinescout.js';
 import { onRequestPost as ebayPushSkuHandler } from '../functions/api/ebay/push-sku.js';
 import { onRequestGet as ebayAnalyticsHandler, onRequestPost as ebayAnalyticsIngestHandler } from '../functions/api/ebay/analytics.js';
@@ -646,6 +646,67 @@ function resolveMuseUser(env) {
   });
 }
 
+export const SCHEDULED_PULL_CRON = '*/30 * * * *';
+export const SCHEDULED_PULL_GRACE_MS = 2 * 60 * 1000;
+
+export function parseUtcTimestampMs(raw) {
+  if (!raw) return NaN;
+  const s = String(raw).trim();
+  if (!s) return NaN;
+  const hasTz = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(s);
+  const iso = hasTz ? s.replace(' ', 'T') : `${s.replace(' ', 'T')}Z`;
+  return new Date(iso).getTime();
+}
+
+export function isScheduledPullDue(row, nowMs = Date.now(), graceMs = SCHEDULED_PULL_GRACE_MS) {
+  if (!row || !Number(row.ebay_auto_sync)) return false;
+  const intervalM = Math.max(5, Number(row.ebay_sync_interval_m || 30));
+  const lastSyncMs = parseUtcTimestampMs(row.last_ebay_sync_at);
+  if (isNaN(lastSyncMs)) return true;
+  return (nowMs - lastSyncMs) >= (intervalM * 60 * 1000 - graceMs);
+}
+
+export async function runScheduledPullCron(env, now = new Date(), pullFn = executeEbayPull) {
+  if (!env?.DB) return { executed: false, reason: 'no_db' };
+  const nowMs = now instanceof Date ? now.getTime() : Number(now);
+
+  let candidates = [];
+  try {
+    const res = await env.DB.prepare(`
+      SELECT user_id, ebay_auto_sync, ebay_sync_interval_m, last_ebay_sync_at
+      FROM outpost_sync_settings
+      WHERE ebay_auto_sync = 1
+      ORDER BY COALESCE(last_ebay_sync_at, '1970-01-01') ASC
+    `).all();
+    candidates = res?.results || [];
+  } catch (e) {
+    console.error('[scheduled:pull] Failed to query outpost_sync_settings:', e?.message || e);
+    return { executed: false, reason: 'query_error' };
+  }
+
+  // Subrequest safety cap: execute at most 1 due user per 30-minute cron invocation.
+  const target = candidates.find(row => row?.user_id && isScheduledPullDue(row, nowMs));
+  if (!target) {
+    return { executed: false, reason: 'none_due', checked: candidates.length };
+  }
+
+  const userId = String(target.user_id).trim();
+  try {
+    const result = await pullFn(env, userId, {
+      actor: 'system_job',
+      isAutoPoll: true,
+      forceAnalytics: false,
+      nowMs
+    });
+    const status = result?.body?.status || (result?.httpStatus === 200 ? 'success' : 'failed');
+    console.log(`[scheduled:pull] user=${userId} status=${status} http=${result?.httpStatus ?? 'n/a'} updated=${result?.body?.updated_count ?? 0} conflicts=${result?.body?.conflict_count ?? 0} failed=${result?.body?.failed_count ?? 0}`);
+    return { executed: true, userId, status, httpStatus: result?.httpStatus ?? 200, result };
+  } catch (err) {
+    console.error(`[scheduled:pull] Pull failed for ${userId}:`, err?.message || err);
+    return { executed: true, userId, status: 'failed', error: err?.message || String(err) };
+  }
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -939,42 +1000,53 @@ export default {
     return addSecurityHeaders(response, isLocalhost, requestOrigin, nonce);
   },
 
-  async scheduled(controller, env, ctx) {
-    // Runs at 10:00 and 11:00 UTC; executes strictly during the 6:00 AM America/New_York hour (DST-safe).
+  async scheduled(controller, env, ctx, deps = {}) {
     const now = controller?.scheduledTime ? new Date(controller.scheduledTime) : new Date();
-    const etHour = parseInt(
-      new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', hour12: false }).format(now),
-      10
-    );
-    if (etHour !== 6) return;
     if (!env?.DB) return;
 
-    const job = (async () => {
-      const userIds = new Set();
-      if (env.MUSE_OWNER_USER_ID) userIds.add(String(env.MUSE_OWNER_USER_ID).trim());
-      try {
-        const res = await env.DB.prepare('SELECT user_id FROM outpost_sync_settings').all();
-        for (const row of (res?.results || [])) {
-          if (row?.user_id) userIds.add(String(row.user_id).trim());
-        }
-      } catch (e) {
-        console.error('[scheduled] Failed to list sync settings users:', e?.message || e);
-      }
+    const cronExpr = String(controller?.cron || '').trim();
+    const pullFn = deps.executeEbayPull || executeEbayPull;
+    const attentionFn = deps.runAttentionDetection || runAttentionDetection;
 
-      for (const userId of userIds) {
-        if (!userId) continue;
+    let job;
+    if (cronExpr === SCHEDULED_PULL_CRON) {
+      // Dedicated 30-minute Scheduled Pull invocation (separate subrequest budget from nightly Attention).
+      job = runScheduledPullCron(env, now, pullFn);
+    } else {
+      // Runs at 10:00 and 11:00 UTC; executes strictly during the 6:00 AM America/New_York hour (DST-safe).
+      const etHour = parseInt(
+        new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', hour12: false }).format(now),
+        10
+      );
+      if (etHour !== 6) return;
+
+      job = (async () => {
+        const userIds = new Set();
+        if (env.MUSE_OWNER_USER_ID) userIds.add(String(env.MUSE_OWNER_USER_ID).trim());
         try {
-          await runAttentionDetection(env, userId, {
-            trigger: 'nightly',
-            actor: 'system_job',
-            mode: 'full',
-            nowMs: now.getTime()
-          });
-        } catch (err) {
-          console.error(`[scheduled] Attention detection failed for ${userId}:`, err?.message || err);
+          const res = await env.DB.prepare('SELECT user_id FROM outpost_sync_settings').all();
+          for (const row of (res?.results || [])) {
+            if (row?.user_id) userIds.add(String(row.user_id).trim());
+          }
+        } catch (e) {
+          console.error('[scheduled] Failed to list sync settings users:', e?.message || e);
         }
-      }
-    })();
+
+        for (const userId of userIds) {
+          if (!userId) continue;
+          try {
+            await attentionFn(env, userId, {
+              trigger: 'nightly',
+              actor: 'system_job',
+              mode: 'full',
+              nowMs: now.getTime()
+            });
+          } catch (err) {
+            console.error(`[scheduled] Attention detection failed for ${userId}:`, err?.message || err);
+          }
+        }
+      })();
+    }
 
     if (ctx && typeof ctx.waitUntil === 'function') {
       ctx.waitUntil(job);

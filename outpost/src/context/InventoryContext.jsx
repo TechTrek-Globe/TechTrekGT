@@ -352,7 +352,11 @@ export function InventoryProvider({ children }) {
   const handleSyncVScoutRef = useRef(handleSyncVScout);
   handleSyncVScoutRef.current = handleSyncVScout;
 
+  const syncSettingsRef = useRef(syncSettings);
+  syncSettingsRef.current = syncSettings;
+
   // Auto-polling loop - runs app-wide while InventoryProvider is mounted
+  // Skips redundant pulls when the Worker cron already completed a fresh sync.
   const syncIntervalRef = useRef([]);
   useEffect(() => {
     // Clear any previous intervals
@@ -362,9 +366,23 @@ export function InventoryProvider({ children }) {
     if (!syncSettings) return;
 
     if (syncSettings.ebay_auto_sync) {
-      const ms = (syncSettings.ebay_sync_interval_m || 30) * 60 * 1000;
+      const intervalM = Math.max(5, Number(syncSettings.ebay_sync_interval_m || 30));
+      const ms = intervalM * 60 * 1000;
+      const graceMs = 2 * 60 * 1000;
       syncIntervalRef.current.push(setInterval(() => {
         if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+        const rawTs = String(syncSettingsRef.current?.last_ebay_sync_at || '').trim();
+        if (rawTs) {
+          const hasTz = /[zZ]$|[+-]\d{2}:?\d{2}$/.test(rawTs);
+          const isoTs = hasTz ? rawTs.replace(' ', 'T') : `${rawTs.replace(' ', 'T')}Z`;
+          const lastSyncMs = new Date(isoTs).getTime();
+          if (!isNaN(lastSyncMs) && (Date.now() - lastSyncMs) < (ms - graceMs)) {
+            getSyncSettings()
+              .then(d => setSyncSettings(d.settings || d))
+              .catch(() => {});
+            return;
+          }
+        }
         handleSyncEbayRef.current({ manual: false }).catch(() => {});
       }, ms));
     }

@@ -1658,5 +1658,13 @@ Replaces ambiguous bare "Sync" operations across UI, API, and logs with four exp
 - Relabeled `comps` tab to **`Pricing & Comps`** with `MarketPositionCard.jsx` (benchmark, range, confidence, floor-limited notice, comp validity toggles, Sold/Terapeak deep links, `Review price change`), `CompletenessBreakdownCard.jsx`, and preview-first `ReviewPriceChangeModal.jsx` (backed by existing `reprice-apply.js`).
 - Added completeness score pills in `InventoryGridRow.jsx` and mobile `PricingCard.jsx`, `Completeness < 60` / `60 to 74` filters in `InventoryCommandBar.jsx`, `Listing Quality & Pricing` summary strip in `DashboardView.jsx`, and Attention row actions (`Review price change`, `Refresh market comps`, and `open_item_tab` deep link to `comps`).
 
+## Server-Side Scheduled Pull Cron Trigger [ACTION ID: CRON-001]
+
+- **Dedicated 30-minute Worker Cron Trigger**: Added `"*/30 * * * *"` alongside `"0 10 * * *"` and `"0 11 * * *"` in `outpost/wrangler.jsonc` (`3` of `5` free-tier triggers). Separate expressions guarantee independent Cloudflare Worker subrequest budgets so Scheduled Pull (`~30-33` subrequests) and 6:00 AM Eastern nightly Attention detection (`~31` subrequests) never collide in one invocation.
+- **Canonical pull reuse (`executeEbayPull`)**: Extracted the core single-pass pull logic from `POST /api/ebay/sync-all` (`outpost/functions/api/ebay/sync-all.js`) into `executeEbayPull(env, userId, options)` returning `{ httpStatus, body }`. `onRequestPost` remains a thin HTTP wrapper; zero pull logic is duplicated. Preserves `AbortSignal.timeout(15000)`, `sync_audit` logging, `advanceBaselineSafe`, conditional `last_ebay_sync_at` stamping on 100% success only (`recordSyncRun`), and `post_pull` Attention auto-resolution of `scheduled_pull_overdue`.
+- **SQLite UTC normalization & interval gating (`outpost/src/worker.js`)**: `parseUtcTimestampMs` normalizes space-separated SQLite UTC strings (`"YYYY-MM-DD HH:MM:SS"`) by replacing the space with `'T'` and appending `'Z'`. `isScheduledPullDue` skips `ebay_auto_sync = 0` users and applies a 2-minute early-fire grace buffer. `runScheduledPullCron` executes at most `1` due user per invocation (oldest `last_ebay_sync_at` first) with `actor: 'system_job'`.
+- **Cooldown-safe browser polling (`outpost/src/context/InventoryContext.jsx`)**: Open-tab `setInterval` normalizes `last_ebay_sync_at` to UTC and skips calling `POST /api/ebay/sync-all` when the Worker cron already completed a fresh pull, refreshing `getSyncSettings()` instead.
+
+
 
 

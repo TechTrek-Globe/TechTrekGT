@@ -189,7 +189,7 @@ Outpost manages over 50 serverless endpoints organized into modular handler file
 - GET /api/comps/snapshots: Pure D1 read (0 subrequests) returning latest snapshots, entries, valid sold comps (90d), floor-safe guidance, completeness breakdown, and eBay Sold + Terapeak deep links.
 - GET /api/items/completeness: Pure D1 read (0 subrequests) using correlated `LIMIT 1` subqueries (zero row fan-out) to return deterministic 0-100 scores, grades, market positions, and portfolio summary.
 
-Worker Cron Trigger (`outpost/wrangler.jsonc`): `triggers.crons = ["0 10 * * *", "0 11 * * *"]` invokes `scheduled()` in `src/worker.js`, executing nightly Attention detection strictly at 6:00 AM `America/New_York` (DST-safe). Scheduled Pull (`ebay_auto_sync`) remains browser-driven in v1.
+Worker Cron Triggers (`outpost/wrangler.jsonc`): `triggers.crons = ["0 10 * * *", "0 11 * * *", "*/30 * * * *"]` invoke `scheduled()` in `src/worker.js`, dispatched strictly by `controller.cron` so each job has its own independent subrequest budget. `"0 10 * * *"` and `"0 11 * * *"` run nightly Attention detection strictly at 6:00 AM `America/New_York` (DST-safe). `"*/30 * * * *"` runs server-side Scheduled Pull (`runScheduledPullCron` -> `executeEbayPull` in `functions/api/ebay/sync-all.js`) for at most 1 due user per invocation (`ebay_auto_sync = 1`, oldest `last_ebay_sync_at` first, SQLite UTC timestamp normalization, 2-minute early-fire grace buffer, `actor: 'system_job'`).
 
 ## 5. Database Infrastructure & Persistence Bindings
 

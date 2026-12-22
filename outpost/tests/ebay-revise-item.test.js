@@ -705,6 +705,97 @@ describe('POST /api/ebay/revise-item', () => {
       } finally { stub.restore(); }
     });
 
+    test('description over 4000 chars omits the inventory description copy and still updates the offer', async () => {
+      const fixture = await buildFixture();
+      insertItem(fixture.db);
+      const stub = stubEbayRest();
+      const longDescription = `<p>${'X'.repeat(4100)}</p>`;
+      try {
+        const res = await postRevise(fixture, { item_id: ITEM_ID, description: longDescription });
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        assert.deepEqual(body.changed, ['description']);
+        assert.equal(body.diff.description.inventory_description_skipped, true);
+        assert.equal(body.diff.description.to_length, longDescription.length);
+        const puts = putsOf(stub);
+        assert.equal(puts.length, 2);
+        const inventoryPut = puts.find(c => c.url.includes('/inventory_item/'));
+        const offerPut = puts.find(c => c.url.includes('/offer/'));
+        assert.equal('description' in inventoryPut.body.product, false);
+        assert.equal(inventoryPut.body.product.title, 'Live Title Original');
+        assert.equal(offerPut.body.listingDescription, longDescription);
+        assert.equal(body.ebay.offer.listingDescription, longDescription);
+        assert.equal(publishCallsOf(stub).length, 0);
+      } finally { stub.restore(); }
+    });
+
+    test('description_replace that empties the description is rejected before any write', async () => {
+      const fixture = await buildFixture();
+      insertItem(fixture.db);
+      const stub = stubEbayRest();
+      try {
+        const res = await postRevise(fixture, {
+          item_id: ITEM_ID,
+          description_replace: [{ find: LIVE_DESCRIPTION, replace: '' }]
+        });
+        assert.equal(res.status, 400);
+        const body = await res.json();
+        assert.match(body.error, /description must be at least 1 character/);
+        assert.equal(putsOf(stub).length, 0);
+        assert.equal(publishCallsOf(stub).length, 0);
+      } finally { stub.restore(); }
+    });
+
+    test('zero live package weight is omitted from the inventory payload without blocking the aspect write', async () => {
+      const fixture = await buildFixture();
+      insertItem(fixture.db);
+      const stub = stubEbayRest({
+        inventory: {
+          ...makeLiveInventory(),
+          packageWeightAndSize: { weight: { value: 0, unit: 'POUND' }, shippingIrregular: false }
+        }
+      });
+      try {
+        const res = await postRevise(fixture, {
+          item_id: ITEM_ID,
+          aspects: { 'Certification Number': ['NEW-CERT'] }
+        });
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        assert.equal(body.diff.inventory_weight_dropped, true);
+        const puts = putsOf(stub);
+        assert.equal(puts.length, 1);
+        const inventoryPut = puts[0];
+        assert.equal('weight' in inventoryPut.body.packageWeightAndSize, false);
+        assert.equal(inventoryPut.body.packageWeightAndSize.shippingIrregular, false);
+        assert.deepEqual(inventoryPut.body.product.aspects['Certification Number'], ['NEW-CERT']);
+        assert.equal(publishCallsOf(stub).length, 0);
+      } finally { stub.restore(); }
+    });
+
+    test('a valid live package weight is preserved in the inventory payload', async () => {
+      const fixture = await buildFixture();
+      insertItem(fixture.db);
+      const stub = stubEbayRest({
+        inventory: {
+          ...makeLiveInventory(),
+          packageWeightAndSize: { weight: { value: 1.5, unit: 'POUND' }, shippingIrregular: false }
+        }
+      });
+      try {
+        const res = await postRevise(fixture, {
+          item_id: ITEM_ID,
+          aspects: { 'Certification Number': ['NEW-CERT'] }
+        });
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        assert.equal(body.diff.inventory_weight_dropped, false);
+        const puts = putsOf(stub);
+        assert.equal(puts.length, 1);
+        assert.equal(puts[0].body.packageWeightAndSize.weight.value, 1.5);
+      } finally { stub.restore(); }
+    });
+
     test('repeating the same title revision is a no-op with zero additional writes', async () => {
       const fixture = await buildFixture();
       insertItem(fixture.db);

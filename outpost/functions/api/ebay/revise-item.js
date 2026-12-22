@@ -27,6 +27,7 @@ import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
 
 const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'format', 'status', 'listing'];
 const MAX_ASPECT_VALUES_PER_NAME = 10;
+const INVENTORY_DESCRIPTION_MAX_CHARS = 4000;
 const ASPECTS_INVALID_ERROR = 'aspects must be an object of aspect name to string or string[] values';
 
 /**
@@ -322,6 +323,16 @@ export async function onRequestPost(context) {
     }
     const descriptionChanged = (hasDescription || hasDescriptionReplace) && nextDescription !== liveDescription;
 
+    // Pre-flight length check: eBay rejects inventory product.description outside 1-4000 chars, while
+    // offer.listingDescription carries the full live text. An empty target is rejected before any write;
+    // an oversized target omits the inventory description copy instead of sending a rejected payload.
+    if (descriptionChanged && nextDescription.length === 0) {
+      return err('description must be at least 1 character', 400);
+    }
+    const inventoryDescriptionSkipped = descriptionChanged && nextDescription.length > INVENTORY_DESCRIPTION_MAX_CHARS;
+    const liveWeight = liveInventory?.packageWeightAndSize?.weight;
+    const inventoryWeightDropped = Boolean(liveWeight) && !(Number(liveWeight.value) > 0);
+
     const liveAspects = liveInventory?.product?.aspects &&
       typeof liveInventory.product.aspects === 'object' &&
       !Array.isArray(liveInventory.product.aspects)
@@ -344,8 +355,14 @@ export async function onRequestPost(context) {
 
     const diff = {
       title: { from: liveTitle, to: hasTitle ? requestedTitle : liveTitle },
-      description: { from_length: liveDescription.length, to_length: nextDescription.length, changed: descriptionChanged },
-      aspects: aspectsDiff
+      description: {
+        from_length: liveDescription.length,
+        to_length: nextDescription.length,
+        changed: descriptionChanged,
+        inventory_description_skipped: inventoryDescriptionSkipped
+      },
+      aspects: aspectsDiff,
+      inventory_weight_dropped: inventoryWeightDropped
     };
 
     const basePayload = {
@@ -384,10 +401,19 @@ export async function onRequestPost(context) {
     // --- Live write phase (only changed fields; publishOffer is never called) ---
     const mergedProduct = { ...(liveInventory.product || {}) };
     if (titleChanged) mergedProduct.title = requestedTitle;
-    if (descriptionChanged) mergedProduct.description = nextDescription;
+    if (descriptionChanged) {
+      if (inventoryDescriptionSkipped) delete mergedProduct.description;
+      else mergedProduct.description = nextDescription;
+    }
     if (aspectsChanged) mergedProduct.aspects = mergedAspects;
     const inventoryPayload = { ...liveInventory, product: mergedProduct };
     delete inventoryPayload.sku;
+    // eBay rejects weight.value <= 0 on the inventory item write, so an invalid live weight is omitted
+    // instead of failing the whole revision.
+    if (inventoryWeightDropped) {
+      inventoryPayload.packageWeightAndSize = { ...(liveInventory.packageWeightAndSize || {}) };
+      delete inventoryPayload.packageWeightAndSize.weight;
+    }
 
     let offerPayload = null;
     if (descriptionChanged) {

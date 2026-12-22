@@ -623,7 +623,9 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - Description source is liveOffer.listingDescription || liveInventory.product.description. description_replace reports per-pair match counts and DESCRIPTION_REPLACE_NO_MATCH warnings; aspects merge preserves existing values and normalizes duplicates; canonical JSON equality makes both no-ops.
 - D1 sync writes listing_status, ebay_offer_synced_at, updated_at, optional ebay_active_listings.title, and optional attributes.ebay_aspects, emitting ATTRIBUTES_NOT_JSON or D1_SYNC_FAILED warnings with d1_updated: false. Browse snapshot failures land in snapshot_error while the revision still returns 200.
 - eBay error mapping: 429 retries then surfaces 429, timeouts surface 504 with ebay_http_status 504, 4xx surfaces EBAY_API_ERROR with ebay_errors.
-- Tests: new tests/ebay-revise-item.test.js (25 tests). Full suite: 962 tests, 962 pass. No D1 schema change, no deploy, and no remote D1 write were executed in this turn.
+- Tests: new tests/ebay-revise-item.test.js (29 tests). Full suite: 966 tests, 966 pass. No D1 schema change, no deploy, and no remote D1 write were executed in this turn.
+- Inventory payload guards added for the OP-261116-PG6L cert revision: product.description is omitted when the target exceeds 4000 chars (offer listingDescription keeps the full text), a live packageWeightAndSize.weight with value <= 0 is omitted, a 0-char description target returns 400 before any write, and both omissions surface as diff.description.inventory_description_skipped and diff.inventory_weight_dropped. Deployed versions e1c694ac-3bdf-44e2-8b1b-69469fb9a228 then baa5d6de-990b-4d04-8385-42ff3ad4f5d2.
+- Live revision applied: item-443d07ef-8ac3-49d4-b077-b4a49cc291f5 / SKU OP-261116-PG6L / offer 426197367011 / listing 336944967567 now has Certification Number CU30128, 14 aspects, and a 5600-char description with 4x CU30128 and 0x CU30123, price 69.99 USD, 2 images, with D1 listing_status = Active and ebay_offer_synced_at 2026-12-21 23:58:59.
 
 ## API Integration Auth Hardening State [ACTION ID: HIGH-2 / R2]
 

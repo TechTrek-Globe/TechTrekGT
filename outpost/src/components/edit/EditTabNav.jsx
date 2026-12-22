@@ -4,7 +4,7 @@ import { Tag, DollarSign, TrendingUp, BarChart2, ShoppingBag, Sparkles, History 
 export const TABS = [
   { id: 'financial',       label: 'Listing & Financials',    icon: ShoppingBag },
   { id: 'details',         label: 'Item Details',            icon: Tag },
-  { id: 'comps',           label: 'Market Comps',            icon: TrendingUp },
+  { id: 'comps',           label: 'Pricing & Comps',         icon: TrendingUp },
   { id: 'performance',     label: 'Performance & Traffic',   icon: BarChart2 },
   { id: 'vinescout',       label: '🔗 VineScout / Vine',      icon: Sparkles },
   { id: 'history',         label: 'History',                 icon: History },

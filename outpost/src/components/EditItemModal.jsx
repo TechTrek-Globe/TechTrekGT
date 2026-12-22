@@ -59,6 +59,11 @@ export function EditItemModal({
   suppressEscape = false
 }) {
   const [activeTab, setActiveTab] = useState(initialTab === 'listing_pricing' ? 'financial' : (initialTab || 'financial'));
+  useEffect(() => {
+    if (isOpen) {
+      setActiveTab(initialTab === 'listing_pricing' ? 'financial' : (initialTab || 'financial'));
+    }
+  }, [isOpen, item?.id, initialTab]);
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [error, setError] = useState('');
@@ -945,6 +950,7 @@ export function EditItemModal({
 
           {activeTab === 'comps' && (
             <EditTabComps
+              item={item}
               form={form}
               compsDraft={compsDraft}
               updateCompDraft={updateCompDraft}
@@ -952,6 +958,13 @@ export function EditItemModal({
               handleSaveComps={handleSaveComps}
               handleLookupEbayItem={handleLookupEbayItem}
               minSellPrice={item.min_sell_price}
+              onSwitchTab={setActiveTab}
+              onPriceApplied={(row) => {
+                if (row?.new_price != null) {
+                  setForm(prev => ({ ...prev, current_list_price: String(row.new_price) }));
+                  onUpdated?.(item.id, { current_list_price: row.new_price });
+                }
+              }}
             />
           )}
 

@@ -41,7 +41,10 @@ export const SYNC_OPERATIONS = Object.freeze({
   ATTENTION_AUTO_RESOLVED: 'attention_auto_resolved',
   ATTENTION_MEMBER_CLEARED: 'attention_member_cleared',
   ATTENTION_DETECTION_RUN: 'attention_detection_run',
-  ATTENTION_RUN_FAILED: 'attention_run_failed'
+  ATTENTION_RUN_FAILED: 'attention_run_failed',
+  PULL_EBAY_COMPS: 'pull_ebay_comps',
+  COMP_LOGGED: 'comp_logged',
+  COMP_UPDATED: 'comp_updated'
 });
 
 export const OPERATION_LABELS = Object.freeze({
@@ -74,7 +77,10 @@ export const OPERATION_LABELS = Object.freeze({
   [SYNC_OPERATIONS.ATTENTION_AUTO_RESOLVED]: 'Attention auto-resolved',
   [SYNC_OPERATIONS.ATTENTION_MEMBER_CLEARED]: 'Attention group member cleared',
   [SYNC_OPERATIONS.ATTENTION_DETECTION_RUN]: 'Attention detection run',
-  [SYNC_OPERATIONS.ATTENTION_RUN_FAILED]: 'Attention detection run failed'
+  [SYNC_OPERATIONS.ATTENTION_RUN_FAILED]: 'Attention detection run failed',
+  [SYNC_OPERATIONS.PULL_EBAY_COMPS]: 'Refresh market comps',
+  [SYNC_OPERATIONS.COMP_LOGGED]: 'Market comp logged',
+  [SYNC_OPERATIONS.COMP_UPDATED]: 'Market comp updated'
 });
 
 export const DIRECTION_LABELS = Object.freeze({

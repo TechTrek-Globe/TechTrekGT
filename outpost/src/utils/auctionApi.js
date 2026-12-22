@@ -265,21 +265,20 @@ export const deleteComp = (id) =>
 export const getDashboard = () =>
   apiFetch('/api/dashboard');
 
-// --- Live eBay Comps (via Central API Gateway) ---
-// Gateway endpoint: POST https://techtrekgt.com/api/ebay/comps
-// Uses official eBay REST API (Marketplace Insights + Browse fallback).
-// Option A: gateway returns raw data; caller uses saveComp() to persist to D1 if itemId is set.
+// --- Live eBay Comps (Decision D1 Option A: native Browse API, zero scraping) ---
+// Repointed from legacy landing gateway to native POST /outpost/api/comps/refresh.
+// Supports ephemeral item-less mode when itemId is null/undefined (zero D1 writes).
 export const fetchLiveComps = (query, itemId = null, options = {}) =>
-  fetch(`${getGatewayBase()}/api/ebay/comps`, {
+  apiFetch('/api/comps/refresh', {
     method: 'POST',
-    credentials: 'include',
     headers: JSON_HEADERS,
-    body: JSON.stringify({ query, itemId }),
-    signal: getTimeoutSignal(options.signal)
-  }).then(async r => {
-    const data = await r.json().catch(() => ({}));
-    if (!r.ok) throw new Error(getAuthErrorMessage(r.status, data.error, '/api/ebay/comps'));
-    return data;
+    timeoutMs: 30000,
+    signal: options.signal,
+    body: JSON.stringify({
+      query,
+      ...(itemId ? { item_id: itemId } : {}),
+      ...(options.force ? { force: true } : {})
+    })
   });
 
 // --- eBay Catalog Search (via Central API Gateway) ---
@@ -866,6 +865,51 @@ export const updateOperationsOffer = (id, payload = {}) =>
   apiFetch(`/api/ebay/operations/offers/${encodeURIComponent(id)}`, {
     method: 'PUT',
     headers: JSON_HEADERS,
+    body: JSON.stringify(payload)
+  });
+
+// --- Recommendation #4: Pricing Comps & Listing Completeness ---
+export const getCompsCapabilities = (force = false) =>
+  apiFetch(`/api/comps/capabilities${force ? '?force=1' : ''}`);
+
+export const refreshItemComps = ({ item_id, query, force = false } = {}) =>
+  apiFetch('/api/comps/refresh', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 30000,
+    body: JSON.stringify({
+      ...(item_id ? { item_id } : {}),
+      ...(query ? { query } : {}),
+      force: Boolean(force)
+    })
+  });
+
+export const refreshBatchComps = (payload = { mode: 'stalest' }) =>
+  apiFetch('/api/comps/refresh-batch', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 90000,
+    body: JSON.stringify(payload)
+  });
+
+export const getItemCompSnapshots = (itemId, limit = 5) =>
+  apiFetch(`/api/comps/snapshots?item_id=${encodeURIComponent(itemId)}&limit=${limit}`);
+
+export const getItemsCompleteness = (status = 'Listed,Available') =>
+  apiFetch(`/api/items/completeness?status=${encodeURIComponent(status)}`);
+
+export const updateMarketComp = (compId, payload = {}) =>
+  apiFetch(`/api/comps/market/${encodeURIComponent(compId)}`, {
+    method: 'PUT',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload)
+  });
+
+export const applyRepricePreviewOrCommit = (payload = {}) =>
+  apiFetch('/api/items/reprice-apply', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 30000,
     body: JSON.stringify(payload)
   });
 

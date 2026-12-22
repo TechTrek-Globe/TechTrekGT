@@ -10,12 +10,14 @@ import {
   runAttentionDetection,
   dismissAttentionItem,
   snoozeAttentionItem,
-  reopenAttentionItem
+  reopenAttentionItem,
+  refreshBatchComps
 } from '../utils/auctionApi';
 import { formatEasternDateTime } from '../utils/dateFormat';
 import { fmtCurrency } from '../utils/formulaPreview';
 import { useInventory } from '../context/InventoryContext';
 import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
+import { ReviewPriceChangeModal } from './comps/ReviewPriceChangeModal';
 
 const STATUS_OPTIONS = [
   { id: 'open', label: 'Open' },
@@ -93,6 +95,8 @@ export function AttentionView({ onNavigate }) {
   const [banner, setBanner] = useState(null);
   const [expandedIds, setExpandedIds] = useState({});
   const [reconcileOpen, setReconcileOpen] = useState(false);
+  const [reviewPriceTarget, setReviewPriceTarget] = useState(null);
+  const [refreshingComps, setRefreshingComps] = useState(false);
 
   // Dismiss modal state (with Escape close and focus return)
   const [dismissTarget, setDismissTarget] = useState(null);
@@ -518,10 +522,57 @@ export function AttentionView({ onNavigate }) {
                     {item.item_id && !isGrouped && !isFuzzy && (
                       <button
                         type="button"
-                        onClick={() => handleOpenItem(item.item_id, item.sku)}
+                        onClick={() => {
+                          if (['price_above_market', 'price_below_market'].includes(item.rule) && setPendingCommandAction) {
+                            setPendingCommandAction({ type: 'open_item_tab', item_id: item.item_id, sku: item.sku, tab: 'comps' });
+                            onNavigate?.('inventory');
+                          } else {
+                            handleOpenItem(item.item_id, item.sku);
+                          }
+                        }}
                         className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 flex items-center gap-1 cursor-pointer"
                       >
                         <ExternalLink className="w-3 h-3" /> Open Item
+                      </button>
+                    )}
+                    {ev?.deep_link?.type === 'review_price_change' && !ev.reprice_locked && ev.suggested_price > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setReviewPriceTarget({
+                          item_id: ev.deep_link.item_id || item.item_id,
+                          sku: ev.sku || item.sku,
+                          item_name: ev.item_name || item.title,
+                          suggested_price: ev.deep_link.suggested_price
+                        })}
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/35 flex items-center gap-1 cursor-pointer"
+                      >
+                        <CheckCircle2 className="w-3 h-3" /> Review price change
+                      </button>
+                    )}
+                    {item.rule === 'comp_snapshot_stale' && (
+                      <button
+                        type="button"
+                        disabled={refreshingComps}
+                        onClick={async () => {
+                          setRefreshingComps(true);
+                          setError('');
+                          try {
+                            const res = await refreshBatchComps({ mode: 'stalest' });
+                            setBanner({
+                              type: 'success',
+                              message: `Refreshed ${res?.refreshed ?? 0} stale item(s) via Browse API (${res?.subrequest_count ?? 0} subrequests).`
+                            });
+                            await loadQueue();
+                          } catch (e) {
+                            setError(e?.message || 'Batch comp refresh failed.');
+                          } finally {
+                            setRefreshingComps(false);
+                          }
+                        }}
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                      >
+                        {refreshingComps ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+                        Refresh market comps
                       </button>
                     )}
                     {ev.source === 'reconcile' && (
@@ -790,6 +841,19 @@ export function AttentionView({ onNavigate }) {
         isOpen={reconcileOpen}
         onClose={() => setReconcileOpen(false)}
         onAnyApplied={() => loadQueue()}
+      />
+
+      <ReviewPriceChangeModal
+        isOpen={Boolean(reviewPriceTarget)}
+        itemId={reviewPriceTarget?.item_id}
+        sku={reviewPriceTarget?.sku}
+        itemName={reviewPriceTarget?.item_name}
+        suggestedPrice={reviewPriceTarget?.suggested_price}
+        onClose={() => setReviewPriceTarget(null)}
+        onApplied={() => {
+          setReviewPriceTarget(null);
+          loadQueue();
+        }}
       />
     </div>
   );

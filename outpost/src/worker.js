@@ -29,6 +29,13 @@ import { onRequestPut as platformPutHandler, onRequestDelete as platformDeleteHa
 import { onRequestGet as compsListHandler, onRequestPost as compsCreateHandler } from '../functions/api/comps/index.js';
 import { onRequestGet as compGetHandler, onRequestPut as compPutHandler, onRequestDelete as compDeleteHandler } from '../functions/api/comps/[id].js';
 import { onRequestGet as marketCompsGetHandler, onRequestPost as marketCompsPostHandler, onRequestPut as marketCompsPutHandler, onRequestDelete as marketCompsDeleteHandler } from '../functions/api/comps/market.js';
+import {
+  onRequestCapabilitiesGet as compsCapabilitiesHandler,
+  onRequestRefreshPost as compsRefreshHandler,
+  onRequestRefreshBatchPost as compsRefreshBatchHandler,
+  onRequestSnapshotsGet as compsSnapshotsHandler,
+  onRequestCompletenessGet as itemsCompletenessHandler
+} from '../functions/api/comps/pricing.js';
 import { onRequestGet as dashboardHandler } from '../functions/api/dashboard.js';
 import { onRequestPost as batchImportHandler } from '../functions/api/import/batch.js';
 import { onRequestGet as importBatchesListHandler } from '../functions/api/import/batches.js';
@@ -256,6 +263,7 @@ export const ROUTES = [
   { method: 'GET',    pattern: '/api/items/image-preview',    handler: itemImagePreviewHandler,     auth: 'session' },
   { method: 'POST',   pattern: '/api/items/image-preview',    handler: itemImagePreviewPostHandler, auth: 'session' },
   { method: 'GET',    pattern: '/api/items/enriched',         handler: itemsEnrichedHandler,        auth: 'session' },
+  { method: 'GET',    pattern: '/api/items/completeness',     handler: itemsCompletenessHandler,    auth: 'session' },
   { method: 'POST',   pattern: '/api/items/auto-sku',         handler: itemsAutoSkuHandler,         auth: 'session' },
   { method: 'GET',    pattern: '/api/items/reprice-candidates', handler: repriceCandidatesHandler,  auth: 'session' },
   { method: 'POST',   pattern: '/api/items/reprice-apply',      handler: repriceApplyHandler,       auth: 'session' },
@@ -283,9 +291,13 @@ export const ROUTES = [
   { method: 'PUT',    pattern: '/api/platforms/:id',          handler: platformPutHandler,        auth: 'session' },
   { method: 'DELETE', pattern: '/api/platforms/:id',          handler: platformDeleteHandler,     auth: 'session' },
 
-  // Comps & Market Comps (9 routes)
+  // Comps & Market Comps (13 routes, includes Rec #4 pricing snapshots & capabilities)
   { method: 'GET',    pattern: '/api/comps',                  handler: compsListHandler,          auth: 'session' },
   { method: 'POST',   pattern: '/api/comps',                  handler: compsCreateHandler,        auth: 'session' },
+  { method: 'GET',    pattern: '/api/comps/capabilities',     handler: compsCapabilitiesHandler,  auth: 'session' },
+  { method: 'POST',   pattern: '/api/comps/refresh',          handler: compsRefreshHandler,       auth: 'session' },
+  { method: 'POST',   pattern: '/api/comps/refresh-batch',    handler: compsRefreshBatchHandler,  auth: 'session' },
+  { method: 'GET',    pattern: '/api/comps/snapshots',        handler: compsSnapshotsHandler,     auth: 'session' },
   { method: 'GET',    pattern: '/api/comps/market',           handler: marketCompsGetHandler,     auth: 'session' },
   { method: 'POST',   pattern: '/api/comps/market',           handler: marketCompsPostHandler,    auth: 'session' },
   { method: 'PUT',    pattern: '/api/comps/market/:id',       handler: marketCompsPutHandler,     auth: 'session' },

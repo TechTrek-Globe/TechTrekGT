@@ -423,42 +423,21 @@ describe('T-10 item 9: no environment-silent production hostname', () => {
     }
   }
 
-  test('GATEWAY_BASE_URL wins, so a staging worker does not call production', async () => {
-    const { url, calls, alerts } = await capturedCallbackUrl(
-      { GATEWAY_BASE_URL: 'https://staging.example.test' },
-      'https://techtrekgt.com/outpost/api/market-alerts'
-    );
-    assert.strictEqual(url, 'https://staging.example.test/api/ebay/comps');
-    assert.strictEqual(calls.length, 1);
-    // The alert is only written when the callback actually round-tripped, so this
-    // also proves the rewrite did not point the worker at a dead host.
-    assert.strictEqual(alerts.length, 1);
-    assert.strictEqual(alerts[0].alert_type, 'SPIKE');
+  test('market-alerts.js delegates to bounded native Browse batch (Rec #4 D2 Option A)', async () => {
+    const code = stripComments(source('functions/api/market-alerts.js'));
+    assert.match(code, /runBoundedCompRefreshBatch/);
+    assert.doesNotMatch(code, /\/api\/ebay\/comps/);
+    assert.doesNotMatch(code, /www\.ebay\.com\/sch/);
   });
 
-  test('without an override the request origin is reused, not a constant host', async () => {
-    const { url } = await capturedCallbackUrl(
-      {},
-      'https://techtrek-outpost.pages.dev/outpost/api/market-alerts'
-    );
-    assert.strictEqual(url, 'https://techtrek-outpost.pages.dev/api/ebay/comps');
-  });
-
-  test('localhost falls back to the wrangler dev origin', async () => {
-    const { url } = await capturedCallbackUrl({}, `${LOCAL_DEV_ORIGIN}/outpost/api/market-alerts`);
-    assert.strictEqual(url, `${LOCAL_DEV_ORIGIN}/api/ebay/comps`);
-  });
-
-  test('the two fetch-target resolvers hold no production literal in code', () => {
-    // market-alerts.js resolves the worker callback origin; auctionApi.getGatewayBase
-    // resolves the browser-side gateway. Neither may contain a hardcoded production
-    // host outside a comment; constants.js owns the fallback value.
+  test('the fetch-target resolvers hold no production literal in code', () => {
+    // Rec #4 Decision D2 rewired market-alerts.js away from the gateway callback
+    // to native Browse API; auctionApi.getGatewayBase still resolves the browser gateway.
     for (const rel of ['functions/api/market-alerts.js', 'src/utils/auctionApi.js']) {
       const code = stripComments(source(rel));
       assert.doesNotMatch(code, /https?:\/\/techtrekgt\.com/, `${rel} hardcodes the prod origin`);
       assert.doesNotMatch(code, /\.pages\.dev/, `${rel} hardcodes a pages.dev origin`);
     }
-    assert.match(stripComments(source('functions/api/market-alerts.js')), /env\.GATEWAY_BASE_URL/);
     assert.match(stripComments(source('src/utils/auctionApi.js')), /VITE_GATEWAY_BASE_URL/);
     assert.match(FALLBACK_GATEWAY_ORIGIN, /^https:\/\//);
     assert.match(LOCAL_DEV_ORIGIN, /^http:\/\/localhost:/);

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from 'react';
-import { getEnrichedItems, getPlatforms, updateItem, getSyncSettings, updateSyncSettings, syncAllEbayItems, getVineScoutCatalog, getAttention } from '../utils/auctionApi';
+import { getEnrichedItems, getPlatforms, updateItem, getSyncSettings, updateSyncSettings, syncAllEbayItems, getVineScoutCatalog, getAttention, getItemsCompleteness } from '../utils/auctionApi';
 import { getApiUrl } from '../utils/api';
 import { getStoredUserSettings, DEFAULT_CATEGORIES } from '../utils/userSettings';
 import { computeFeeBreakdown } from '../utils/feeEngine';
@@ -50,6 +50,9 @@ export function InventoryProvider({ children }) {
   const [ebaySyncing, setEbaySyncing] = useState(false);
   const [vscoutSyncing, setVscoutSyncing] = useState(false);
   const [attentionSummary, setAttentionSummary] = useState(null);
+  const [completenessMap, setCompletenessMap] = useState({});
+  const [completenessSummary, setCompletenessSummary] = useState(null);
+  const completenessReqIdRef = useRef(0);
 
   // Debounce search input (300ms)
   const debounceTimerRef = useRef(null);
@@ -258,11 +261,32 @@ export function InventoryProvider({ children }) {
     }
   }, []);
 
+  const refreshCompleteness = useCallback(async () => {
+    const reqId = ++completenessReqIdRef.current;
+    try {
+      const res = await getItemsCompleteness('Listed,Available');
+      if (reqId !== completenessReqIdRef.current) return null;
+      const map = {};
+      for (const row of res?.items || []) {
+        if (row?.item_id) map[row.item_id] = row;
+      }
+      setCompletenessMap(map);
+      setCompletenessSummary(res?.summary || null);
+      return res;
+    } catch (e) {
+      if (reqId === completenessReqIdRef.current) {
+        console.warn('[InventoryContext] refreshCompleteness failed:', e);
+      }
+      return null;
+    }
+  }, []);
+
   // Initial data load
   useEffect(() => {
     let active = true;
     fetchPlatforms();
     refreshAttentionSummary();
+    refreshCompleteness();
     getSyncSettings()
       .then(d => {
         if (active) setSyncSettings(d.settings || d);
@@ -273,7 +297,7 @@ export function InventoryProvider({ children }) {
     return () => {
       active = false;
     };
-  }, [fetchPlatforms, refreshAttentionSummary]);
+  }, [fetchPlatforms, refreshAttentionSummary, refreshCompleteness]);
 
   useEffect(() => {
     fetchItems(1);
@@ -466,6 +490,7 @@ export function InventoryProvider({ children }) {
     ebaySyncing, vscoutSyncing,
     handleSyncEbay, handleSyncVScout,
     attentionSummary, refreshAttentionSummary,
+    completenessMap, completenessSummary, refreshCompleteness,
     // Actions
     fetchItems,
     fetchPlatforms,
@@ -481,6 +506,7 @@ export function InventoryProvider({ children }) {
     userSettings,
     syncSettings, ebaySyncing, vscoutSyncing, handleSyncEbay, handleSyncVScout,
     attentionSummary, refreshAttentionSummary,
+    completenessMap, completenessSummary, refreshCompleteness,
     fetchItems, fetchPlatforms, refreshAll, updateItemLocal, handleFieldSave, handleSort,
   ]);
 

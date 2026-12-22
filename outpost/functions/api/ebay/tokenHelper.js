@@ -4083,5 +4083,168 @@ export async function fetchEbayPostOrderReturnsProbe(
   }
 }
 
+// =========================================================================
+// RECOMMENDATION #4: PRICING COMPS (REST JSON ONLY, ZERO SCRAPING)
+// =========================================================================
+
+const EBAY_INSIGHTS_SCOPE = 'https://api.ebay.com/oauth/api_scope/buy.marketplace.insights';
+
+/**
+ * Searches active eBay fixed-price US listings via Browse API item_summary/search.
+ * Uses the application client_credentials token (api_scope). Never swallows errors.
+ */
+export async function searchEbayActiveComps(env, appToken, {
+  query,
+  categoryId = null,
+  limit = 50,
+  timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS
+} = {}) {
+  const cleanQuery = String(query || '').trim();
+  if (!cleanQuery) {
+    return { ok: false, status: 400, data: null, errorCode: 'EMPTY_QUERY', errorMessage: 'Search query is required.' };
+  }
+
+  const params = new URLSearchParams({
+    q: cleanQuery,
+    limit: String(Math.min(100, Math.max(1, Number(limit) || 50))),
+    filter: 'buyingOptions:{FIXED_PRICE},priceCurrency:USD,itemLocationCountry:US'
+  });
+  if (categoryId && /^\d+$/.test(String(categoryId).trim())) {
+    params.set('category_ids', String(categoryId).trim());
+  }
+
+  const url = `${getEbayApiBase(env)}/buy/browse/v1/item_summary/search?${params.toString()}`;
+  try {
+    const res = await fetchWithTimeout(url, {
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${appToken}`,
+        'Accept': 'application/json',
+        'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US'
+      }
+    }, timeoutMs);
+
+    const text = await res.text().catch(() => '');
+    let data = null;
+    try { data = text ? JSON.parse(text) : {}; } catch (_) { data = null; }
+
+    if (!res.ok) {
+      const firstErr = Array.isArray(data?.errors) ? data.errors[0] : null;
+      return {
+        ok: false,
+        status: res.status,
+        data: null,
+        errorCode: firstErr?.errorId != null ? String(firstErr.errorId) : `HTTP_${res.status}`,
+        errorMessage: firstErr?.message || firstErr?.longMessage || text.slice(0, 240) || `Browse API HTTP ${res.status}`
+      };
+    }
+
+    return {
+      ok: true,
+      status: res.status,
+      data: data || {},
+      errorCode: null,
+      errorMessage: null
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      status: e?.isTimeout ? 504 : 502,
+      data: null,
+      errorCode: e?.isTimeout ? 'TIMEOUT' : 'NETWORK_ERROR',
+      errorMessage: e?.message || 'Browse API request failed'
+    };
+  }
+}
+
+/**
+ * Read-only capability probe for Marketplace Insights API (Limited Release).
+ * Fails loudly when the app keyset lacks buy.marketplace.insights approval.
+ * Max 2 subrequests: 1 token attempt + 1 probe GET only if token minted.
+ */
+export async function probeMarketplaceInsightsCapability(env, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
+  const clientId = getCleanCredential(env?.EBAY_CLIENT_ID);
+  const clientSecret = getCleanCredential(env?.EBAY_CLIENT_SECRET);
+  if (!clientId || !clientSecret) {
+    return {
+      capability: 'unavailable',
+      http_status: 503,
+      error_code: 'MISSING_CREDENTIALS',
+      error_message: 'EBAY_CLIENT_ID and EBAY_CLIENT_SECRET are required.',
+      subrequests: 0
+    };
+  }
+
+  let subrequests = 0;
+  try {
+    subrequests += 1;
+    const credentials = btoa(`${clientId}:${clientSecret}`);
+    const tokRes = await fetchWithTimeout(getEbayOAuthUrl(env), {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'Authorization': `Basic ${credentials}`
+      },
+      body: `grant_type=client_credentials&scope=${encodeURIComponent(EBAY_INSIGHTS_SCOPE)}`
+    }, timeoutMs);
+
+    const tokText = await tokRes.text().catch(() => '');
+    let tokData = null;
+    try { tokData = tokText ? JSON.parse(tokText) : {}; } catch (_) { tokData = null; }
+
+    if (!tokRes.ok || !tokData?.access_token) {
+      return {
+        capability: 'unavailable',
+        http_status: tokRes.status,
+        error_code: tokData?.error || `HTTP_${tokRes.status}`,
+        error_message: tokData?.error_description || tokText.slice(0, 240) || `OAuth token request returned HTTP ${tokRes.status}`,
+        subrequests
+      };
+    }
+
+    subrequests += 1;
+    const probeUrl = `${getEbayApiBase(env)}/buy/marketplace_insights/v1_beta/item_sales/search?q=baseball&limit=1`;
+    const miRes = await fetchWithTimeout(probeUrl, {
+      method: 'GET',
+      headers: {
+        'Authorization': `Bearer ${tokData.access_token}`,
+        'Accept': 'application/json',
+        'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US'
+      }
+    }, timeoutMs);
+
+    const miText = await miRes.text().catch(() => '');
+    let miData = null;
+    try { miData = miText ? JSON.parse(miText) : {}; } catch (_) { miData = null; }
+
+    if (!miRes.ok) {
+      const firstErr = Array.isArray(miData?.errors) ? miData.errors[0] : null;
+      return {
+        capability: 'unavailable',
+        http_status: miRes.status,
+        error_code: firstErr?.errorId != null ? String(firstErr.errorId) : `HTTP_${miRes.status}`,
+        error_message: firstErr?.message || firstErr?.longMessage || miText.slice(0, 240) || `Marketplace Insights HTTP ${miRes.status}`,
+        subrequests
+      };
+    }
+
+    return {
+      capability: 'available',
+      http_status: miRes.status,
+      error_code: null,
+      error_message: null,
+      subrequests
+    };
+  } catch (e) {
+    return {
+      capability: 'unavailable',
+      http_status: e?.isTimeout ? 504 : 502,
+      error_code: e?.isTimeout ? 'TIMEOUT' : 'NETWORK_ERROR',
+      error_message: e?.message || 'Marketplace Insights capability probe failed',
+      subrequests
+    };
+  }
+}
+
 
 

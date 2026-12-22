@@ -1,0 +1,614 @@
+/**
+ * listingCompleteness.js - Deterministic 0-100 listing completeness scoring.
+ * Pure ESM (zero Node-only imports, zero eBay subrequests).
+ * Shared between Cloudflare Workers and React UI.
+ */
+
+import { resolveItemEffectiveFloor, EBAY_TITLE_MAX_CHARS } from './syncModel.js';
+import {
+  MIN_EST_SHIPPING_COST,
+  COMPLETENESS_POOR_THRESHOLD,
+  COMPLETENESS_NEEDS_WORK_THRESHOLD,
+  COMPLETENESS_EXCELLENT_THRESHOLD
+} from './constants.js';
+
+const UNCERTIFIED_AUTH_SET = new Set([
+  '',
+  'none',
+  'raw',
+  'uncertified',
+  'n/a',
+  'na',
+  'unlabeled',
+  'other'
+]);
+
+const LOCAL_PICKUP_PLATFORMS = new Set([
+  'facebook marketplace',
+  'local pickup',
+  'offerup',
+  'craigslist',
+  'in-person',
+  'local',
+  'local / direct'
+]);
+
+function parseJsonObject(raw) {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (!raw || typeof raw !== 'string') return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+function parseJsonArray(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (!raw || typeof raw !== 'string') return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+function stripHtml(html) {
+  return String(html || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isLocalPickupPlatform(platform) {
+  const norm = String(platform || '').trim().toLowerCase();
+  if (!norm) return false;
+  if (LOCAL_PICKUP_PLATFORMS.has(norm)) return true;
+  return norm.includes('local') || norm.includes('pickup');
+}
+
+function isNonEmptyAspectValue(val) {
+  if (val == null) return false;
+  if (Array.isArray(val)) return val.some(v => String(v ?? '').trim() !== '');
+  return String(val).trim() !== '';
+}
+
+function countImageUrlsField(field) {
+  if (!field) return 0;
+  if (Array.isArray(field)) {
+    return field.filter(u => typeof u === 'string' && u.trim() !== '').length;
+  }
+  if (typeof field === 'object') {
+    if (Array.isArray(field.ordered)) {
+      return field.ordered.filter(u => typeof u === 'string' && u.trim() !== '').length;
+    }
+    if (Array.isArray(field.set)) {
+      return field.set.filter(u => typeof u === 'string' && u.trim() !== '').length;
+    }
+    if (typeof field.cover === 'string' && field.cover.trim() !== '') return 1;
+  }
+  return 0;
+}
+
+/**
+ * Resolves photo count and authoritative source priority without eBay calls.
+ * Priority:
+ *   1. ebay_sync_snapshots.ebay_snapshot_json.image_urls (object { cover, set, ordered } or array)
+ *   2. auction_items.attributes.image_urls (array)
+ *   3. primary image_url field (counts as 1, flagged outpost_primary_only)
+ */
+export function resolveItemPhotoInfo(item = {}, snapshotJson = null) {
+  const attrs = parseJsonObject(item?.attributes);
+  const snap = parseJsonObject(snapshotJson);
+
+  // 1. eBay snapshot baseline image_urls (handles { cover, set, ordered } object and plain array)
+  const snapCount = countImageUrlsField(snap?.image_urls);
+  if (snapCount > 0) {
+    return { photoCount: snapCount, photoSource: 'ebay_snapshot' };
+  }
+
+  // 2. attributes.image_urls array
+  const attrArr = Array.isArray(attrs?.image_urls) ? attrs.image_urls : [];
+  const attrCount = attrArr.filter(u => typeof u === 'string' && u.trim() !== '').length;
+  if (attrCount > 0) {
+    return { photoCount: attrCount, photoSource: 'outpost_attributes' };
+  }
+
+  // 3. Single primary image URL fallback
+  const primary = String(
+    item?.image_url || item?.ebay_image_url || attrs?.image_url || attrs?.ebay_image_url || ''
+  ).trim();
+  if (primary) {
+    return { photoCount: 1, photoSource: 'outpost_primary_only' };
+  }
+
+  return { photoCount: 0, photoSource: 'none' };
+}
+
+export function getCompletenessGrade(score) {
+  const s = Number(score) || 0;
+  if (s >= COMPLETENESS_EXCELLENT_THRESHOLD) return 'Excellent';
+  if (s >= COMPLETENESS_NEEDS_WORK_THRESHOLD) return 'Good';
+  if (s >= COMPLETENESS_POOR_THRESHOLD) return 'Needs Work';
+  return 'Poor';
+}
+
+function hasConditionDescriptorValue(descriptors, requiredId) {
+  if (!descriptors || typeof descriptors !== 'object') return false;
+  const reqKey = String(requiredId).trim();
+  if (!reqKey) return true;
+  if (Array.isArray(descriptors)) {
+    return descriptors.some(d => {
+      if (!d || typeof d !== 'object') return false;
+      const name = String(d.name ?? d.id ?? '').trim();
+      if (name !== reqKey) return false;
+      const vals = Array.isArray(d.values) ? d.values : (d.value != null ? [d.value] : []);
+      return vals.some(v => String(v ?? '').trim() !== '');
+    });
+  }
+  const direct = descriptors[reqKey];
+  if (direct == null) return false;
+  if (Array.isArray(direct)) return direct.some(v => String(v ?? '').trim() !== '');
+  if (typeof direct === 'object') {
+    const vals = Array.isArray(direct.values) ? direct.values : (direct.value != null ? [direct.value] : []);
+    return vals.some(v => String(v ?? '').trim() !== '');
+  }
+  return String(direct).trim() !== '';
+}
+
+/**
+ * Computes deterministic 0-100 listing completeness score across 8 weighted categories.
+ * Zero eBay subrequests.
+ */
+export function computeListingCompleteness(item = {}, options = {}) {
+  const attrs = parseJsonObject(item?.attributes);
+  const photoInfo = (options.photoCount != null && options.photoSource)
+    ? { photoCount: Number(options.photoCount) || 0, photoSource: String(options.photoSource) }
+    : resolveItemPhotoInfo(item, options.snapshotJson || null);
+
+  const categories = [];
+
+  // 1. eBay Title (15 pts)
+  {
+    const max = 15;
+    let earned = 0;
+    const deductions = [];
+    const ebayTitle = String(attrs.ebay_title || '').trim();
+    if (!ebayTitle) {
+      deductions.push({
+        code: 'missing_ebay_title',
+        points: 15,
+        message: 'Add an eBay listing title (50 to 80 characters recommended).',
+        fix: { tab: 'financial', action: 'edit_ebay_title' }
+      });
+    } else if (ebayTitle.length > EBAY_TITLE_MAX_CHARS) {
+      earned = 0;
+      deductions.push({
+        code: 'title_too_long',
+        points: 15,
+        message: `eBay title is ${ebayTitle.length} chars (exceeds ${EBAY_TITLE_MAX_CHARS} max).`,
+        fix: { tab: 'financial', action: 'edit_ebay_title' }
+      });
+    } else {
+      earned = 10;
+      if (ebayTitle.length >= 50) {
+        earned += 5;
+      } else {
+        deductions.push({
+          code: 'title_short',
+          points: 5,
+          message: `eBay title is ${ebayTitle.length} chars; 50 to 80 chars improves search reach.`,
+          fix: { tab: 'financial', action: 'edit_ebay_title' }
+        });
+      }
+    }
+    categories.push({ key: 'title', label: 'eBay Title', earned, max, deductions });
+  }
+
+  // 2. Description (10 pts)
+  {
+    const max = 10;
+    let earned = 0;
+    const deductions = [];
+    const plainDesc = stripHtml(attrs.ebay_description || '');
+    if (plainDesc.length >= 200) {
+      earned = 10;
+    } else if (plainDesc.length >= 1) {
+      earned = 5;
+      deductions.push({
+        code: 'description_short',
+        points: 5,
+        message: `Description is ${plainDesc.length} chars (200+ plain-text chars recommended).`,
+        fix: { tab: 'details', action: 'edit_ebay_description' }
+      });
+    } else {
+      earned = 0;
+      deductions.push({
+        code: 'description_empty',
+        points: 10,
+        message: 'Add a buyer-facing eBay listing description.',
+        fix: { tab: 'details', action: 'edit_ebay_description' }
+      });
+    }
+    categories.push({ key: 'description', label: 'Description', earned, max, deductions, meta: { plain_length: plainDesc.length } });
+  }
+
+  // 3. Category & Item Specifics (20 pts)
+  {
+    const max = 20;
+    let earned = 0;
+    const deductions = [];
+    const categoryId = String(attrs.category_id || '').trim();
+    const aspects = parseJsonObject(attrs.ebay_aspects);
+    const requiredList = parseJsonArray(attrs.ebay_aspects_required)
+      .map(r => String(r || '').trim())
+      .filter(Boolean);
+
+    if (categoryId) {
+      earned += 5;
+    } else {
+      deductions.push({
+        code: 'missing_category_id',
+        points: 5,
+        message: 'Assign an eBay leaf category ID.',
+        fix: { tab: 'details', action: 'edit_category' }
+      });
+    }
+
+    // Build case-insensitive lookup of filled aspects
+    const aspectLookup = new Map();
+    let totalFilled = 0;
+    for (const [k, v] of Object.entries(aspects)) {
+      if (isNonEmptyAspectValue(v)) {
+        totalFilled += 1;
+        aspectLookup.set(String(k).trim().toLowerCase(), true);
+      }
+    }
+
+    let missingRequiredNames = [];
+    if (requiredList.length > 0) {
+      let filledReq = 0;
+      for (const reqName of requiredList) {
+        if (aspectLookup.has(reqName.toLowerCase())) filledReq += 1;
+        else missingRequiredNames.push(reqName);
+      }
+      const reqPts = Math.floor((10 * filledReq) / requiredList.length);
+      earned += reqPts;
+      if (missingRequiredNames.length > 0) {
+        deductions.push({
+          code: 'missing_required_aspects',
+          points: 10 - reqPts,
+          message: `Missing ${missingRequiredNames.length} required item specific(s): ${missingRequiredNames.slice(0, 4).join(', ')}.`,
+          fix: { tab: 'details', action: 'edit_aspects' },
+          missing_aspects: missingRequiredNames
+        });
+      }
+    } else if (categoryId) {
+      earned += 5;
+      deductions.push({
+        code: 'required_aspects_unknown',
+        points: 5,
+        message: 'Required item specifics list has not been loaded for this category yet.',
+        fix: { tab: 'details', action: 'edit_aspects' }
+      });
+    } else {
+      deductions.push({
+        code: 'missing_required_aspects',
+        points: 10,
+        message: 'Load category item specifics and fill all required fields.',
+        fix: { tab: 'details', action: 'edit_aspects' }
+      });
+    }
+
+    const totalPts = totalFilled >= 8 ? 5 : Math.floor((5 * totalFilled) / 8);
+    earned += totalPts;
+    if (totalPts < 5) {
+      deductions.push({
+        code: 'few_aspects_filled',
+        points: 5 - totalPts,
+        message: `${totalFilled} item specific(s) filled (8+ recommended for search filters).`,
+        fix: { tab: 'details', action: 'edit_aspects' }
+      });
+    }
+
+    categories.push({
+      key: 'category_specifics',
+      label: 'Category & Specifics',
+      earned,
+      max,
+      deductions,
+      meta: {
+        has_category_id: Boolean(categoryId),
+        filled_aspects: totalFilled,
+        required_aspects_total: requiredList.length,
+        missing_required_aspects: missingRequiredNames
+      }
+    });
+  }
+
+  // 4. Condition (10 pts)
+  {
+    const max = 10;
+    let earned = 0;
+    const deductions = [];
+    const cond = String(item?.item_condition || item?.condition || attrs.condition || '').trim();
+    if (cond) {
+      earned += 6;
+    } else {
+      deductions.push({
+        code: 'missing_condition',
+        points: 6,
+        message: 'Set an item condition.',
+        fix: { tab: 'details', action: 'edit_condition' }
+      });
+    }
+
+    const reqDescIds = parseJsonArray(attrs.condition_descriptor_required_ids)
+      .map(id => String(id || '').trim())
+      .filter(Boolean);
+    const descriptors = attrs.condition_descriptors;
+    if (reqDescIds.length === 0) {
+      earned += 4;
+    } else {
+      const missingDesc = reqDescIds.filter(id => !hasConditionDescriptorValue(descriptors, id));
+      if (missingDesc.length === 0) {
+        earned += 4;
+      } else {
+        deductions.push({
+          code: 'missing_condition_descriptors',
+          points: 4,
+          message: `Missing required condition descriptor(s): ${missingDesc.join(', ')}.`,
+          fix: { tab: 'details', action: 'edit_condition' }
+        });
+      }
+    }
+    categories.push({ key: 'condition', label: 'Condition', earned, max, deductions });
+  }
+
+  // 5. Photos (15 pts)
+  {
+    const max = 15;
+    let earned = 0;
+    const deductions = [];
+    const count = Math.max(0, Number(photoInfo.photoCount) || 0);
+    if (count >= 8) {
+      earned = 15;
+    } else if (count >= 4) {
+      earned = 10;
+      deductions.push({
+        code: 'photos_under_8',
+        points: 5,
+        message: `${count} photo(s) recorded (8+ photos recommended).`,
+        fix: { tab: 'financial', action: 'pull_image' }
+      });
+    } else if (count >= 1) {
+      earned = 5;
+      deductions.push({
+        code: 'photos_under_4',
+        points: 10,
+        message: photoInfo.photoSource === 'outpost_primary_only'
+          ? 'Only primary image URL stored locally (multi-photo count not synced from eBay snapshot).'
+          : `${count} photo(s) recorded (at least 4 recommended).`,
+        fix: { tab: 'financial', action: 'pull_image' }
+      });
+    } else {
+      earned = 0;
+      deductions.push({
+        code: 'missing_photos',
+        points: 15,
+        message: 'No photos attached to this item.',
+        fix: { tab: 'financial', action: 'pull_image' }
+      });
+    }
+    categories.push({
+      key: 'photos',
+      label: 'Photos',
+      earned,
+      max,
+      deductions,
+      meta: { photo_count: count, photo_source: photoInfo.photoSource }
+    });
+  }
+
+  // 6. Authentication (10 pts)
+  {
+    const max = 10;
+    let earned = 0;
+    const deductions = [];
+    const rawAuth = String(item?.authenticator || attrs.authenticator || '').replace(/#.*$/, '').trim();
+    const isApplicable = Boolean(rawAuth && !UNCERTIFIED_AUTH_SET.has(rawAuth.toLowerCase()));
+    if (!isApplicable) {
+      earned = 10;
+    } else {
+      const certNum = String(item?.cert_number || attrs.cert_number || '').trim();
+      const certVerified = Number(item?.cert_verified ?? attrs.cert_verified ?? 0) === 1;
+      if (certNum) {
+        earned += 5;
+      } else {
+        deductions.push({
+          code: 'missing_cert_number',
+          points: 5,
+          message: `Record the ${rawAuth} cert number.`,
+          fix: { tab: 'details', action: 'edit_cert' }
+        });
+      }
+      if (certVerified) {
+        earned += 5;
+      } else {
+        deductions.push({
+          code: 'cert_unverified',
+          points: 5,
+          message: 'Verify the physical cert hologram with the authenticator.',
+          fix: { tab: 'details', action: 'verify_cert' }
+        });
+      }
+    }
+    categories.push({
+      key: 'authentication',
+      label: 'Authentication',
+      earned,
+      max,
+      deductions,
+      not_applicable: !isApplicable
+    });
+  }
+
+  // 7. Shipping Package (10 pts)
+  {
+    const max = 10;
+    let earned = 0;
+    const deductions = [];
+    const weightOz = Number(attrs.weight_oz || 0);
+    const len = Number(attrs.pkg_length_in || 0);
+    const wid = Number(attrs.pkg_width_in || 0);
+    const hgt = Number(attrs.pkg_height_in || 0);
+    const estShip = Number(item?.est_shipping_cost || 0);
+    const isLocal = isLocalPickupPlatform(item?.platform);
+
+    if (weightOz > 0) {
+      earned += 4;
+    } else {
+      deductions.push({
+        code: 'missing_weight_oz',
+        points: 4,
+        message: 'Add package weight (oz).',
+        fix: { tab: 'details', action: 'bulk_edit_shipping' }
+      });
+    }
+    if (len > 0 && wid > 0 && hgt > 0) {
+      earned += 4;
+    } else {
+      deductions.push({
+        code: 'missing_package_dims',
+        points: 4,
+        message: 'Add package length, width, and height (in).',
+        fix: { tab: 'details', action: 'bulk_edit_shipping' }
+      });
+    }
+    if (isLocal || estShip >= MIN_EST_SHIPPING_COST) {
+      earned += 2;
+    } else {
+      deductions.push({
+        code: 'shipping_estimate_low',
+        points: 2,
+        message: `Estimated outbound shipping should be at least $${MIN_EST_SHIPPING_COST.toFixed(2)}.`,
+        fix: { tab: 'financial', action: 'edit_shipping' }
+      });
+    }
+    categories.push({ key: 'shipping_package', label: 'Shipping Package', earned, max, deductions });
+  }
+
+  // 8. Pricing (10 pts)
+  {
+    const max = 10;
+    let earned = 0;
+    const deductions = [];
+    const price = Number(item?.current_list_price || 0);
+    const floor = resolveItemEffectiveFloor(item);
+
+    if (price > 0) {
+      earned += 4;
+    } else {
+      deductions.push({
+        code: 'price_zero_or_missing',
+        points: 4,
+        message: 'Set a list price greater than $0.00.',
+        fix: { tab: 'comps', action: 'review_pricing' }
+      });
+    }
+    if (floor != null && floor > 0) {
+      earned += 3;
+    } else {
+      deductions.push({
+        code: 'missing_floor_price',
+        points: 3,
+        message: 'Set a break-even floor or cost basis.',
+        fix: { tab: 'financial', action: 'edit_pricing' }
+      });
+    }
+    if (price > 0 && floor != null && floor > 0 && Math.round(price * 100) >= Math.round(floor * 100)) {
+      earned += 3;
+    } else if (price > 0 && floor != null && floor > 0) {
+      deductions.push({
+        code: 'price_below_floor',
+        points: 3,
+        message: `List price ($${price.toFixed(2)}) is below floor ($${floor.toFixed(2)}).`,
+        fix: { tab: 'comps', action: 'review_pricing' }
+      });
+    }
+    categories.push({ key: 'pricing', label: 'Pricing', earned, max, deductions });
+  }
+
+  const score = Math.max(0, Math.min(100, categories.reduce((sum, c) => sum + c.earned, 0)));
+  const grade = getCompletenessGrade(score);
+  const topDeductions = categories
+    .flatMap(c => c.deductions)
+    .sort((a, b) => b.points - a.points)
+    .slice(0, 3);
+
+  return {
+    score,
+    grade,
+    categories,
+    top_deductions: topDeductions,
+    photo_count: photoInfo.photoCount,
+    photo_source: photoInfo.photoSource,
+    ops_checklist: {
+      storage_location_set: Boolean(String(item?.storage_location || '').trim())
+    },
+    scored_at: options.nowIso || new Date().toISOString().replace(/\.000Z$/, 'Z')
+  };
+}
+
+/**
+ * Returns non-overlapping listing specifics issues for Attention rule
+ * `listing_specifics_incomplete`.
+ *
+ * Explicitly excludes signals already owned by Rec #2 rules:
+ *   - missing_ebay_title -> owned by `missing_ebay_title`
+ *   - description_empty -> owned by `outpost_description_empty_ebay_present`
+ *   - weight/dims -> owned by `missing_package_weight_dims`
+ *   - storage_location -> owned by `missing_storage_location`
+ *   - cert missing/unverified -> owned by `missing_cert_on_signed` / `cert_unverified_aged`
+ *   - price zero/below floor -> owned by `price_zero_or_missing` / `price_below_floor`
+ *
+ * Edge case #1: Only flags photos < 4 when a multi-photo source exists
+ * ('ebay_snapshot' or 'outpost_attributes'). Never flags 'outpost_primary_only' or 'none'.
+ */
+export function getNonOverlappingSpecificsIssues(completeness) {
+  if (!completeness || !Array.isArray(completeness.categories)) return [];
+  const issues = [];
+  const photoSource = completeness.photo_source || 'none';
+  const photoCount = Number(completeness.photo_count || 0);
+
+  if (
+    (photoSource === 'ebay_snapshot' || photoSource === 'outpost_attributes') &&
+    photoCount < 4
+  ) {
+    issues.push('photos_under_4');
+  }
+
+  for (const cat of completeness.categories) {
+    for (const d of cat.deductions || []) {
+      if (
+        d.code === 'description_short' ||
+        d.code === 'missing_category_id' ||
+        d.code === 'missing_required_aspects' ||
+        d.code === 'missing_condition' ||
+        d.code === 'missing_condition_descriptors'
+      ) {
+        issues.push(d.code);
+      }
+    }
+  }
+
+  return issues;
+}

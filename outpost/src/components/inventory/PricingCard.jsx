@@ -8,6 +8,7 @@ import { buildEbaySearchUrl } from '../../utils/ebaySearch';
 import { saveComp, fetchLiveComps } from '../../utils/auctionApi';
 import { FeeBreakdownPanel } from './FeeBreakdownPanel';
 import { computeFeeBreakdown } from '../../utils/feeEngine';
+import { useInventory } from '../../context/InventoryContext';
 
 function normalizeHttps(url) {
   if (!url || typeof url !== 'string') return null;
@@ -29,6 +30,9 @@ export function PricingCard({
 }) {
   const [imgError, setImgError] = useState(false);
   const [showComps, setShowComps] = useState(() => (typeof window === 'undefined' ? true : window.innerWidth >= 640));
+  let invCtx = null;
+  try { invCtx = useInventory(); } catch (_) {}
+  const compInfo = invCtx?.completenessMap?.[item.id] || null;
   const imageUrl = normalizeHttps(item.image_url);
 
   const initDraft = () => ({
@@ -181,6 +185,22 @@ export function PricingCard({
             )}
             <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
               <StatusBadge status={item.status} />
+              {compInfo && (
+                <span
+                  title={`Listing Completeness: ${compInfo.score}/100 (${compInfo.grade})`}
+                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border ${
+                    compInfo.score >= 90
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : compInfo.score >= 75
+                      ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                      : compInfo.score >= 60
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                      : 'bg-red-500/15 text-red-300 border-red-500/30'
+                  }`}
+                >
+                  Q:{compInfo.score}
+                </span>
+              )}
               {item.sku && (
                 <span className="px-1.5 py-0.5 rounded text-[9px] font-mono bg-slate-800 text-slate-400 border border-slate-700/60">
                   {item.sku}

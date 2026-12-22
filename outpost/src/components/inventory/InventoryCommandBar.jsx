@@ -313,6 +313,8 @@ export function InventoryCommandBar({
             <option value="zero_shipping">Zero Shipping</option>
             <option value="below_floor">Below Floor</option>
             <option value="no_ebay_link">No eBay Link</option>
+            <option value="completeness_poor">Completeness &lt; 60 (Poor)</option>
+            <option value="completeness_needs_work">Completeness 60 to 74</option>
           </select>
         )}
 

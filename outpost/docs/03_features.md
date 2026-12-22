@@ -1638,5 +1638,25 @@ Replaces ambiguous bare "Sync" operations across UI, API, and logs with four exp
 - Compact **Operations Strip** in `DashboardView.jsx` and Rec #3 tab deep links in `AttentionView.jsx`.
 - Mobile responsive cards verified at `375px` (`scrollWidth: 375`, `overflow: false`, `0` console errors).
 
+## Pricing Comps & Listing Completeness Scoring (Rec #4) [ACTION ID: REC4-001 / AUDIT-013]
+
+### Confirmed Decisions (D1-D7) & Zero-Scraping Contract
+- **D1 (Option A)**: All 4 Outpost `fetchLiveComps` callers (`EditItemModal.jsx`, `EditTabComps.jsx`, `PricingCard.jsx`, `LiveCompsMarginDrawer.jsx`) repointed to native `POST /api/comps/refresh` via response adapter. `landing/` left untouched. Zero HTML scraping (`www.ebay.com/sch` never fetched server-side) and zero Trading XML.
+- **D2 (Option A)**: `POST /api/market-alerts/refresh-all` rewired from unbounded gateway loop to bounded native Browse batch (`mode: 'stalest'`, max 10 items, max 25 subrequests).
+- **D3-D7**: Thresholds `+25%` and `$5` above market, `-20%` and `$5` below market, `30` days stale, `$25` min price for stale rule, completeness Poor `< 60`; all 4 new Attention rules use severity `info`; latest `5` snapshots retained per item (manual/Muse `market_comps` with `snapshot_id IS NULL` never pruned); reuses `reprice-apply.js` (`dry_run: true` then `dry_run: false`) unchanged; includes both eBay Sold Search and Terapeak Sold Research deep links.
+
+### Pure Modules, Storage & API (`129 -> 134` routes, `39 -> 40` tables)
+- **`functions/utils/listingCompleteness.js`**: Deterministic 0-100 rubric across 8 categories (eBay Title 15, Description 10, Category & Specifics 20, Condition 10, Photos 15, Authentication 10 [N/A full credit for uncertified], Shipping Package 10, Pricing 10). Handles `ebay_sync_snapshots.ebay_snapshot_json.image_urls` as both `{ cover, set, ordered }` object and plain array. `storage_location` stays unscored in `ops_checklist`.
+- **`functions/utils/pricingComps.js`**: Parses Browse `item_summary/search` payloads, excludes `own_listing`, `for_parts` (`7000`), `invalid_price`, `excluded_keyword` (`reprint`, `facsimile`, `copy`, `replica`, `rp`, `lot of`), `low_relevance`, and IQR outliers (`n >= 5`). Computes linear-interpolated percentiles, confidence, freshness, floor-safe suggested price (`floor_limited` flag when market median sits below break-even floor), and `computeFeeBreakdown` profit comparisons.
+- **Migration `0026_item_comp_snapshots.sql`** (additive only, mirrored in `auction-schema.sql`): Adds `item_comp_snapshots` (2 indexes) and nullable `market_comps.snapshot_id` (partial index).
+- **`functions/api/comps/pricing.js` & `tokenHelper.js`**: Adds `searchEbayActiveComps` and `probeMarketplaceInsightsCapability` (`AbortSignal.timeout(15000)` via `fetchWithTimeout`). Ephemeral item-less refresh writes 0 D1 rows when `query` is passed without `item_id`. `GET /api/items/completeness` uses correlated `LIMIT 1` subqueries (zero row fan-out). `POST/PUT /api/comps/market` now log `sync_audit` (`comp_logged`, `comp_updated`).
+
+### Attention Integration (`38 -> 42` rules, all D1-only, `+0` subrequests)
+- Added `price_above_market` (mode-switching), `price_below_market` (mode-switching, never fires below floor), `comp_snapshot_stale` (grouped, `$25+` Listed), and `listing_specifics_incomplete` (grouped, non-overlapping with Rec #2; only flags `photos < 4` when a multi-photo source `ebay_snapshot` or `outpost_attributes` exists, never `outpost_primary_only`).
+
+### React UI Components
+- Relabeled `comps` tab to **`Pricing & Comps`** with `MarketPositionCard.jsx` (benchmark, range, confidence, floor-limited notice, comp validity toggles, Sold/Terapeak deep links, `Review price change`), `CompletenessBreakdownCard.jsx`, and preview-first `ReviewPriceChangeModal.jsx` (backed by existing `reprice-apply.js`).
+- Added completeness score pills in `InventoryGridRow.jsx` and mobile `PricingCard.jsx`, `Completeness < 60` / `60 to 74` filters in `InventoryCommandBar.jsx`, `Listing Quality & Pricing` summary strip in `DashboardView.jsx`, and Attention row actions (`Review price change`, `Refresh market comps`, and `open_item_tab` deep link to `comps`).
+
 
 

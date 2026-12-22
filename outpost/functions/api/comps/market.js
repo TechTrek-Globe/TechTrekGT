@@ -1,5 +1,7 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { validateNonNegativeMoney, round2 } from '../../utils/auction.js';
+import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
+import { resolveActor, createOperationId, writeSyncAuditSafe } from '../../utils/syncAudit.js';
 
 // eBay condition IDs that are always excluded from median benchmark calculations.
 // condition_id '7000' = For Parts / Not Working
@@ -136,7 +138,8 @@ export async function onRequestPost(context) {
       comp_url,
       observed_at,
       is_valid: isValidOverride,
-      notes
+      notes,
+      snapshot_id
     } = body;
 
     if (!item_id) return err('item_id is required', 400);
@@ -183,8 +186,8 @@ export async function onRequestPost(context) {
         id, item_id, user_id, source,
         comp_title, list_price, shipping_fee, landed_cost,
         condition_id, condition_label,
-        ebay_item_id, comp_url, observed_at, is_valid, notes, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        ebay_item_id, comp_url, observed_at, is_valid, notes, snapshot_id, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
     `).bind(
       compId, item_id, userId, source,
       comp_title   || null,
@@ -197,12 +200,31 @@ export async function onRequestPost(context) {
       comp_url     || null,
       observedDate,
       isValid,
-      notes || null
+      notes || null,
+      snapshot_id || null
     ).run();
 
     const inserted = await env.DB.prepare(
       'SELECT * FROM market_comps WHERE id = ?'
     ).bind(compId).first();
+
+    await writeSyncAuditSafe(env, {
+      operation_id: createOperationId('comp'),
+      phase: 'single',
+      user_id: userId,
+      item_id,
+      actor: resolveActor(request),
+      operation: SYNC_OPERATIONS.COMP_LOGGED,
+      direction: 'local_only',
+      route: 'POST /api/comps/market',
+      changes: [
+        { field: 'source', before: null, after: source },
+        { field: 'landed_cost', before: null, after: landedCost }
+      ],
+      result: 'applied',
+      reversible: false,
+      irreversible_reason: 'Local comp observation logged; item listing fields unchanged.'
+    });
 
     return ok({ comp: inserted, message: 'Market comp saved successfully' }, 201);
   });
@@ -265,6 +287,24 @@ export async function onRequestPut(context) {
     const updated = await env.DB.prepare(
       'SELECT * FROM market_comps WHERE id = ?'
     ).bind(compId).first();
+
+    await writeSyncAuditSafe(env, {
+      operation_id: createOperationId('comp'),
+      phase: 'single',
+      user_id: userId,
+      item_id: existing.item_id,
+      actor: resolveActor(request),
+      operation: SYNC_OPERATIONS.COMP_UPDATED,
+      direction: 'local_only',
+      route: 'PUT /api/comps/market/:id',
+      changes: [
+        ...(is_valid !== undefined ? [{ field: 'is_valid', before: null, after: is_valid ? 1 : 0 }] : []),
+        ...(notes !== undefined ? [{ field: 'notes', before: null, after: notes || null }] : [])
+      ],
+      result: 'applied',
+      reversible: false,
+      irreversible_reason: 'Local comp validity/notes updated; item listing fields unchanged.'
+    });
 
     return ok({ comp: updated, message: 'Comp updated' });
   });

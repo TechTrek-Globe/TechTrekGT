@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   TrendingUp, Zap, ExternalLink, Loader2, CheckCircle2,
   ArrowUpRight, DollarSign, Layers, Tag, Eye, ShoppingCart,
@@ -7,16 +7,63 @@ import {
 } from 'lucide-react';
 import { buildEbaySearchUrl, buildStructuredCompQuery } from '../../utils/ebaySearch';
 import { fmtCurrency } from '../../utils/formulaPreview';
+import { getItemCompSnapshots, refreshItemComps } from '../../utils/auctionApi';
+import { MarketPositionCard } from '../comps/MarketPositionCard';
+import { CompletenessBreakdownCard } from '../comps/CompletenessBreakdownCard';
 
 export function EditTabComps({
+  item,
   form,
   compsDraft,
   updateCompDraft,
   handleFetchLiveComps,
   handleSaveComps,
   handleLookupEbayItem,
-  minSellPrice
+  minSellPrice,
+  onSwitchTab,
+  onPriceApplied
 }) {
+  const [snapshotData, setSnapshotData] = useState(null);
+  const [snapshotLoading, setSnapshotLoading] = useState(false);
+  const [snapshotRefreshing, setSnapshotRefreshing] = useState(false);
+  const [snapshotError, setSnapshotError] = useState('');
+  const snapReqIdRef = useRef(0);
+
+  const loadSnapshotData = useCallback(async () => {
+    if (!item?.id) return;
+    const reqId = ++snapReqIdRef.current;
+    setSnapshotLoading(true);
+    setSnapshotError('');
+    try {
+      const res = await getItemCompSnapshots(item.id, 5);
+      if (reqId === snapReqIdRef.current) setSnapshotData(res);
+    } catch (e) {
+      if (reqId === snapReqIdRef.current) setSnapshotError(e?.message || 'Failed to load comp snapshots.');
+    } finally {
+      if (reqId === snapReqIdRef.current) setSnapshotLoading(false);
+    }
+  }, [item?.id]);
+
+  useEffect(() => {
+    loadSnapshotData();
+  }, [loadSnapshotData]);
+
+  const handleRefreshNativeComps = async (force = false) => {
+    if (!item?.id) return;
+    const reqId = ++snapReqIdRef.current;
+    setSnapshotRefreshing(true);
+    setSnapshotError('');
+    try {
+      await refreshItemComps({ item_id: item.id, query: searchQuery.trim() || undefined, force });
+      if (reqId === snapReqIdRef.current) {
+        await loadSnapshotData();
+      }
+    } catch (e) {
+      if (reqId === snapReqIdRef.current) setSnapshotError(e?.message || 'Failed to refresh market comps.');
+    } finally {
+      if (reqId === snapReqIdRef.current) setSnapshotRefreshing(false);
+    }
+  };
   const [hoveredListing, setHoveredListing] = useState(null);
   const [tooltipPos, setTooltipPos] = useState({ top: 0, left: 0 });
   const [activeListingTab, setActiveListingTab] = useState('active');
@@ -182,6 +229,28 @@ export function EditTabComps({
 
   return (
     <div className="space-y-4">
+      {item?.id && (
+        <>
+          <MarketPositionCard
+            item={item}
+            snapshotData={snapshotData}
+            loading={snapshotLoading}
+            refreshing={snapshotRefreshing}
+            error={snapshotError}
+            onRefreshComps={handleRefreshNativeComps}
+            onEntryToggled={loadSnapshotData}
+            onPriceApplied={(row) => {
+              onPriceApplied?.(row);
+              loadSnapshotData();
+            }}
+          />
+          <CompletenessBreakdownCard
+            completeness={snapshotData?.completeness || null}
+            onSwitchTab={onSwitchTab}
+          />
+        </>
+      )}
+
       {/* Live Comps Intelligence Auto-Fetch Header */}
       <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3 shadow-lg">
         <div className="flex items-center justify-between flex-wrap gap-2">

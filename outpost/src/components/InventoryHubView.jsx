@@ -56,7 +56,8 @@ export function InventoryHubView({ onNavigate }) {
     portfolioKpis,
     fetchItems, refreshAll,
     updateItemLocal,
-    ebaySyncing, handleSyncEbay
+    ebaySyncing, handleSyncEbay,
+    completenessMap
   } = useInventory();
 
   // --- Sync toast state ---
@@ -137,15 +138,31 @@ export function InventoryHubView({ onNavigate }) {
       setEditModalTab('financial');
       setEditModalItem(pendingCommandAction.item);
       setPendingCommandAction(null);
+    } else if (pendingCommandAction.type === 'open_item_tab' && pendingCommandAction.item_id) {
+      const target = items.find(it => it.id === pendingCommandAction.item_id) || { id: pendingCommandAction.item_id, sku: pendingCommandAction.sku || null };
+      setEditModalTab(pendingCommandAction.tab || 'comps');
+      setEditModalItem(target);
+      setPendingCommandAction(null);
     } else if (pendingCommandAction.type === 'select_bulk_items' && Array.isArray(pendingCommandAction.item_ids)) {
       setSelectedIds(pendingCommandAction.item_ids.slice(0, 100));
       setPendingCommandAction(null);
     }
-  }, [pendingCommandAction, setPendingCommandAction]);
+  }, [pendingCommandAction, setPendingCommandAction, items]);
 
   const displayItems = useMemo(() =>
-    sortedItems.filter(it => it.status !== 'Sold' && matchesDataHealthFilter(it, dataHealthFilter)),
-    [sortedItems, dataHealthFilter]
+    sortedItems.filter(it => {
+      if (it.status === 'Sold') return false;
+      if (dataHealthFilter === 'completeness_poor') {
+        const c = completenessMap?.[it.id];
+        return Boolean(c && c.score < 60);
+      }
+      if (dataHealthFilter === 'completeness_needs_work') {
+        const c = completenessMap?.[it.id];
+        return Boolean(c && c.score >= 60 && c.score < 75);
+      }
+      return matchesDataHealthFilter(it, dataHealthFilter);
+    }),
+    [sortedItems, dataHealthFilter, completenessMap]
   );
 
   // Header totals & summary calculations

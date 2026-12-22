@@ -36,6 +36,8 @@ export function DashboardView({ onNavigate }) {
   const isEbaySyncing = Boolean(inventoryCtx?.ebaySyncing);
   const attentionSummary = inventoryCtx?.attentionSummary || null;
   const refreshAttentionSummary = inventoryCtx?.refreshAttentionSummary;
+  const completenessSummary = inventoryCtx?.completenessSummary || null;
+  const setDataHealthFilter = inventoryCtx?.setDataHealthFilter;
   const [runningAttention, setRunningAttention] = useState(false);
   const [opsSummary, setOpsSummary] = useState(null);
   const opsReqIdRef = useRef(0);
@@ -409,6 +411,54 @@ export function DashboardView({ onNavigate }) {
           </div>
         );
       })()}
+
+      {/* Listing Quality & Pricing Summary Card (Rec #4) */}
+      {completenessSummary && completenessSummary.total > 0 && (
+        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+          <button
+            type="button"
+            onClick={() => { setDataHealthFilter?.('All'); onNavigate?.('inventory'); }}
+            className="rounded-xl p-3 bg-slate-900/70 hover:bg-slate-900 border border-slate-800 hover:border-cyan-500/40 text-left transition-colors cursor-pointer"
+          >
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">Avg Quality</div>
+            <div className="text-lg font-black font-mono text-cyan-300 mt-0.5">{completenessSummary.avg_score}/100</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => { setDataHealthFilter?.('completeness_poor'); onNavigate?.('inventory'); }}
+            className="rounded-xl p-3 bg-slate-900/70 hover:bg-slate-900 border border-slate-800 hover:border-red-500/40 text-left transition-colors cursor-pointer"
+          >
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">Poor (&lt;60)</div>
+            <div className="text-lg font-black font-mono text-red-300 mt-0.5">{completenessSummary.by_grade?.Poor ?? 0}</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate?.('attention?rule=price_above_market')}
+            className="rounded-xl p-3 bg-slate-900/70 hover:bg-slate-900 border border-slate-800 hover:border-amber-500/40 text-left transition-colors cursor-pointer"
+          >
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">Above Mkt</div>
+            <div className="text-lg font-black font-mono text-amber-300 mt-0.5">{completenessSummary.above_market ?? 0}</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate?.('attention?rule=price_below_market')}
+            className="rounded-xl p-3 bg-slate-900/70 hover:bg-slate-900 border border-slate-800 hover:border-cyan-500/40 text-left transition-colors cursor-pointer"
+          >
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">Below Mkt</div>
+            <div className="text-lg font-black font-mono text-cyan-300 mt-0.5">{completenessSummary.below_market ?? 0}</div>
+          </button>
+          <button
+            type="button"
+            onClick={() => onNavigate?.('attention?rule=comp_snapshot_stale')}
+            className="rounded-xl p-3 bg-slate-900/70 hover:bg-slate-900 border border-slate-800 hover:border-slate-600 text-left transition-colors cursor-pointer col-span-2 sm:col-span-1"
+          >
+            <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">No/Stale Comps</div>
+            <div className="text-lg font-black font-mono text-slate-200 mt-0.5">
+              {(completenessSummary.no_snapshot ?? 0) + (completenessSummary.stale ?? 0)}
+            </div>
+          </button>
+        </div>
+      )}
 
       {/* 2. Executive KPI Cards Grid (6 High-Impact Metrics) */}
       <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">

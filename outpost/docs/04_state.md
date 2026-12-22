@@ -737,3 +737,19 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **375px verification**: Headless Chrome CDP checks against compiled CSS (`index-Cg4aYOt1.css`) for `dashboard_strip`, `sales_shipping`, `sales_returns`, and `sales_fees`: all `scrollWidth: 375`, `clientWidth: 375`, `overflow: false`, `consoleErrors: []`.
 - **Guardrails verified intact**: `outpost_sync_settings.last_ebay_sync_at` unchanged (`2026-12-22 15:49:36`), `ebay_auto_sync = 1`, `ebay_sync_interval_m = 30`, `auction_items = 64`, `auction_sales = 23`, `OP-261107-S3G9` (`Listed`, `$0`) untouched, `landing/src/gateway/ebayOAuth.js` untouched (Phase 3B deferred).
 
+## Pricing Comps & Listing Completeness (Rec #4) & Migration 0026 State [ACTION ID: REC4-001 / AUDIT-013]
+
+- **Migration `0026_item_comp_snapshots.sql`** (additive only, mirrored in `outpost/auction-schema.sql`, `num_tables: 40`; note `git add -f outpost/migrations/0026_item_comp_snapshots.sql` due to repo `*.sql` ignore rule):
+  - Creates `item_comp_snapshots` (2 indexes) plus nullable `market_comps.snapshot_id` (partial index). Zero existing tables rebuilt or dropped.
+  - Local validation passed (`0023` + `0026` applied locally, `PRAGMA foreign_key_check` empty).
+  - Pre-0026 remote Time Travel bookmark: `00000161-00000000-00005149-90a56423ae672ce935fdeb2d2b55ef6c`.
+  - Post-0026 remote Time Travel bookmark: `00000162-00000006-00005149-aea59b02415365972403758070f056e9`.
+  - Post-apply remote verification: `total_tables = 40`, `PRAGMA foreign_key_check` empty, `item_comp_snapshots = 0`, `auction_items = 64`, `auction_sales = 23`.
+- **Route count, tests & deploy**: `129 -> 134` routes in `src/worker.js` (+5 Rec #4 routes), `38 -> 42` Attention rules (`d1_only` evaluated `35` rules at `0` subrequests). Full `npm test`: **`1,116 / 1,116` passing** across `214` suites (`0` failures, `ebay-phase2d-zero-trading.test.js` green, `t05` updated to `134`, `t10` updated for D2 Option A, `pricing-comps-completeness-rec4.test.js` green). Gated `npm run build` (`11.75s`) and `npm run deploy` succeeded: Worker `techtrek-outpost` Version ID **`f7e66b2f-91ac-441c-98a2-7909051b6a7e`**.
+- **Live read-only acceptance telemetry (zero real listings/prices/sales modified)**:
+  - **Marketplace Insights capability probe (`GET /api/comps/capabilities?force=1`)**: `browse: "available"`, `marketplace_insights: "unavailable"`, verbatim **`HTTP 400`** (`error_code: "invalid_scope"`, `"The requested scope is invalid, unknown, malformed, or exceeds the scope granted to the client"`), `sold_source: "unavailable"`, `subrequest_count: 1` (ceiling `3`).
+  - **Ari Lehman mask (`OP-260624-SR2B`, `336679216292`) single `POST /api/comps/refresh`**: `HTTP 200`, `status: "success"`, `query_text: "Ari Lehman Signed Mask Jason 1 Beckett"`, `upstream_total: 121`, `entries_count: 50`, `valid_count: 41`, `excluded_own_count: 0`, `median_landed: $38.97` (`p25: $31.98`, `p75: $40.48`), `position: "competitive"`, `benchmark_source: "active_browse"`, `floor_limited: true`, `suggested_price: $74.94`, `subrequest_count: 2` (ceiling `4`). Price remained `$39.00`.
+  - **Completeness summary (`GET /api/items/completeness?status=Listed`)**: `HTTP 200`, `total: 28` (non-bundle Listed), `avg_score: 57`, `by_grade: { Excellent: 0, Good: 0, "Needs Work": 7, Poor: 21 }`, `subrequest_count: 0`.
+  - **Attention `d1_only` run (`det_34070b1c-d9ce-43fa-a055-38aa8cc1dcc6`)**: `HTTP 200`, `rules_evaluated: 35`, `items_opened: 2`, `items_updated: 53`, `items_auto_resolved: 0`, `errors: []`, `subrequest_count: 0`.
+- **Guardrails verified intact**: `ari_price_after = 39`, `auction_items = 64`, `auction_sales = 23`, `ebay_auto_sync = 1`, `ebay_sync_interval_m = 30`, `comp_snaps = 1`, `market_comps = 50`, `landing/` untouched, `reprice-apply.js` untouched.
+

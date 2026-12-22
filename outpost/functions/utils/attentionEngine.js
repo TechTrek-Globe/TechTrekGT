@@ -16,6 +16,9 @@ import { buildAuditStatement, createOperationId } from './syncAudit.js';
 import { normalizeAuthenticatorForSnapshot, normalizeListingStatusForSnapshot } from './syncSnapshot.js';
 import { parseAttributesObject, buildEbayComparableState } from './syncPreview.js';
 import { toIsoUtc, parseUtcDate } from '../../src/utils/dateFormat.js';
+import { computeListingCompleteness, resolveItemPhotoInfo, getNonOverlappingSpecificsIssues } from './listingCompleteness.js';
+import { evaluatePricingGuidance } from './pricingComps.js';
+import { COMP_STALE_RULE_MIN_PRICE, COMP_STALE_DAYS } from './constants.js';
 
 export const ATTENTION_RULES = Object.freeze({
   // Critical
@@ -59,7 +62,12 @@ export const ATTENTION_RULES = Object.freeze({
   REFUND_NOT_REFLECTED_IN_OUTPOST: 'refund_not_reflected_in_outpost',
   OFFER_EXPIRING_SOON: 'offer_expiring_soon',
   SALE_FEE_DISCREPANCY: 'sale_fee_discrepancy',
-  UNMATCHED_EBAY_ORDER: 'unmatched_ebay_order'
+  UNMATCHED_EBAY_ORDER: 'unmatched_ebay_order',
+  // Recommendation #4 (Pricing Comps & Listing Completeness - severity 'info')
+  PRICE_ABOVE_MARKET: 'price_above_market',
+  PRICE_BELOW_MARKET: 'price_below_market',
+  COMP_SNAPSHOT_STALE: 'comp_snapshot_stale',
+  LISTING_SPECIFICS_INCOMPLETE: 'listing_specifics_incomplete'
 });
 
 export const RULE_LABELS = Object.freeze({
@@ -100,7 +108,11 @@ export const RULE_LABELS = Object.freeze({
   [ATTENTION_RULES.REFUND_NOT_REFLECTED_IN_OUTPOST]: 'Refund / Cancel Not Reflected in Outpost',
   [ATTENTION_RULES.OFFER_EXPIRING_SOON]: 'Buyer Offer Expiring Soon (<12h)',
   [ATTENTION_RULES.SALE_FEE_DISCREPANCY]: 'eBay Sale Fee or Label Discrepancy',
-  [ATTENTION_RULES.UNMATCHED_EBAY_ORDER]: 'Unmatched Paid eBay Order'
+  [ATTENTION_RULES.UNMATCHED_EBAY_ORDER]: 'Unmatched Paid eBay Order',
+  [ATTENTION_RULES.PRICE_ABOVE_MARKET]: 'Priced Above Market Comps',
+  [ATTENTION_RULES.PRICE_BELOW_MARKET]: 'Priced Below Market Comps',
+  [ATTENTION_RULES.COMP_SNAPSHOT_STALE]: 'Stale or Missing Pricing Comps',
+  [ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE]: 'Listing Specifics Incomplete'
 });
 
 const GROUPED_MEMBER_RULES = new Set([
@@ -110,7 +122,9 @@ const GROUPED_MEMBER_RULES = new Set([
   ATTENTION_RULES.AGING_LISTED_90D,
   ATTENTION_RULES.MISSING_CERT_ON_SIGNED,
   ATTENTION_RULES.MISSING_EBAY_TITLE,
-  ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT
+  ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT,
+  ATTENTION_RULES.COMP_SNAPSHOT_STALE,
+  ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE
 ]);
 
 const D1_ONLY_RULES = new Set([
@@ -143,7 +157,11 @@ const D1_ONLY_RULES = new Set([
   ATTENTION_RULES.REFUND_NOT_REFLECTED_IN_OUTPOST,
   ATTENTION_RULES.OFFER_EXPIRING_SOON,
   ATTENTION_RULES.SALE_FEE_DISCREPANCY,
-  ATTENTION_RULES.UNMATCHED_EBAY_ORDER
+  ATTENTION_RULES.UNMATCHED_EBAY_ORDER,
+  ATTENTION_RULES.PRICE_ABOVE_MARKET,
+  ATTENTION_RULES.PRICE_BELOW_MARKET,
+  ATTENTION_RULES.COMP_SNAPSHOT_STALE,
+  ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE
 ]);
 
 const POST_PULL_EBAY_RULES = new Set([
@@ -296,6 +314,10 @@ export function evaluateAttentionRules({
   opsRecons = [],
   opsTablesAvailable = false,
   opsRefreshError = null,
+  compSnapshots = [],
+  marketComps = [],
+  syncSnapshots = [],
+  compsTablesAvailable = false,
   mode = 'full',
   nowMs = Date.now()
 }) {
@@ -1524,6 +1546,216 @@ export function evaluateAttentionRules({
     }
   }
 
+  // ------------------------------------------------------------------
+  // 7. RECOMMENDATION #4: PRICING COMPS & LISTING COMPLETENESS (D1-only, 0 subrequests)
+  // ------------------------------------------------------------------
+  if (mode === 'full' || mode === 'd1_only') {
+    const syncSnapByItem = new Map();
+    for (const ss of syncSnapshots) {
+      if (ss?.item_id && !syncSnapByItem.has(ss.item_id)) {
+        syncSnapByItem.set(ss.item_id, safeJsonParse(ss.ebay_snapshot_json, null));
+      }
+    }
+
+    // 7a. listing_specifics_incomplete (always grouped, non-overlapping with Rec #2)
+    evaluatedRules.add(ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE);
+    const specificsRows = [];
+    for (const it of listedItems) {
+      if (it.bundle_parent_id) continue;
+      const photoInfo = resolveItemPhotoInfo(it, syncSnapByItem.get(it.id) || null);
+      const comp = computeListingCompleteness(it, { ...photoInfo, nowIso: new Date(nowMs).toISOString().replace(/\.000Z$/, 'Z') });
+      const issues = getNonOverlappingSpecificsIssues(comp);
+      if (issues.length > 0) {
+        specificsRows.push({
+          item_id: it.id,
+          sku: it.sku || null,
+          item_name: it.item_name || null,
+          score: comp.score,
+          grade: comp.grade,
+          photo_count: comp.photo_count,
+          photo_source: comp.photo_source,
+          missing_codes: issues
+        });
+      }
+    }
+    if (specificsRows.length > 0) {
+      specificsRows.sort((a, b) => a.score - b.score);
+      pushFinding({
+        rule: ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE,
+        severity: 'info',
+        fingerprint: `group:${ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE}`,
+        item_id: null,
+        title: `${specificsRows.length} Listed item(s) have incomplete listing specifics`,
+        evidence: {
+          grouped: true,
+          count: specificsRows.length,
+          items: specificsRows,
+          clears_when: 'Add category, required item specifics, condition descriptors, multi-photo gallery (>=4), or expand short descriptions.'
+        }
+      });
+    }
+
+    // 7b. Pricing comp rules (only when Migration 0026 table exists)
+    if (compsTablesAvailable) {
+      const latestCompByItem = new Map();
+      for (const snap of compSnapshots) {
+        if (!snap?.item_id) continue;
+        if (snap.status !== 'success' && snap.status !== 'empty') continue;
+        const prev = latestCompByItem.get(snap.item_id);
+        if (!prev || String(snap.fetched_at || '') > String(prev.fetched_at || '')) {
+          latestCompByItem.set(snap.item_id, snap);
+        }
+      }
+      const soldByItem = new Map();
+      for (const mc of marketComps) {
+        if (mc?.item_id && mc.source === 'ebay_sold' && Number(mc.is_valid) === 1) {
+          if (!soldByItem.has(mc.item_id)) soldByItem.set(mc.item_id, []);
+          soldByItem.get(mc.item_id).push(mc);
+        }
+      }
+
+      evaluatedRules.add(ATTENTION_RULES.PRICE_ABOVE_MARKET);
+      evaluatedRules.add(ATTENTION_RULES.PRICE_BELOW_MARKET);
+      evaluatedRules.add(ATTENTION_RULES.COMP_SNAPSHOT_STALE);
+
+      const aboveRows = [];
+      const belowRows = [];
+      const staleRows = [];
+
+      for (const it of listedItems) {
+        if (it.bundle_parent_id) continue;
+        const price = Number(it.current_list_price || 0);
+        const snap = latestCompByItem.get(it.id) || null;
+        const sold = soldByItem.get(it.id) || [];
+        const g = evaluatePricingGuidance({ item: it, activeSnapshot: snap, soldComps: sold, nowMs });
+
+        const snapAgeDays = snap?.fetched_at ? daysSince(snap.fetched_at, nowMs) : Infinity;
+        if (price >= COMP_STALE_RULE_MIN_PRICE && (!snap || snapAgeDays > COMP_STALE_DAYS)) {
+          staleRows.push({
+            item_id: it.id,
+            sku: it.sku || null,
+            item_name: it.item_name || null,
+            current_list_price: price,
+            last_fetched_at: snap?.fetched_at || null,
+            days_stale: Number.isFinite(snapAgeDays) ? snapAgeDays : null
+          });
+        }
+
+        const freshEnough = Boolean(snap && snap.status === 'success' && snapAgeDays <= COMP_STALE_DAYS);
+        const confidentEnough = g.confidence === 'high' || g.confidence === 'medium';
+        if (!freshEnough || !confidentEnough) continue;
+
+        const baseEvidence = {
+          item_id: it.id,
+          sku: it.sku || null,
+          item_name: it.item_name || null,
+          price: g.item_price,
+          item_landed: g.item_landed,
+          benchmark: g.benchmark,
+          benchmark_source: g.benchmark_source,
+          benchmark_label: g.benchmark_label,
+          valid_count: g.valid_count,
+          confidence: g.confidence,
+          delta_pct: g.delta_pct,
+          delta_dollars: g.delta_dollars,
+          floor: g.floor_price,
+          suggested_price: g.suggested_price,
+          floor_limited: g.floor_limited,
+          net_profit_now: g.net_profit_now,
+          net_profit_at_suggested: g.net_profit_at_suggested,
+          snapshot_id: g.snapshot_id,
+          fetched_at: g.fetched_at,
+          reprice_locked: g.reprice_locked,
+          deep_link: {
+            type: 'review_price_change',
+            item_id: it.id,
+            suggested_price: g.suggested_price
+          },
+          clears_when: 'Price returns within market band, item leaves Listed, or comp snapshot ages past 30 days.'
+        };
+
+        if (g.position === 'above_market') {
+          aboveRows.push(baseEvidence);
+        } else if (g.position === 'below_market') {
+          belowRows.push(baseEvidence);
+        }
+      }
+
+      if (aboveRows.length >= GROUP_SWITCH_THRESHOLD) {
+        pushFinding({
+          rule: ATTENTION_RULES.PRICE_ABOVE_MARKET,
+          severity: 'info',
+          fingerprint: `group:${ATTENTION_RULES.PRICE_ABOVE_MARKET}`,
+          item_id: null,
+          title: `${aboveRows.length} Listed item(s) priced above market comps (>+25%)`,
+          evidence: {
+            grouped: true,
+            mode: 'grouped',
+            count: aboveRows.length,
+            items: aboveRows,
+            clears_when: 'Adjust price or refresh comps.'
+          }
+        });
+      } else {
+        for (const row of aboveRows) {
+          pushFinding({
+            rule: ATTENTION_RULES.PRICE_ABOVE_MARKET,
+            severity: 'info',
+            fingerprint: `item:${ATTENTION_RULES.PRICE_ABOVE_MARKET}:${row.item_id}`,
+            item_id: row.item_id,
+            title: `${row.sku || row.item_id}: Priced at $${row.item_landed.toFixed(2)} vs $${row.benchmark.toFixed(2)} market (+${row.delta_pct}%)`,
+            evidence: { mode: 'per_item', ...row }
+          });
+        }
+      }
+
+      if (belowRows.length >= GROUP_SWITCH_THRESHOLD) {
+        pushFinding({
+          rule: ATTENTION_RULES.PRICE_BELOW_MARKET,
+          severity: 'info',
+          fingerprint: `group:${ATTENTION_RULES.PRICE_BELOW_MARKET}`,
+          item_id: null,
+          title: `${belowRows.length} Listed item(s) priced below market comps (<-20%)`,
+          evidence: {
+            grouped: true,
+            mode: 'grouped',
+            count: belowRows.length,
+            items: belowRows,
+            clears_when: 'Adjust price or refresh comps.'
+          }
+        });
+      } else {
+        for (const row of belowRows) {
+          pushFinding({
+            rule: ATTENTION_RULES.PRICE_BELOW_MARKET,
+            severity: 'info',
+            fingerprint: `item:${ATTENTION_RULES.PRICE_BELOW_MARKET}:${row.item_id}`,
+            item_id: row.item_id,
+            title: `${row.sku || row.item_id}: Priced at $${row.item_landed.toFixed(2)} vs $${row.benchmark.toFixed(2)} market (${row.delta_pct}%)`,
+            evidence: { mode: 'per_item', ...row }
+          });
+        }
+      }
+
+      if (staleRows.length > 0) {
+        staleRows.sort((a, b) => (b.current_list_price || 0) - (a.current_list_price || 0));
+        pushFinding({
+          rule: ATTENTION_RULES.COMP_SNAPSHOT_STALE,
+          severity: 'info',
+          fingerprint: `group:${ATTENTION_RULES.COMP_SNAPSHOT_STALE}`,
+          item_id: null,
+          title: `${staleRows.length} Listed item(s) ($25+) missing or stale pricing comps (>30d)`,
+          evidence: {
+            grouped: true,
+            count: staleRows.length,
+            items: staleRows,
+            clears_when: 'Refresh market comps (max 10 per batch).'
+          }
+        });
+      }
+    }
+  }
+
   return { findings, evaluatedRules };
 }
 
@@ -1740,6 +1972,35 @@ export async function runAttentionDetection(env, userId, options = {}) {
     }
   }
 
+  // 3c. Load Rec #4 comp snapshots, sold comps, and sync snapshot photo baselines (0 subrequests)
+  let compsTablesAvailable = false;
+  let compSnapshots = [];
+  let marketComps = [];
+  let syncSnapshots = [];
+  try {
+    const csRes = await db.prepare(
+      "SELECT * FROM item_comp_snapshots WHERE user_id = ? AND status IN ('success', 'empty') ORDER BY fetched_at DESC"
+    ).bind(userId).all();
+    compSnapshots = csRes?.results || [];
+    compsTablesAvailable = true;
+  } catch (csErr) {
+    if (!String(csErr?.message || '').includes('no such table')) {
+      errors.push({ stage: 'comp_snapshots_load', message: csErr?.message || 'Comp snapshots load failed' });
+    }
+  }
+  try {
+    const mcRes = await db.prepare(
+      "SELECT item_id, source, landed_cost, observed_at, created_at, is_valid, snapshot_id FROM market_comps WHERE user_id = ? AND source = 'ebay_sold' AND is_valid = 1"
+    ).bind(userId).all();
+    marketComps = mcRes?.results || [];
+  } catch (_) {}
+  try {
+    const ssRes = await db.prepare(
+      'SELECT item_id, ebay_snapshot_json FROM ebay_sync_snapshots WHERE user_id = ?'
+    ).bind(userId).all();
+    syncSnapshots = ssRes?.results || [];
+  } catch (_) {}
+
   // 4. Evaluate rules
   const { findings, evaluatedRules } = evaluateAttentionRules({
     items,
@@ -1758,6 +2019,10 @@ export async function runAttentionDetection(env, userId, options = {}) {
     opsRecons,
     opsTablesAvailable,
     opsRefreshError,
+    compSnapshots,
+    marketComps,
+    syncSnapshots,
+    compsTablesAvailable,
     mode,
     nowMs
   });
@@ -2020,14 +2285,24 @@ export async function runAttentionDetection(env, userId, options = {}) {
     if (!evaluatedRules.has(existing.rule)) continue;
     if (firedByFp.has(existing.fingerprint)) continue;
 
-    // Detect mode transition reason for missing_cert_on_signed / missing_ebay_title / description
+    // Detect mode transition reason for mode-switching rules
     const sameRuleFired = findings.filter(f => f.rule === existing.rule);
     let reason = `Condition cleared during ${trigger} detection run ${runId}.`;
+    let snapshotStaleCleared = false;
     if (sameRuleFired.length > 0) {
       const oldMode = existing.fingerprint.startsWith('group:') ? 'grouped' : 'per_item';
       const newMode = sameRuleFired[0].fingerprint.startsWith('group:') ? 'grouped' : 'per_item';
       if (oldMode !== newMode) {
         reason = `Mode transition (${oldMode} -> ${newMode}) during run ${runId}.`;
+      }
+    } else if (
+      (existing.rule === ATTENTION_RULES.PRICE_ABOVE_MARKET || existing.rule === ATTENTION_RULES.PRICE_BELOW_MARKET) &&
+      existing.item_id
+    ) {
+      const prevSnap = compSnapshots.find(s => s.item_id === existing.item_id);
+      if (!prevSnap || daysSince(prevSnap.fetched_at, nowMs) > COMP_STALE_DAYS) {
+        reason = 'snapshot_stale';
+        snapshotStaleCleared = true;
       }
     }
 
@@ -2037,6 +2312,7 @@ export async function runAttentionDetection(env, userId, options = {}) {
       rule: existing.rule,
       fingerprint: existing.fingerprint,
       cleared_reason: reason,
+      ...(snapshotStaleCleared ? { snapshot_stale: true } : {}),
       resolved_at: new Date(nowMs).toISOString().replace(/\.000Z$/, 'Z')
     };
 

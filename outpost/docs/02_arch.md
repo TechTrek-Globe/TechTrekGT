@@ -168,7 +168,7 @@ Outpost manages over 50 serverless endpoints organized into modular handler file
 - POST /api/attention/:id/snooze: Snoozes an item for 7/30 days (reason required for `muse_api`).
 - POST /api/attention/:id/reopen: Reopens a snoozed or dismissed item back to `open`.
 
-### 4.9 eBay Operations Handlers (Recommendation #3, Phase 3A - 12 routes, 129 total)
+### 4.9 eBay Operations Handlers (Recommendation #3, Phase 3A - 12 routes)
 - GET /api/ebay/operations/summary: Read-only D1 operational counts (needs to ship, overdue, open cases, fee drift, offers), latest funds snapshot, and API capabilities.
 - POST /api/ebay/operations/pull: Bounded REST pull (Fulfillment 90d orders, max 6 uncached tracking lookups, Finances 90d transactions, payouts, funds summary, and Post-Order API v2 `Authorization: IAF` probe). Stages Finances data and idempotently replaces `ebay_reconciliation_fee_lines` without overwriting `auction_sales` or `outpost_sync_settings.last_ebay_sync_at`.
 - GET /api/ebay/operations/orders: Filterable order fulfillment queue joined with `ebay_order_fulfillments` and Seller Hub deep links.
@@ -182,6 +182,13 @@ Outpost manages over 50 serverless endpoints organized into modular handler file
 - POST /api/ebay/operations/offers: Logs a manual or Muse API buyer Best Offer locally (audited).
 - PUT /api/ebay/operations/offers/:id: Updates local offer status, price, expiration, or notes (audited).
 
+### 4.10 Pricing Comps & Listing Completeness Handlers (Recommendation #4 - 5 routes, 134 total)
+- GET /api/comps/capabilities: Read-only capability check (`browse` vs `marketplace_insights`), KV-cached 24h (`?force=1` re-probes, max 3 subrequests). Fails loudly on `invalid_scope` / 403.
+- POST /api/comps/refresh: Native eBay Browse API (`item_summary/search`) active comp snapshot refresh (10m item cooldown unless `force: true`, max 4 subrequests). Supports ephemeral item-less mode when `query` is supplied without `item_id` (zero D1 writes). Retention keeps latest 5 snapshots per item and preserves manual/Muse comps (`snapshot_id IS NULL`). Audited as `pull_ebay_comps`.
+- POST /api/comps/refresh-batch: Bounded sequential batch refresh (max 10 items, `mode: 'stalest'` or explicit `item_ids`, 5m user cooldown, max 25 subrequests, reports `skipped_budget`). Also backs `POST /api/market-alerts/refresh-all`.
+- GET /api/comps/snapshots: Pure D1 read (0 subrequests) returning latest snapshots, entries, valid sold comps (90d), floor-safe guidance, completeness breakdown, and eBay Sold + Terapeak deep links.
+- GET /api/items/completeness: Pure D1 read (0 subrequests) using correlated `LIMIT 1` subqueries (zero row fan-out) to return deterministic 0-100 scores, grades, market positions, and portfolio summary.
+
 Worker Cron Trigger (`outpost/wrangler.jsonc`): `triggers.crons = ["0 10 * * *", "0 11 * * *"]` invokes `scheduled()` in `src/worker.js`, executing nightly Attention detection strictly at 6:00 AM `America/New_York` (DST-safe). Scheduled Pull (`ebay_auto_sync`) remains browser-driven in v1.
 
 ## 5. Database Infrastructure & Persistence Bindings
@@ -191,7 +198,7 @@ Outpost Tracker operates on its own dedicated Cloudflare D1 SQLite database (`ou
 - D1 Database Binding: DB mapped to `outpost-db` (ID: `c41ad6c7-26f1-4ca8-9af8-82990ccb4566`).
 - Durable Object: Bound to `RATE_LIMIT_DO` (class `RateLimitCounter`) with migration tag `v1-rate-limit-do` for distributed rate limiting.
 - Cloudflare KV: Bound to `RATE_LIMIT_KV` (ID: `12a9495ec88b45cdb492f1a63786066c`).
-- Structured Schema & Deep Relational Normalization (`outpost/auction-schema.sql`, Migrations 0011, 0022, 0023, 0024, and 0025): Manages 39 structured tables (including append-only `sync_audit` with SQLite immutability triggers, `sync_reconcile_runs`, `sync_reconcile_items` from Migration 0022, `ebay_sync_snapshots` from Migration 0023, `attention_items` and `detection_runs` from Migration 0024, and Recommendation #3 operational tables `ebay_orders`, `ebay_order_fulfillments`, `ebay_post_order_cases`, `ebay_payouts`, `ebay_funds_snapshots`, and `ebay_offers` from Migration 0025):
+- Structured Schema & Deep Relational Normalization (`outpost/auction-schema.sql`, Migrations 0011, 0022, 0023, 0024, 0025, and 0026): Manages 40 structured tables (including append-only `sync_audit` with SQLite immutability triggers, `sync_reconcile_runs`, `sync_reconcile_items` from Migration 0022, `ebay_sync_snapshots` from Migration 0023, `attention_items` and `detection_runs` from Migration 0024, Recommendation #3 operational tables `ebay_orders`, `ebay_order_fulfillments`, `ebay_post_order_cases`, `ebay_payouts`, `ebay_funds_snapshots`, and `ebay_offers` from Migration 0025, and Recommendation #4 `item_comp_snapshots` plus nullable `market_comps.snapshot_id` from Migration 0026):
   - Identity & Auth: `users`, `email_verifications`, `password_resets`
   - Inventory & Invoicing: `auction_invoices`, `auction_items`, `auction_sales`, `auction_comps`, `auction_platforms`, `auction_supplies`, `market_comps`, `auction_market_alerts`
   - Normalized Item Attributes (Migration 0011): `auction_item_images` (replaces `images` JSON array), `auction_item_specs` (replaces `specs` / `features` JSON blobs), `auction_item_platform_listings` (replaces `platform_listings` JSON blob)

@@ -252,3 +252,40 @@ export const CROSS_LISTING_PLATFORMS = Object.freeze([
   'Etsy',
   'Other'
 ]);
+
+// ---------------------------------------------------------------------------
+// PRICING COMPS & LISTING COMPLETENESS (Rec #4)
+// ---------------------------------------------------------------------------
+
+/**
+ * Title keywords that disqualify active Browse comps from memorabilia benchmarks.
+ */
+export const COMP_EXCLUDED_KEYWORDS = Object.freeze([
+  'reprint',
+  'facsimile',
+  'copy',
+  'replica',
+  'rp ',
+  'lot of'
+]);
+
+export const COMP_ABOVE_MARKET_PCT = 0.25;
+export const COMP_BELOW_MARKET_PCT = 0.20;
+export const COMP_MIN_DOLLAR_DELTA = 5;
+export const COMP_AGING_DAYS = 7;
+export const COMP_STALE_DAYS = 30;
+export const COMP_SOLD_WINDOW_DAYS = 90;
+export const COMP_STALE_RULE_MIN_PRICE = 25;
+export const COMP_SNAPSHOT_RETENTION = 5;
+export const COMP_REFRESH_ITEM_COOLDOWN_MS = 10 * 60 * 1000;
+export const COMP_REFRESH_BATCH_COOLDOWN_MS = 5 * 60 * 1000;
+export const COMP_BATCH_MAX_ITEMS = 10;
+export const COMP_SINGLE_SUBREQUEST_CEILING = 4;
+export const COMP_BATCH_SUBREQUEST_CEILING = 25;
+export const COMP_CAPABILITIES_SUBREQUEST_CEILING = 3;
+export const COMP_MIN_SOLD_BENCHMARK_COUNT = 3;
+export const COMP_MIN_ACTIVE_BENCHMARK_COUNT = 5;
+export const COMP_MIN_RELEVANCE_OVERLAP = 0.5;
+export const COMPLETENESS_POOR_THRESHOLD = 60;
+export const COMPLETENESS_NEEDS_WORK_THRESHOLD = 75;
+export const COMPLETENESS_EXCELLENT_THRESHOLD = 90;

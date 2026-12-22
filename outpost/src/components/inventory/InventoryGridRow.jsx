@@ -12,6 +12,7 @@ import { AUTHENTICATORS, getCertVerificationUrl } from '../../utils/certLookup';
 import { ITEM_CONDITIONS, PREP_STATUSES, FRAMING_STATUSES, SOURCE_VENDORS } from '../../utils/itemCategories';
 import { resolvePlatformSaleDefaults } from '../../utils/platformSaleDefaults';
 import { computeListingReadiness } from '../../utils/listingReadiness';
+import { useInventory } from '../../context/InventoryContext';
 import { daysBetween } from '../../../functions/utils/auction.js';
 
 function ItemThumbnailCell({ item, onShowTooltip, onHideTooltip, onClick }) {
@@ -72,6 +73,8 @@ export function InventoryGridRow({
   onShowTooltip,
   onHideTooltip
 }) {
+  let invCtx = null;
+  try { invCtx = useInventory(); } catch (_) {}
   const [updating, setUpdating] = useState(false);
   const [editingCert, setEditingCert] = useState(false);
   const [editingInvoiceRef, setEditingInvoiceRef] = useState(false);
@@ -379,8 +382,9 @@ export function InventoryGridRow({
           )}
           {!['Sold', 'Kept for Self', 'Returned'].includes(item.status) && (() => {
             const readiness = computeListingReadiness(item);
+            const compInfo = invCtx?.completenessMap?.[item.id] || null;
             return (
-              <div className="mt-1">
+              <div className="mt-1 flex items-center gap-1 flex-wrap">
                 <span
                   onMouseEnter={(e) => onShowTooltip && onShowTooltip('readiness', item, e)}
                   onMouseLeave={onHideTooltip}
@@ -394,6 +398,22 @@ export function InventoryGridRow({
                 >
                   {readiness.level === 'ready' ? 'Ready' : readiness.level === 'blocked' ? 'Block' : 'Prep'} {readiness.score}/{readiness.maxScore}
                 </span>
+                {compInfo && (
+                  <span
+                    title={`Listing Completeness: ${compInfo.score}/100 (${compInfo.grade})${compInfo.position && compInfo.position !== 'insufficient_data' ? ` | Market: ${compInfo.position.replace(/_/g, ' ')}` : ''}`}
+                    className={`inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-mono font-bold border ${
+                      compInfo.score >= 90
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : compInfo.score >= 75
+                        ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                        : compInfo.score >= 60
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                        : 'bg-red-500/15 text-red-300 border-red-500/30'
+                    }`}
+                  >
+                    Q:{compInfo.score}
+                  </span>
+                )}
               </div>
             );
           })()}

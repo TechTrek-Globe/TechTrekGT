@@ -11,8 +11,8 @@ import {
 } from '../src/worker.js';
 
 describe('T-05: Route Table & Route Shadowing Elimination', () => {
-  it('defines exactly 129 routes in the route table with explicit auth descriptors', () => {
-    assert.equal(ROUTES.length, 129, `Expected exactly 129 routes, found ${ROUTES.length}`);
+  it('defines exactly 134 routes in the route table with explicit auth descriptors', () => {
+    assert.equal(ROUTES.length, 134, `Expected exactly 134 routes, found ${ROUTES.length}`);
     for (const r of ROUTES) {
       assert.ok(r.method, `Route ${r.pattern} must specify HTTP method`);
       assert.ok(r.pattern, `Route must specify pattern`);
@@ -24,8 +24,8 @@ describe('T-05: Route Table & Route Shadowing Elimination', () => {
     }
   });
 
-  it('exports ROUTE_MANIFEST with 129 entries', () => {
-    assert.equal(ROUTE_MANIFEST.length, 129);
+  it('exports ROUTE_MANIFEST with 134 entries', () => {
+    assert.equal(ROUTE_MANIFEST.length, 134);
     for (const item of ROUTE_MANIFEST) {
       assert.ok(item.method);
       assert.ok(item.pattern);
@@ -52,6 +52,22 @@ describe('T-05: Route Table & Route Shadowing Elimination', () => {
       assert.equal(m.methodNotAllowed, false, `${method} ${path} should match`);
       assert.equal(m.route?.pattern, expectedPattern);
       assert.equal(m.route?.auth, 'session');
+    }
+  });
+
+  it('resolves Recommendation #4 pricing comps & completeness routes cleanly without shadowing', () => {
+    for (const [method, path, expectedPattern] of [
+      ['GET', '/api/comps/capabilities', '/api/comps/capabilities'],
+      ['POST', '/api/comps/refresh', '/api/comps/refresh'],
+      ['POST', '/api/comps/refresh-batch', '/api/comps/refresh-batch'],
+      ['GET', '/api/comps/snapshots', '/api/comps/snapshots'],
+      ['GET', '/api/items/completeness', '/api/items/completeness']
+    ]) {
+      const m = matchRoute(method, path);
+      assert.equal(m.methodNotAllowed, false, `${method} ${path} should match`);
+      assert.equal(m.route?.pattern, expectedPattern);
+      assert.equal(m.route?.auth, 'session');
+      assert.deepEqual(m.params, {});
     }
   });
 

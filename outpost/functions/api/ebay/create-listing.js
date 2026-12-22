@@ -1,5 +1,5 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
-import { getEbayUserToken, createEbayListing, reviseEbayListing } from './tokenHelper.js';
+import { getEbayUserToken, createEbayListing } from './tokenHelper.js';
 import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
 import { generateUniqueSku } from '../utils/sku.js';
 import { generateAiListingDetails } from '../ai/generate-ebay-details.js';
@@ -12,6 +12,16 @@ import {
   mergeAspectsWithDerived,
   findMissingRequiredAspects
 } from '../../utils/ebayAspects.js';
+import { SYNC_OPERATIONS, checkDuplicateItemConflicts, sha256Hex } from '../../utils/syncModel.js';
+import {
+  resolveActor,
+  createOperationId,
+  writeSyncAudit,
+  buildAuditStatement,
+  findIdempotentAudit,
+  extractIdempotencyKey,
+  extractEbayError
+} from '../../utils/syncAudit.js';
 
 const DESCRIPTOR_ID_PATTERN = /^\d{1,14}$/;
 const MAX_DESCRIPTOR_ENTRIES = 12;
@@ -103,12 +113,16 @@ export async function onRequestPost(context) {
     // 1. Authenticate user session
     const payload = await requireAuth(request, env);
     const userId = payload.userId;
+    const actor = resolveActor(request);
 
     const body = await request.json().catch(() => ({}));
     const itemId = String(body.item_id || body.id || '').trim();
     if (!itemId) {
       return err('item_id is required', 400);
     }
+    const idempotencyKey = extractIdempotencyKey(request, body);
+    const forceNew = body.force_new === true;
+    const confirmDuplicateListingId = String(body.confirm_duplicate_listing_id || '').trim();
 
     // 2. Fetch inventory item from D1
     const item = await env.DB.prepare(
@@ -117,6 +131,70 @@ export async function onRequestPost(context) {
 
     if (!item) {
       return err('Item not found in inventory', 404);
+    }
+
+    // Split Publish vs Push: existing listing ID must go through Push to eBay preview path,
+    // or require explicit confirm_duplicate_listing_id matching the existing listing ID.
+    const preExistingEbayId = item.ebay_listing_id ? String(item.ebay_listing_id).trim() : '';
+    if (preExistingEbayId) {
+      if (!forceNew) {
+        return ok({
+          success: false,
+          code: 'LISTING_ALREADY_EXISTS',
+          ebay_listing_id: preExistingEbayId,
+          error: `Item is already published as eBay listing ${preExistingEbayId}. Use Push to eBay (POST /api/ebay/sync-preview + POST /api/ebay/sync-apply or POST /api/ebay/revise-item with dry_run: true) to edit a live listing.`
+        }, 409);
+      }
+      if (confirmDuplicateListingId !== preExistingEbayId) {
+        return ok({
+          success: false,
+          code: 'DUPLICATE_LISTING_CONFIRM_REQUIRED',
+          ebay_listing_id: preExistingEbayId,
+          error: `Refusing to publish a duplicate listing: existing listing ID is ${preExistingEbayId}. Re-submit with confirm_duplicate_listing_id: "${preExistingEbayId}" to explicitly confirm creating a second listing.`
+        }, 409);
+      }
+    }
+
+    // Duplicate record guard across other items (same cert, listing ID, or SKU)
+    const dupCheck = await checkDuplicateItemConflicts(env.DB, userId, item);
+    if (dupCheck.blocked && !forceNew) {
+      return ok({
+        success: false,
+        code: 'DUPLICATE_RECORD_BLOCKED',
+        error: dupCheck.conflicts.map(c => c.message).join(' '),
+        conflicts: dupCheck.conflicts
+      }, 409);
+    }
+
+    // Idempotency check
+    const payloadHash = await sha256Hex({
+      operation: SYNC_OPERATIONS.PUBLISH_TO_EBAY,
+      item_id: itemId,
+      force_new: forceNew,
+      confirm_duplicate_listing_id: confirmDuplicateListingId || null,
+      title: body.title || null,
+      price: body.price ?? null,
+      category_id: body.category_id || null
+    });
+    if (idempotencyKey) {
+      const idem = await findIdempotentAudit(env, userId, SYNC_OPERATIONS.PUBLISH_TO_EBAY, idempotencyKey, payloadHash);
+      if (idem.status === 'mismatch') {
+        return ok({
+          success: false,
+          code: 'IDEMPOTENCY_KEY_CONFLICT',
+          error: 'idempotency_key was already used with a different payload.'
+        }, 409);
+      }
+      if (idem.status === 'replay') {
+        return ok({
+          success: true,
+          no_changes: true,
+          idempotent_replay: true,
+          operation_id: idem.row.operation_id,
+          listing_id: idem.row.ebay_listing_id,
+          message: 'Idempotent replay: listing was already published with this idempotency key.'
+        });
+      }
     }
 
     // 3. Resolve eBay OAuth access token
@@ -417,9 +495,8 @@ export async function onRequestPost(context) {
     };
 
     const existingEbayId = item.ebay_listing_id ? String(item.ebay_listing_id).trim() : '';
-    const forceNew = body.force_new === true;
 
-    if ((!existingEbayId || forceNew) && pictureUrls.length === 0) {
+    if (pictureUrls.length === 0) {
       return err('At least one item photo is required before publishing to eBay. Add an image to this item and try again.', 400);
     }
 
@@ -437,29 +514,56 @@ export async function onRequestPost(context) {
       }
     }
 
+    const operationId = createOperationId('pub');
+    // Audit INTENT before calling eBay Publish API
+    await writeSyncAudit(env, {
+      operation_id: operationId,
+      phase: 'intent',
+      user_id: userId,
+      item,
+      actor,
+      operation: SYNC_OPERATIONS.PUBLISH_TO_EBAY,
+      direction: 'outpost_to_ebay',
+      route: '/api/ebay/create-listing',
+      ebay_listing_id: existingEbayId || null,
+      idempotency_key: idempotencyKey,
+      payload_hash: payloadHash,
+      changes: [
+        { field: 'title', before: null, after: listingTitle },
+        { field: 'current_list_price', before: null, after: listingPrice }
+      ],
+      result: 'pending',
+      reversible: false,
+      irreversible_reason: 'Publishing a new eBay listing cannot be undone automatically.'
+    });
+
     let listingResult = null;
     try {
-      if (existingEbayId && !forceNew) {
-        try {
-          listingResult = await reviseEbayListing(env, accessToken, existingEbayId, listingPayload);
-        } catch (revErr) {
-          const code = String(revErr?.ebayErrorCode || '');
-          const msg = String(revErr?.message || '');
-          const isEndedOrMissing =
-            ['291', '17', '21916734', '21919028'].includes(code) ||
-            /has ended|listing has ended|cannot be revised|does not exist|invalid item id|cannot find|closed/i.test(msg);
-          if (!isEndedOrMissing) {
-            throw revErr;
-          }
-          console.warn(`[create-listing] Existing listing #${existingEbayId} ended/unavailable; publishing fresh listing:`, msg);
-          listingResult = await createEbayListing(env, accessToken, { ...listingPayload, ebayListingId: existingEbayId });
-          listingResult.action = 'republished';
-        }
-      } else {
-        listingResult = await createEbayListing(env, accessToken, listingPayload);
-      }
+      listingResult = await createEbayListing(env, accessToken, listingPayload);
     } catch (ebayErr) {
-      console.error('[create-listing] eBay API creation/revision failed:', ebayErr);
+      console.error('[create-listing] eBay API publish failed:', ebayErr);
+      const ebayErrorObj = extractEbayError(ebayErr);
+      await writeSyncAudit(env, {
+        operation_id: operationId,
+        phase: 'outcome',
+        user_id: userId,
+        item,
+        actor,
+        operation: SYNC_OPERATIONS.PUBLISH_TO_EBAY,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/create-listing',
+        ebay_listing_id: existingEbayId || null,
+        idempotency_key: idempotencyKey,
+        payload_hash: payloadHash,
+        changes: [
+          { field: 'title', before: null, after: listingTitle },
+          { field: 'current_list_price', before: null, after: listingPrice }
+        ],
+        result: 'failed',
+        ebay_error: ebayErrorObj,
+        reversible: false,
+        irreversible_reason: 'Publish failed on eBay.'
+      }).catch(() => {});
       const upstreamStatus = Number(ebayErr?.statusCode);
       const status = [400, 409, 422].includes(upstreamStatus) ? upstreamStatus : 502;
       const rawEbayErrors = Array.isArray(ebayErr?.ebayErrors) ? ebayErr.ebayErrors : [];
@@ -479,8 +583,8 @@ export async function onRequestPost(context) {
         ebayErr.message || 'Failed to publish listing on eBay.',
         status,
         ebayErrors.length > 0
-          ? { code: 'EBAY_PUBLISH_FAILED', details: { ebayErrors } }
-          : { code: 'EBAY_PUBLISH_FAILED' }
+          ? { code: 'EBAY_PUBLISH_FAILED', operation_id: operationId, details: { ebayErrors } }
+          : { code: 'EBAY_PUBLISH_FAILED', operation_id: operationId }
       );
     }
 
@@ -590,17 +694,68 @@ export async function onRequestPost(context) {
           userId,
           newEbayId,
           ebayUrl
-        )
+        ),
+
+        // Outcome audit row committed atomically with D1 updates
+        buildAuditStatement(env.DB, {
+          operation_id: operationId,
+          phase: 'outcome',
+          user_id: userId,
+          item,
+          actor,
+          operation: SYNC_OPERATIONS.PUBLISH_TO_EBAY,
+          direction: 'outpost_to_ebay',
+          route: '/api/ebay/create-listing',
+          ebay_listing_id: newEbayId,
+          ebay_offer_id: offerId,
+          ebay_inventory_sku: inventorySku,
+          idempotency_key: idempotencyKey,
+          payload_hash: payloadHash,
+          changes: [
+            { field: 'ebay_listing_id', before: existingEbayId || null, after: newEbayId },
+            { field: 'title', before: null, after: listingTitle },
+            { field: 'current_list_price', before: item.current_list_price, after: listingPrice }
+          ],
+          result: 'applied',
+          reversible: false,
+          irreversible_reason: 'Published eBay listing cannot be automatically un-published via undo.'
+        })
       ]);
     } catch (dbErr) {
       console.error('[create-listing] D1 persistence error after eBay listing created:', dbErr);
-      // Even if secondary DB cache fails, the listing is live on eBay
+      await writeSyncAudit(env, {
+        operation_id: operationId,
+        phase: 'outcome',
+        user_id: userId,
+        item,
+        actor,
+        operation: SYNC_OPERATIONS.PUBLISH_TO_EBAY,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/create-listing',
+        ebay_listing_id: newEbayId,
+        ebay_offer_id: offerId,
+        ebay_inventory_sku: inventorySku,
+        idempotency_key: idempotencyKey,
+        payload_hash: payloadHash,
+        changes: [
+          { field: 'ebay_listing_id', before: existingEbayId || null, after: newEbayId },
+          { field: 'title', before: null, after: listingTitle },
+          { field: 'current_list_price', before: item.current_list_price, after: listingPrice }
+        ],
+        result: 'partial',
+        ebay_error: { message: dbErr?.message || 'D1 persistence error after eBay listing created' },
+        reversible: false,
+        irreversible_reason: 'Listing is live on eBay but D1 sync failed; resolve divergence before retrying.'
+      }).catch(() => {});
       return ok({
-        success: true,
+        success: false,
+        partial_failure: true,
+        operation_id: operationId,
+        code: 'D1_SYNC_FAILED',
         listing_id: newEbayId,
         ebay_url: ebayUrl,
-        warning: 'Listing was created on eBay, but local database sync encountered an error. Run Sync to refresh.'
-      });
+        error: `Listing ${newEbayId} was published on eBay, but saving to Outpost D1 failed (${dbErr?.message || 'database error'}). Recorded as partial failure in audit log.`
+      }, 500);
     }
 
     const updatedItem = await env.DB.prepare(
@@ -609,6 +764,9 @@ export async function onRequestPost(context) {
 
     return ok({
       success: true,
+      operation: SYNC_OPERATIONS.PUBLISH_TO_EBAY,
+      operation_id: operationId,
+      direction: 'publish',
       action: listingResult.action || 'created',
       listing_id: newEbayId,
       ebay_url: ebayUrl,

@@ -1,6 +1,8 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { validateNonNegativeMoney, validatePercentage, validateSignedMoney } from '../../utils/auction.js';
 import { normalizeSaleInput, upsertSale } from '../../utils/sales.js';
+import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
+import { resolveActor, createOperationId, writeSyncAuditSafe } from '../../utils/syncAudit.js';
 
 // ============================================================
 // GET  /api/sales - list all sales with aggregates & item joins
@@ -305,8 +307,32 @@ export async function onRequestPost(context) {
       return err('Failed to finalize sale recording. Database state rolled back.', 500);
     }
 
+    const saleOpId = createOperationId('sale');
+    await writeSyncAuditSafe(env, {
+      operation_id: saleOpId,
+      phase: 'single',
+      user_id: payload.userId,
+      item,
+      actor: resolveActor(request),
+      operation: SYNC_OPERATIONS.SALE_CREATE,
+      direction: 'local_only',
+      route: 'POST /api/sales',
+      changes: [
+        { field: 'status', before: item.status, after: 'Sold' },
+        { field: 'sale_id', before: priorSale?.id || null, after: saleId },
+        { field: 'gross_sale_price', before: item.actual_sell_price, after: record.gross_sale_price },
+        { field: 'sale_date', before: item.date_sold, after: record.sale_date },
+        { field: 'platform', before: item.platform, after: record.platform },
+        { field: 'net_profit', before: null, after: record.net_profit }
+      ],
+      result: 'applied',
+      reversible: false,
+      irreversible_reason: 'Sale creation cannot be undone automatically.'
+    });
+
     return ok({
       success: true,
+      operation_id: saleOpId,
       sale: {
         id: saleId,
         item_id,

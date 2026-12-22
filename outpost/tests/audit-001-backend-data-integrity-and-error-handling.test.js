@@ -299,7 +299,8 @@ describe('[AUDIT-001] Backend Data Integrity and Compensating Rollback Audit', (
       },
       body: JSON.stringify({
         item_id: 'item-vscout-fail',
-        sale_price: 49.99
+        sale_price: 49.99,
+        sale_date: '2026-08-25'
       })
     });
 

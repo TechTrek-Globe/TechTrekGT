@@ -177,7 +177,7 @@ export function InventoryGridRow({
                 }
               }}
               disabled={updating}
-              title={item.ebay_listing_id ? `Sync with eBay #${item.ebay_listing_id} (orders, fees & live price)` : 'Update / refresh item details'}
+              title={item.ebay_listing_id ? `Pull from eBay #${item.ebay_listing_id} (preview diff)` : 'Refresh item details'}
               className={`w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center transition-all ${
                 updating
                   ? 'text-cyan-400 bg-cyan-500/20 animate-pulse'
@@ -521,9 +521,25 @@ export function InventoryGridRow({
                   </div>
                 </div>
                 {badge && (
-                  <span className={`px-1.5 py-0.5 rounded border text-[9px] font-bold flex-shrink-0 ${badge.cls}`}>
-                    {badge.text}
-                  </span>
+                  badge.text === 'Below floor' ? (
+                    <a
+                      href={`/outpost/attention?rule=price_below_floor&item_id=${encodeURIComponent(item.id)}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        e.preventDefault();
+                        window.history.pushState({}, '', `/outpost/attention?rule=price_below_floor&item_id=${encodeURIComponent(item.id)}`);
+                        window.dispatchEvent(new PopStateEvent('popstate'));
+                      }}
+                      className={`px-1.5 py-0.5 rounded border text-[9px] font-bold flex-shrink-0 hover:bg-red-500/25 ${badge.cls}`}
+                      title="Open in Attention Queue"
+                    >
+                      {badge.text}
+                    </a>
+                  ) : (
+                    <span className={`px-1.5 py-0.5 rounded border text-[9px] font-bold flex-shrink-0 ${badge.cls}`}>
+                      {badge.text}
+                    </span>
+                  )
                 )}
               </div>
             );

@@ -894,5 +894,239 @@ CREATE INDEX IF NOT EXISTS idx_auction_items_ebay_inventory_sku
   ON auction_items(ebay_inventory_sku)
   WHERE ebay_inventory_sku IS NOT NULL;
 
+-- ============================================================
+-- MIGRATION 0022: APPEND-ONLY SYNC AUDIT LOG & RECONCILE QUEUE
+-- ============================================================
+CREATE TABLE IF NOT EXISTS sync_audit (
+  id                  TEXT PRIMARY KEY,
+  operation_id        TEXT NOT NULL,
+  phase               TEXT NOT NULL DEFAULT 'single'
+                        CHECK(phase IN ('intent', 'outcome', 'single')),
+  user_id             TEXT NOT NULL,
+  item_id             TEXT,
+  sku_snapshot        TEXT,
+  title_snapshot      TEXT,
+  actor               TEXT NOT NULL
+                        CHECK(actor IN ('jon_ui', 'muse_api', 'system_job', 'ebay_webhook')),
+  operation           TEXT NOT NULL
+                        CHECK(
+                          length(operation) > 0
+                          AND substr(operation, 1, 1) GLOB '[a-z]'
+                          AND operation NOT GLOB '*[^a-z0-9_]*'
+                        ),
+  direction           TEXT NOT NULL
+                        CHECK(direction IN (
+                          'ebay_to_outpost',
+                          'outpost_to_ebay',
+                          'read_only',
+                          'local_only'
+                        )),
+  route               TEXT,
+  ebay_listing_id     TEXT,
+  ebay_offer_id       TEXT,
+  ebay_inventory_sku  TEXT,
+  preview_token       TEXT,
+  idempotency_key     TEXT,
+  payload_hash        TEXT,
+  changes_json        TEXT NOT NULL DEFAULT '[]',
+  result              TEXT NOT NULL
+                        CHECK(result IN ('pending', 'applied', 'no_changes', 'conflict', 'failed', 'partial')),
+  ebay_error_json     TEXT,
+  reversible          INTEGER NOT NULL DEFAULT 0,
+  irreversible_reason TEXT,
+  undo_of             TEXT,
+  notes               TEXT,
+  created_at          TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_audit_no_update
+BEFORE UPDATE ON sync_audit
+BEGIN
+  SELECT RAISE(ABORT, 'sync_audit is append-only and immutable');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_sync_audit_no_delete
+BEFORE DELETE ON sync_audit
+BEGIN
+  SELECT RAISE(ABORT, 'sync_audit is append-only and immutable');
+END;
+
+CREATE INDEX IF NOT EXISTS idx_sync_audit_item_history
+  ON sync_audit(user_id, item_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_sync_audit_global_activity
+  ON sync_audit(user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_sync_audit_operation_id
+  ON sync_audit(user_id, operation_id);
+
+CREATE INDEX IF NOT EXISTS idx_sync_audit_undo_of
+  ON sync_audit(user_id, undo_of)
+  WHERE undo_of IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_sync_audit_actor_op
+  ON sync_audit(user_id, actor, operation, created_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sync_audit_idempotency
+  ON sync_audit(user_id, operation, idempotency_key, phase)
+  WHERE idempotency_key IS NOT NULL AND idempotency_key != '';
+
+CREATE TABLE IF NOT EXISTS sync_reconcile_runs (
+  id                TEXT PRIMARY KEY,
+  user_id           TEXT NOT NULL,
+  actor             TEXT NOT NULL
+                      CHECK(actor IN ('jon_ui', 'muse_api', 'system_job', 'ebay_webhook')),
+  status            TEXT NOT NULL DEFAULT 'reviewed'
+                      CHECK(status IN ('running', 'reviewed', 'partial', 'completed', 'failed')),
+  total_items            INTEGER NOT NULL DEFAULT 0,
+  no_changes_count       INTEGER NOT NULL DEFAULT 0,
+  pull_count             INTEGER NOT NULL DEFAULT 0,
+  push_count             INTEGER NOT NULL DEFAULT 0,
+  conflict_count         INTEGER NOT NULL DEFAULT 0,
+  baseline_missing_count INTEGER NOT NULL DEFAULT 0,
+  dismissed_count        INTEGER NOT NULL DEFAULT 0,
+  error_count            INTEGER NOT NULL DEFAULT 0,
+  applied_count          INTEGER NOT NULL DEFAULT 0,
+  failed_count           INTEGER NOT NULL DEFAULT 0,
+  summary_json           TEXT,
+  started_at             TEXT NOT NULL DEFAULT (datetime('now')),
+  completed_at           TEXT,
+  updated_at             TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_reconcile_runs_user
+  ON sync_reconcile_runs(user_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS sync_reconcile_items (
+  id                 TEXT PRIMARY KEY,
+  run_id             TEXT NOT NULL,
+  user_id            TEXT NOT NULL,
+  item_id            TEXT NOT NULL,
+  sku_snapshot       TEXT,
+  title_snapshot     TEXT,
+  ebay_listing_id    TEXT,
+  outcome            TEXT NOT NULL
+                       CHECK(
+                         length(outcome) > 0
+                         AND substr(outcome, 1, 1) GLOB '[a-z]'
+                         AND outcome NOT GLOB '*[^a-z0-9_]*'
+                       ),
+  diff_json          TEXT,
+  field_summary_json TEXT,
+  preview_token      TEXT,
+  error_message      TEXT,
+  apply_status       TEXT NOT NULL DEFAULT 'pending'
+                       CHECK(apply_status IN ('pending', 'applying', 'applied', 'no_changes', 'conflict', 'failed', 'skipped', 'dismissed')),
+  apply_operation_id TEXT,
+  apply_error        TEXT,
+  applied_at         TEXT,
+  updated_at         TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (run_id) REFERENCES sync_reconcile_runs(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_sync_reconcile_items_run_item
+  ON sync_reconcile_items(run_id, item_id);
+
+CREATE INDEX IF NOT EXISTS idx_sync_reconcile_items_user_run
+  ON sync_reconcile_items(user_id, run_id, outcome);
+
+-- ============================================================
+-- MIGRATION 0023: LAST-SYNCED SNAPSHOT BASELINE
+-- ============================================================
+CREATE TABLE IF NOT EXISTS ebay_sync_snapshots (
+  id                        TEXT PRIMARY KEY,
+  user_id                   TEXT NOT NULL,
+  item_id                   TEXT NOT NULL,
+  ebay_listing_id           TEXT,
+  ebay_offer_id             TEXT,
+  ebay_inventory_sku        TEXT,
+  sku_snapshot              TEXT,
+  title_snapshot            TEXT,
+  outpost_snapshot_json     TEXT NOT NULL DEFAULT '{}',
+  ebay_snapshot_json        TEXT NOT NULL DEFAULT '{}',
+  outpost_field_hashes_json TEXT NOT NULL DEFAULT '{}',
+  ebay_field_hashes_json    TEXT NOT NULL DEFAULT '{}',
+  outpost_hash              TEXT NOT NULL,
+  ebay_hash                 TEXT NOT NULL,
+  baseline_established_at   TEXT NOT NULL DEFAULT (datetime('now')),
+  last_advanced_at          TEXT NOT NULL DEFAULT (datetime('now')),
+  last_operation_id         TEXT,
+  created_at                TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at                TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(user_id, item_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_ebay_sync_snapshots_user_listing
+  ON ebay_sync_snapshots(user_id, ebay_listing_id);
+
+CREATE INDEX IF NOT EXISTS idx_ebay_sync_snapshots_user_item
+  ON ebay_sync_snapshots(user_id, item_id);
+
+-- ============================================================
+-- MIGRATION 0024: UNIFIED ATTENTION QUEUE & DETECTION RUNS
+-- ============================================================
+CREATE TABLE IF NOT EXISTS attention_items (
+  id                  TEXT PRIMARY KEY,
+  user_id             TEXT NOT NULL,
+  rule                TEXT NOT NULL
+                        CHECK(
+                          length(rule) > 0
+                          AND substr(rule, 1, 1) GLOB '[a-z]'
+                          AND rule NOT GLOB '*[^a-z0-9_]*'
+                        ),
+  severity            TEXT NOT NULL
+                        CHECK(severity IN ('critical', 'warning', 'info')),
+  fingerprint         TEXT NOT NULL,
+  item_id             TEXT,
+  title               TEXT NOT NULL,
+  evidence_json       TEXT NOT NULL DEFAULT '{}',
+  status              TEXT NOT NULL DEFAULT 'open'
+                        CHECK(status IN ('open', 'snoozed', 'dismissed', 'resolved')),
+  first_seen_at       TEXT NOT NULL DEFAULT (datetime('now')),
+  last_seen_at        TEXT NOT NULL DEFAULT (datetime('now')),
+  occurrence_count    INTEGER NOT NULL DEFAULT 1,
+  snoozed_until       TEXT,
+  dismissed_reason    TEXT,
+  dismissed_by        TEXT
+                        CHECK(dismissed_by IS NULL OR dismissed_by IN ('jon_ui', 'muse_api', 'system_job', 'ebay_webhook')),
+  resolved_at         TEXT,
+  resolution_evidence TEXT,
+  created_at          TEXT NOT NULL DEFAULT (datetime('now')),
+  updated_at          TEXT NOT NULL DEFAULT (datetime('now')),
+  UNIQUE(user_id, fingerprint)
+);
+
+CREATE INDEX IF NOT EXISTS idx_attention_items_user_status_sev
+  ON attention_items(user_id, status, severity, first_seen_at ASC);
+
+CREATE INDEX IF NOT EXISTS idx_attention_items_user_rule_status
+  ON attention_items(user_id, rule, status);
+
+CREATE INDEX IF NOT EXISTS idx_attention_items_user_item
+  ON attention_items(user_id, item_id)
+  WHERE item_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_attention_items_snoozed_until
+  ON attention_items(user_id, snoozed_until)
+  WHERE status = 'snoozed' AND snoozed_until IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS detection_runs (
+  run_id              TEXT PRIMARY KEY,
+  user_id             TEXT NOT NULL,
+  trigger             TEXT NOT NULL
+                        CHECK(trigger IN ('nightly', 'manual', 'post_pull')),
+  started_at          TEXT NOT NULL DEFAULT (datetime('now')),
+  completed_at        TEXT,
+  rules_evaluated     INTEGER NOT NULL DEFAULT 0,
+  items_opened        INTEGER NOT NULL DEFAULT 0,
+  items_updated       INTEGER NOT NULL DEFAULT 0,
+  items_auto_resolved INTEGER NOT NULL DEFAULT 0,
+  errors_json         TEXT NOT NULL DEFAULT '[]',
+  subrequest_count    INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE INDEX IF NOT EXISTS idx_detection_runs_user_started
+  ON detection_runs(user_id, started_at DESC);
+
 
 

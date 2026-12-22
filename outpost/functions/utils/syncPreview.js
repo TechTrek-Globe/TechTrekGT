@@ -1,0 +1,1641 @@
+/**
+ * syncPreview.js - Unified diff preview, stale-preview guard, apply, and guarded undo engine.
+ *
+ * Used identically by the UI, Muse API, sync-item, revise-item, reprice-apply, bulk-update,
+ * reconcile-inventory, and sync-undo. Zero bypass paths.
+ */
+
+import {
+  SYNC_OPERATIONS,
+  OUTPOST_ONLY_SET,
+  EBAY_AUTHORITATIVE_SET,
+  PUSH_PROTECTED_SET,
+  canonicalizeJson,
+  valuesEqual,
+  sha256Hex,
+  createPreviewToken,
+  verifyPreviewToken,
+  evaluateFieldRiskFlags,
+  buildConfirmSummary,
+  makeDiffField,
+  checkDuplicateItemConflicts,
+  resolveItemEffectiveFloor
+} from './syncModel.js';
+import {
+  createOperationId,
+  writeSyncAudit,
+  buildAuditStatement,
+  findIdempotentAudit,
+  extractEbayError,
+  getAuditOperation,
+  findUndoRecordForOperation
+} from './syncAudit.js';
+import { advanceBaselineSafe } from './syncSnapshot.js';
+import {
+  getInventoryItemBySku,
+  getInventoryOffersBySku,
+  createOrReplaceInventoryItem,
+  updateOffer,
+  fetchEbayItemSnapshot,
+  normalizeHttps
+} from '../api/ebay/tokenHelper.js';
+
+export const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'format', 'status', 'listing'];
+export const INVENTORY_DESCRIPTION_MAX_CHARS = 4000;
+const MAX_ASPECT_VALUES_PER_NAME = 10;
+
+export const PULL_ALLOWED_DIRECT_FIELDS = new Set([
+  'listing_status',
+  'quantity',
+  'ebay_offer_id',
+  'ebay_listing_id',
+  'ebay_inventory_sku',
+  'ebay_promoted_rate',
+  'boost_pct',
+  'title',
+  'description',
+  'aspects',
+  'category_id',
+  'condition',
+  'cert_number',
+  'authenticator',
+  'athlete_person',
+  'sport_genre',
+  'size',
+  'current_list_price',
+  'buyer_shipping_cost',
+  'image_urls'
+]);
+
+export function parseAttributesObject(raw) {
+  if (raw == null || raw === '') return { ok: true, value: {} };
+  let parsed = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch (_) {
+      return { ok: false, value: {} };
+    }
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, value: {} };
+  }
+  return { ok: true, value: parsed };
+}
+
+export function canonicalAspectsJson(aspects) {
+  const source = aspects && typeof aspects === 'object' && !Array.isArray(aspects) ? aspects : {};
+  const sorted = {};
+  for (const key of Object.keys(source).sort()) sorted[key] = source[key];
+  return JSON.stringify(sorted);
+}
+
+export function normalizeRequestedAspects(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const normalized = {};
+  for (const [rawName, rawValue] of Object.entries(raw)) {
+    const name = String(rawName || '').trim();
+    if (!name) return null;
+    let values = null;
+    if (typeof rawValue === 'string') {
+      const value = rawValue.trim();
+      if (!value) return null;
+      values = [value];
+    } else if (Array.isArray(rawValue)) {
+      if (rawValue.length === 0) return null;
+      values = [];
+      for (const entry of rawValue) {
+        if (typeof entry !== 'string') return null;
+        const value = entry.trim();
+        if (!value) return null;
+        if (!values.includes(value)) values.push(value);
+      }
+      if (values.length === 0) return null;
+    } else {
+      return null;
+    }
+    normalized[name] = values.slice(0, MAX_ASPECT_VALUES_PER_NAME);
+  }
+  return normalized;
+}
+
+export function mergeAspects(liveAspects, requestedAspects) {
+  const safeLive = liveAspects && typeof liveAspects === 'object' && !Array.isArray(liveAspects) ? liveAspects : {};
+  const mergedAspects = { ...safeLive, ...requestedAspects };
+  const added = [];
+  const updated = [];
+  let unchanged = 0;
+  for (const name of Object.keys(mergedAspects)) {
+    if (!Object.prototype.hasOwnProperty.call(safeLive, name)) {
+      added.push(name);
+    } else if (JSON.stringify(safeLive[name]) !== JSON.stringify(mergedAspects[name])) {
+      updated.push(name);
+    } else {
+      unchanged += 1;
+    }
+  }
+  return { mergedAspects, added, updated, unchanged };
+}
+
+export function applyDescriptionReplace(liveDescription, pairs) {
+  let working = String(liveDescription || '');
+  const matches = [];
+  const warnings = [];
+  for (const pair of pairs) {
+    const count = working.split(pair.find).length - 1;
+    matches.push({ find: pair.find, replace: pair.replace, matches: count });
+    if (count > 0) {
+      working = working.split(pair.find).join(pair.replace);
+    } else {
+      warnings.push({
+        code: 'DESCRIPTION_REPLACE_NO_MATCH',
+        find: pair.find,
+        replace: pair.replace,
+        message: `No occurrences of "${pair.find}" found in the live description`
+      });
+    }
+  }
+  return { nextDescription: working, matches, warnings };
+}
+
+/**
+ * Normalizes an Outpost item row + parsed attributes into the comparable canonical snapshot.
+ */
+export function buildOutpostComparableState(item, attrs = {}) {
+  const rawImgs = Array.isArray(attrs.image_urls)
+    ? attrs.image_urls
+    : (item.image_url ? [item.image_url] : (attrs.ebay_image_url ? [attrs.ebay_image_url] : []));
+  const imageUrls = Array.from(new Set(rawImgs.map(u => normalizeHttps(u) || String(u || '').trim()).filter(Boolean)));
+  const aspects = attrs.ebay_aspects && typeof attrs.ebay_aspects === 'object' && !Array.isArray(attrs.ebay_aspects)
+    ? attrs.ebay_aspects
+    : {};
+  return {
+    // Internal item_name is NOT the eBay title: linked items compare strictly against attributes.ebay_title
+    // (seeded from live eBay title at baseline establishment). Unlisted items fall back to item_name.
+    title: String(attrs.ebay_title || '').trim() || (item.ebay_listing_id ? '' : String(item.item_name || '').trim()),
+    description: attrs.ebay_description != null ? String(attrs.ebay_description) : '',
+    aspects,
+    category_id: String(attrs.category_id || '').trim() || null,
+    condition: String(item.item_condition || attrs.condition || '').trim() || null,
+    cert_number: String(item.cert_number || '').trim() || null,
+    authenticator: String(item.authenticator || '').trim() || null,
+    athlete_person: String(item.athlete_person || '').trim() || null,
+    sport_genre: String(item.sport_genre || '').trim() || null,
+    size: String(attrs.size || '').trim() || null,
+    current_list_price: item.current_list_price != null && item.current_list_price !== '' ? Number(item.current_list_price) : null,
+    buyer_shipping_cost: item.buyer_shipping_cost != null ? Number(item.buyer_shipping_cost) : 0,
+    image_urls: imageUrls,
+    status: String(item.status || '').trim() || null,
+    listing_status: String(item.listing_status || '').trim() || null,
+    quantity: item.quantity != null ? Number(item.quantity) : 1,
+    quantity_sold: 0,
+    ebay_offer_id: String(item.ebay_offer_id || '').trim() || null,
+    ebay_listing_id: String(item.ebay_listing_id || '').trim() || null,
+    ebay_inventory_sku: String(item.ebay_inventory_sku || '').trim() || null,
+    ebay_promoted_rate: item.ebay_promoted_rate != null ? Number(item.ebay_promoted_rate) : 0,
+    boost_pct: item.boost_pct != null ? Number(item.boost_pct) : 0,
+    // Outpost-only fields (never overwritten by pull; included only for visibility/protection notice)
+    unit_price: item.unit_price != null ? Number(item.unit_price) : null,
+    true_total_cost: item.true_total_cost != null ? Number(item.true_total_cost) : null,
+    addon_cost: item.addon_cost != null ? Number(item.addon_cost) : 0,
+    floor_price: item.floor_price != null ? Number(item.floor_price) : null,
+    min_sell_price: item.min_sell_price != null ? Number(item.min_sell_price) : null,
+    target_margin_pct: item.target_margin_pct != null ? Number(item.target_margin_pct) : null,
+    target_net: attrs.target_net != null ? Number(attrs.target_net) : null,
+    est_shipping_cost: item.est_shipping_cost != null ? Number(item.est_shipping_cost) : null,
+    storage_location: item.storage_location || null,
+    notes: item.notes || null,
+    condition_notes: item.condition_notes || null,
+    cert_verified: Boolean(item.cert_verified)
+  };
+}
+
+/**
+ * Extracts first value from an eBay aspects map matching any of the candidate keys.
+ */
+function pickAspect(aspects, keys = []) {
+  if (!aspects || typeof aspects !== 'object') return null;
+  const lower = {};
+  for (const [k, v] of Object.entries(aspects)) {
+    lower[k.toLowerCase().trim()] = Array.isArray(v) ? String(v[0] || '').trim() : String(v || '').trim();
+  }
+  for (const k of keys) {
+    const hit = lower[k.toLowerCase().trim()];
+    if (hit) return hit;
+  }
+  return null;
+}
+
+/**
+ * Normalizes live Sell Inventory Item + Offer into the canonical comparable snapshot.
+ */
+export function buildEbayComparableState(liveInventory, liveOffer, fallbackListing = null) {
+  const product = liveInventory?.product && typeof liveInventory.product === 'object' ? liveInventory.product : {};
+  const aspects = product.aspects && typeof product.aspects === 'object' && !Array.isArray(product.aspects)
+    ? product.aspects
+    : {};
+  const rawOfferPrice = liveOffer?.pricingSummary?.price?.value;
+  const price = rawOfferPrice != null && rawOfferPrice !== ''
+    ? Number(rawOfferPrice)
+    : (fallbackListing?.price != null ? Number(fallbackListing.price) : null);
+
+  const availQty = liveOffer?.availableQuantity != null
+    ? Number(liveOffer.availableQuantity)
+    : (liveInventory?.availability?.shipToLocationAvailability?.quantity != null
+      ? Number(liveInventory.availability.shipToLocationAvailability.quantity)
+      : (fallbackListing?.quantity != null ? Number(fallbackListing.quantity) : null));
+
+  const qtySold = Number(liveOffer?.listing?.soldQuantity ?? fallbackListing?.quantity_sold ?? 0) || 0;
+  const rawOfferStatus = String(liveOffer?.status || '').toUpperCase();
+  const rawListingStatus = String(liveOffer?.listing?.listingStatus || fallbackListing?.status || '').toUpperCase();
+  let listingStatus = null;
+  if (rawListingStatus === 'ACTIVE' || (!rawListingStatus && rawOfferStatus === 'PUBLISHED')) {
+    listingStatus = 'Active';
+  } else if (rawListingStatus === 'ENDED' || rawListingStatus === 'COMPLETED' || rawListingStatus === 'UNSOLD') {
+    listingStatus = 'Ended';
+  } else if (rawListingStatus === 'OUT_OF_STOCK') {
+    listingStatus = 'Out of Stock';
+  } else if (rawOfferStatus) {
+    listingStatus = rawOfferStatus === 'UNPUBLISHED' ? 'Draft' : rawOfferStatus;
+  } else if (fallbackListing?.status) {
+    listingStatus = String(fallbackListing.status);
+  }
+
+  const rawImgs = Array.isArray(product.imageUrls) && product.imageUrls.length > 0
+    ? product.imageUrls
+    : (fallbackListing?.image_url ? [fallbackListing.image_url] : []);
+  const imageUrls = Array.from(new Set(rawImgs.map(u => normalizeHttps(u) || String(u || '').trim()).filter(Boolean)));
+
+  const buyerShipping = fallbackListing?.buyer_shipping_cost != null
+    ? Number(fallbackListing.buyer_shipping_cost)
+    : null;
+
+  const promotedRate = fallbackListing?.promoted_rate != null
+    ? Number(fallbackListing.promoted_rate)
+    : null;
+
+  const fetchSource = liveInventory && liveOffer
+    ? 'sell_inventory_item_and_offer'
+    : (liveOffer
+      ? 'sell_inventory_offer_only'
+      : (liveInventory ? 'sell_inventory_item_only' : 'active_listing_fallback'));
+  const fetchedAt = new Date().toISOString().replace(/\.000Z$/, 'Z');
+
+  return {
+    title: String(product.title || fallbackListing?.title || '').trim(),
+    description: String(liveOffer?.listingDescription || product.description || ''),
+    aspects,
+    category_id: String(liveOffer?.categoryId || fallbackListing?.category_id || '').trim() || null,
+    condition: String(liveInventory?.condition || fallbackListing?.condition || '').trim() || null,
+    cert_number: pickAspect(aspects, ['Certification Number', 'Certificate Number', 'Cert Number', 'Cert #']),
+    authenticator: pickAspect(aspects, ['Autograph Authentication', 'Authentication', 'Authenticator', 'Professional Grader']),
+    athlete_person: pickAspect(aspects, ['Player/Athlete', 'Player', 'Athlete', 'Signer', 'Autographed By']),
+    sport_genre: pickAspect(aspects, ['Sport', 'Genre']),
+    size: pickAspect(aspects, ['Size', 'US Size', 'Jersey Size']),
+    current_list_price: Number.isFinite(price) ? price : null,
+    buyer_shipping_cost: Number.isFinite(buyerShipping) ? buyerShipping : null,
+    image_urls: imageUrls,
+    listing_status: listingStatus,
+    raw_listing_status: rawListingStatus || rawOfferStatus || null,
+    quantity: Number.isFinite(availQty) ? availQty : null,
+    quantity_sold: qtySold,
+    ebay_offer_id: liveOffer?.offerId ? String(liveOffer.offerId) : null,
+    ebay_listing_id: liveOffer?.listing?.listingId
+      ? String(liveOffer.listing.listingId)
+      : (fallbackListing?.listing_id ? String(fallbackListing.listing_id) : null),
+    ebay_inventory_sku: liveInventory?.sku
+      ? String(liveInventory.sku)
+      : (liveOffer?.sku ? String(liveOffer.sku) : (fallbackListing?.sku ? String(fallbackListing.sku) : null)),
+    ebay_promoted_rate: Number.isFinite(promotedRate) ? promotedRate : null,
+    boost_pct: Number.isFinite(promotedRate) ? Number((promotedRate / 100).toFixed(4)) : null,
+    _fetch_meta: {
+      fetch_source: fetchSource,
+      fetched_at: fetchedAt,
+      has_inventory: Boolean(liveInventory),
+      has_offer: Boolean(liveOffer)
+    }
+  };
+}
+
+/**
+ * Fetches live Sell Inventory item + matching offer from eBay (GET only).
+ * Propagates transient/limit errors (429, 503, 504, timeout, subrequest cap) loudly
+ * so callers never silently degrade a real error into a stripped fallback snapshot.
+ */
+export async function fetchLiveEbayState(env, accessToken, item) {
+  const listingId = String(item.ebay_listing_id || '').trim();
+  const skuCandidates = Array.from(new Set([
+    String(item.ebay_inventory_sku || '').trim(),
+    String(item.sku || '').trim()
+  ].filter(Boolean)));
+
+  let liveInventory = null;
+  let liveOffer = null;
+  let matchedSku = skuCandidates[0] || null;
+  let liveOffers = [];
+
+  for (const sku of skuCandidates) {
+    try {
+      const offers = await getInventoryOffersBySku(env, accessToken, sku);
+      const list = Array.isArray(offers) ? offers : [];
+      const found = (item.ebay_offer_id && list.find(o => String(o?.offerId) === String(item.ebay_offer_id)))
+        || (listingId && list.find(o => String(o?.listing?.listingId || '') === listingId))
+        || null;
+      if (found) {
+        liveOffer = found;
+        liveOffers = list;
+        matchedSku = String(found.sku || sku).trim();
+        break;
+      }
+      if (list.length > 0 && liveOffers.length === 0) liveOffers = list;
+    } catch (e) {
+      if (e?.statusCode === 404) continue;
+      throw e;
+    }
+  }
+
+  if (matchedSku) {
+    try {
+      liveInventory = await getInventoryItemBySku(env, accessToken, matchedSku);
+    } catch (e) {
+      if (e?.statusCode !== 404) throw e;
+    }
+  }
+
+  return {
+    liveInventory,
+    liveOffer,
+    liveOffers,
+    matchedSku,
+    fetchSource: liveInventory && liveOffer
+      ? 'sell_inventory_item_and_offer'
+      : (liveOffer ? 'sell_inventory_offer_only' : (liveInventory ? 'sell_inventory_item_only' : 'not_found')),
+    fetchedAt: new Date().toISOString().replace(/\.000Z$/, 'Z')
+  };
+}
+
+/**
+ * Computes hashes of both comparable sides for stale-preview detection.
+ */
+export async function computeSideHashes(outpostState, ebayState) {
+  const outpostComparable = {
+    title: outpostState.title,
+    description: outpostState.description,
+    aspects: outpostState.aspects,
+    category_id: outpostState.category_id,
+    condition: outpostState.condition,
+    cert_number: outpostState.cert_number,
+    authenticator: outpostState.authenticator,
+    athlete_person: outpostState.athlete_person,
+    sport_genre: outpostState.sport_genre,
+    size: outpostState.size,
+    current_list_price: outpostState.current_list_price,
+    buyer_shipping_cost: outpostState.buyer_shipping_cost,
+    image_urls: outpostState.image_urls,
+    status: outpostState.status,
+    listing_status: outpostState.listing_status,
+    quantity: outpostState.quantity,
+    ebay_offer_id: outpostState.ebay_offer_id,
+    ebay_listing_id: outpostState.ebay_listing_id,
+    ebay_inventory_sku: outpostState.ebay_inventory_sku,
+    ebay_promoted_rate: outpostState.ebay_promoted_rate,
+    notes: outpostState.notes,
+    storage_location: outpostState.storage_location,
+    min_sell_price: outpostState.min_sell_price
+  };
+  const ebayComparable = {
+    title: ebayState.title,
+    description: ebayState.description,
+    aspects: ebayState.aspects,
+    category_id: ebayState.category_id,
+    condition: ebayState.condition,
+    cert_number: ebayState.cert_number,
+    authenticator: ebayState.authenticator,
+    athlete_person: ebayState.athlete_person,
+    sport_genre: ebayState.sport_genre,
+    size: ebayState.size,
+    current_list_price: ebayState.current_list_price,
+    buyer_shipping_cost: ebayState.buyer_shipping_cost,
+    image_urls: ebayState.image_urls,
+    listing_status: ebayState.listing_status,
+    raw_listing_status: ebayState.raw_listing_status,
+    quantity: ebayState.quantity,
+    quantity_sold: ebayState.quantity_sold,
+    ebay_offer_id: ebayState.ebay_offer_id,
+    ebay_listing_id: ebayState.ebay_listing_id,
+    ebay_inventory_sku: ebayState.ebay_inventory_sku,
+    ebay_promoted_rate: ebayState.ebay_promoted_rate
+  };
+  const [outpostHash, ebayHash] = await Promise.all([
+    sha256Hex(outpostComparable),
+    sha256Hex(ebayComparable)
+  ]);
+  return { outpostHash, ebayHash };
+}
+
+/**
+ * Builds the read-only PULL preview diff (eBay -> Outpost).
+ * Outpost-only fields are returned strictly in `protected_fields` and NEVER in `fields` changes.
+ */
+export async function buildPullPreview({ env, userId, actor, item, liveInventory, liveOffer, fallbackListing = null, selectedFields = null }) {
+  const attrsParsed = parseAttributesObject(item.attributes);
+  const outpostState = buildOutpostComparableState(item, attrsParsed.value);
+  const ebayState = buildEbayComparableState(liveInventory, liveOffer, fallbackListing);
+  const dupCheck = await checkDuplicateItemConflicts(env.DB, userId, item);
+  const effectiveFloor = resolveItemEffectiveFloor(item);
+
+  const candidateFields = [
+    'listing_status',
+    'quantity',
+    'quantity_sold',
+    'ebay_offer_id',
+    'ebay_listing_id',
+    'ebay_inventory_sku',
+    'ebay_promoted_rate',
+    'title',
+    'description',
+    'aspects',
+    'category_id',
+    'condition',
+    'cert_number',
+    'authenticator',
+    'athlete_person',
+    'sport_genre',
+    'size',
+    'current_list_price',
+    'buyer_shipping_cost',
+    'image_urls'
+  ];
+
+  const selectedSet = Array.isArray(selectedFields)
+    ? new Set(selectedFields.map(String).filter(f => !OUTPOST_ONLY_SET.has(f) && PULL_ALLOWED_DIRECT_FIELDS.has(f)))
+    : null;
+
+  const fields = [];
+  const allRiskFlags = [];
+
+  for (const field of candidateFields) {
+    const outpostVal = outpostState[field];
+    const ebayVal = ebayState[field];
+    const isNullOnEbay = ebayVal === null || ebayVal === undefined || (Array.isArray(ebayVal) && ebayVal.length === 0) || (field === 'aspects' && Object.keys(ebayVal || {}).length === 0);
+    if (isNullOnEbay && field !== 'quantity_sold' && field !== 'listing_status') {
+      continue;
+    }
+
+    const riskFlags = evaluateFieldRiskFlags(field, {
+      outpostValue: outpostVal,
+      ebayValue: ebayVal,
+      proposedValue: ebayVal,
+      effectiveFloor,
+      outpostStatus: outpostState.status,
+      ebayListingStatus: ebayState.raw_listing_status || ebayState.listing_status,
+      ebayQtySold: ebayState.quantity_sold
+    });
+
+    const isStatusSoldConflict = (field === 'listing_status' || field === 'quantity_sold') &&
+      riskFlags.some(f => f.code === 'status_conflict');
+    const isCertConflict = field === 'cert_number' && riskFlags.some(f => f.code === 'cert_mismatch');
+    const isSharedDiff = !EBAY_AUTHORITATIVE_SET.has(field) && !valuesEqual(outpostVal, ebayVal);
+    const conflict = Boolean(isStatusSoldConflict || isCertConflict);
+
+    // Safe defaults on pull:
+    // - eBay-authoritative fields default selected when changed and not a sold/ended status conflict
+    // - Shared fields default UNSELECTED so cert/title/price/aspects always require explicit choice
+    // - Outpost-only fields are never included as changeable
+    let defaultSelected = false;
+    if (selectedSet) {
+      defaultSelected = selectedSet.has(field) && !valuesEqual(outpostVal, ebayVal) && !isStatusSoldConflict && field !== 'quantity_sold';
+    } else if (!conflict && !valuesEqual(outpostVal, ebayVal) && EBAY_AUTHORITATIVE_SET.has(field) && field !== 'quantity_sold') {
+      defaultSelected = true;
+    }
+
+    const entry = makeDiffField({
+      field,
+      outpost_value: outpostVal,
+      ebay_value: ebayVal,
+      proposed_value: ebayVal,
+      winning_side: conflict ? 'conflict' : (isSharedDiff ? 'conflict' : (valuesEqual(outpostVal, ebayVal) ? 'none' : 'ebay')),
+      direction: 'pull',
+      risk_flags: riskFlags,
+      conflict,
+      default_selected: defaultSelected
+    });
+
+    if (field === 'current_list_price' && entry.risk_flags.length > 0) {
+      allRiskFlags.push(...entry.risk_flags);
+    } else if (riskFlags.length > 0) {
+      allRiskFlags.push(...riskFlags);
+    }
+    fields.push(entry);
+  }
+
+  // Explicitly surface status conflict row when Outpost says Listed and eBay ended/sold
+  const statusRisk = evaluateFieldRiskFlags('status', {
+    outpostStatus: outpostState.status,
+    ebayListingStatus: ebayState.raw_listing_status || ebayState.listing_status,
+    ebayQtySold: ebayState.quantity_sold
+  });
+  if (statusRisk.length > 0) {
+    allRiskFlags.push(...statusRisk);
+  }
+
+  const protectedFields = [
+    'unit_price',
+    'true_total_cost',
+    'addon_cost',
+    'floor_price',
+    'min_sell_price',
+    'target_margin_pct',
+    'target_net',
+    'est_shipping_cost',
+    'storage_location',
+    'notes',
+    'condition_notes',
+    'cert_verified'
+  ].map(f => ({
+    field: f,
+    outpost_value: outpostState[f],
+    protected: true,
+    ownership: 'outpost_only'
+  }));
+
+  const changedFields = fields.filter(f => f.changed);
+  const selectedForApply = changedFields.filter(f => f.default_selected).map(f => f.field);
+  const conflicts = [
+    ...dupCheck.conflicts,
+    ...fields.filter(f => f.conflict).map(f => ({
+      type: f.field === 'cert_number' ? 'cert_mismatch' : 'status_conflict',
+      field: f.field,
+      outpost_value: f.outpost_value,
+      ebay_value: f.ebay_value,
+      message: f.risk_flags.map(r => r.message).join(' ') || `Conflict on ${f.label}`
+    }))
+  ];
+
+  // Sale conflict prompt (TUBR safeguard): never auto-create a sale or invent price/date
+  const saleConflict = (outpostState.status === 'Listed' && (
+    ['ENDED', 'COMPLETED', 'OUT_OF_STOCK', 'UNSOLD'].includes(String(ebayState.raw_listing_status || '').toUpperCase()) ||
+    Number(ebayState.quantity_sold || 0) > 0
+  ))
+    ? {
+      requires_confirmation: true,
+      requires_real_sale_data: Number(ebayState.quantity_sold || 0) > 0,
+      message: Number(ebayState.quantity_sold || 0) > 0
+        ? `eBay reports ${ebayState.quantity_sold} sold, Outpost says Listed. Mark Sold? Requires real sale price, shipping, date, and order ID.`
+        : 'eBay listing ended, Outpost says Listed. Mark Sold or Unsold? Confirm with real sale data if sold.'
+    }
+    : null;
+
+  const { outpostHash, ebayHash } = await computeSideHashes(outpostState, ebayState);
+  const payloadHash = await sha256Hex({
+    direction: 'pull',
+    selected_fields: selectedSet ? [...selectedSet].sort() : selectedForApply
+  });
+  const previewToken = await createPreviewToken(env, {
+    item_id: item.id,
+    user_id: userId,
+    actor,
+    direction: 'pull',
+    operation: SYNC_OPERATIONS.PULL_FROM_EBAY,
+    payload_hash: payloadHash,
+    selected_fields: selectedSet ? [...selectedSet].sort() : selectedForApply,
+    outpost_hash: outpostHash,
+    ebay_hash: ebayHash
+  });
+
+  const summary = buildConfirmSummary({
+    operation: SYNC_OPERATIONS.PULL_FROM_EBAY,
+    listingId: ebayState.ebay_listing_id || item.ebay_listing_id,
+    changedFields: selectedForApply,
+    unchangedProtected: ['Cost, floor, target net, notes, and storage location']
+  });
+
+  return {
+    success: true,
+    operation: SYNC_OPERATIONS.PULL_FROM_EBAY,
+    direction: 'pull',
+    item_id: item.id,
+    sku: item.sku || null,
+    title: item.item_name || null,
+    ebay_listing_id: ebayState.ebay_listing_id || item.ebay_listing_id || null,
+    ebay_offer_id: ebayState.ebay_offer_id || item.ebay_offer_id || null,
+    ebay_inventory_sku: ebayState.ebay_inventory_sku || item.ebay_inventory_sku || null,
+    actor,
+    preview_token: previewToken,
+    payload_hash: payloadHash,
+    outpost_hash: outpostHash,
+    ebay_hash: ebayHash,
+    confirm_summary: summary,
+    blocked_by_duplicate: dupCheck.blocked,
+    duplicate_conflicts: dupCheck.conflicts,
+    sale_conflict: saleConflict,
+    conflicts,
+    risk_flags: allRiskFlags,
+    fields,
+    changed_fields: changedFields,
+    unchanged_fields: fields.filter(f => !f.changed),
+    protected_fields: protectedFields,
+    selected_fields_default: selectedForApply,
+    no_changes: changedFields.length === 0
+  };
+}
+
+/**
+ * Builds the read-only PUSH preview diff (Outpost -> eBay).
+ * Preserves revise-item diff semantics (`description_replace`, `aspects` merge, 4000-char guard, weight drop).
+ * Push-protected fields (price, quantity, shipping, photos) default UNCHECKED unless explicitly included.
+ */
+export async function buildPushPreview({
+  env,
+  userId,
+  actor,
+  item,
+  liveInventory,
+  liveOffer,
+  patch = {},
+  selectedFields = null
+}) {
+  const attrsParsed = parseAttributesObject(item.attributes);
+  const outpostState = buildOutpostComparableState(item, attrsParsed.value);
+  const ebayState = buildEbayComparableState(liveInventory, liveOffer);
+  const dupCheck = await checkDuplicateItemConflicts(env.DB, userId, item);
+  const effectiveFloor = resolveItemEffectiveFloor(item);
+
+  const hasTitle = patch.title !== undefined;
+  const hasDescription = patch.description !== undefined;
+  const hasDescriptionReplace = patch.description_replace !== undefined;
+  const hasAspects = patch.aspects !== undefined;
+  const hasPrice = patch.current_list_price !== undefined || patch.price !== undefined;
+  const hasQuantity = patch.quantity !== undefined;
+  const hasPhotos = patch.image_urls !== undefined;
+
+  const liveTitle = String(liveInventory?.product?.title || '').trim();
+  const requestedTitle = hasTitle ? String(patch.title || '').trim() : liveTitle;
+
+  const liveDescription = String(liveOffer?.listingDescription || liveInventory?.product?.description || '');
+  let nextDescription = liveDescription;
+  let descriptionMatches = [];
+  const warnings = [];
+  if (hasDescription) {
+    nextDescription = String(patch.description ?? '');
+  } else if (hasDescriptionReplace && Array.isArray(patch.description_replace)) {
+    const applied = applyDescriptionReplace(liveDescription, patch.description_replace);
+    nextDescription = applied.nextDescription;
+    descriptionMatches = applied.matches;
+    warnings.push(...applied.warnings);
+  }
+  const descriptionChanged = (hasDescription || hasDescriptionReplace) && nextDescription !== liveDescription;
+  const inventoryDescriptionSkipped = descriptionChanged && nextDescription.length > INVENTORY_DESCRIPTION_MAX_CHARS;
+  const liveWeight = liveInventory?.packageWeightAndSize?.weight;
+  const inventoryWeightDropped = Boolean(liveWeight) && !(Number(liveWeight.value) > 0);
+
+  const liveAspects = liveInventory?.product?.aspects &&
+    typeof liveInventory.product.aspects === 'object' &&
+    !Array.isArray(liveInventory.product.aspects)
+    ? liveInventory.product.aspects
+    : {};
+  let mergedAspects = liveAspects;
+  let aspectsDiff = { added: [], updated: [], unchanged_names: Object.keys(liveAspects).length };
+  let aspectsChanged = false;
+  if (hasAspects && patch.aspects) {
+    const merged = mergeAspects(liveAspects, patch.aspects);
+    mergedAspects = merged.mergedAspects;
+    aspectsDiff = { added: merged.added, updated: merged.updated, unchanged_names: merged.unchanged };
+    aspectsChanged = canonicalAspectsJson(mergedAspects) !== canonicalAspectsJson(liveAspects);
+  }
+
+  const requestedPrice = hasPrice
+    ? Number(patch.current_list_price !== undefined ? patch.current_list_price : patch.price)
+    : ebayState.current_list_price;
+  const requestedQty = hasQuantity ? Number(patch.quantity) : ebayState.quantity;
+  const requestedPhotos = hasPhotos && Array.isArray(patch.image_urls)
+    ? Array.from(new Set(patch.image_urls.map(u => normalizeHttps(u) || String(u || '').trim()).filter(Boolean)))
+    : ebayState.image_urls;
+
+  const explicitSelectedSet = Array.isArray(selectedFields)
+    ? new Set(selectedFields.map(String))
+    : null;
+
+  const fields = [];
+  const allRiskFlags = [];
+
+  // Title
+  const titleRisk = evaluateFieldRiskFlags('title', {
+    outpostValue: hasTitle ? requestedTitle : outpostState.title,
+    ebayValue: liveTitle,
+    proposedValue: requestedTitle
+  });
+  const titleDiff = makeDiffField({
+    field: 'title',
+    outpost_value: hasTitle ? requestedTitle : outpostState.title,
+    ebay_value: liveTitle,
+    proposed_value: requestedTitle,
+    winning_side: (hasTitle && requestedTitle !== liveTitle) ? 'outpost' : 'none',
+    direction: 'push',
+    risk_flags: titleRisk,
+    default_selected: hasTitle && requestedTitle !== liveTitle && (!explicitSelectedSet || explicitSelectedSet.has('title'))
+  });
+  fields.push(titleDiff);
+  allRiskFlags.push(...titleRisk);
+
+  // Description
+  if (hasDescription || hasDescriptionReplace || !valuesEqual(outpostState.description, liveDescription)) {
+    fields.push(makeDiffField({
+      field: 'description',
+      outpost_value: hasDescription || hasDescriptionReplace ? nextDescription : outpostState.description,
+      ebay_value: liveDescription,
+      proposed_value: descriptionChanged ? nextDescription : liveDescription,
+      winning_side: descriptionChanged ? 'outpost' : 'none',
+      direction: 'push',
+      default_selected: descriptionChanged && (!explicitSelectedSet || explicitSelectedSet.has('description')),
+      meta: {
+        from_length: liveDescription.length,
+        to_length: nextDescription.length,
+        description_matches: descriptionMatches,
+        inventory_description_skipped: inventoryDescriptionSkipped
+      }
+    }));
+  }
+
+  // Aspects
+  fields.push(makeDiffField({
+    field: 'aspects',
+    outpost_value: hasAspects ? mergedAspects : outpostState.aspects,
+    ebay_value: liveAspects,
+    proposed_value: aspectsChanged ? mergedAspects : liveAspects,
+    winning_side: aspectsChanged ? 'outpost' : 'none',
+    direction: 'push',
+    default_selected: aspectsChanged && (!explicitSelectedSet || explicitSelectedSet.has('aspects')),
+    meta: aspectsDiff
+  }));
+
+  // Push-protected fields (always visible in diff; default UNCHECKED unless explicitly passed in selectedFields or patch)
+  const priceRisk = evaluateFieldRiskFlags('current_list_price', {
+    outpostValue: hasPrice ? requestedPrice : outpostState.current_list_price,
+    ebayValue: ebayState.current_list_price,
+    proposedValue: requestedPrice,
+    effectiveFloor
+  });
+  allRiskFlags.push(...priceRisk);
+  fields.push(makeDiffField({
+    field: 'current_list_price',
+    outpost_value: hasPrice ? requestedPrice : outpostState.current_list_price,
+    ebay_value: ebayState.current_list_price,
+    proposed_value: hasPrice ? requestedPrice : ebayState.current_list_price,
+    winning_side: (hasPrice && !valuesEqual(requestedPrice, ebayState.current_list_price)) ? 'outpost' : 'none',
+    direction: 'push',
+    risk_flags: priceRisk,
+    default_selected: Boolean(hasPrice && explicitSelectedSet?.has('current_list_price') && !valuesEqual(requestedPrice, ebayState.current_list_price))
+  }));
+
+  const qtyRisk = evaluateFieldRiskFlags('quantity', {
+    outpostValue: hasQuantity ? requestedQty : outpostState.quantity,
+    ebayValue: ebayState.quantity,
+    proposedValue: requestedQty
+  });
+  allRiskFlags.push(...qtyRisk);
+  fields.push(makeDiffField({
+    field: 'quantity',
+    outpost_value: hasQuantity ? requestedQty : outpostState.quantity,
+    ebay_value: ebayState.quantity,
+    proposed_value: hasQuantity ? requestedQty : ebayState.quantity,
+    winning_side: (hasQuantity && !valuesEqual(requestedQty, ebayState.quantity)) ? 'outpost' : 'none',
+    direction: 'push',
+    risk_flags: qtyRisk,
+    default_selected: Boolean(hasQuantity && explicitSelectedSet?.has('quantity') && !valuesEqual(requestedQty, ebayState.quantity))
+  }));
+
+  fields.push(makeDiffField({
+    field: 'buyer_shipping_cost',
+    outpost_value: outpostState.buyer_shipping_cost,
+    ebay_value: ebayState.buyer_shipping_cost,
+    proposed_value: ebayState.buyer_shipping_cost,
+    winning_side: 'none',
+    direction: 'push',
+    default_selected: false
+  }));
+
+  const photoRisk = evaluateFieldRiskFlags('image_urls', {
+    outpostValue: hasPhotos ? requestedPhotos : outpostState.image_urls,
+    ebayValue: ebayState.image_urls,
+    proposedValue: requestedPhotos
+  });
+  allRiskFlags.push(...photoRisk);
+  fields.push(makeDiffField({
+    field: 'image_urls',
+    outpost_value: hasPhotos ? requestedPhotos : outpostState.image_urls,
+    ebay_value: ebayState.image_urls,
+    proposed_value: hasPhotos ? requestedPhotos : ebayState.image_urls,
+    winning_side: (hasPhotos && !valuesEqual(requestedPhotos, ebayState.image_urls)) ? 'outpost' : 'none',
+    direction: 'push',
+    risk_flags: photoRisk,
+    default_selected: Boolean(hasPhotos && explicitSelectedSet?.has('image_urls') && !valuesEqual(requestedPhotos, ebayState.image_urls))
+  }));
+
+  const changedFields = fields.filter(f => f.changed);
+  const selectedForApply = changedFields.filter(f => f.default_selected).map(f => f.field);
+
+  const unchangedProtectedNames = ['price', 'quantity', 'shipping', 'photos'].filter(label => {
+    const keyMap = { price: 'current_list_price', quantity: 'quantity', shipping: 'buyer_shipping_cost', photos: 'image_urls' };
+    return !selectedForApply.includes(keyMap[label]);
+  });
+
+  const formattedProtected = unchangedProtectedNames.length > 0
+    ? unchangedProtectedNames.map((n, i) => i === 0 ? n[0].toUpperCase() + n.slice(1) : n)
+      .join(', ')
+      .replace(/, ([^,]+)$/, ', and $1')
+    : null;
+
+  const { outpostHash, ebayHash } = await computeSideHashes(outpostState, ebayState);
+
+  const canonicalPatch = {};
+  if (hasTitle) canonicalPatch.title = requestedTitle;
+  if (hasDescription) canonicalPatch.description = nextDescription;
+  if (hasDescriptionReplace) canonicalPatch.description_replace = patch.description_replace;
+  if (hasAspects) canonicalPatch.aspects = patch.aspects;
+  if (hasPrice) canonicalPatch.current_list_price = requestedPrice;
+  if (hasQuantity) canonicalPatch.quantity = requestedQty;
+  if (hasPhotos) canonicalPatch.image_urls = requestedPhotos;
+
+  const payloadHash = await sha256Hex({
+    direction: 'push',
+    item_id: item.id,
+    patch: canonicalPatch
+  });
+
+  const previewToken = await createPreviewToken(env, {
+    item_id: item.id,
+    user_id: userId,
+    actor,
+    direction: 'push',
+    operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
+    payload_hash: payloadHash,
+    selected_fields: selectedForApply,
+    outpost_hash: outpostHash,
+    ebay_hash: ebayHash
+  });
+
+  const confirmSummary = buildConfirmSummary({
+    operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
+    listingId: ebayState.ebay_listing_id || item.ebay_listing_id,
+    changedFields: selectedForApply,
+    unchangedProtected: formattedProtected ? [formattedProtected] : []
+  });
+
+  // Legacy revise-item compatible diff object
+  const reviseDiff = {
+    title: { from: liveTitle, to: hasTitle ? requestedTitle : liveTitle },
+    description: {
+      from_length: liveDescription.length,
+      to_length: nextDescription.length,
+      changed: descriptionChanged,
+      inventory_description_skipped: inventoryDescriptionSkipped
+    },
+    aspects: aspectsDiff,
+    inventory_weight_dropped: inventoryWeightDropped
+  };
+
+  return {
+    success: true,
+    operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
+    direction: 'push',
+    item_id: item.id,
+    sku: item.sku || null,
+    title: item.item_name || null,
+    ebay_listing_id: ebayState.ebay_listing_id || item.ebay_listing_id || null,
+    ebay_offer_id: ebayState.ebay_offer_id || item.ebay_offer_id || null,
+    ebay_inventory_sku: ebayState.ebay_inventory_sku || item.ebay_inventory_sku || null,
+    actor,
+    preview_token: previewToken,
+    payload_hash: payloadHash,
+    outpost_hash: outpostHash,
+    ebay_hash: ebayHash,
+    confirm_summary: confirmSummary,
+    blocked_by_duplicate: dupCheck.blocked,
+    duplicate_conflicts: dupCheck.conflicts,
+    risk_flags: allRiskFlags,
+    fields,
+    changed_fields: changedFields,
+    unchanged_fields: fields.filter(f => !f.changed),
+    selected_fields_default: selectedForApply,
+    revise_diff: reviseDiff,
+    description_matches: descriptionMatches,
+    warnings,
+    aspects_merged: hasAspects ? mergedAspects : null,
+    inventory_description_skipped: inventoryDescriptionSkipped,
+    inventory_weight_dropped: inventoryWeightDropped,
+    no_changes: selectedForApply.length === 0
+  };
+}
+
+/**
+ * Uniform diff shape for local-only operations (bulk-update, reprice-apply, PUT /items/:id).
+ */
+export function buildLocalDiff(beforeObj = {}, afterObj = {}, fields = null, direction = 'local_only') {
+  const keys = Array.isArray(fields) && fields.length > 0
+    ? fields
+    : Array.from(new Set([...Object.keys(beforeObj || {}), ...Object.keys(afterObj || {})]));
+  const result = [];
+  for (const field of keys) {
+    const beforeVal = beforeObj?.[field] ?? null;
+    const afterVal = afterObj?.[field] ?? null;
+    const changed = !valuesEqual(beforeVal, afterVal);
+    result.push({
+      field,
+      label: field.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase()),
+      ownership: 'outpost_only',
+      outpost_value: beforeVal,
+      ebay_value: null,
+      proposed_value: afterVal,
+      winning_side: changed ? 'outpost' : 'none',
+      changed,
+      default_selected: changed,
+      protected: false,
+      risk_flags: [],
+      conflict: false
+    });
+  }
+  return result;
+}
+
+/**
+ * Executes a guarded push to eBay with:
+ *   1. Re-fetch live eBay + verify preview token (never trust preview alone)
+ *   2. Intent audit record BEFORE external eBay write
+ *   3. Selective Inventory API write (publishOffer is never called)
+ *   4. Post-write read-back & listing ID invariant check
+ *   5. Atomic D1 update + Outcome audit record
+ */
+export async function executePushWrite({
+  env,
+  userId,
+  actor,
+  item,
+  accessToken,
+  liveInventory,
+  liveOffer,
+  ebayListingId,
+  ebayOfferId,
+  ebayInventorySku,
+  selectedFields,
+  patch,
+  previewToken,
+  payloadHash,
+  idempotencyKey = null,
+  route = '/api/ebay/revise-item',
+  operation = SYNC_OPERATIONS.PUSH_TO_EBAY,
+  undoOf = null,
+  descriptionMatches = [],
+  warnings = [],
+  forceSkipTokenVerify = false
+}) {
+  const operationId = createOperationId(operation === SYNC_OPERATIONS.UNDO ? 'undo' : 'push');
+  const attrsParsed = parseAttributesObject(item.attributes);
+  const outpostState = buildOutpostComparableState(item, attrsParsed.value);
+  const ebayState = buildEbayComparableState(liveInventory, liveOffer);
+
+  // Re-verify live token unless caller is an internal already-verified flow (never HTTP bypass)
+  if (!forceSkipTokenVerify) {
+    const { outpostHash, ebayHash } = await computeSideHashes(outpostState, ebayState);
+    const verified = await verifyPreviewToken(env, previewToken, {
+      user_id: userId,
+      item_id: item.id,
+      actor,
+      operation: operation === SYNC_OPERATIONS.UNDO ? SYNC_OPERATIONS.UNDO : SYNC_OPERATIONS.PUSH_TO_EBAY,
+      payload_hash: payloadHash,
+      selected_fields: selectedFields,
+      outpost_hash: outpostHash,
+      ebay_hash: ebayHash
+    });
+    if (!verified.ok) {
+      return {
+        ok: false,
+        httpStatus: verified.code === 'PREVIEW_TOKEN_MISSING' ? 400 : 409,
+        code: verified.code,
+        error: verified.error
+      };
+    }
+  }
+
+  // Compute exact before/after per changed selected field
+  const liveTitle = String(liveInventory?.product?.title || '').trim();
+  const liveDescription = String(liveOffer?.listingDescription || liveInventory?.product?.description || '');
+  const liveAspects = liveInventory?.product?.aspects &&
+    typeof liveInventory.product.aspects === 'object' &&
+    !Array.isArray(liveInventory.product.aspects)
+    ? liveInventory.product.aspects
+    : {};
+
+  const titleChanged = selectedFields.includes('title') && patch.title !== undefined && String(patch.title).trim() !== liveTitle;
+  let nextDescription = liveDescription;
+  if (selectedFields.includes('description')) {
+    if (patch.description !== undefined) {
+      nextDescription = String(patch.description);
+    } else if (Array.isArray(patch.description_replace)) {
+      nextDescription = applyDescriptionReplace(liveDescription, patch.description_replace).nextDescription;
+    }
+  }
+  const descriptionChanged = selectedFields.includes('description') && nextDescription !== liveDescription;
+  if (descriptionChanged && nextDescription.length === 0) {
+    return { ok: false, httpStatus: 400, code: 'VALIDATION_ERROR', error: 'description must be at least 1 character' };
+  }
+  const inventoryDescriptionSkipped = descriptionChanged && nextDescription.length > INVENTORY_DESCRIPTION_MAX_CHARS;
+  const liveWeight = liveInventory?.packageWeightAndSize?.weight;
+  const inventoryWeightDropped = Boolean(liveWeight) && !(Number(liveWeight.value) > 0);
+
+  let mergedAspects = liveAspects;
+  let aspectsChanged = false;
+  if (selectedFields.includes('aspects') && patch.aspects) {
+    if (patch._replaceAspectsExact === true) {
+      // Used strictly by guarded undo to restore the exact prior aspects object
+      mergedAspects = patch.aspects;
+    } else {
+      mergedAspects = mergeAspects(liveAspects, patch.aspects).mergedAspects;
+    }
+    aspectsChanged = canonicalAspectsJson(mergedAspects) !== canonicalAspectsJson(liveAspects);
+  }
+
+  const priceChanged = selectedFields.includes('current_list_price') &&
+    patch.current_list_price !== undefined &&
+    !valuesEqual(Number(patch.current_list_price), ebayState.current_list_price);
+  const qtyChanged = selectedFields.includes('quantity') &&
+    patch.quantity !== undefined &&
+    !valuesEqual(Number(patch.quantity), ebayState.quantity);
+  const photosChanged = selectedFields.includes('image_urls') &&
+    Array.isArray(patch.image_urls) &&
+    !valuesEqual(patch.image_urls, ebayState.image_urls);
+
+  const changes = [];
+  if (titleChanged) changes.push({ field: 'title', before: liveTitle, after: String(patch.title).trim() });
+  if (descriptionChanged) changes.push({ field: 'description', before: liveDescription, after: nextDescription });
+  if (aspectsChanged) {
+    // Store only changed aspect keys so undo checks and restores individual keys cleanly
+    const aspectBefore = {};
+    const aspectAfter = {};
+    const allKeys = new Set([...Object.keys(liveAspects), ...Object.keys(mergedAspects)]);
+    for (const k of allKeys) {
+      if (JSON.stringify(liveAspects[k]) !== JSON.stringify(mergedAspects[k])) {
+        aspectBefore[k] = Object.prototype.hasOwnProperty.call(liveAspects, k) ? liveAspects[k] : null;
+        aspectAfter[k] = Object.prototype.hasOwnProperty.call(mergedAspects, k) ? mergedAspects[k] : null;
+      }
+    }
+    changes.push({ field: 'aspects', before: aspectBefore, after: aspectAfter });
+  }
+  if (priceChanged) changes.push({ field: 'current_list_price', before: ebayState.current_list_price, after: Number(patch.current_list_price) });
+  if (qtyChanged) changes.push({ field: 'quantity', before: ebayState.quantity, after: Number(patch.quantity) });
+  if (photosChanged) changes.push({ field: 'image_urls', before: ebayState.image_urls, after: patch.image_urls });
+
+  if (changes.length === 0) {
+    await writeSyncAudit(env, {
+      operation_id: operationId,
+      phase: 'single',
+      user_id: userId,
+      item,
+      actor,
+      operation,
+      direction: 'outpost_to_ebay',
+      route,
+      ebay_listing_id: ebayListingId,
+      ebay_offer_id: ebayOfferId,
+      ebay_inventory_sku: ebayInventorySku,
+      preview_token: previewToken || null,
+      idempotency_key: idempotencyKey,
+      payload_hash: payloadHash,
+      changes: [],
+      result: 'no_changes',
+      reversible: false,
+      irreversible_reason: 'No fields changed',
+      undo_of: undoOf
+    });
+    return {
+      ok: true,
+      operation_id: operationId,
+      no_changes: true,
+      changed: [],
+      changes: [],
+      d1_updated: false,
+      inventory: liveInventory,
+      offer: liveOffer,
+      warnings
+    };
+  }
+
+  // 1. Audit INTENT BEFORE any external eBay write!
+  await writeSyncAudit(env, {
+    operation_id: operationId,
+    phase: 'intent',
+    user_id: userId,
+    item,
+    actor,
+    operation,
+    direction: 'outpost_to_ebay',
+    route,
+    ebay_listing_id: ebayListingId,
+    ebay_offer_id: ebayOfferId,
+    ebay_inventory_sku: ebayInventorySku,
+    preview_token: previewToken || null,
+    idempotency_key: idempotencyKey,
+    payload_hash: payloadHash,
+    changes,
+    result: 'pending',
+    reversible: false,
+    irreversible_reason: 'Pending eBay confirmation',
+    undo_of: undoOf
+  });
+
+  // 2. Build selective Inventory + Offer payloads (never call publishOffer!)
+  const needInventoryWrite = titleChanged || (descriptionChanged && !inventoryDescriptionSkipped) || aspectsChanged || qtyChanged || photosChanged || descriptionChanged;
+  const needOfferWrite = descriptionChanged || priceChanged || qtyChanged;
+
+  const mergedProduct = { ...(liveInventory.product || {}) };
+  if (titleChanged) mergedProduct.title = String(patch.title).trim();
+  if (descriptionChanged) {
+    if (inventoryDescriptionSkipped) delete mergedProduct.description;
+    else mergedProduct.description = nextDescription;
+  }
+  if (aspectsChanged) mergedProduct.aspects = mergedAspects;
+  if (photosChanged) mergedProduct.imageUrls = patch.image_urls;
+
+  const inventoryPayload = { ...liveInventory, product: mergedProduct };
+  delete inventoryPayload.sku;
+  if (qtyChanged) {
+    inventoryPayload.availability = {
+      ...(liveInventory.availability || {}),
+      shipToLocationAvailability: {
+        ...(liveInventory.availability?.shipToLocationAvailability || {}),
+        quantity: Number(patch.quantity)
+      }
+    };
+  }
+  if (inventoryWeightDropped) {
+    inventoryPayload.packageWeightAndSize = { ...(liveInventory.packageWeightAndSize || {}) };
+    delete inventoryPayload.packageWeightAndSize.weight;
+  }
+
+  let offerPayload = null;
+  if (needOfferWrite) {
+    offerPayload = { ...liveOffer };
+    if (descriptionChanged) offerPayload.listingDescription = nextDescription;
+    if (priceChanged) {
+      offerPayload.pricingSummary = {
+        ...(liveOffer.pricingSummary || {}),
+        price: {
+          ...(liveOffer.pricingSummary?.price || { currency: 'USD' }),
+          value: Number(patch.current_list_price).toFixed(2)
+        }
+      };
+    }
+    if (qtyChanged) offerPayload.availableQuantity = Number(patch.quantity);
+    for (const key of OFFER_READ_ONLY_FIELDS) delete offerPayload[key];
+  }
+
+  // 3. Execute external eBay writes
+  try {
+    if (needInventoryWrite) {
+      await createOrReplaceInventoryItem(env, accessToken, ebayInventorySku, inventoryPayload);
+    }
+    if (offerPayload) {
+      await updateOffer(env, accessToken, ebayOfferId, offerPayload);
+    }
+  } catch (e) {
+    const ebayError = extractEbayError(e);
+    await writeSyncAudit(env, {
+      operation_id: operationId,
+      phase: 'outcome',
+      user_id: userId,
+      item,
+      actor,
+      operation,
+      direction: 'outpost_to_ebay',
+      route,
+      ebay_listing_id: ebayListingId,
+      ebay_offer_id: ebayOfferId,
+      ebay_inventory_sku: ebayInventorySku,
+      preview_token: previewToken || null,
+      idempotency_key: idempotencyKey,
+      payload_hash: payloadHash,
+      changes,
+      result: 'failed',
+      ebay_error: ebayError,
+      reversible: false,
+      irreversible_reason: 'Operation failed on eBay; nothing committed',
+      undo_of: undoOf
+    }).catch(() => {});
+
+    const statusCode = Number(e?.statusCode || 0) || null;
+    let httpStatus = 502;
+    if (e?.isTimeout || statusCode === 504) httpStatus = 504;
+    else if (statusCode === 400 || statusCode === 409 || statusCode === 422 || statusCode === 429) httpStatus = statusCode;
+    return {
+      ok: false,
+      operation_id: operationId,
+      httpStatus,
+      code: 'EBAY_API_ERROR',
+      error: String(e?.message || 'eBay API request failed'),
+      ebay_http_status: statusCode,
+      ebay_errors: ebayError.errors
+    };
+  }
+
+  // 4. Post-write read-back & listing ID invariant check
+  let readBackInventory = liveInventory;
+  let readBackOffer = liveOffer;
+  try {
+    const refreshedInv = await getInventoryItemBySku(env, accessToken, ebayInventorySku);
+    if (refreshedInv && typeof refreshedInv === 'object') readBackInventory = refreshedInv;
+    const refreshedOffers = await getInventoryOffersBySku(env, accessToken, ebayInventorySku);
+    const refreshedOffer = (Array.isArray(refreshedOffers) ? refreshedOffers : [])
+      .find(o => String(o?.offerId) === ebayOfferId) || null;
+    if (refreshedOffer) readBackOffer = refreshedOffer;
+  } catch (readErr) {
+    console.warn('[syncPreview] Post-write read-back failed:', readErr?.message || readErr);
+  }
+
+  const readBackListingId = String(readBackOffer?.listing?.listingId || '').trim();
+  if (readBackListingId && readBackListingId !== ebayListingId) {
+    await writeSyncAudit(env, {
+      operation_id: operationId,
+      phase: 'outcome',
+      user_id: userId,
+      item,
+      actor,
+      operation,
+      direction: 'outpost_to_ebay',
+      route,
+      ebay_listing_id: ebayListingId,
+      ebay_offer_id: ebayOfferId,
+      ebay_inventory_sku: ebayInventorySku,
+      preview_token: previewToken || null,
+      idempotency_key: idempotencyKey,
+      payload_hash: payloadHash,
+      changes,
+      result: 'conflict',
+      reversible: false,
+      irreversible_reason: `Listing ID changed unexpectedly from ${ebayListingId} to ${readBackListingId}`,
+      undo_of: undoOf
+    }).catch(() => {});
+    return {
+      ok: false,
+      operation_id: operationId,
+      httpStatus: 409,
+      code: 'EBAY_LISTING_ID_MISMATCH',
+      error: `eBay offer ${ebayOfferId} is linked to listing ${readBackListingId} after the update, expected ${ebayListingId}.`
+    };
+  }
+
+  let snapshot = null;
+  let snapshotError = null;
+  try {
+    snapshot = await fetchEbayItemSnapshot(env, { listingId: ebayListingId, userId });
+  } catch (snapErr) {
+    snapshot = null;
+    snapshotError = snapErr?.message || 'eBay listing snapshot failed';
+  }
+
+  // 5. Commit D1 updates + OUTCOME audit row atomically in ONE env.DB.batch()!
+  const readBackStatus = String(readBackOffer?.status || '').toUpperCase();
+  const readBackListingStatus = String(readBackOffer?.listing?.listingStatus || '').toUpperCase();
+  const listingStatusValue = (readBackStatus === 'PUBLISHED' || readBackListingStatus === 'ACTIVE') ? 'Active' : null;
+
+  const statements = [
+    env.DB.prepare(
+      "UPDATE auction_items SET listing_status = COALESCE(?, listing_status), ebay_offer_synced_at = datetime('now'), updated_at = datetime('now') WHERE id = ? AND user_id = ?"
+    ).bind(listingStatusValue, item.id, userId)
+  ];
+
+  if (titleChanged) {
+    statements.push(
+      env.DB.prepare(
+        "UPDATE ebay_active_listings SET title = ?, synced_at = datetime('now') WHERE ebay_listing_id = ? AND user_id = ?"
+      ).bind(String(patch.title).trim(), ebayListingId, userId)
+    );
+  }
+  if (priceChanged) {
+    statements.push(
+      env.DB.prepare(
+        "UPDATE auction_items SET current_list_price = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?"
+      ).bind(Number(patch.current_list_price), item.id, userId)
+    );
+  }
+  if (qtyChanged) {
+    statements.push(
+      env.DB.prepare(
+        "UPDATE auction_items SET quantity = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?"
+      ).bind(Number(patch.quantity), item.id, userId)
+    );
+  }
+
+  if (aspectsChanged) {
+    if (attrsParsed.ok) {
+      statements.push(
+        env.DB.prepare(
+          'UPDATE auction_items SET attributes = ? WHERE id = ? AND user_id = ?'
+        ).bind(JSON.stringify({ ...attrsParsed.value, ebay_aspects: mergedAspects }), item.id, userId)
+      );
+    } else {
+      warnings.push({
+        code: 'ATTRIBUTES_NOT_JSON',
+        message: 'Existing attributes value is not a valid JSON object; ebay_aspects was not written to D1.'
+      });
+    }
+  }
+
+  const outcomeAuditStmt = buildAuditStatement(env.DB, {
+    operation_id: operationId,
+    phase: 'outcome',
+    user_id: userId,
+    item,
+    actor,
+    operation,
+    direction: 'outpost_to_ebay',
+    route,
+    ebay_listing_id: ebayListingId,
+    ebay_offer_id: ebayOfferId,
+    ebay_inventory_sku: ebayInventorySku,
+    preview_token: previewToken || null,
+    idempotency_key: idempotencyKey,
+    payload_hash: payloadHash,
+    changes,
+    result: 'applied',
+    reversible: true,
+    undo_of: undoOf
+  });
+  statements.push(outcomeAuditStmt);
+
+  let d1Updated = false;
+  try {
+    await env.DB.batch(statements);
+    d1Updated = true;
+    // Advance existing snapshot baseline strictly for the fields written in this push/undo
+    const baselineUpdates = changes.map(ch => {
+      if (ch.field === 'aspects') {
+        return { field: 'aspects', outpostValue: mergedAspects, ebayValue: mergedAspects };
+      }
+      return { field: ch.field, outpostValue: ch.after, ebayValue: ch.after };
+    });
+    await advanceBaselineSafe(env.DB, userId, item, baselineUpdates, operationId);
+  } catch (d1Err) {
+    console.error('[syncPreview] D1 batch failed after eBay update:', d1Err);
+    warnings.push({
+      code: 'D1_SYNC_FAILED',
+      message: d1Err?.message || 'Database sync failed after the eBay listing was revised.'
+    });
+    await writeSyncAudit(env, {
+      operation_id: operationId,
+      phase: 'outcome',
+      user_id: userId,
+      item,
+      actor,
+      operation,
+      direction: 'outpost_to_ebay',
+      route,
+      ebay_listing_id: ebayListingId,
+      ebay_offer_id: ebayOfferId,
+      ebay_inventory_sku: ebayInventorySku,
+      preview_token: previewToken || null,
+      idempotency_key: idempotencyKey,
+      payload_hash: payloadHash,
+      changes,
+      result: 'partial',
+      ebay_error: { message: d1Err?.message || 'D1 batch failed after eBay push succeeded' },
+      reversible: true,
+      undo_of: undoOf
+    }).catch(() => {});
+  }
+
+  return {
+    ok: true,
+    operation_id: operationId,
+    no_changes: false,
+    changed: changes.map(c => c.field),
+    changes,
+    d1_updated: d1Updated,
+    inventory: readBackInventory,
+    offer: readBackOffer,
+    snapshot,
+    snapshot_error: snapshotError,
+    warnings,
+    description_matches: descriptionMatches,
+    merged_aspects: aspectsChanged ? mergedAspects : null,
+    inventory_description_skipped: inventoryDescriptionSkipped,
+    inventory_weight_dropped: inventoryWeightDropped
+  };
+}
+
+/**
+ * Checks whether an audit record is eligible for guarded undo and computes conflict diff.
+ */
+export async function previewUndoOperation({ env, userId, actor, operationId, accessToken = null }) {
+  const original = await getAuditOperation(env.DB, userId, operationId);
+  if (!original) {
+    return { ok: false, httpStatus: 404, code: 'AUDIT_OP_NOT_FOUND', error: `Audit operation ${operationId} not found.` };
+  }
+  if (!original.reversible) {
+    return {
+      ok: false,
+      httpStatus: 409,
+      code: 'IRREVERSIBLE_OPERATION',
+      error: original.irreversible_reason || `Operation "${original.operation}" is not reversible.`
+    };
+  }
+  const existingUndo = await findUndoRecordForOperation(env.DB, userId, operationId);
+  if (existingUndo) {
+    return {
+      ok: false,
+      httpStatus: 409,
+      code: 'ALREADY_UNDONE',
+      error: `Operation ${operationId} was already undone by ${existingUndo.operation_id}. To revert the undo, preview undoing ${existingUndo.operation_id}.`
+    };
+  }
+  if (!original.item_id) {
+    return { ok: false, httpStatus: 409, code: 'IRREVERSIBLE_OPERATION', error: 'No item linked to this operation.' };
+  }
+  const item = await env.DB.prepare('SELECT * FROM auction_items WHERE id = ? AND user_id = ?').bind(original.item_id, userId).first();
+  if (!item) {
+    return { ok: false, httpStatus: 409, code: 'ITEM_DELETED', error: 'Item no longer exists in Outpost; undo cannot proceed.' };
+  }
+
+  const attrsParsed = parseAttributesObject(item.attributes);
+  const currentOutpost = buildOutpostComparableState(item, attrsParsed.value);
+
+  // Pull or local edit undo: verify Outpost still holds the exact `after` values
+  if (original.direction === 'ebay_to_outpost' || original.direction === 'local_only') {
+    const conflicts = [];
+    const undoChanges = [];
+    for (const ch of original.changes) {
+      const currentVal = currentOutpost[ch.field] !== undefined ? currentOutpost[ch.field] : (item[ch.field] ?? attrsParsed.value?.[ch.field] ?? null);
+      if (!valuesEqual(currentVal, ch.after)) {
+        conflicts.push({
+          field: ch.field,
+          expected_after: ch.after,
+          current_value: currentVal,
+          original_before: ch.before,
+          message: `Field "${ch.field}" changed since operation ${operationId}; refusing to overwrite newer edit.`
+        });
+      } else {
+        undoChanges.push({ field: ch.field, before: currentVal, after: ch.before });
+      }
+    }
+    if (conflicts.length > 0) {
+      return {
+        ok: false,
+        httpStatus: 409,
+        code: 'UNDO_CONFLICT',
+        error: 'Cannot undo: one or more fields were edited after this operation. Newer local edits were preserved.',
+        conflicts,
+        diff: conflicts.map(c => ({
+          field: c.field,
+          outpost_value: c.current_value,
+          ebay_value: null,
+          proposed_value: c.original_before,
+          winning_side: 'conflict',
+          changed: true,
+          conflict: true,
+          risk_flags: [{ code: 'undo_conflict', severity: 'high', message: c.message }]
+        }))
+      };
+    }
+    const payloadHash = await sha256Hex({ undo_of: operationId, changes: undoChanges });
+    const previewToken = await createPreviewToken(env, {
+      item_id: item.id,
+      user_id: userId,
+      actor,
+      direction: 'local_only',
+      operation: SYNC_OPERATIONS.UNDO,
+      payload_hash: payloadHash,
+      selected_fields: undoChanges.map(c => c.field),
+      outpost_hash: await sha256Hex(currentOutpost),
+      ebay_hash: 'none'
+    });
+    return {
+      ok: true,
+      mode: 'outpost_restore',
+      original,
+      item,
+      changes: undoChanges,
+      preview_token: previewToken,
+      payload_hash: payloadHash,
+      confirm_summary: `Undo ${original.operation}: Restore ${undoChanges.length} field(s) on "${item.item_name}" in Outpost.`
+    };
+  }
+
+  // Push undo: verify live eBay still holds the exact `after` values and listing ID matches!
+  if (original.direction === 'outpost_to_ebay') {
+    if (!accessToken) {
+      return { ok: false, httpStatus: 401, code: 'EBAY_AUTH_REQUIRED', error: 'eBay connection required to preview undo of a push.' };
+    }
+    const { liveInventory, liveOffer } = await fetchLiveEbayState(env, accessToken, item);
+    if (!liveInventory || !liveOffer) {
+      return { ok: false, httpStatus: 409, code: 'EBAY_LISTING_NOT_FOUND', error: 'Live eBay listing or offer could not be loaded for undo.' };
+    }
+    const liveListingId = String(liveOffer?.listing?.listingId || '').trim();
+    if (original.ebay_listing_id && liveListingId && liveListingId !== String(original.ebay_listing_id)) {
+      return {
+        ok: false,
+        httpStatus: 409,
+        code: 'EBAY_LISTING_ID_MISMATCH',
+        error: `Listing ID drifted (${original.ebay_listing_id} -> ${liveListingId}); undo blocked.`
+      };
+    }
+    const liveState = buildEbayComparableState(liveInventory, liveOffer);
+    const conflicts = [];
+    const undoChanges = [];
+    const restorePatch = {};
+
+    for (const ch of original.changes) {
+      if (ch.field === 'aspects' && ch.after && typeof ch.after === 'object') {
+        const liveAspects = liveState.aspects || {};
+        const restoredAspects = { ...liveAspects };
+        let keyConflict = false;
+        for (const [k, afterVal] of Object.entries(ch.after)) {
+          const liveVal = Object.prototype.hasOwnProperty.call(liveAspects, k) ? liveAspects[k] : null;
+          if (!valuesEqual(liveVal, afterVal)) {
+            conflicts.push({
+              field: `aspects.${k}`,
+              expected_after: afterVal,
+              current_value: liveVal,
+              original_before: ch.before?.[k] ?? null,
+              message: `Aspect "${k}" changed on eBay since ${operationId}; undo blocked to avoid overwriting live drift.`
+            });
+            keyConflict = true;
+          } else {
+            const origBefore = ch.before && Object.prototype.hasOwnProperty.call(ch.before, k) ? ch.before[k] : null;
+            if (origBefore === null || origBefore === undefined) {
+              delete restoredAspects[k];
+            } else {
+              restoredAspects[k] = origBefore;
+            }
+          }
+        }
+        if (!keyConflict) {
+          restorePatch.aspects = restoredAspects;
+          restorePatch._replaceAspectsExact = true;
+          undoChanges.push({ field: 'aspects', before: ch.after, after: ch.before });
+        }
+      } else {
+        const liveVal = liveState[ch.field] ?? null;
+        if (!valuesEqual(liveVal, ch.after)) {
+          conflicts.push({
+            field: ch.field,
+            expected_after: ch.after,
+            current_value: liveVal,
+            original_before: ch.before,
+            message: `Field "${ch.field}" changed on eBay since ${operationId}; undo blocked.`
+          });
+        } else {
+          restorePatch[ch.field] = ch.before;
+          undoChanges.push({ field: ch.field, before: liveVal, after: ch.before });
+        }
+      }
+    }
+
+    if (conflicts.length > 0) {
+      return {
+        ok: false,
+        httpStatus: 409,
+        code: 'UNDO_CONFLICT',
+        error: 'Cannot undo push: live eBay listing drifted since this operation.',
+        conflicts,
+        diff: conflicts.map(c => ({
+          field: c.field,
+          outpost_value: c.original_before,
+          ebay_value: c.current_value,
+          proposed_value: c.original_before,
+          winning_side: 'conflict',
+          changed: true,
+          conflict: true,
+          risk_flags: [{ code: 'undo_conflict', severity: 'high', message: c.message }]
+        }))
+      };
+    }
+
+    const { outpostHash, ebayHash } = await computeSideHashes(currentOutpost, liveState);
+    const payloadHash = await sha256Hex({ undo_of: operationId, changes: undoChanges });
+    const previewToken = await createPreviewToken(env, {
+      item_id: item.id,
+      user_id: userId,
+      actor,
+      direction: 'push',
+      operation: SYNC_OPERATIONS.UNDO,
+      payload_hash: payloadHash,
+      selected_fields: undoChanges.map(c => c.field),
+      outpost_hash: outpostHash,
+      ebay_hash: ebayHash
+    });
+    return {
+      ok: true,
+      mode: 'ebay_restore',
+      original,
+      item,
+      liveInventory,
+      liveOffer,
+      restorePatch,
+      changes: undoChanges,
+      preview_token: previewToken,
+      payload_hash: payloadHash,
+      confirm_summary: `Undo Push to eBay: Restore ${undoChanges.length} field(s) on listing ${original.ebay_listing_id || item.ebay_listing_id}. Listing ID will not change.`
+    };
+  }
+
+  return { ok: false, httpStatus: 409, code: 'IRREVERSIBLE_OPERATION', error: 'This operation type cannot be undone.' };
+}

@@ -1,0 +1,1054 @@
+import { requireAuth, withAuth, ok, err, isValidPrefixedId } from '../../utils/guard.js';
+import { getEbayUserToken, fetchCanonicalInventorySnapshots, fetchEbayRecentOrders } from './tokenHelper.js';
+import { SYNC_OPERATIONS, checkDuplicateItemConflicts } from '../../utils/syncModel.js';
+import { resolveActor, createOperationId, writeSyncAudit } from '../../utils/syncAudit.js';
+import {
+  parseAttributesObject,
+  buildOutpostComparableState,
+  buildEbayComparableState,
+  buildPullPreview,
+  fetchLiveEbayState
+} from '../../utils/syncPreview.js';
+import {
+  SNAPSHOT_FIELDS,
+  compareThreeWay,
+  buildEstablishBaselineStatement,
+  buildAdvanceBaselineStatement,
+  isValidSnapshotField
+} from '../../utils/syncSnapshot.js';
+import { toIsoUtc, parseUtcDate } from '../../../src/utils/dateFormat.js';
+
+/**
+ * Computes an exact, reconciled breakdown of Listed items, Reconcile-eligible items,
+ * Push All SKUs eligible items, excluded items with reasons, and data warnings
+ * (e.g. Raul Rosas Jr. glove Listed/Active at $0 without eBay IDs).
+ */
+export async function getListedCountsBreakdown(db, userId) {
+  if (!db || !userId) return null;
+  const rows = (await db.prepare(`
+    SELECT id, sku, item_name, status, listing_status, current_list_price,
+           ebay_listing_id, ebay_offer_id, ebay_inventory_sku
+    FROM auction_items
+    WHERE user_id = ? AND status IN ('Listed', 'Available', 'Draft')
+    ORDER BY sku ASC
+  `).bind(userId).all())?.results || [];
+
+  const listedRows = rows.filter(r => r.status === 'Listed');
+  const withId = listedRows.filter(r => String(r.ebay_listing_id || '').trim() !== '');
+  const withoutId = listedRows.filter(r => String(r.ebay_listing_id || '').trim() === '');
+  const pushEligible = rows.filter(r => String(r.ebay_listing_id || '').trim() !== '');
+  const excludedItems = withoutId.map(r => ({
+    item_id: r.id,
+    sku: r.sku || null,
+    title: r.item_name || null,
+    status: r.status,
+    listing_status: r.listing_status || null,
+    price: r.current_list_price != null ? Number(r.current_list_price) : 0,
+    reason: 'Listed without eBay listing ID'
+  }));
+  const zeroPriceListed = listedRows
+    .filter(r => !(Number(r.current_list_price) > 0))
+    .map(r => ({
+      item_id: r.id,
+      sku: r.sku || null,
+      title: r.item_name || null,
+      listing_status: r.listing_status || null,
+      price: Number(r.current_list_price || 0),
+      has_ebay_id: String(r.ebay_listing_id || '').trim() !== ''
+    }));
+  const dataWarnings = [];
+  for (const r of withoutId) {
+    const price = Number(r.current_list_price || 0);
+    const bits = ['no eBay listing ID/offer/SKU'];
+    if (!(price > 0)) bits.push(`price $${price.toFixed(2)}`);
+    dataWarnings.push({
+      code: 'listed_without_ebay_id',
+      item_id: r.id,
+      sku: r.sku || null,
+      title: r.item_name || null,
+      message: `${r.sku || r.id} (${r.item_name || 'Untitled'}): status ${r.status}${r.listing_status ? ` / ${r.listing_status}` : ''} (${bits.join(', ')})`
+    });
+  }
+  const pushIneligible = listedRows
+    .filter(r => String(r.ebay_listing_id || '').trim() === '')
+    .map(r => ({
+      item_id: r.id,
+      sku: r.sku || null,
+      title: r.item_name || null,
+      reason: 'Missing eBay listing ID'
+    }));
+
+  return {
+    listed_total: listedRows.length,
+    listed_with_ebay_id: withId.length,
+    listed_without_ebay_id: withoutId.length,
+    excluded_items: excludedItems,
+    zero_price_listed: zeroPriceListed,
+    push_sku_eligible: pushEligible.length,
+    push_sku_ineligible: pushIneligible,
+    data_warnings: dataWarnings
+  };
+}
+
+function findCanonicalRecord(canonical, item) {
+  if (!canonical) return null;
+  const listingId = String(item.ebay_listing_id || '').trim();
+  const invSkuKey = String(item.ebay_inventory_sku || '').trim().toLowerCase();
+  const skuKey = String(item.sku || '').trim().toLowerCase();
+  return (listingId && canonical.rawByListingId.get(listingId))
+    || (invSkuKey && canonical.rawBySku.get(invSkuKey))
+    || (skuKey && canonical.rawBySku.get(skuKey))
+    || null;
+}
+
+const CONCURRENCY = 4;
+
+const EMPTY_GROUPS = () => ({
+  baseline_missing: [],
+  conflict: [],
+  pull_available: [],
+  push_available: [],
+  error: [],
+  no_changes: []
+});
+
+function normalizeRunRow(run) {
+  if (!run) return null;
+  return {
+    ...run,
+    started_at: toIsoUtc(run.started_at),
+    completed_at: toIsoUtc(run.completed_at),
+    updated_at: toIsoUtc(run.updated_at),
+    baseline_missing_count: Number(run.baseline_missing_count || 0),
+    dismissed_count: Number(run.dismissed_count || 0),
+    no_changes_count: Number(run.no_changes_count || 0),
+    pull_count: Number(run.pull_count || 0),
+    push_count: Number(run.push_count || 0),
+    conflict_count: Number(run.conflict_count || 0),
+    error_count: Number(run.error_count || 0),
+    applied_count: Number(run.applied_count || 0),
+    failed_count: Number(run.failed_count || 0)
+  };
+}
+
+function normalizeItemRow(row) {
+  let diff = null;
+  let fieldSummary = null;
+  try { diff = row.diff_json ? JSON.parse(row.diff_json) : null; } catch (_) {}
+  try { fieldSummary = row.field_summary_json ? JSON.parse(row.field_summary_json) : null; } catch (_) {}
+  return {
+    ...row,
+    diff,
+    field_summary: fieldSummary || diff?.field_summary || null,
+    baseline_reason: diff?.baseline_reason || null,
+    applied_at: toIsoUtc(row.applied_at),
+    updated_at: toIsoUtc(row.updated_at)
+  };
+}
+
+/** Runs an async mapper with bounded concurrency so Cloudflare subrequest timing stays fast and controlled. */
+async function mapWithConcurrency(list, limit, fn) {
+  const results = new Array(list.length);
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < list.length) {
+      const idx = cursor++;
+      results[idx] = await fn(list[idx], idx);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, list.length || 1) }, () => worker()));
+  return results;
+}
+
+async function loadSnapshotsMap(db, userId) {
+  const map = new Map();
+  try {
+    const res = await db.prepare('SELECT * FROM ebay_sync_snapshots WHERE user_id = ?').bind(userId).all();
+    for (const row of (res?.results || [])) {
+      map.set(String(row.item_id), row);
+    }
+  } catch (e) {
+    if (!/no such table/i.test(String(e?.message || ''))) throw e;
+  }
+  return map;
+}
+
+/**
+ * POST /api/ebay/reconcile-inventory
+ *
+ * Three-way read-only Reconcile across all listed Outpost items vs live eBay using the
+ * persisted last-synced baseline (ebay_sync_snapshots).
+ *   - Writes NOTHING to eBay, auction_items, or auction_sales.
+ *   - NEVER silently seeds missing baselines: items without a baseline (or whose listing ID
+ *     or inventory SKU changed) group as `baseline_missing` with an explicit reason.
+ *   - Persists the review queue snapshot in sync_reconcile_runs / sync_reconcile_items.
+ */
+export async function onRequestPost(context) {
+  const { request, env } = context;
+  return withAuth(async () => {
+    const payload = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+    const actor = resolveActor(request);
+
+    const body = await request.json().catch(() => ({}));
+    const itemIdFilter = Array.isArray(body?.item_ids)
+      ? body.item_ids.map(id => String(id || '').trim()).filter(Boolean)
+      : null;
+    // Default to full Sell Inventory item + offer reads so descriptions, aspects, category, and photos compare accurately.
+    const deepCheck = body?.deep !== false;
+
+    let accessToken;
+    try {
+      accessToken = await getEbayUserToken(env, payload.userId);
+    } catch (e) {
+      if (e?.statusCode === 503) return err(e.message, 503);
+      return err('eBay authentication failed. Please reconnect your eBay account.', 401);
+    }
+
+    let query = `
+      SELECT * FROM auction_items
+      WHERE user_id = ? AND status = 'Listed' AND ebay_listing_id IS NOT NULL AND ebay_listing_id != ''
+    `;
+    const binds = [payload.userId];
+    if (itemIdFilter && itemIdFilter.length > 0) {
+      query += ` AND id IN (${itemIdFilter.map(() => '?').join(',')})`;
+      binds.push(...itemIdFilter);
+    }
+    query += ' ORDER BY updated_at DESC LIMIT 200';
+
+    const items = (await env.DB.prepare(query).bind(...binds).all())?.results || [];
+    const runId = `rec_${crypto.randomUUID()}`;
+    const operationId = createOperationId('reconcile');
+
+    const [canonicalRes, ordersRes, snapshotsMap, listedCounts] = await Promise.all([
+      fetchCanonicalInventorySnapshots(env, accessToken, { strict: true }).then(
+        v => ({ status: 'fulfilled', value: v }),
+        r => ({ status: 'rejected', reason: r })
+      ),
+      fetchEbayRecentOrders(env, accessToken, 100).then(
+        v => ({ status: 'fulfilled', value: v || [] }),
+        r => ({ status: 'rejected', reason: r })
+      ),
+      loadSnapshotsMap(env.DB, payload.userId),
+      getListedCountsBreakdown(env.DB, payload.userId).catch(() => null)
+    ]);
+
+    const canonical = canonicalRes.status === 'fulfilled' ? canonicalRes.value : null;
+    const recentOrders = ordersRes.status === 'fulfilled' ? ordersRes.value : [];
+    const orderByListingId = new Map();
+    for (const o of recentOrders) {
+      for (const li of (o.lineItems || [])) {
+        if (li.legacyItemId) orderByListingId.set(String(li.legacyItemId).trim(), o);
+        if (li.itemId) orderByListingId.set(String(li.itemId).trim(), o);
+      }
+    }
+
+    const groups = EMPTY_GROUPS();
+
+    const evaluated = await mapWithConcurrency(items, CONCURRENCY, async (item) => {
+      const listingId = String(item.ebay_listing_id || '').trim();
+      let outcome = 'no_changes';
+      let diffPayload = null;
+      let fieldSummary = null;
+      let previewToken = null;
+      let errorMsg = null;
+
+      try {
+        const dupCheck = await checkDuplicateItemConflicts(env.DB, payload.userId, item);
+        const rawRecord = findCanonicalRecord(canonical, item);
+        const activeMatch = rawRecord?.activeListing || null;
+        const soldOrder = orderByListingId.get(listingId) || null;
+        const snapshotRow = snapshotsMap.get(String(item.id)) || null;
+
+        if (dupCheck.blocked) {
+          outcome = 'conflict';
+          diffPayload = {
+            conflicts: dupCheck.conflicts,
+            sale_conflict: null,
+            fields: []
+          };
+        } else if (soldOrder) {
+          // Safeguard: NEVER create a sale during reconcile!
+          outcome = 'conflict';
+          diffPayload = {
+            conflicts: [{
+              type: 'status_conflict',
+              field: 'status',
+              message: `eBay order ${soldOrder.orderId || 'found'} exists for listing ${listingId}, Outpost says Listed. Confirm real sale data (price, shipping, date, order ID) before marking Sold.`
+            }],
+            sale_conflict: {
+              requires_confirmation: true,
+              requires_real_sale_data: true,
+              ebay_order_id: soldOrder.orderId || null,
+              ebay_sale_date: soldOrder.creationDate ? soldOrder.creationDate.split('T')[0] : null,
+              message: 'eBay order found, Outpost says Listed. Confirm Mark Sold with real sale data?'
+            },
+            fields: []
+          };
+        } else if (canonicalRes.status === 'rejected') {
+          outcome = 'error';
+          errorMsg = canonicalRes.reason?.message || 'Failed to read canonical eBay inventory snapshots';
+        } else if (rawRecord?.offerError) {
+          outcome = 'error';
+          errorMsg = `eBay offer fetch failed for SKU ${item.ebay_inventory_sku || item.sku}: ${rawRecord.offerError}`;
+        } else {
+          const liveInv = rawRecord?.liveInventory || null;
+          const liveOffer = rawRecord?.liveOffer || null;
+
+          if (!activeMatch && !liveInv && !liveOffer) {
+            outcome = 'conflict';
+            diffPayload = {
+              conflicts: [{
+                type: 'status_conflict',
+                field: 'listing_status',
+                message: `Listing ${listingId} not found in active eBay listings (ended or sold?). Review before changing status.`
+              }],
+              sale_conflict: {
+                requires_confirmation: true,
+                requires_real_sale_data: false,
+                message: 'eBay listing not active, Outpost says Listed. Mark Sold (with real sale data) or Unsold?'
+              },
+              fields: []
+            };
+          } else {
+            const attrsParsed = parseAttributesObject(item.attributes);
+            const outpostState = buildOutpostComparableState(item, attrsParsed.value);
+            const ebayState = buildEbayComparableState(liveInv, liveOffer, activeMatch);
+            const fetchMeta = {
+              fetch_source: rawRecord?.fetchSource || ebayState._fetch_meta?.fetch_source || 'sell_inventory_item_and_offer',
+              fetched_at: rawRecord?.fetchedAt || ebayState._fetch_meta?.fetched_at || canonical?.fetchedAt || new Date().toISOString().replace(/\.000Z$/, 'Z'),
+              has_inventory: Boolean(liveInv),
+              has_offer: Boolean(liveOffer)
+            };
+
+            const threeWay = await compareThreeWay(snapshotRow, item, outpostState, ebayState);
+            fieldSummary = threeWay.field_summary;
+
+            if (threeWay.outcome === 'baseline_missing') {
+              outcome = 'baseline_missing';
+              diffPayload = {
+                outcome: 'baseline_missing',
+                baseline_reason: threeWay.baseline_reason,
+                ebay_listing_id: ebayState.ebay_listing_id || listingId,
+                ebay_inventory_sku: ebayState.ebay_inventory_sku || item.ebay_inventory_sku || null,
+                fields: [],
+                field_summary: fieldSummary,
+                _fetch_meta: fetchMeta
+              };
+            } else {
+              const preview = await buildPullPreview({
+                env,
+                userId: payload.userId,
+                actor,
+                item,
+                liveInventory: liveInv,
+                liveOffer: liveOffer,
+                fallbackListing: activeMatch
+              });
+              previewToken = preview.preview_token;
+
+              // Check sale conflict (Outpost says Listed, eBay ended/sold) even with baseline
+              const hasSaleConflict = Boolean(preview.sale_conflict);
+              if (hasSaleConflict) {
+                outcome = 'conflict';
+              } else {
+                outcome = threeWay.outcome;
+              }
+
+              diffPayload = {
+                ...preview,
+                outcome,
+                three_way_fields: threeWay.fields,
+                field_summary: fieldSummary,
+                has_converged_fields: threeWay.has_converged_fields,
+                baseline_established_at: toIsoUtc(snapshotRow?.baseline_established_at),
+                baseline_last_advanced_at: toIsoUtc(snapshotRow?.last_advanced_at),
+                _fetch_meta: fetchMeta
+              };
+            }
+          }
+        }
+      } catch (itemErr) {
+        outcome = 'error';
+        errorMsg = itemErr?.message || 'Reconcile error';
+      }
+
+      return {
+        id: `reci_${crypto.randomUUID()}`,
+        run_id: runId,
+        user_id: payload.userId,
+        item_id: item.id,
+        sku_snapshot: item.sku || null,
+        title_snapshot: item.item_name || null,
+        ebay_listing_id: listingId || null,
+        outcome,
+        diff: diffPayload,
+        field_summary: fieldSummary,
+        baseline_reason: diffPayload?.baseline_reason || null,
+        preview_token: previewToken,
+        error_message: errorMsg,
+        apply_status: outcome === 'no_changes' ? 'no_changes' : 'pending'
+      };
+    });
+
+    const itemStmts = [];
+    for (const rowObj of evaluated) {
+      if (!groups[rowObj.outcome]) groups[rowObj.outcome] = [];
+      groups[rowObj.outcome].push(rowObj);
+      itemStmts.push(
+        env.DB.prepare(`
+          INSERT INTO sync_reconcile_items (
+            id, run_id, user_id, item_id, sku_snapshot, title_snapshot, ebay_listing_id,
+            outcome, diff_json, field_summary_json, preview_token, error_message, apply_status, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+        `).bind(
+          rowObj.id,
+          runId,
+          payload.userId,
+          rowObj.item_id,
+          rowObj.sku_snapshot,
+          rowObj.title_snapshot,
+          rowObj.ebay_listing_id,
+          rowObj.outcome,
+          rowObj.diff ? JSON.stringify(rowObj.diff) : null,
+          rowObj.field_summary ? JSON.stringify(rowObj.field_summary) : null,
+          rowObj.preview_token,
+          rowObj.error_message,
+          rowObj.apply_status
+        )
+      );
+    }
+
+    const runInsert = env.DB.prepare(`
+      INSERT INTO sync_reconcile_runs (
+        id, user_id, actor, status, total_items,
+        no_changes_count, pull_count, push_count, conflict_count,
+        baseline_missing_count, dismissed_count, error_count,
+        applied_count, failed_count, summary_json, started_at, completed_at, updated_at
+      ) VALUES (?, ?, ?, 'reviewed', ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, ?, datetime('now'), datetime('now'), datetime('now'))
+    `).bind(
+      runId,
+      payload.userId,
+      actor,
+      items.length,
+      groups.no_changes.length,
+      groups.pull_available.length,
+      groups.push_available.length,
+      groups.conflict.length,
+      groups.baseline_missing.length,
+      groups.error.length,
+      JSON.stringify({
+        operation_id: operationId,
+        deep: deepCheck,
+        fetch_stats: canonical?.stats || null,
+        fetched_at: canonical?.fetchedAt || null
+      })
+    );
+
+    await env.DB.batch([runInsert, ...itemStmts]);
+
+    await writeSyncAudit(env, {
+      operation_id: operationId,
+      phase: 'single',
+      user_id: payload.userId,
+      actor,
+      operation: SYNC_OPERATIONS.RECONCILE,
+      direction: 'read_only',
+      route: '/api/ebay/reconcile-inventory',
+      result: groups.error.length > 0 ? 'partial' : (groups.conflict.length > 0 ? 'conflict' : 'applied'),
+      changes: [{
+        field: 'reconcile_summary',
+        before: null,
+        after: {
+          run_id: runId,
+          total: items.length,
+          baseline_missing: groups.baseline_missing.length,
+          no_changes: groups.no_changes.length,
+          pull_available: groups.pull_available.length,
+          push_available: groups.push_available.length,
+          conflict: groups.conflict.length,
+          error: groups.error.length
+        }
+      }],
+      reversible: false,
+      irreversible_reason: 'Read-only reconcile writes nothing to items, sales, or eBay.'
+    });
+
+    const nowIso = new Date().toISOString();
+    return ok({
+      success: true,
+      read_only: true,
+      run_id: runId,
+      operation_id: operationId,
+      run: {
+        id: runId,
+        status: 'reviewed',
+        total_items: items.length,
+        baseline_missing_count: groups.baseline_missing.length,
+        dismissed_count: 0,
+        no_changes_count: groups.no_changes.length,
+        pull_count: groups.pull_available.length,
+        push_count: groups.push_available.length,
+        conflict_count: groups.conflict.length,
+        error_count: groups.error.length,
+        applied_count: 0,
+        failed_count: 0,
+        started_at: nowIso,
+        completed_at: nowIso,
+        updated_at: nowIso
+      },
+      run_age_seconds: 0,
+      stale: false,
+      counts: {
+        total: items.length,
+        baseline_missing: groups.baseline_missing.length,
+        no_changes: groups.no_changes.length,
+        pull_available: groups.pull_available.length,
+        push_available: groups.push_available.length,
+        conflict: groups.conflict.length,
+        error: groups.error.length,
+        dismissed: 0
+      },
+      listed_counts: listedCounts,
+      fetch_stats: canonical?.stats || null,
+      groups,
+      message: `Reconcile complete (read-only): ${groups.no_changes.length} unchanged, ${groups.pull_available.length} pull available, ${groups.push_available.length} push available, ${groups.conflict.length} conflict(s), ${groups.baseline_missing.length} missing baseline, ${groups.error.length} error(s).`
+    });
+  });
+}
+
+/**
+ * POST /api/ebay/reconcile-baseline
+ *
+ * Explicitly establishes (or refreshes) last-synced snapshot baselines for one item
+ * or all listed items with ebay_listing_id.
+ * Changes NO item field and NOTHING on eBay. Writes an immutable sync_audit row
+ * with operation = 'baseline_established'.
+ */
+export async function onRequestEstablishBaseline(context) {
+  const { request, env } = context;
+  return withAuth(async () => {
+    const payload = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+    const actor = resolveActor(request);
+
+    const body = await request.json().catch(() => ({}));
+    const singleItemId = typeof body?.item_id === 'string' ? body.item_id.trim() : '';
+    const itemIds = Array.isArray(body?.item_ids)
+      ? body.item_ids.map(id => String(id || '').trim()).filter(Boolean)
+      : (singleItemId ? [singleItemId] : null);
+    const allListed = body?.all === true || (!itemIds || itemIds.length === 0);
+
+    if (singleItemId && !isValidPrefixedId(singleItemId, 'item')) return err('Item not found', 404);
+
+    let accessToken;
+    try {
+      accessToken = await getEbayUserToken(env, payload.userId);
+    } catch (e) {
+      if (e?.statusCode === 503) return err(e.message, 503);
+      return err('eBay authentication failed. Please reconnect your eBay account.', 401);
+    }
+
+    let query = `
+      SELECT * FROM auction_items
+      WHERE user_id = ? AND status = 'Listed' AND ebay_listing_id IS NOT NULL AND ebay_listing_id != ''
+    `;
+    const binds = [payload.userId];
+    if (!allListed && itemIds && itemIds.length > 0) {
+      query += ` AND id IN (${itemIds.map(() => '?').join(',')})`;
+      binds.push(...itemIds);
+    }
+    query += ' ORDER BY updated_at DESC LIMIT 200';
+
+    const items = (await env.DB.prepare(query).bind(...binds).all())?.results || [];
+    if (singleItemId && items.length === 0) {
+      return err('Listed item with ebay_listing_id not found', 404);
+    }
+
+    let canonical;
+    try {
+      canonical = await fetchCanonicalInventorySnapshots(env, accessToken, { strict: true });
+    } catch (e) {
+      return err(`Failed to read canonical eBay inventory snapshots: ${e?.message || 'eBay error'}`, e?.statusCode === 429 ? 429 : 502);
+    }
+
+    const operationId = createOperationId('base');
+    const established = [];
+    const skipped = [];
+    const titleSeedStmts = [];
+
+    const fetched = await mapWithConcurrency(items, CONCURRENCY, async (item) => {
+      try {
+        const listingId = String(item.ebay_listing_id || '').trim();
+        const rawRecord = findCanonicalRecord(canonical, item);
+        if (!rawRecord || (!rawRecord.liveInventory && !rawRecord.liveOffer)) {
+          return { ok: false, item_id: item.id, sku: item.sku || null, ebay_listing_id: listingId, reason: 'Live eBay inventory item/offer not found' };
+        }
+        if (rawRecord.offerError) {
+          return { ok: false, item_id: item.id, sku: item.sku || null, ebay_listing_id: listingId, reason: `eBay offer fetch failed: ${rawRecord.offerError}` };
+        }
+        const attrsParsed = parseAttributesObject(item.attributes);
+        const nextAttrs = { ...attrsParsed.value };
+        let seededEbayTitle = false;
+        const ebayState = buildEbayComparableState(rawRecord.liveInventory, rawRecord.liveOffer, rawRecord.activeListing);
+        if (!String(nextAttrs.ebay_title || '').trim() && ebayState.title) {
+          nextAttrs.ebay_title = ebayState.title;
+          seededEbayTitle = true;
+        }
+        const outpostState = buildOutpostComparableState(item, nextAttrs);
+        const fetchMeta = {
+          fetch_source: rawRecord.fetchSource,
+          fetched_at: rawRecord.fetchedAt || canonical.fetchedAt,
+          has_inventory: Boolean(rawRecord.liveInventory),
+          has_offer: Boolean(rawRecord.liveOffer)
+        };
+        const stmt = await buildEstablishBaselineStatement(env.DB, payload.userId, item, outpostState, ebayState, operationId, fetchMeta);
+        const titleStmt = seededEbayTitle
+          ? env.DB.prepare('UPDATE auction_items SET attributes = ?, updated_at = updated_at WHERE id = ? AND user_id = ?')
+              .bind(JSON.stringify(nextAttrs), item.id, payload.userId)
+          : null;
+        return {
+          ok: true,
+          item_id: item.id,
+          sku: item.sku || null,
+          ebay_listing_id: listingId,
+          seededEbayTitle,
+          fetchSource: rawRecord.fetchSource,
+          stmt,
+          titleStmt
+        };
+      } catch (e) {
+        return { ok: false, item_id: item.id, sku: item.sku || null, ebay_listing_id: item.ebay_listing_id || null, reason: e?.message || 'Fetch failed' };
+      }
+    });
+
+    const stmts = [];
+    let ebayTitleSeededCount = 0;
+    for (const res of fetched) {
+      if (res.ok) {
+        stmts.push(res.stmt);
+        if (res.titleStmt) {
+          titleSeedStmts.push(res.titleStmt);
+          ebayTitleSeededCount++;
+        }
+        established.push({
+          item_id: res.item_id,
+          sku: res.sku,
+          ebay_listing_id: res.ebay_listing_id,
+          fetch_source: res.fetchSource,
+          ebay_title_seeded: res.seededEbayTitle
+        });
+      } else {
+        skipped.push({ item_id: res.item_id, sku: res.sku, ebay_listing_id: res.ebay_listing_id, reason: res.reason });
+      }
+    }
+
+    if (stmts.length > 0 || titleSeedStmts.length > 0) {
+      await env.DB.batch([...stmts, ...titleSeedStmts]);
+    }
+
+    const auditResult = established.length === 0 && skipped.length > 0
+      ? 'failed'
+      : (skipped.length > 0 ? 'partial' : 'applied');
+
+    await writeSyncAudit(env, {
+      operation_id: operationId,
+      phase: 'single',
+      user_id: payload.userId,
+      item_id: established.length === 1 ? established[0].item_id : null,
+      sku_snapshot: established.length === 1 ? established[0].sku : null,
+      title_snapshot: established.length === 1 ? items.find(i => i.id === established[0].item_id)?.item_name || null : `${established.length} listed item(s)`,
+      ebay_listing_id: established.length === 1 ? established[0].ebay_listing_id : null,
+      actor,
+      operation: SYNC_OPERATIONS.BASELINE_ESTABLISHED,
+      direction: 'local_only',
+      route: '/api/ebay/reconcile-baseline',
+      result: auditResult,
+      changes: [{
+        field: 'baseline_established',
+        before: null,
+        after: {
+          item_count: established.length,
+          skipped_count: skipped.length,
+          total_candidates: items.length,
+          ebay_title_seeded_count: ebayTitleSeededCount,
+          fetch_stats: canonical.stats,
+          actor
+        }
+      }],
+      reversible: false,
+      irreversible_reason: 'Establishing a baseline writes snapshot metadata (plus attributes.ebay_title when empty) without changing item_name or eBay.'
+    });
+
+    return ok({
+      success: true,
+      operation: SYNC_OPERATIONS.BASELINE_ESTABLISHED,
+      operation_id: operationId,
+      actor,
+      total_candidates: items.length,
+      established_count: established.length,
+      skipped_count: skipped.length,
+      ebay_title_seeded_count: ebayTitleSeededCount,
+      fetch_stats: canonical.stats,
+      established,
+      skipped,
+      established_at: canonical.fetchedAt,
+      message: `Baseline established for ${established.length} of ${items.length} listed item(s)${ebayTitleSeededCount > 0 ? ` (${ebayTitleSeededCount} eBay title(s) seeded)` : ''}. No eBay listings or internal item names changed.`
+    });
+  });
+}
+
+/**
+ * POST /api/ebay/reconcile-runs/dismiss
+ *
+ * Dismisses one or more field diffs (or all changed fields on an item) by advancing
+ * the field baseline on both sides to the current normalized Outpost & eBay values.
+ * Audited with operation = 'reconcile_dismissed'.
+ */
+export async function onRequestDismissFields(context) {
+  const { request, env } = context;
+  return withAuth(async () => {
+    const payload = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+    const actor = resolveActor(request);
+
+    const body = await request.json().catch(() => ({}));
+    const runId = typeof body?.run_id === 'string' ? body.run_id.trim() : '';
+    const itemId = typeof body?.item_id === 'string' ? body.item_id.trim() : '';
+    const requestedFields = Array.isArray(body?.fields)
+      ? Array.from(new Set(body.fields.map(f => String(f || '').trim()).filter(Boolean)))
+      : null;
+
+    if (!itemId || !isValidPrefixedId(itemId, 'item')) return err('Valid item_id is required', 400);
+    if (requestedFields) {
+      const invalid = requestedFields.filter(f => !isValidSnapshotField(f));
+      if (invalid.length > 0) return err(`Invalid snapshot field(s): ${invalid.join(', ')}`, 400);
+    }
+
+    const item = await env.DB.prepare(
+      'SELECT * FROM auction_items WHERE id = ? AND user_id = ?'
+    ).bind(itemId, payload.userId).first();
+    if (!item) return err('Item not found', 404);
+
+    const snapshotRow = await env.DB.prepare(
+      'SELECT * FROM ebay_sync_snapshots WHERE user_id = ? AND item_id = ?'
+    ).bind(payload.userId, itemId).first();
+    if (!snapshotRow) {
+      return ok({
+        success: false,
+        code: 'BASELINE_MISSING',
+        error: 'No baseline exists for this item. Establish a baseline before dismissing fields.'
+      }, 409);
+    }
+
+    let accessToken;
+    try {
+      accessToken = await getEbayUserToken(env, payload.userId);
+    } catch (e) {
+      if (e?.statusCode === 503) return err(e.message, 503);
+      return err('eBay authentication failed. Please reconnect your eBay account.', 401);
+    }
+
+    const liveState = await fetchLiveEbayState(env, accessToken, item);
+    if (!liveState.liveInventory && !liveState.liveOffer) {
+      return ok({
+        success: false,
+        code: 'EBAY_INVENTORY_ITEM_NOT_FOUND',
+        error: 'Live eBay state could not be read; nothing dismissed.'
+      }, 409);
+    }
+
+    const attrsParsed = parseAttributesObject(item.attributes);
+    const outpostState = buildOutpostComparableState(item, attrsParsed.value);
+    const ebayState = buildEbayComparableState(liveState.liveInventory, liveState.liveOffer);
+    const threeWay = await compareThreeWay(snapshotRow, item, outpostState, ebayState);
+
+    if (threeWay.outcome === 'baseline_missing') {
+      return ok({
+        success: false,
+        code: 'BASELINE_MISSING',
+        error: threeWay.baseline_reason || 'Baseline invalidated; re-establish baseline first.'
+      }, 409);
+    }
+
+    const targetFields = requestedFields && requestedFields.length > 0
+      ? requestedFields
+      : threeWay.fields.filter(f => f.outcome !== 'no_changes').map(f => f.field);
+
+    if (targetFields.length === 0) {
+      return ok({
+        success: true,
+        no_changes: true,
+        dismissed_fields: [],
+        message: 'No changed fields to dismiss.'
+      });
+    }
+
+    const operationId = createOperationId('dismiss');
+    const updates = targetFields.map(field => ({
+      field,
+      outpostValue: outpostState[field],
+      ebayValue: ebayState[field]
+    }));
+
+    const advanceStmt = await buildAdvanceBaselineStatement(env.DB, payload.userId, item, updates, operationId);
+    if (!advanceStmt) {
+      return ok({ success: false, code: 'BASELINE_MISSING', error: 'Baseline could not be advanced.' }, 409);
+    }
+
+    const auditChanges = targetFields.map(field => {
+      const fRow = threeWay.fields.find(f => f.field === field);
+      return {
+        field,
+        before: { outpost: fRow?.outpost_baseline ?? null, ebay: fRow?.ebay_baseline ?? null },
+        after: { outpost: outpostState[field] ?? null, ebay: ebayState[field] ?? null }
+      };
+    });
+
+    await env.DB.batch([advanceStmt]);
+    await writeSyncAudit(env, {
+      operation_id: operationId,
+      phase: 'single',
+      user_id: payload.userId,
+      item,
+      actor,
+      operation: SYNC_OPERATIONS.RECONCILE_DISMISSED,
+      direction: 'local_only',
+      route: '/api/ebay/reconcile-runs/dismiss',
+      changes: auditChanges,
+      result: 'applied',
+      reversible: false,
+      irreversible_reason: 'Dismissing advances the baseline snapshot to current values on both sides; establish baseline or edit to revisit.'
+    });
+
+    // Update queue row if run_id supplied
+    let updatedOutcome = null;
+    if (runId) {
+      const refreshedSnap = await env.DB.prepare(
+        'SELECT * FROM ebay_sync_snapshots WHERE user_id = ? AND item_id = ?'
+      ).bind(payload.userId, itemId).first();
+      const postThreeWay = await compareThreeWay(refreshedSnap, item, outpostState, ebayState);
+      updatedOutcome = postThreeWay.outcome;
+      const allDismissed = postThreeWay.outcome === 'no_changes';
+
+      await env.DB.prepare(`
+        UPDATE sync_reconcile_items
+        SET outcome = ?,
+            field_summary_json = ?,
+            apply_status = CASE WHEN ? = 1 THEN 'dismissed' ELSE apply_status END,
+            apply_operation_id = ?,
+            updated_at = datetime('now')
+        WHERE run_id = ? AND item_id = ? AND user_id = ?
+      `).bind(
+        updatedOutcome,
+        JSON.stringify(postThreeWay.field_summary),
+        allDismissed ? 1 : 0,
+        operationId,
+        runId,
+        itemId,
+        payload.userId
+      ).run();
+
+      await recalcRunCounts(env.DB, payload.userId, runId);
+    }
+
+    return ok({
+      success: true,
+      operation: SYNC_OPERATIONS.RECONCILE_DISMISSED,
+      operation_id: operationId,
+      item_id: itemId,
+      dismissed_fields: targetFields,
+      remaining_outcome: updatedOutcome,
+      message: `Dismissed ${targetFields.length} field(s): baseline advanced to current values on both sides.`
+    });
+  });
+}
+
+async function recalcRunCounts(db, userId, runId) {
+  const stats = await db.prepare(`
+    SELECT
+      SUM(CASE WHEN outcome = 'no_changes' THEN 1 ELSE 0 END) AS no_changes_count,
+      SUM(CASE WHEN outcome = 'pull_available' THEN 1 ELSE 0 END) AS pull_count,
+      SUM(CASE WHEN outcome = 'push_available' THEN 1 ELSE 0 END) AS push_count,
+      SUM(CASE WHEN outcome = 'conflict' THEN 1 ELSE 0 END) AS conflict_count,
+      SUM(CASE WHEN outcome = 'baseline_missing' THEN 1 ELSE 0 END) AS baseline_missing_count,
+      SUM(CASE WHEN outcome = 'error' THEN 1 ELSE 0 END) AS error_count,
+      SUM(CASE WHEN apply_status = 'dismissed' THEN 1 ELSE 0 END) AS dismissed_count,
+      SUM(CASE WHEN apply_status = 'applied' THEN 1 ELSE 0 END) AS applied_count,
+      SUM(CASE WHEN apply_status = 'failed' THEN 1 ELSE 0 END) AS failed_count,
+      SUM(CASE WHEN apply_status = 'pending' THEN 1 ELSE 0 END) AS pending_count
+    FROM sync_reconcile_items
+    WHERE run_id = ? AND user_id = ?
+  `).bind(runId, userId).first();
+
+  const appliedCount = Number(stats?.applied_count || 0);
+  const failedCount = Number(stats?.failed_count || 0);
+  const pendingCount = Number(stats?.pending_count || 0);
+  const runStatus = failedCount > 0 ? 'partial' : (pendingCount === 0 ? 'completed' : 'reviewed');
+
+  await db.prepare(`
+    UPDATE sync_reconcile_runs
+    SET no_changes_count = ?,
+        pull_count = ?,
+        push_count = ?,
+        conflict_count = ?,
+        baseline_missing_count = ?,
+        error_count = ?,
+        dismissed_count = ?,
+        applied_count = ?,
+        failed_count = ?,
+        status = ?,
+        updated_at = datetime('now')
+    WHERE id = ? AND user_id = ?
+  `).bind(
+    Number(stats?.no_changes_count || 0),
+    Number(stats?.pull_count || 0),
+    Number(stats?.push_count || 0),
+    Number(stats?.conflict_count || 0),
+    Number(stats?.baseline_missing_count || 0),
+    Number(stats?.error_count || 0),
+    Number(stats?.dismissed_count || 0),
+    appliedCount,
+    failedCount,
+    runStatus,
+    runId,
+    userId
+  ).run();
+
+  return runStatus;
+}
+
+/**
+ * GET /api/ebay/reconcile-runs/latest
+ * Loads the most recent reconcile review queue (survives page reload) without starting a scan.
+ * Includes run_age_seconds, stale flag (vs last applied change), and baseline_missing counts.
+ */
+export async function onRequestGetLatest(context) {
+  const { request, env } = context;
+  return withAuth(async () => {
+    const payload = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+
+    const run = await env.DB.prepare(`
+      SELECT * FROM sync_reconcile_runs
+      WHERE user_id = ?
+      ORDER BY started_at DESC, rowid DESC
+      LIMIT 1
+    `).bind(payload.userId).first();
+
+    const listedCounts = await getListedCountsBreakdown(env.DB, payload.userId).catch(() => null);
+
+    if (!run) {
+      return ok({
+        success: true,
+        run: null,
+        run_age_seconds: null,
+        stale: false,
+        last_applied_at: null,
+        last_applied_operation_id: null,
+        listed_counts: listedCounts,
+        counts: { total: 0, baseline_missing: 0, conflict: 0, pull_available: 0, push_available: 0, error: 0, no_changes: 0, dismissed: 0 },
+        groups: EMPTY_GROUPS()
+      });
+    }
+
+    const rows = (await env.DB.prepare(`
+      SELECT * FROM sync_reconcile_items
+      WHERE run_id = ? AND user_id = ?
+      ORDER BY outcome ASC, sku_snapshot ASC
+    `).bind(run.id, payload.userId).all())?.results || [];
+
+    const groups = EMPTY_GROUPS();
+    for (const r of rows) {
+      const entry = normalizeItemRow(r);
+      if (!groups[r.outcome]) groups[r.outcome] = [];
+      groups[r.outcome].push(entry);
+    }
+
+    const lastApplied = await env.DB.prepare(`
+      SELECT operation_id, operation, created_at
+      FROM sync_audit
+      WHERE user_id = ?
+        AND phase IN ('outcome', 'single')
+        AND result IN ('applied', 'partial')
+        AND operation IN (
+          'pull_from_ebay', 'push_to_ebay', 'publish_to_ebay', 'undo',
+          'local_edit', 'bulk_update', 'reprice_apply',
+          'baseline_established', 'reconcile_dismissed'
+        )
+      ORDER BY created_at DESC, rowid DESC
+      LIMIT 1
+    `).bind(payload.userId).first().catch(() => null);
+
+    const normRun = normalizeRunRow(run);
+    const runTime = parseUtcDate(normRun.completed_at || normRun.started_at);
+    const lastAppliedIso = lastApplied ? toIsoUtc(lastApplied.created_at) : null;
+    const lastAppliedDate = lastAppliedIso ? parseUtcDate(lastAppliedIso) : null;
+    const stale = Boolean(runTime && lastAppliedDate && lastAppliedDate.getTime() > runTime.getTime());
+    const runAgeSeconds = runTime ? Math.max(0, Math.floor((Date.now() - runTime.getTime()) / 1000)) : null;
+
+    return ok({
+      success: true,
+      run: normRun,
+      run_age_seconds: runAgeSeconds,
+      stale,
+      last_applied_at: lastAppliedIso,
+      last_applied_operation_id: lastApplied?.operation_id || null,
+      last_applied_operation: lastApplied?.operation || null,
+      listed_counts: listedCounts,
+      counts: {
+        total: normRun.total_items,
+        baseline_missing: groups.baseline_missing.length,
+        conflict: groups.conflict.length,
+        pull_available: groups.pull_available.length,
+        push_available: groups.push_available.length,
+        error: groups.error.length,
+        no_changes: groups.no_changes.length,
+        dismissed: normRun.dismissed_count
+      },
+      groups
+    });
+  });
+}
+
+/**
+ * POST /api/ebay/reconcile-runs/item-status
+ * Records per-item apply result (applied / no_changes / conflict / failed / dismissed) so reload keeps partial progress.
+ */
+export async function onRequestUpdateItemStatus(context) {
+  const { request, env } = context;
+  return withAuth(async () => {
+    const payload = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+    const body = await request.json().catch(() => ({}));
+    const runId = String(body.run_id || '').trim();
+    const itemId = String(body.item_id || '').trim();
+    const applyStatus = String(body.apply_status || '').trim();
+    const allowed = new Set(['pending', 'applying', 'applied', 'no_changes', 'conflict', 'failed', 'skipped', 'dismissed']);
+    if (!runId || !itemId || !allowed.has(applyStatus)) {
+      return err('run_id, item_id, and valid apply_status are required', 400);
+    }
+
+    await env.DB.prepare(`
+      UPDATE sync_reconcile_items
+      SET apply_status = ?,
+          apply_operation_id = COALESCE(?, apply_operation_id),
+          apply_error = ?,
+          applied_at = CASE WHEN ? IN ('applied','no_changes') THEN datetime('now') ELSE applied_at END,
+          updated_at = datetime('now')
+      WHERE run_id = ? AND item_id = ? AND user_id = ?
+    `).bind(
+      applyStatus,
+      body.operation_id || null,
+      body.error || null,
+      applyStatus,
+      runId,
+      itemId,
+      payload.userId
+    ).run();
+
+    const runStatus = await recalcRunCounts(env.DB, payload.userId, runId);
+
+    return ok({ success: true, run_id: runId, item_id: itemId, apply_status: applyStatus, run_status: runStatus });
+  });
+}

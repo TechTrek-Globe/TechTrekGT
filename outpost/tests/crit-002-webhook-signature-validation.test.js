@@ -362,7 +362,7 @@ describe('CRIT-002: Cryptographic Signature Validation for eBay Webhooks', () =>
       assert.equal(event.processed, 1);
     });
 
-    test('ORDER_PAYMENT_STATUS (PAID) transitions item to Sold and creates sale record', async () => {
+    test('ORDER_PAYMENT_STATUS (PAID) without saleDate parks PENDING_SALE_MATCH instead of inventing a date', async () => {
       mockDb._raw.exec(`
         INSERT INTO auction_invoices (id, user_id, invoice_ref)
         VALUES ('inv-002', '${TEST_USER_ID}', 'INV-TEST-002');
@@ -399,16 +399,67 @@ describe('CRIT-002: Cryptographic Signature Validation for eBay Webhooks', () =>
       const res = await onRequestPost({ request, env });
       assert.equal(res.status, 200);
 
-      // Verify item transitioned to Sold
+      // TUBR safeguard: no sale invented without real date
       const item = mockDb._raw.prepare('SELECT status, actual_sell_price FROM auction_items WHERE id = ?').get('itm-paid-02');
+      assert.equal(item.status, 'delist_pending');
+      assert.equal(item.actual_sell_price, null);
+
+      const sale = mockDb._raw.prepare('SELECT * FROM auction_sales WHERE item_id = ?').get('itm-paid-02');
+      assert.equal(sale, undefined);
+
+      const alert = mockDb._raw.prepare("SELECT * FROM auction_market_alerts WHERE item_id = ? AND alert_type = 'PENDING_SALE_MATCH'").get('itm-paid-02');
+      assert.ok(alert);
+      assert.equal(alert.new_value, 120.00);
+    });
+
+    test('ORDER_PAYMENT_STATUS (PAID) with real Price and saleDate transitions item to Sold and creates sale record', async () => {
+      mockDb._raw.exec(`
+        INSERT INTO auction_invoices (id, user_id, invoice_ref)
+        VALUES ('inv-002b', '${TEST_USER_ID}', 'INV-TEST-002B');
+
+        INSERT INTO auction_items (
+          id, user_id, invoice_id, item_name, ebay_listing_id, status,
+          current_list_price, unit_price, true_total_cost, platform_fee_pct, platform_flat_fee
+        ) VALUES (
+          'itm-paid-02b', '${TEST_USER_ID}', 'inv-002b', 'Signed Baseball B', 'listing-789013', 'delist_pending',
+          100.00, 40.00, 40.00, 0.135, 0.30
+        );
+      `);
+
+      const payload = {
+        eventType: 'ORDER_PAYMENT_STATUS',
+        PaymentStatus: 'PAID',
+        ItemID: 'listing-789013',
+        OrderID: 'ebay-order-554434',
+        Price: 120.00,
+        saleDate: '2026-08-25T14:00:00Z'
+      };
+      const body = JSON.stringify(payload);
+      const sigBuf = await computeWebhookSignature(body, TEST_SECRET);
+      const validSig = bufferToBase64(sigBuf);
+
+      const request = new Request('https://techtrekgt.com/api/ebay/webhook', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-EBAY-SIGNATURE': validSig
+        },
+        body
+      });
+
+      const res = await onRequestPost({ request, env });
+      assert.equal(res.status, 200);
+
+      const item = mockDb._raw.prepare('SELECT status, actual_sell_price, date_sold FROM auction_items WHERE id = ?').get('itm-paid-02b');
       assert.equal(item.status, 'Sold');
       assert.equal(item.actual_sell_price, 120.00);
+      assert.equal(item.date_sold, '2026-08-25');
 
-      // Verify sale record created
-      const sale = mockDb._raw.prepare('SELECT * FROM auction_sales WHERE item_id = ?').get('itm-paid-02');
+      const sale = mockDb._raw.prepare('SELECT * FROM auction_sales WHERE item_id = ?').get('itm-paid-02b');
       assert.ok(sale);
       assert.equal(sale.gross_sale_price, 120.00);
-      assert.equal(sale.ebay_order_id, 'ebay-order-554433');
+      assert.equal(sale.sale_date, '2026-08-25');
+      assert.equal(sale.ebay_order_id, 'ebay-order-554434');
     });
 
     test('MARKETPLACE_ACCOUNT_DELETION deletes tokens for matching ebay_user_id (GDPR)', async () => {

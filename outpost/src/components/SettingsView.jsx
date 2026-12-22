@@ -11,6 +11,7 @@ import { FinanceSyncModal } from './FinanceSyncModal';
 import { TaxReportModal } from './TaxReportModal';
 import { EbayConnectBanner } from './EbayConnectBanner';
 import { ListingMatchReviewModal } from './ListingMatchReviewModal';
+import { GlobalActivityPanel } from './sync/GlobalActivityPanel';
 import { useAuth } from '../context/AuthContext';
 import { useInventory } from '../context/InventoryContext';
 import {
@@ -24,6 +25,7 @@ import {
 import { fmtCurrency, fmtPct } from '../utils/formulaPreview';
 import { DEFAULT_COLUMNS, DEFAULT_CATEGORIES, getStoredUserSettings, saveUserSettings, resetColumnWidths } from '../utils/userSettings';
 import { escapeCsvCell } from '../utils/csvExport';
+import { formatEasternDateTime, formatEasternDate } from '../utils/dateFormat';
 import { ConfirmModal } from './ui/ConfirmModal';
 
 const TABS = [
@@ -86,6 +88,7 @@ export function SettingsView() {
   // Pull sync engine state from InventoryContext (context owns the polling loop)
   const {
     syncSettings, setSyncSettings,
+    listedCounts,
     ebaySyncing, vscoutSyncing,
     handleSyncEbay, handleSyncVScout
   } = useInventory();
@@ -180,9 +183,9 @@ export function SettingsView() {
     setEbaySyncMsg(null);
     try {
       await handleSyncEbay();
-      setEbaySyncMsg({ ok: true, msg: 'eBay sync complete. Inventory updated.' });
+      setEbaySyncMsg({ ok: true, msg: 'Pull from eBay complete. Inventory updated.' });
     } catch (e) {
-      setEbaySyncMsg({ ok: false, msg: e?.message || 'eBay sync failed.' });
+      setEbaySyncMsg({ ok: false, msg: e?.message || 'Pull from eBay failed.' });
     } finally {
       setTimeout(() => setEbaySyncMsg(null), 5000);
     }
@@ -192,9 +195,9 @@ export function SettingsView() {
     setVscoutSyncMsg(null);
     try {
       await handleSyncVScout();
-      setVscoutSyncMsg({ ok: true, msg: 'VScout catalog refreshed.' });
+      setVscoutSyncMsg({ ok: true, msg: 'VScout catalog pulled.' });
     } catch (e) {
-      setVscoutSyncMsg({ ok: false, msg: e?.message || 'VScout sync failed.' });
+      setVscoutSyncMsg({ ok: false, msg: e?.message || 'VScout pull failed.' });
     } finally {
       setTimeout(() => setVscoutSyncMsg(null), 5000);
     }
@@ -206,7 +209,7 @@ export function SettingsView() {
       const res = await updateSyncSettings({ [key]: val ? 1 : 0 });
       setSyncSettings(res.settings || res);
     } catch (e) {
-      setError(`Failed to save sync setting: ${e.message}`);
+      setError(`Failed to save pull setting: ${e.message}`);
     }
   };
 
@@ -824,13 +827,14 @@ export function SettingsView() {
               <div className="border-b border-slate-800/60 pb-4">
                 <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
                   <ShoppingCart className="w-4 h-4 text-amber-400" />
-                  eBay Integration (Phase 3 Sync Engine)
+                  eBay Integration (Pull, Push &amp; Reconcile)
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
                   Connect your eBay seller account for real-time webhook notifications, automated Finances API fee reconciliation, and listing discovery. Creating and revising listings requires an eBay reconnect with Inventory write permission.
                 </p>
               </div>
               <EbayConnectBanner
+                syncSettings={syncSettings}
                 onFindListings={(matches, rawData) => {
                   setListingMatches(matches);
                   setListingMatchData(rawData || { matches });
@@ -863,13 +867,40 @@ export function SettingsView() {
 
                 <div className="bg-slate-900/80 rounded-xl p-3.5 border border-slate-800 flex flex-col justify-between">
                   <div>
-                    <div className="flex items-center gap-1.5 text-xs font-bold text-slate-200 mb-1">
-                      <ShoppingCart className="w-3.5 h-3.5 text-blue-400" />
-                      <span>Push All SKUs to eBay</span>
+                    <div className="flex items-center justify-between gap-2 text-xs font-bold text-slate-200 mb-1 flex-wrap">
+                      <span className="flex items-center gap-1.5">
+                        <ShoppingCart className="w-3.5 h-3.5 text-blue-400" />
+                        <span>Push All SKUs to eBay</span>
+                      </span>
+                      {listedCounts && (
+                        <span
+                          className="px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold bg-cyan-500/15 text-cyan-200 border border-cyan-500/35"
+                          title={listedCounts.push_sku_ineligible?.length > 0
+                            ? `Excluded: ${listedCounts.push_sku_ineligible.map(x => `${x.sku || x.item_id} (${x.reason})`).join('; ')}`
+                            : 'All Listed items with an eBay listing ID are eligible'}
+                        >
+                          {listedCounts.push_sku_eligible} eligible
+                        </span>
+                      )}
                     </div>
-                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                    <p className="text-[11px] text-slate-300 leading-relaxed">
                       Transmits your Outpost SKUs directly to eBay, updating the <strong>Custom Label (SKU)</strong> on all active linked store listings.
                     </p>
+                    {listedCounts && (
+                      <div className="mt-2 p-2 rounded-lg bg-slate-950/80 border border-slate-800 text-[10px] text-slate-300 space-y-1">
+                        <div>
+                          Listed total: <strong className="text-white font-mono">{listedCounts.listed_total}</strong>
+                          {' | '}With eBay ID: <strong className="text-white font-mono">{listedCounts.listed_with_ebay_id}</strong>
+                          {' | '}Push eligible: <strong className="text-cyan-200 font-mono">{listedCounts.push_sku_eligible}</strong>
+                        </div>
+                        {listedCounts.push_sku_ineligible?.length > 0 && (
+                          <div className="text-amber-200">
+                            Excluded ({listedCounts.push_sku_ineligible.length}):{' '}
+                            {listedCounts.push_sku_ineligible.map(x => `${x.sku || x.item_id} (${x.reason})`).join(', ')}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <button
                     type="button"
@@ -928,16 +959,16 @@ export function SettingsView() {
             {/* 2b. API Integrations & Programmatic Access (MED-4) */}
             <ApiIntegrationsSection />
 
-            {/* 3. eBay Auto-Sync Card */}
+            {/* 3. eBay Scheduled Pull Card */}
             <div className="glass-card rounded-2xl p-6 border border-blue-500/20 space-y-4">
               <div className="border-b border-slate-800/60 pb-4 flex items-center justify-between gap-3">
                 <div>
                   <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
                     <RefreshCw className="w-4 h-4 text-blue-400" />
-                    eBay Sales Auto-Sync
+                    eBay Scheduled Pull
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Automatically polls eBay Fulfillment API on a schedule to mark sold items and reconcile fees.
+                    Periodically pulls authoritative eBay listing status and flags ended/sold conflicts for review without inventing sales.
                   </p>
                 </div>
                 {/* Toggle */}
@@ -975,31 +1006,66 @@ export function SettingsView() {
                     <div className="text-[11px] text-rose-400 mt-2 p-2 rounded-lg bg-rose-950/30 border border-rose-500/20 flex items-start gap-1.5">
                       <AlertCircle className="w-3.5 h-3.5 text-rose-400 flex-shrink-0 mt-0.5" />
                       <div>
-                        <span className="font-semibold">Last sync failed:</span> {syncSettings.last_ebay_sync_error || 'Network error or timeout'}
+                        <span className="font-semibold">Last pull failed:</span> {syncSettings.last_ebay_sync_error || 'Network error or timeout'}
                         {syncSettings.last_ebay_sync_at && (
-                          <div className="text-[10px] text-slate-400 mt-0.5">
-                            Last successful sync: {new Date(syncSettings.last_ebay_sync_at).toLocaleString()}
+                          <div className="text-[10px] text-slate-300 mt-0.5">
+                            Last successful pull: {formatEasternDateTime(syncSettings.last_ebay_sync_at)}
                           </div>
                         )}
+                        <a
+                          href="/outpost/attention?rule=ebay_last_pull_error"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            window.history.pushState({}, '', '/outpost/attention?rule=ebay_last_pull_error');
+                            window.dispatchEvent(new PopStateEvent('popstate'));
+                          }}
+                          className="inline-block mt-1 text-[10px] font-semibold text-rose-200 underline hover:text-white"
+                        >
+                          View in Attention Queue
+                        </a>
                       </div>
                     </div>
                   ) : syncSettings?.last_ebay_sync_status === 'partial' ? (
-                    <div className="text-[11px] text-amber-400 mt-2 p-2 rounded-lg bg-amber-950/30 border border-amber-500/20 flex items-start gap-1.5">
+                    <div className="text-[11px] text-amber-300 mt-2 p-2 rounded-lg bg-amber-950/30 border border-amber-500/20 flex items-start gap-1.5">
                       <AlertCircle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0 mt-0.5" />
                       <div>
-                        <span className="font-semibold">Partial sync:</span> {syncSettings.last_ebay_sync_error || 'Some items failed to sync'}
+                        <span className="font-semibold">Partial pull:</span> {syncSettings.last_ebay_sync_error || 'Some items could not be pulled'}
                         {syncSettings.last_ebay_sync_at && (
-                          <div className="text-[10px] text-slate-400 mt-0.5">
-                            Last successful sync: {new Date(syncSettings.last_ebay_sync_at).toLocaleString()}
+                          <div className="text-[10px] text-slate-300 mt-0.5">
+                            Last successful pull: {formatEasternDateTime(syncSettings.last_ebay_sync_at)}
                           </div>
                         )}
+                        <a
+                          href="/outpost/attention?rule=ebay_last_pull_error"
+                          onClick={(e) => {
+                            e.preventDefault();
+                            window.history.pushState({}, '', '/outpost/attention?rule=ebay_last_pull_error');
+                            window.dispatchEvent(new PopStateEvent('popstate'));
+                          }}
+                          className="inline-block mt-1 text-[10px] font-semibold text-amber-200 underline hover:text-white"
+                        >
+                          View in Attention Queue
+                        </a>
                       </div>
                     </div>
                   ) : syncSettings?.last_ebay_sync_at ? (
-                    <p className="text-[10px] text-slate-500 mt-1.5 flex items-center gap-1">
-                      <CheckCircle2 className="w-3 h-3 text-emerald-500" />
-                      Last sync: {new Date(syncSettings.last_ebay_sync_at).toLocaleString()}
-                    </p>
+                    <div className="text-[10px] text-slate-300 mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="flex items-center gap-1">
+                        <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                        Last pull: {formatEasternDateTime(syncSettings.last_ebay_sync_at)}
+                      </span>
+                      <a
+                        href="/outpost/attention?rule=scheduled_pull_overdue"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          window.history.pushState({}, '', '/outpost/attention?rule=scheduled_pull_overdue');
+                          window.dispatchEvent(new PopStateEvent('popstate'));
+                        }}
+                        className="text-amber-300 hover:text-amber-200 underline font-semibold"
+                      >
+                        Health in Attention
+                      </a>
+                    </div>
                   ) : null}
                 </div>
                 <div className="flex flex-col gap-2">
@@ -1011,7 +1077,7 @@ export function SettingsView() {
                     className="w-full h-full min-h-[64px] rounded-xl text-xs font-bold bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 border border-blue-500/20 flex flex-col items-center justify-center gap-1.5 transition-all disabled:opacity-50"
                   >
                     <RefreshCw className={`w-4 h-4 ${ebaySyncing ? 'animate-spin' : ''}`} />
-                    <span>{ebaySyncing ? 'Syncing...' : 'Sync Now'}</span>
+                    <span>{ebaySyncing ? 'Pulling...' : 'Pull from eBay'}</span>
                   </button>
                   {ebaySyncMsg && (
                     <div className={`text-[10px] flex items-center gap-1 px-2 py-1 rounded-lg border ${ebaySyncMsg.ok ? 'text-emerald-400 border-emerald-500/20 bg-emerald-950/40' : 'text-red-400 border-red-500/20 bg-red-950/30'}`}>
@@ -1049,10 +1115,10 @@ export function SettingsView() {
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="bg-slate-900/80 rounded-xl p-3.5 border border-slate-800">
-                  <p className="text-[11px] text-slate-400 mb-1 font-semibold uppercase tracking-wider">Syncs Used Today</p>
+                  <p className="text-[11px] text-slate-300 mb-1 font-semibold uppercase tracking-wider">eBay Analytics API Calls Today</p>
                   <div className="text-xl font-bold font-mono text-white flex items-baseline gap-1.5">
                     <span>{ebayQuota ? ebayQuota.used : 0}</span>
-                    <span className="text-xs text-slate-500 font-normal">/ 100</span>
+                    <span className="text-xs text-slate-300 font-normal">/ 100</span>
                   </div>
                   <div className="w-full bg-slate-950 h-2 rounded-full overflow-hidden mt-2.5 border border-slate-800">
                     <div
@@ -1069,34 +1135,47 @@ export function SettingsView() {
                 </div>
 
                 <div className="bg-slate-900/80 rounded-xl p-3.5 border border-slate-800">
-                  <p className="text-[11px] text-slate-400 mb-1 font-semibold uppercase tracking-wider">Syncs Remaining</p>
+                  <p className="text-[11px] text-slate-300 mb-1 font-semibold uppercase tracking-wider">eBay Analytics API Calls Remaining</p>
                   <div className={`text-xl font-bold font-mono ${(ebayQuota?.remaining ?? 100) <= 10 ? 'text-rose-400' : 'text-emerald-400'}`}>
                     {ebayQuota ? ebayQuota.remaining : 100}
                   </div>
-                  <p className="text-[11px] text-slate-500 mt-2">
+                  <p className="text-[11px] text-slate-300 mt-2">
                     {(ebayQuota?.remaining ?? 100) > 0 ? 'Calls available until reset' : 'Daily quota exhausted'}
+                    {(ebayQuota?.used || 0) > 80 && (
+                      <a
+                        href="/outpost/attention?rule=ebay_analytics_quota_high"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          window.history.pushState({}, '', '/outpost/attention?rule=ebay_analytics_quota_high');
+                          window.dispatchEvent(new PopStateEvent('popstate'));
+                        }}
+                        className="ml-2 text-amber-300 underline hover:text-amber-200 font-semibold"
+                      >
+                        View in Attention
+                      </a>
+                    )}
                   </p>
                 </div>
 
                 <div className="bg-slate-900/80 rounded-xl p-3.5 border border-slate-800">
-                  <p className="text-[11px] text-slate-400 mb-1 font-semibold uppercase tracking-wider">Quota Reset In</p>
+                  <p className="text-[11px] text-slate-300 mb-1 font-semibold uppercase tracking-wider">Quota Reset In</p>
                   <div className="text-xl font-bold font-mono text-amber-300">
                     {ebayQuota ? `${ebayQuota.resets_in_hours}h` : 'Midnight PT'}
                   </div>
-                  <p className="text-[11px] text-slate-500 mt-2">
+                  <p className="text-[11px] text-slate-300 mt-2">
                     Resets at midnight Pacific Time (07:00 UTC)
                   </p>
                 </div>
               </div>
             </div>
 
-            {/* 4. VScout Auto-Sync Card */}
+            {/* 4. VScout Scheduled Pull Card */}
             <div className="glass-card rounded-2xl p-6 border border-purple-500/20 space-y-4">
               <div className="border-b border-slate-800/60 pb-4 flex items-center justify-between gap-3">
                 <div>
                   <h3 className="text-base font-bold text-slate-100 flex items-center gap-2">
                     <RefreshCw className="w-4 h-4 text-purple-400" />
-                    VScout Catalog Auto-Sync
+                    VScout Catalog Scheduled Pull
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
                     Periodically refreshes VScout-sourced Amazon Vine items in your local catalog and updates sold status write-backs.
@@ -1137,18 +1216,18 @@ export function SettingsView() {
                     <div className="text-[11px] text-rose-400 mt-2 p-2 rounded-lg bg-rose-950/30 border border-rose-500/20 flex items-start gap-1.5">
                       <AlertCircle className="w-3.5 h-3.5 text-rose-400 flex-shrink-0 mt-0.5" />
                       <div>
-                        <span className="font-semibold">Last sync failed:</span> {syncSettings.last_vscout_sync_error || 'Network error'}
+                        <span className="font-semibold">Last pull failed:</span> {syncSettings.last_vscout_sync_error || 'Network error'}
                         {syncSettings.last_vscout_sync_at && (
-                          <div className="text-[10px] text-slate-400 mt-0.5">
-                            Last successful sync: {new Date(syncSettings.last_vscout_sync_at).toLocaleString()}
+                          <div className="text-[10px] text-slate-300 mt-0.5">
+                            Last successful pull: {formatEasternDateTime(syncSettings.last_vscout_sync_at)}
                           </div>
                         )}
                       </div>
                     </div>
                   ) : syncSettings?.last_vscout_sync_at ? (
-                    <p className="text-[10px] text-slate-500 mt-1.5 flex items-center gap-1">
-                      <CheckCircle2 className="w-3 h-3 text-emerald-500" />
-                      Last sync: {new Date(syncSettings.last_vscout_sync_at).toLocaleString()}
+                    <p className="text-[10px] text-slate-300 mt-1.5 flex items-center gap-1">
+                      <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+                      Last pull: {formatEasternDateTime(syncSettings.last_vscout_sync_at)}
                     </p>
                   ) : null}
                 </div>
@@ -1161,7 +1240,7 @@ export function SettingsView() {
                     className="w-full h-full min-h-[64px] rounded-xl text-xs font-bold bg-purple-500/10 hover:bg-purple-500/20 text-purple-300 border border-purple-500/20 flex flex-col items-center justify-center gap-1.5 transition-all disabled:opacity-50"
                   >
                     <RefreshCw className={`w-4 h-4 ${vscoutSyncing ? 'animate-spin' : ''}`} />
-                    <span>{vscoutSyncing ? 'Syncing...' : 'Sync Now'}</span>
+                    <span>{vscoutSyncing ? 'Pulling...' : 'Pull VScout Catalog'}</span>
                   </button>
                   {vscoutSyncMsg && (
                     <div className={`text-[10px] flex items-center gap-1 px-2 py-1 rounded-lg border ${vscoutSyncMsg.ok ? 'text-emerald-400 border-emerald-500/20 bg-emerald-950/40' : 'text-red-400 border-red-500/20 bg-red-950/30'}`}>
@@ -1181,8 +1260,8 @@ export function SettingsView() {
                     <ArrowRightLeft className="w-4 h-4 text-emerald-400" />
                     <h3 className="text-base font-bold text-white">TechTrek Finance D1 Cross-Portal Bridge</h3>
                   </div>
-                  <p className="text-xs text-slate-400 mt-0.5">
-                    Synchronize your realized memorabilia net profits directly to your household budget accounts in Cloudflare D1
+                  <p className="text-xs text-slate-300 mt-0.5">
+                    Send your realized memorabilia net profits directly to your household budget accounts in Cloudflare D1
                   </p>
                 </div>
                 <button
@@ -1195,9 +1274,12 @@ export function SettingsView() {
                 </button>
               </div>
               <p className="text-[11px] text-slate-400">
-                Shared single sign-on authentication allows zero-friction balance syncing to personal finance ledgers.
+                Shared single sign-on authentication allows pushing realized net profit summaries to personal finance ledgers.
               </p>
             </div>
+
+            {/* 6. Global Audit Activity Log */}
+            <GlobalActivityPanel />
           </div>
         )}
 
@@ -1718,7 +1800,7 @@ function VineScoutSection({ token, hasToken, loading, rotating, copied, onLoad, 
             VScout Extension Integration
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Connect your VScout Chrome extension for real-time item sync and automated sold reconciliation
+            Connect your VScout Chrome extension to pull catalog items and report verified sales
           </p>
         </div>
         {!token && !hasToken && (
@@ -1737,8 +1819,8 @@ function VineScoutSection({ token, hasToken, loading, rotating, copied, onLoad, 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
         {[
           { step: '1', text: 'Copy the Outpost Tracker URL and API Secret Key below' },
-          { step: '2', text: 'In VScout Settings, unlock "Outpost Sync" with password Outpost' },
-          { step: '3', text: 'Paste both credentials and VScout will sync items and sales automatically' }
+          { step: '2', text: 'In VScout Settings, unlock "Outpost Bridge" with password Outpost' },
+          { step: '3', text: 'Paste both credentials and VScout will send catalog items and verified sales' }
         ].map(({ step, text }) => (
           <div key={step} className="p-3 rounded-xl bg-slate-900/80 border border-slate-800/80">
             <div className="w-6 h-6 rounded-full bg-teal-500/20 border border-teal-500/30 text-teal-400 text-xs font-bold flex items-center justify-center mx-auto mb-1.5">{step}</div>
@@ -2145,8 +2227,8 @@ function ApiIntegrationsSection() {
                       <td className="px-4 py-3 font-mono text-slate-400 text-[11px]">
                         {item.id ? `${item.id.slice(0, 8)}...` : 'N/A'}
                       </td>
-                      <td className="px-4 py-3 text-slate-400 text-[11px]">
-                        {item.created_at ? new Date(item.created_at).toLocaleDateString() : 'N/A'}
+                      <td className="px-4 py-3 text-slate-300 text-[11px]">
+                        {item.created_at ? formatEasternDate(item.created_at) : 'N/A'}
                       </td>
                       <td className="px-4 py-3">
                         {isRevoked ? (

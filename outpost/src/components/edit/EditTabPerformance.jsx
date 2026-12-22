@@ -4,6 +4,7 @@ import {
   AlertTriangle, CheckCircle2, ExternalLink, Zap, ShieldAlert,
   ArrowUpRight, Info, Calendar, Sparkles, HelpCircle
 } from 'lucide-react';
+import { formatEasternTime } from '../../utils/dateFormat';
 
 /**
  * Interactive Explanatory Tooltip Component
@@ -464,7 +465,7 @@ export function EditTabPerformance({
               eBay Listing Traffic & Conversion
             </span>
             <InfoTooltip
-              title="eBay Telemetry Synchronization"
+              title="eBay Telemetry Updates"
               position="bottom"
               align="left"
             >
@@ -934,7 +935,7 @@ export function EditTabPerformance({
               <Sparkles className="w-4 h-4 text-amber-400 flex-shrink-0" />
               <span>
                 {analytics.cached ? (
-                  <>Served from 12h cache (updated {new Date(analytics.fetched_at).toLocaleTimeString()}).</>
+                  <>Served from 12h cache (updated {formatEasternTime(analytics.fetched_at)}).</>
                 ) : (
                   <>Fresh data retrieved from eBay Sell Analytics API.</>
                 )}

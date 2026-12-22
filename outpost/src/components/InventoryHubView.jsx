@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useCallback, useEffect } from 'react';
 import { Package, AlertCircle, CheckCircle2, Loader2, UploadCloud, Tag, RefreshCw, TableProperties, LayoutGrid, Shield, ShieldCheck, X } from 'lucide-react';
 import { useInventory } from '../context/InventoryContext';
-import { deleteItem, syncEbayItem, getItem, updateItem } from '../utils/auctionApi';
+import { deleteItem, getItem, updateItem } from '../utils/auctionApi';
 import { cleanEbaySearchQuery } from '../utils/ebaySearch';
 import { fmtCurrency, formatPercent } from '../utils/formulaPreview';
 import { computeFeeBreakdown } from '../utils/feeEngine';
@@ -27,6 +27,8 @@ import { DelistPendingAlert } from './DelistPendingAlert';
 import { SoldEbayVineMatcherModal } from './inventory/SoldEbayVineMatcherModal';
 import { AgingMarkdownModal } from './inventory/AgingMarkdownModal';
 import { ConfirmModal } from './ui/ConfirmModal';
+import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
+import { SyncDiffModal } from './sync/SyncDiffModal';
 
 export function InventoryHubView({ onNavigate }) {
   const {
@@ -37,6 +39,7 @@ export function InventoryHubView({ onNavigate }) {
     categoryOptions,
     pagination,
     statusCounts,
+    listedCounts,
     search, setSearch,
     statusFilter, setStatusFilter,
     categoryFilter, setCategoryFilter,
@@ -59,6 +62,8 @@ export function InventoryHubView({ onNavigate }) {
   // --- Sync toast state ---
   const [syncResult, setSyncResult] = useState(null);
   const [soldMatcherOpen, setSoldMatcherOpen] = useState(false);
+  const [reconcileOpen, setReconcileOpen] = useState(false);
+  const [pullDiffItem, setPullDiffItem] = useState(null);
   const [actionError, setActionError] = useState('');
   const [selectedIds, setSelectedIds] = useState([]);
 
@@ -73,17 +78,9 @@ export function InventoryHubView({ onNavigate }) {
     });
   }, []);
 
-  // Wrap context handler to add local toast feedback
-  const handleSyncEbayWithToast = async () => {
-    setSyncResult(null);
-    try {
-      await handleSyncEbay();
-      setSyncResult({ ok: true, msg: 'eBay sync complete.' });
-    } catch (e) {
-      setSyncResult({ ok: false, msg: e?.message || 'eBay sync failed.' });
-    } finally {
-      setTimeout(() => setSyncResult(null), 5000);
-    }
+  // Open read-only Reconcile queue instead of blind sync-all
+  const handleSyncEbayWithToast = () => {
+    setReconcileOpen(true);
   };
 
   // --- View State ---
@@ -139,6 +136,9 @@ export function InventoryHubView({ onNavigate }) {
     } else if (pendingCommandAction.type === 'open_edit_item' && pendingCommandAction.item) {
       setEditModalTab('financial');
       setEditModalItem(pendingCommandAction.item);
+      setPendingCommandAction(null);
+    } else if (pendingCommandAction.type === 'select_bulk_items' && Array.isArray(pendingCommandAction.item_ids)) {
+      setSelectedIds(pendingCommandAction.item_ids.slice(0, 100));
       setPendingCommandAction(null);
     }
   }, [pendingCommandAction, setPendingCommandAction]);
@@ -232,32 +232,24 @@ export function InventoryHubView({ onNavigate }) {
   };
 
   const handleUpdateItemSync = async (item) => {
+    if (item.ebay_listing_id) {
+      setPullDiffItem(item);
+      return;
+    }
     try {
       let updatedData = null;
-      if (item.ebay_listing_id || item.sku) {
-        try {
-          const res = await syncEbayItem(item.id);
-          if (res?.item) {
-            updatedData = res.item;
-          }
-        } catch (syncErr) {
-          console.warn('eBay sync failed, falling back to direct item refresh:', syncErr);
-        }
-      }
-      if (!updatedData) {
-        const res = await getItem(item.id);
-        if (res?.item) {
-          updatedData = res.item;
-        }
+      const res = await getItem(item.id);
+      if (res?.item) {
+        updatedData = res.item;
       }
       if (updatedData) {
         updateItemLocal(item.id, updatedData);
-        setSyncResult({ ok: true, msg: `Updated "${item.item_name || 'Item'}".` });
+        setSyncResult({ ok: true, msg: `Refreshed "${item.item_name || 'Item'}".` });
       } else {
         setSyncResult({ ok: true, msg: 'Item refreshed.' });
       }
     } catch (err) {
-      setSyncResult({ ok: false, msg: err.message || 'Failed to update item.' });
+      setSyncResult({ ok: false, msg: err.message || 'Failed to refresh item.' });
     } finally {
       setTimeout(() => setSyncResult(null), 4000);
     }
@@ -379,6 +371,7 @@ export function InventoryHubView({ onNavigate }) {
         statusFilter={statusFilter}
         setStatusFilter={setStatusFilter}
         statusCounts={statusCounts}
+        listedCounts={listedCounts}
         totalCount={pagination.total}
         showMetrics={showMetrics}
         setShowMetrics={setShowMetrics}
@@ -617,6 +610,24 @@ export function InventoryHubView({ onNavigate }) {
         loading={Boolean(deleting)}
         onConfirm={handleConfirmDelete}
         onCancel={() => setPendingDeleteId(null)}
+      />
+      <ReconcileQueueModal
+        isOpen={reconcileOpen}
+        onClose={() => setReconcileOpen(false)}
+        onApplied={() => refreshAll()}
+      />
+      <SyncDiffModal
+        isOpen={Boolean(pullDiffItem)}
+        item={pullDiffItem}
+        direction="pull"
+        onClose={() => setPullDiffItem(null)}
+        onApplied={(res) => {
+          if (res?.item && pullDiffItem?.id) {
+            updateItemLocal(pullDiffItem.id, res.item);
+          }
+          setSyncResult({ ok: true, msg: res?.message || 'Pulled from eBay.' });
+          setTimeout(() => setSyncResult(null), 5000);
+        }}
       />
     </div>
   );

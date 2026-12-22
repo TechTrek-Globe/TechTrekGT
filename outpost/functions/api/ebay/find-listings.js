@@ -2,6 +2,8 @@ import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { getEbayUserToken, fetchEbayActiveSellerListings } from './tokenHelper.js';
 import { getCachedEbayListings, setCachedEbayListings } from './listingsCache.js';
 import { FUZZY_MATCH_THRESHOLD, HIGH_CONFIDENCE_THRESHOLD } from '../../utils/constants.js';
+import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
+import { resolveActor, createOperationId, writeSyncAuditSafe } from '../../utils/syncAudit.js';
 
 /**
  * GET /api/ebay/find-listings
@@ -52,6 +54,19 @@ export async function onRequestGet(context) {
         ebayListings = await fetchEbayActiveSellerListings(env, accessToken);
 
         await setCachedEbayListings(env.DB, payload.userId, ebayListings);
+        await writeSyncAuditSafe(env, {
+          operation_id: createOperationId('cache'),
+          phase: 'single',
+          user_id: payload.userId,
+          actor: resolveActor(request),
+          operation: SYNC_OPERATIONS.PULL_EBAY_LISTINGS_CACHE,
+          direction: 'ebay_to_outpost',
+          route: 'GET /api/ebay/find-listings',
+          changes: [{ field: 'ebay_active_listings_count', before: null, after: ebayListings.length }],
+          result: 'applied',
+          reversible: false,
+          irreversible_reason: 'Cache refresh; does not modify inventory items or sales.'
+        });
         fetchedAt = new Date().toISOString();
       }
 

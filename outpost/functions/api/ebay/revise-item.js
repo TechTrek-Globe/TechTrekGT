@@ -2,160 +2,46 @@ import { requireAuth, withAuth, ok, err, isValidPrefixedId } from '../../utils/g
 import {
   getEbayUserToken,
   getInventoryItemBySku,
-  getInventoryOffersBySku,
-  createOrReplaceInventoryItem,
-  updateOffer,
-  fetchEbayItemSnapshot
+  getInventoryOffersBySku
 } from './tokenHelper.js';
 import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
+import {
+  SYNC_OPERATIONS,
+  checkDuplicateItemConflicts,
+  sha256Hex
+} from '../../utils/syncModel.js';
+import {
+  resolveActor,
+  findIdempotentAudit,
+  extractIdempotencyKey
+} from '../../utils/syncAudit.js';
+import {
+  normalizeRequestedAspects,
+  buildPushPreview,
+  executePushWrite
+} from '../../utils/syncPreview.js';
 
 /**
  * POST /api/ebay/revise-item
  *
- * Revises a live eBay Sell Inventory listing in place: title, description, and item aspects.
- * Price, quantity, shipping, category, condition, and photos are never written, and
- * publishOffer is never called.
+ * Push to eBay path for live Sell Inventory listings: title, description, and item aspects.
+ * Price, quantity, shipping, category, condition, and photos are push-protected and never
+ * written here, and publishOffer is never called.
  *
- * Body:
- *   - item_id (string, required): Outpost item id (item-...)
- *   - title (string, optional): new eBay title, 1-80 chars, trimmed
- *   - description (string, optional): full replacement description HTML
- *   - description_replace (Array<{ find, replace }>, optional): literal find/replace pairs
- *   - aspects (object, optional): aspect name to string or string[] values (merge only)
- *   - dry_run (boolean, optional, default false)
+ * Strict preview_token enforcement:
+ *   - dry_run: true => returns unified diff preview + signed 15-min preview_token.
+ *   - dry_run: false => idempotency check first, then requires preview_token (400 if missing,
+ *     409 with fresh diff if expired, mismatched, or either side drifted since preview).
+ *   - Actor (jon_ui / muse_api) is resolved strictly from auth, never from request body.
  */
-
-const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'format', 'status', 'listing'];
-const MAX_ASPECT_VALUES_PER_NAME = 10;
-const INVENTORY_DESCRIPTION_MAX_CHARS = 4000;
 const ASPECTS_INVALID_ERROR = 'aspects must be an object of aspect name to string or string[] values';
-
-/**
- * Normalizes requested aspects to { name: string[] } (trimmed, de-duplicated, capped).
- * Returns null when the input is not a plain object or has invalid names or values.
- */
-function normalizeRequestedAspects(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const normalized = {};
-  for (const [rawName, rawValue] of Object.entries(raw)) {
-    const name = String(rawName || '').trim();
-    if (!name) return null;
-    let values = null;
-    if (typeof rawValue === 'string') {
-      const value = rawValue.trim();
-      if (!value) return null;
-      values = [value];
-    } else if (Array.isArray(rawValue)) {
-      if (rawValue.length === 0) return null;
-      values = [];
-      for (const entry of rawValue) {
-        if (typeof entry !== 'string') return null;
-        const value = entry.trim();
-        if (!value) return null;
-        if (!values.includes(value)) values.push(value);
-      }
-      if (values.length === 0) return null;
-    } else {
-      return null;
-    }
-    normalized[name] = values.slice(0, MAX_ASPECT_VALUES_PER_NAME);
-  }
-  return normalized;
-}
-
-/** Stable JSON for an aspects map with sorted top-level keys, used for change detection. */
-function canonicalAspectsJson(aspects) {
-  const source = aspects && typeof aspects === 'object' && !Array.isArray(aspects) ? aspects : {};
-  const sorted = {};
-  for (const key of Object.keys(source).sort()) sorted[key] = source[key];
-  return JSON.stringify(sorted);
-}
-
-/** Merges requested aspect names onto the live aspects map and classifies the differences. */
-function mergeAspects(liveAspects, requestedAspects) {
-  const mergedAspects = { ...liveAspects, ...requestedAspects };
-  const added = [];
-  const updated = [];
-  let unchanged = 0;
-  for (const name of Object.keys(mergedAspects)) {
-    if (!Object.prototype.hasOwnProperty.call(liveAspects, name)) {
-      added.push(name);
-    } else if (JSON.stringify(liveAspects[name]) !== JSON.stringify(mergedAspects[name])) {
-      updated.push(name);
-    } else {
-      unchanged += 1;
-    }
-  }
-  return { mergedAspects, added, updated, unchanged };
-}
-
-/**
- * Applies literal find/replace pairs sequentially to the current working description.
- * Counts occurrences in the working string at the time each pair runs.
- */
-function applyDescriptionReplace(liveDescription, pairs) {
-  let working = String(liveDescription || '');
-  const matches = [];
-  const warnings = [];
-  for (const pair of pairs) {
-    const count = working.split(pair.find).length - 1;
-    matches.push({ find: pair.find, replace: pair.replace, matches: count });
-    if (count > 0) {
-      working = working.split(pair.find).join(pair.replace);
-    } else {
-      warnings.push({
-        code: 'DESCRIPTION_REPLACE_NO_MATCH',
-        find: pair.find,
-        replace: pair.replace,
-        message: `No occurrences of "${pair.find}" found in the live description`
-      });
-    }
-  }
-  return { nextDescription: working, matches, warnings };
-}
-
-/** Parses auction_items.attributes into a plain object; reports invalid JSON or non-objects. */
-function parseAttributesObject(raw) {
-  if (raw == null || raw === '') return { ok: true, value: {} };
-  let parsed = raw;
-  if (typeof raw === 'string') {
-    try {
-      parsed = JSON.parse(raw);
-    } catch (_) {
-      return { ok: false, value: null };
-    }
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return { ok: false, value: null };
-  }
-  return { ok: true, value: parsed };
-}
-
-/** Maps an eBay REST failure to the documented error response shape and HTTP status. */
-function ebayFailureResponse(e) {
-  const statusCode = Number(e?.statusCode || 0) || null;
-  const ebayErrors = Array.isArray(e?.ebayErrors) ? e.ebayErrors : [];
-  const message = String(e?.message || 'eBay API request failed');
-  let httpStatus = 502;
-  if (e?.isTimeout || statusCode === 504) {
-    httpStatus = 504;
-  } else if (statusCode === 400 || statusCode === 409 || statusCode === 422 || statusCode === 429) {
-    httpStatus = statusCode;
-  }
-  return ok({
-    success: false,
-    error: message,
-    code: 'EBAY_API_ERROR',
-    ebay_http_status: statusCode,
-    ebay_errors: ebayErrors
-  }, httpStatus);
-}
 
 export async function onRequestPost(context) {
   const { request, env } = context;
   return withAuth(async () => {
     const payload = await requireAuth(request, env);
     if (!env.DB) return err('Database not available', 500);
+    const actor = resolveActor(request);
 
     const parsedBody = await request.json().catch(() => ({}));
     const body = parsedBody && typeof parsedBody === 'object' && !Array.isArray(parsedBody) ? parsedBody : {};
@@ -215,6 +101,58 @@ export async function onRequestPost(context) {
       return err('No revision fields supplied: provide at least one of title, description, description_replace, or aspects.', 400);
     }
 
+    const dryRun = body.dry_run === true;
+    const previewToken = typeof body.preview_token === 'string' ? body.preview_token.trim() : '';
+    const idempotencyKey = extractIdempotencyKey(request, body);
+
+    const patch = {};
+    if (hasTitle) patch.title = requestedTitle;
+    if (hasDescription) patch.description = requestedDescription;
+    if (hasDescriptionReplace) patch.description_replace = replacePairs;
+    if (hasAspects) patch.aspects = requestedAspects;
+
+    const payloadHash = await sha256Hex({
+      direction: 'push',
+      item_id: itemId,
+      patch
+    });
+
+    // Strict idempotency replay check BEFORE token/live eBay calls so repeating an applied push is always a clean no-op
+    if (!dryRun && idempotencyKey) {
+      const idem = await findIdempotentAudit(env, payload.userId, SYNC_OPERATIONS.PUSH_TO_EBAY, idempotencyKey, payloadHash);
+      if (idem.status === 'mismatch') {
+        return ok({
+          success: false,
+          code: 'IDEMPOTENCY_KEY_CONFLICT',
+          error: 'idempotency_key was already used with a different payload.',
+          operation_id: idem.row.operation_id
+        }, 409);
+      }
+      if (idem.status === 'replay') {
+        return ok({
+          success: true,
+          operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
+          direction: 'push',
+          dry_run: false,
+          no_changes: true,
+          idempotent_replay: true,
+          operation_id: idem.row.operation_id,
+          item_id: itemId,
+          changed: [],
+          d1_updated: false,
+          message: 'No changes required: idempotent replay of an already-applied Push to eBay.'
+        });
+      }
+      if (idem.status === 'in_progress') {
+        return ok({
+          success: false,
+          code: 'OPERATION_IN_PROGRESS',
+          error: 'A Push to eBay with this idempotency key is pending without an outcome. Verify live eBay before retrying.',
+          operation_id: idem.row.operation_id
+        }, 409);
+      }
+    }
+
     // --- Owner-scoped item lookup ---
     if (!isValidPrefixedId(itemId, 'item')) return err('Item not found', 404);
 
@@ -223,11 +161,11 @@ export async function onRequestPost(context) {
     ).bind(itemId, payload.userId).first();
     if (!item) return err('Item not found', 404);
 
-    // --- Preconditions (no eBay calls before this point) ---
+    // --- Preconditions ---
     if (item.status !== 'Listed') {
       return ok({
         success: false,
-        error: `Item status is "${item.status}"; revise-item requires status "Listed".`,
+        error: `Item status is "${item.status}"; Push to eBay (revise-item) requires status "Listed".`,
         code: 'ITEM_NOT_LISTED',
         field: 'status'
       }, 409);
@@ -249,6 +187,17 @@ export async function onRequestPost(context) {
       }, 409);
     }
 
+    // Duplicate record guard
+    const dupCheck = await checkDuplicateItemConflicts(env.DB, payload.userId, item);
+    if (dupCheck.blocked && !dryRun) {
+      return ok({
+        success: false,
+        code: 'DUPLICATE_RECORD_BLOCKED',
+        error: dupCheck.conflicts.map(c => c.message).join(' '),
+        conflicts: dupCheck.conflicts
+      }, 409);
+    }
+
     // --- eBay auth + write-scope preflight ---
     let accessToken;
     try {
@@ -267,7 +216,16 @@ export async function onRequestPost(context) {
       }, 403);
     }
 
-    // --- Live read phase (GET only) ---
+    // Require preview_token strictly on live calls after preconditions (zero eBay API calls on missing token)
+    if (!dryRun && !previewToken) {
+      return ok({
+        success: false,
+        code: 'PREVIEW_TOKEN_MISSING',
+        error: 'preview_token is required for live Push to eBay calls. Run POST /api/ebay/revise-item with dry_run: true first to inspect the diff and obtain a preview_token.'
+      }, 400);
+    }
+
+    // --- Live read phase (GET only; re-fetched on every dry_run AND every apply) ---
     let liveInventory = null;
     let liveOffers = [];
     try {
@@ -275,13 +233,25 @@ export async function onRequestPost(context) {
       liveOffers = await getInventoryOffersBySku(env, accessToken, ebayInventorySku);
     } catch (e) {
       console.error('[revise-item] eBay read failed:', e?.message || e);
-      return ebayFailureResponse(e);
+      const statusCode = Number(e?.statusCode || 0) || null;
+      const ebayErrors = Array.isArray(e?.ebayErrors) ? e.ebayErrors : [];
+      const message = String(e?.message || 'eBay API request failed');
+      let httpStatus = 502;
+      if (e?.isTimeout || statusCode === 504) httpStatus = 504;
+      else if (statusCode === 400 || statusCode === 409 || statusCode === 422 || statusCode === 429) httpStatus = statusCode;
+      return ok({
+        success: false,
+        error: message,
+        code: 'EBAY_API_ERROR',
+        ebay_http_status: statusCode,
+        ebay_errors: ebayErrors
+      }, httpStatus);
     }
 
     if (!liveInventory || typeof liveInventory !== 'object') {
       return ok({
         success: false,
-        error: `eBay inventory item for SKU "${ebayInventorySku}" was not found. Run Sync or migrate the listing first.`,
+        error: `eBay inventory item for SKU "${ebayInventorySku}" was not found. Pull from eBay or migrate the listing first.`,
         code: 'EBAY_INVENTORY_ITEM_NOT_FOUND'
       }, 409);
     }
@@ -305,81 +275,51 @@ export async function onRequestPost(context) {
       }, 409);
     }
 
-    // --- Diff computation ---
-    const liveTitle = String(liveInventory?.product?.title || '').trim();
-    const titleChanged = hasTitle && requestedTitle !== liveTitle;
+    // --- Unified preview diff ---
+    const preview = await buildPushPreview({
+      env,
+      userId: payload.userId,
+      actor,
+      item,
+      liveInventory,
+      liveOffer,
+      patch
+    });
 
-    const liveDescription = String(liveOffer?.listingDescription || liveInventory?.product?.description || '');
-    let nextDescription = liveDescription;
-    let descriptionMatches = [];
-    const warnings = [];
-    if (hasDescription) {
-      nextDescription = requestedDescription;
-    } else if (hasDescriptionReplace) {
-      const applied = applyDescriptionReplace(liveDescription, replacePairs);
-      nextDescription = applied.nextDescription;
-      descriptionMatches = applied.matches;
-      warnings.push(...applied.warnings);
-    }
-    const descriptionChanged = (hasDescription || hasDescriptionReplace) && nextDescription !== liveDescription;
-
-    // Pre-flight length check: eBay rejects inventory product.description outside 1-4000 chars, while
-    // offer.listingDescription carries the full live text. An empty target is rejected before any write;
-    // an oversized target omits the inventory description copy instead of sending a rejected payload.
-    if (descriptionChanged && nextDescription.length === 0) {
+    if (preview.revise_diff.description.changed && preview.revise_diff.description.to_length === 0) {
       return err('description must be at least 1 character', 400);
-    }
-    const inventoryDescriptionSkipped = descriptionChanged && nextDescription.length > INVENTORY_DESCRIPTION_MAX_CHARS;
-    const liveWeight = liveInventory?.packageWeightAndSize?.weight;
-    const inventoryWeightDropped = Boolean(liveWeight) && !(Number(liveWeight.value) > 0);
-
-    const liveAspects = liveInventory?.product?.aspects &&
-      typeof liveInventory.product.aspects === 'object' &&
-      !Array.isArray(liveInventory.product.aspects)
-      ? liveInventory.product.aspects
-      : {};
-    let mergedAspects = liveAspects;
-    let aspectsDiff = { added: [], updated: [], unchanged_names: Object.keys(liveAspects).length };
-    let aspectsChanged = false;
-    if (hasAspects && requestedAspects) {
-      const merged = mergeAspects(liveAspects, requestedAspects);
-      mergedAspects = merged.mergedAspects;
-      aspectsDiff = { added: merged.added, updated: merged.updated, unchanged_names: merged.unchanged };
-      aspectsChanged = canonicalAspectsJson(mergedAspects) !== canonicalAspectsJson(liveAspects);
     }
 
     const changed = [];
-    if (titleChanged) changed.push('title');
-    if (descriptionChanged) changed.push('description');
-    if (aspectsChanged) changed.push('aspects');
-
-    const diff = {
-      title: { from: liveTitle, to: hasTitle ? requestedTitle : liveTitle },
-      description: {
-        from_length: liveDescription.length,
-        to_length: nextDescription.length,
-        changed: descriptionChanged,
-        inventory_description_skipped: inventoryDescriptionSkipped
-      },
-      aspects: aspectsDiff,
-      inventory_weight_dropped: inventoryWeightDropped
-    };
+    if (preview.revise_diff.title.from !== preview.revise_diff.title.to) changed.push('title');
+    if (preview.revise_diff.description.changed) changed.push('description');
+    if (preview.changed_fields.some(f => f.field === 'aspects')) changed.push('aspects');
 
     const basePayload = {
       success: true,
+      operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
+      direction: 'push',
+      actor,
       item_id: item.id,
       ebay_listing_id: ebayListingId,
       ebay_offer_id: ebayOfferId,
       ebay_inventory_sku: ebayInventorySku,
       changed,
-      diff,
-      description_matches: descriptionMatches,
-      warnings,
-      aspects_merged: hasAspects ? mergedAspects : null
+      diff: preview.revise_diff,
+      fields: preview.fields,
+      changed_fields: preview.changed_fields,
+      unchanged_fields: preview.unchanged_fields,
+      risk_flags: preview.risk_flags,
+      blocked_by_duplicate: preview.blocked_by_duplicate,
+      duplicate_conflicts: preview.duplicate_conflicts,
+      confirm_summary: preview.confirm_summary,
+      preview_token: preview.preview_token,
+      payload_hash: preview.payload_hash,
+      description_matches: preview.description_matches,
+      warnings: preview.warnings,
+      aspects_merged: preview.aspects_merged
     };
 
-    // --- Dry run or no-op: zero write calls ---
-    const dryRun = body.dry_run === true;
     if (dryRun || changed.length === 0) {
       return ok({
         ...basePayload,
@@ -394,137 +334,71 @@ export async function onRequestPost(context) {
         },
         message: changed.length === 0
           ? 'No changes required: live eBay state already matches the requested revision.'
-          : `Dry run: would revise ${changed.join(', ')} on eBay listing ${ebayListingId}`
+          : preview.confirm_summary
       });
     }
 
-    // --- Live write phase (only changed fields; publishOffer is never called) ---
-    const mergedProduct = { ...(liveInventory.product || {}) };
-    if (titleChanged) mergedProduct.title = requestedTitle;
-    if (descriptionChanged) {
-      if (inventoryDescriptionSkipped) delete mergedProduct.description;
-      else mergedProduct.description = nextDescription;
-    }
-    if (aspectsChanged) mergedProduct.aspects = mergedAspects;
-    const inventoryPayload = { ...liveInventory, product: mergedProduct };
-    delete inventoryPayload.sku;
-    // eBay rejects weight.value <= 0 on the inventory item write, so an invalid live weight is omitted
-    // instead of failing the whole revision.
-    if (inventoryWeightDropped) {
-      inventoryPayload.packageWeightAndSize = { ...(liveInventory.packageWeightAndSize || {}) };
-      delete inventoryPayload.packageWeightAndSize.weight;
-    }
+    // --- Live write via shared executePushWrite (verifies preview_token against live hashes!) ---
+    const pushResult = await executePushWrite({
+      env,
+      userId: payload.userId,
+      actor,
+      item,
+      accessToken,
+      liveInventory,
+      liveOffer,
+      ebayListingId,
+      ebayOfferId,
+      ebayInventorySku,
+      selectedFields: changed,
+      patch,
+      previewToken,
+      payloadHash: preview.payload_hash,
+      idempotencyKey,
+      route: '/api/ebay/revise-item',
+      operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
+      descriptionMatches: preview.description_matches,
+      warnings: preview.warnings
+    });
 
-    let offerPayload = null;
-    if (descriptionChanged) {
-      offerPayload = { ...liveOffer, listingDescription: nextDescription };
-      for (const key of OFFER_READ_ONLY_FIELDS) delete offerPayload[key];
-    }
-
-    try {
-      await createOrReplaceInventoryItem(env, accessToken, ebayInventorySku, inventoryPayload);
-      if (offerPayload) {
-        await updateOffer(env, accessToken, ebayOfferId, offerPayload);
+    if (!pushResult.ok) {
+      if (pushResult.httpStatus === 409 && ['STALE_PREVIEW', 'PREVIEW_TOKEN_EXPIRED', 'PREVIEW_TOKEN_MISMATCH', 'PREVIEW_TOKEN_INVALID'].includes(pushResult.code)) {
+        return ok({
+          success: false,
+          code: pushResult.code,
+          error: pushResult.error,
+          diff: preview.revise_diff,
+          fields: preview.fields,
+          preview_token: preview.preview_token,
+          fresh_preview: preview
+        }, 409);
       }
-    } catch (e) {
-      console.error('[revise-item] eBay write failed:', e?.message || e);
-      return ebayFailureResponse(e);
-    }
-
-    // --- Post-write read-back ---
-    let readBackInventory = liveInventory;
-    let readBackOffer = liveOffer;
-    try {
-      const refreshedInventory = await getInventoryItemBySku(env, accessToken, ebayInventorySku);
-      if (refreshedInventory && typeof refreshedInventory === 'object') readBackInventory = refreshedInventory;
-      const refreshedOffers = await getInventoryOffersBySku(env, accessToken, ebayInventorySku);
-      const refreshedOffer = (Array.isArray(refreshedOffers) ? refreshedOffers : [])
-        .find(o => String(o?.offerId) === ebayOfferId) || null;
-      if (refreshedOffer) readBackOffer = refreshedOffer;
-    } catch (readErr) {
-      console.warn('[revise-item] Post-write read-back failed:', readErr?.message || readErr);
-    }
-
-    const readBackListingId = String(readBackOffer?.listing?.listingId || '').trim();
-    if (readBackListingId && readBackListingId !== ebayListingId) {
       return ok({
         success: false,
-        error: `eBay offer ${ebayOfferId} is linked to listing ${readBackListingId} after the update, which does not match the item's listing ID ${ebayListingId}.`,
-        code: 'EBAY_LISTING_ID_MISMATCH'
-      }, 409);
-    }
-
-    let snapshot = null;
-    let snapshotError = null;
-    try {
-      snapshot = await fetchEbayItemSnapshot(env, { listingId: ebayListingId, userId: payload.userId });
-    } catch (snapErr) {
-      snapshot = null;
-      snapshotError = snapErr?.message || 'eBay listing snapshot failed';
-    }
-
-    // --- D1 sync (eBay is already updated and is the source of truth) ---
-    const readBackStatus = String(readBackOffer?.status || '').toUpperCase();
-    const readBackListingStatus = String(readBackOffer?.listing?.listingStatus || '').toUpperCase();
-    const listingStatusValue = (readBackStatus === 'PUBLISHED' || readBackListingStatus === 'ACTIVE')
-      ? 'Active'
-      : null;
-
-    const statements = [
-      env.DB.prepare(
-        "UPDATE auction_items SET listing_status = COALESCE(?, listing_status), ebay_offer_synced_at = datetime('now'), updated_at = datetime('now') WHERE id = ? AND user_id = ?"
-      ).bind(listingStatusValue, item.id, payload.userId)
-    ];
-
-    if (titleChanged) {
-      statements.push(
-        env.DB.prepare(
-          "UPDATE ebay_active_listings SET title = ?, synced_at = datetime('now') WHERE ebay_listing_id = ? AND user_id = ?"
-        ).bind(requestedTitle, ebayListingId, payload.userId)
-      );
-    }
-
-    if (aspectsChanged) {
-      const existingAttrs = parseAttributesObject(item.attributes);
-      if (existingAttrs.ok) {
-        statements.push(
-          env.DB.prepare(
-            'UPDATE auction_items SET attributes = ? WHERE id = ? AND user_id = ?'
-          ).bind(JSON.stringify({ ...existingAttrs.value, ebay_aspects: mergedAspects }), item.id, payload.userId)
-        );
-      } else {
-        warnings.push({
-          code: 'ATTRIBUTES_NOT_JSON',
-          message: 'Existing attributes value is not a valid JSON object; ebay_aspects was not written to D1.'
-        });
-      }
-    }
-
-    let d1Updated = false;
-    try {
-      await env.DB.batch(statements);
-      d1Updated = true;
-    } catch (d1Err) {
-      console.error('[revise-item] D1 sync failed after eBay update:', d1Err);
-      warnings.push({
-        code: 'D1_SYNC_FAILED',
-        message: d1Err?.message || 'Database sync failed after the eBay listing was revised.'
-      });
-      d1Updated = false;
+        operation_id: pushResult.operation_id || null,
+        error: pushResult.error,
+        code: pushResult.code,
+        ebay_http_status: pushResult.ebay_http_status || null,
+        ebay_errors: pushResult.ebay_errors || []
+      }, pushResult.httpStatus || 502);
     }
 
     return ok({
       ...basePayload,
+      operation_id: pushResult.operation_id,
       dry_run: false,
-      no_changes: false,
-      d1_updated: d1Updated,
+      no_changes: pushResult.no_changes,
+      d1_updated: pushResult.d1_updated,
+      warnings: pushResult.warnings,
       ebay: {
-        inventory_item: readBackInventory,
-        offer: readBackOffer,
-        snapshot,
-        snapshot_error: snapshotError
+        inventory_item: pushResult.inventory,
+        offer: pushResult.offer,
+        snapshot: pushResult.snapshot,
+        snapshot_error: pushResult.snapshot_error
       },
-      message: `Revised ${changed.join(', ')} on eBay listing ${ebayListingId}`
+      message: pushResult.no_changes
+        ? 'No changes required: live eBay state already matches the requested revision.'
+        : `Push to eBay: Revised ${changed.join(', ')} on eBay listing ${ebayListingId}`
     });
   });
 }

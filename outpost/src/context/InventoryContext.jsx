@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from 'react';
-import { getEnrichedItems, getPlatforms, updateItem, getSyncSettings, updateSyncSettings, syncAllEbayItems, getVineScoutCatalog } from '../utils/auctionApi';
+import { getEnrichedItems, getPlatforms, updateItem, getSyncSettings, updateSyncSettings, syncAllEbayItems, getVineScoutCatalog, getAttention } from '../utils/auctionApi';
 import { getApiUrl } from '../utils/api';
 import { getStoredUserSettings, DEFAULT_CATEGORIES } from '../utils/userSettings';
 import { computeFeeBreakdown } from '../utils/feeEngine';
@@ -39,6 +39,7 @@ export function InventoryProvider({ children }) {
   const [pendingSaleItem, setPendingSaleItem] = useState(null);
   const [pendingCommandAction, setPendingCommandAction] = useState(null);
   const [serverStatusCounts, setServerStatusCounts] = useState({});
+  const [listedCounts, setListedCounts] = useState(null);
   const [portfolioKpis, setPortfolioKpis] = useState(null);
 
   // --- User Settings (column visibility, widths, category order) ---
@@ -48,6 +49,7 @@ export function InventoryProvider({ children }) {
   const [syncSettings, setSyncSettings] = useState(null);
   const [ebaySyncing, setEbaySyncing] = useState(false);
   const [vscoutSyncing, setVscoutSyncing] = useState(false);
+  const [attentionSummary, setAttentionSummary] = useState(null);
 
   // Debounce search input (300ms)
   const debounceTimerRef = useRef(null);
@@ -212,6 +214,9 @@ export function InventoryProvider({ children }) {
         if (data.status_counts) {
           setServerStatusCounts(data.status_counts);
         }
+        if (data.listed_counts) {
+          setListedCounts(data.listed_counts);
+        }
         if (data.kpis) {
           setPortfolioKpis(data.kpis);
         }
@@ -236,10 +241,28 @@ export function InventoryProvider({ children }) {
     }
   }, []);
 
+  const refreshAttentionSummary = useCallback(async () => {
+    try {
+      const res = await getAttention({ status: 'open' });
+      if (res?.counts) {
+        setAttentionSummary({
+          counts: res.counts,
+          oldest_critical: res.oldest_critical || null,
+          latest_run: res.latest_run || null
+        });
+      }
+      return res;
+    } catch (e) {
+      console.warn('[InventoryContext] refreshAttentionSummary failed:', e);
+      return null;
+    }
+  }, []);
+
   // Initial data load
   useEffect(() => {
     let active = true;
     fetchPlatforms();
+    refreshAttentionSummary();
     getSyncSettings()
       .then(d => {
         if (active) setSyncSettings(d.settings || d);
@@ -250,7 +273,7 @@ export function InventoryProvider({ children }) {
     return () => {
       active = false;
     };
-  }, [fetchPlatforms]);
+  }, [fetchPlatforms, refreshAttentionSummary]);
 
   useEffect(() => {
     fetchItems(1);
@@ -269,7 +292,7 @@ export function InventoryProvider({ children }) {
         fetchItems(1);
       }
       if (res && res.success === false) {
-        throw new Error(res.error || 'eBay sync reported failure');
+        throw new Error(res.error || 'Pull from eBay reported failure');
       }
       return res;
     } catch (e) {
@@ -418,6 +441,7 @@ export function InventoryProvider({ children }) {
     categoryOptions,
     pagination,
     statusCounts,
+    listedCounts,
     // Filters
     search, setSearch,
     statusFilter, setStatusFilter,
@@ -441,6 +465,7 @@ export function InventoryProvider({ children }) {
     syncSettings, setSyncSettings,
     ebaySyncing, vscoutSyncing,
     handleSyncEbay, handleSyncVScout,
+    attentionSummary, refreshAttentionSummary,
     // Actions
     fetchItems,
     fetchPlatforms,
@@ -449,12 +474,13 @@ export function InventoryProvider({ children }) {
     handleFieldSave,
   }), [
     items, sortedItems, platforms, platformOptions, categoryOptions,
-    pagination, statusCounts,
+    pagination, statusCounts, listedCounts,
     search, statusFilter, categoryFilter, listingFormatFilter, listingStatusFilter, prepStatusFilter, sourceTypeFilter, dataHealthFilter,
     sortConfig, sortPreset, applySortPreset,
     loading, error, pendingSaleItem, pendingCommandAction, portfolioKpis,
     userSettings,
     syncSettings, ebaySyncing, vscoutSyncing, handleSyncEbay, handleSyncVScout,
+    attentionSummary, refreshAttentionSummary,
     fetchItems, fetchPlatforms, refreshAll, updateItemLocal, handleFieldSave, handleSort,
   ]);
 

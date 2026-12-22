@@ -8,6 +8,16 @@ export function setMuseAuthPayload(request, payload) {
 }
 
 /**
+ * Returns true when the current request authenticated via MUSE_API_KEY.
+ * Used to resolve the audit actor strictly from auth (never from request body).
+ * @param {Request} request
+ * @returns {boolean}
+ */
+export function isMuseAuthRequest(request) {
+  return Boolean(request && museAuthPayloads.has(request));
+}
+
+/**
  * Verifies the auth_token cookie and returns the decoded payload.
  * Returns { userId, email, name } on success, or throws a 401 Response.
  * @param {Request} request
@@ -104,7 +114,18 @@ export function ok(data, status = 200) {
 }
 
 /** Whitelisted structured keys that err() may forward to clients (never raw upstream payloads). */
-const ERROR_EXTRA_KEYS = ['code', 'missing', 'missing_descriptor_ids', 'details'];
+const ERROR_EXTRA_KEYS = [
+  'code',
+  'missing',
+  'missing_descriptor_ids',
+  'details',
+  'operation_id',
+  'preview_token',
+  'diff',
+  'conflicts',
+  'ebay_errors',
+  'ebay_http_status'
+];
 
 /** Standard JSON error response. */
 export function err(message, status = 400, extra = null) {

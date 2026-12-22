@@ -440,7 +440,7 @@ export function normalizeAspectsForPayload(values = {}, requiredNames = []) {
  * Formats an eBay publish failure into verbatim UI lines: errorId, message,
  * failing aspect name, and missing aspect/descriptor lists when present.
  */
-export function formatEbayPublishError(err, fallback = 'Failed to create listing on eBay') {
+export function formatEbayPublishError(err, fallback = 'Failed to publish listing to eBay') {
   const lines = [];
   const details = err?.details || null;
   const ebayErrors = Array.isArray(details?.ebayErrors) ? details.ebayErrors : [];

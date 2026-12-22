@@ -1,6 +1,8 @@
 import { requireAuth, withAuth, ok, err, isValidPrefixedId } from '../../utils/guard.js';
 import { validateNonNegativeMoney, validatePercentage, validateSignedMoney } from '../../utils/auction.js';
 import { normalizeSaleInput, upsertSale } from '../../utils/sales.js';
+import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
+import { resolveActor, createOperationId, writeSyncAuditSafe, diffSnapshotsForAudit } from '../../utils/syncAudit.js';
 
 // ============================================================
 // GET    /api/sales/:id - retrieve single sale with item info
@@ -178,7 +180,29 @@ export async function onRequestPut(context) {
       return err('Failed to update associated item. Sale update rolled back.', 500);
     }
 
-    return ok({ success: true, message: 'Sale updated successfully' });
+    const saleEditOpId = createOperationId('sale');
+    const saleChanges = diffSnapshotsForAudit(existing, record, [
+      'sale_date', 'platform', 'buyer_handle', 'gross_sale_price',
+      'buyer_shipping_paid', 'actual_shipping_cost', 'platform_fee_pct',
+      'platform_flat_fee', 'platform_fees_amt', 'promoted_listing_fee',
+      'net_proceeds', 'net_profit', 'roi_pct'
+    ]);
+    await writeSyncAuditSafe(env, {
+      operation_id: saleEditOpId,
+      phase: 'single',
+      user_id: payload.userId,
+      item,
+      actor: resolveActor(request),
+      operation: SYNC_OPERATIONS.SALE_UPDATE,
+      direction: 'local_only',
+      route: 'PUT /api/sales/:id',
+      changes: saleChanges,
+      result: saleChanges.length > 0 ? 'applied' : 'no_changes',
+      reversible: false,
+      irreversible_reason: 'Sale ledger edits are audited; edit directly to make corrections.'
+    });
+
+    return ok({ success: true, operation_id: saleEditOpId, message: 'Sale updated successfully' });
   });
 }
 
@@ -277,8 +301,34 @@ export async function onRequestDelete(context) {
       return err('Failed to delete sale. Database state preserved.', 500);
     }
 
+    const delItemMeta = await env.DB.prepare(
+      'SELECT id, sku, item_name, status, date_sold, actual_sell_price, ebay_listing_id, ebay_offer_id, ebay_inventory_sku FROM auction_items WHERE id = ? AND user_id = ?'
+    ).bind(existing.item_id, payload.userId).first().catch(() => null);
+    const delOpId = createOperationId('sale');
+    await writeSyncAuditSafe(env, {
+      operation_id: delOpId,
+      phase: 'single',
+      user_id: payload.userId,
+      item: delItemMeta || { id: existing.item_id },
+      actor: resolveActor(request),
+      operation: SYNC_OPERATIONS.SALE_DELETE,
+      direction: 'local_only',
+      route: 'DELETE /api/sales/:id',
+      changes: [
+        { field: 'sale_id', before: id, after: null },
+        { field: 'status', before: delItemMeta?.status || 'Sold', after: isReturnMode ? targetStatus : 'Listed/Available' },
+        ...(isReturnMode && shippingLoss > 0 ? [{ field: 'shipping_loss', before: 0, after: shippingLoss }] : [])
+      ],
+      result: 'applied',
+      reversible: false,
+      irreversible_reason: isReturnMode
+        ? 'Buyer return / sale deletion cannot be undone automatically.'
+        : 'Sale deletion cannot be undone automatically.'
+    });
+
     return ok({
       success: true,
+      operation_id: delOpId,
       mode: isReturnMode ? 'return' : 'cancel',
       target_status: isReturnMode ? targetStatus : undefined,
       shipping_loss: isReturnMode ? shippingLoss : undefined,

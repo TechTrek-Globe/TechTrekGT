@@ -144,6 +144,6 @@ describe('Frontend eBay aspect form helpers', () => {
     assert.ok(aspectLines.some(line => line.includes('Missing required eBay item specifics: Team')));
     const descriptorLines = formatEbayPublishError({ message: 'Missing required eBay condition details', code: 'EBAY_CONDITION_DESCRIPTORS_REQUIRED', missing_descriptor_ids: ['10001'] });
     assert.ok(descriptorLines.some(line => line.includes('Missing descriptor ids: 10001')));
-    assert.deepEqual(formatEbayPublishError(null), ['Failed to create listing on eBay']);
+    assert.deepEqual(formatEbayPublishError(null), ['Failed to publish listing to eBay']);
   });
 });

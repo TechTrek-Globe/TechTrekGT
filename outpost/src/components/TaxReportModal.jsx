@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { getTaxReport } from '../utils/auctionApi';
 import { escapeCsvCell } from '../utils/csvExport';
+import { formatEasternDateTime } from '../utils/dateFormat';
 import { SuppliesLedgerModal } from './SuppliesLedgerModal';
 
 export function TaxReportModal({ isOpen, onClose }) {
@@ -44,7 +45,7 @@ export function TaxReportModal({ isOpen, onClose }) {
     const lines = [
       `"TECHTREK OUTPOST - IRS SCHEDULE C TAX AUDIT WORKPAPER"`,
       `"Tax Year: ${taxYear}"`,
-      `"Generated: ${new Date().toLocaleString()}"`,
+      `"Generated: ${formatEasternDateTime(new Date())}"`,
       '',
       '"--- SCHEDULE C SUMMARY (Form 1040) ---"',
       `"Line 1: Gross Receipts or Sales",${scheduleC.line1_grossReceipts.toFixed(2)}`,

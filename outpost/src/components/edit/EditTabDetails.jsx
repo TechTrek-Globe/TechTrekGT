@@ -260,7 +260,7 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
     setSkuFeedback(null);
     try {
       const res = await pushSkuToEbay(item.id, form.sku.trim());
-      setSkuFeedback({ type: 'success', text: res?.message || 'SKU synced to eBay' });
+      setSkuFeedback({ type: 'success', text: res?.message || 'SKU pushed to eBay' });
     } catch (err) {
       setSkuFeedback({ type: 'error', text: err?.message || 'SKU push failed' });
     } finally {
@@ -446,19 +446,46 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
           )}
         </div>
 
-        {/* Item Name */}
-        <div>
-          <label className="block text-[11px] font-bold text-slate-300 mb-1">
-            Item Title / Name <span className="text-rose-400">*</span>
-          </label>
-          <input
-            type="text"
-            value={form.item_name || ''}
-            onChange={e => handleFieldEdit('item_name', e.target.value)}
-            className={`input-field text-sm font-semibold text-white ${ringClass('item_name')}`}
-            placeholder="e.g. Ken Griffey Jr. Signed Mariners Jersey (JSA)"
-            required
-          />
+        {/* Internal Item Name + Separate eBay Title */}
+        <div className="space-y-2.5">
+          <div>
+            <label className="flex items-center justify-between text-[11px] font-bold text-slate-300 mb-1">
+              <span>Internal Item Name <span className="text-rose-400">*</span></span>
+              <span className="text-[10px] font-normal text-slate-400">Internal name only - not pushed to eBay</span>
+            </label>
+            <input
+              type="text"
+              value={form.item_name || ''}
+              onChange={e => handleFieldEdit('item_name', e.target.value)}
+              className={`input-field text-sm font-semibold text-white ${ringClass('item_name')}`}
+              placeholder="e.g. Ken Griffey Jr. Signed Mariners Jersey (JSA)"
+              required
+            />
+          </div>
+          <div>
+            <label className="flex items-center justify-between text-[11px] font-bold text-slate-200 mb-1">
+              <span>eBay Title</span>
+              <span className={`text-[10px] font-mono font-bold ${
+                (form.ebay_title || '').length > 80 ? 'text-amber-300' : 'text-slate-300'
+              }`}>
+                {(form.ebay_title || '').length}/80 chars
+              </span>
+            </label>
+            <input
+              type="text"
+              value={form.ebay_title || ''}
+              onChange={e => handleFieldEdit('ebay_title', e.target.value)}
+              className={`input-field text-xs font-medium text-cyan-100 ${
+                (form.ebay_title || '').length > 80 ? 'border-amber-500/60' : ''
+              } ${ringClass('ebay_title')}`}
+              placeholder="Seeded from live eBay title at baseline (max 80 chars for eBay)"
+            />
+            {(form.ebay_title || '').length > 80 && (
+              <p className="text-[10px] text-amber-300 mt-1">
+                Over eBay's 80-character limit. Shorten to 80 characters or fewer before pushing to eBay.
+              </p>
+            )}
+          </div>
         </div>
 
         {/* Profile (item_type) + Category */}

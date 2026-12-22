@@ -1,0 +1,685 @@
+/**
+ * syncSnapshot.js - Last-synced snapshot baseline normalization, per-field hashing,
+ * three-way Reconcile compare, and baseline lifecycle helpers.
+ *
+ * Pure ESM (zero Node-only imports): shared between Cloudflare Workers and tests.
+ *
+ * Outpost-only fields (floor, cost, target net, notes, storage) are NEVER in the
+ * snapshot compare and NEVER create push_available.
+ */
+
+import { canonicalizeJson, sha256Hex } from './syncModel.js';
+import { resolveInventoryConditionEnum } from './ebayConditionPolicy.js';
+
+/**
+ * Shared + eBay-authoritative fields tracked inside ebay_sync_snapshots.
+ * Outpost-only fields (floor, cost, target_net, notes, storage_location, etc.) are excluded.
+ */
+export const SNAPSHOT_FIELDS = Object.freeze([
+  'title',
+  'description',
+  'aspects',
+  'category_id',
+  'condition',
+  'current_list_price',
+  'quantity',
+  'image_urls',
+  'listing_status',
+  'cert_number',
+  'authenticator'
+]);
+
+/**
+ * Fields where an Outpost-side change since baseline creates `push_available`.
+ * `listing_status` is eBay-authoritative so local changes never create push_available.
+ */
+export const PUSHABLE_SNAPSHOT_FIELDS = new Set([
+  'title',
+  'description',
+  'aspects',
+  'category_id',
+  'condition',
+  'current_list_price',
+  'quantity',
+  'image_urls',
+  'cert_number',
+  'authenticator'
+]);
+
+const NAMED_HTML_ENTITIES = {
+  nbsp: ' ',
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  copy: '\u00a9',
+  reg: '\u00ae',
+  trade: '\u2122',
+  rsquo: '\u2019',
+  lsquo: '\u2018',
+  rdquo: '\u201d',
+  ldquo: '\u201c',
+  ndash: '-',
+  mdash: '-'
+};
+
+/** Decodes common HTML entities and normalizes whitespace so reflowed HTML stays equal. */
+export function normalizeDescriptionForSnapshot(raw) {
+  if (raw === null || raw === undefined) return '';
+  let s = String(raw);
+  if (!s.trim()) return '';
+  // Decode numeric entities
+  s = s.replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => {
+    const code = parseInt(hex, 16);
+    return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+  });
+  s = s.replace(/&#(\d+);/g, (_, dec) => {
+    const code = parseInt(dec, 10);
+    return Number.isFinite(code) ? String.fromCodePoint(code) : '';
+  });
+  // Decode named entities
+  s = s.replace(/&([a-zA-Z]+);/g, (m, name) => {
+    const hit = NAMED_HTML_ENTITIES[name.toLowerCase()];
+    return hit !== undefined ? hit : m;
+  });
+  // Remove whitespace strictly between tags so pretty-printed vs minified HTML match
+  s = s.replace(/\r\n?/g, '\n');
+  s = s.replace(/>\s+/g, '>').replace(/\s+</g, '<');
+  s = s.replace(/\s+/g, ' ').trim();
+  return s;
+}
+
+/** Normalizes title: trim and collapse internal whitespace. Emoji and punctuation COUNT. */
+export function normalizeTitleForSnapshot(raw) {
+  if (raw === null || raw === undefined) return '';
+  return String(raw).replace(/\s+/g, ' ').trim();
+}
+
+/** Normalizes authenticator provider aliases so Outpost shorthand and eBay labels match. */
+export function normalizeAuthenticatorForSnapshot(raw) {
+  if (raw === null || raw === undefined) return null;
+  const s = String(raw).replace(/\s+/g, ' ').trim();
+  if (!s) return null;
+  const lower = s.toLowerCase();
+  if (lower === 'jsa' || lower === 'james spence' || lower === 'james spence (jsa)' || lower === 'james spence authentication' || lower === 'james spence authentication (jsa)') {
+    return 'JSA';
+  }
+  if (lower === 'bas' || lower === 'beckett' || lower === 'beckett authentication' || lower === 'beckett authentication services' || lower === 'beckett authentication services (bas)' || lower === 'beckett witnessed' || lower === 'beckett witnessing') {
+    return 'Beckett';
+  }
+  if (lower === 'psa' || lower === 'psa/dna' || lower === 'psa dna' || lower === 'psa/dna authentication' || lower === 'psa/dna authentication services') {
+    return 'PSA/DNA';
+  }
+  if (lower === 'fanatics' || lower === 'fanatics authentic') return 'Fanatics';
+  if (lower === 'steiner' || lower === 'steiner sports') return 'Steiner';
+  if (lower === 'schwartz' || lower === 'schwartz sports' || lower === 'schwartz sports memorabilia') return 'Schwartz';
+  if (lower === 'leaf' || lower === 'leaf authentics') return 'Leaf';
+  if (lower === 'tristar' || lower === 'tristar productions') return 'TriStar';
+  if (lower === 'cojo') return 'COJO';
+  return s;
+}
+
+const ASPECT_KEY_ALIASES = Object.freeze({
+  player: 'player/athlete',
+  athlete: 'player/athlete',
+  'certificate number': 'certification number',
+  'cert number': 'certification number',
+  'cert #': 'certification number',
+  authentication: 'autograph authentication',
+  authenticator: 'autograph authentication'
+});
+
+/** Normalizes aspect key aliases (strictly equivalent synonyms only). */
+export function normalizeAspectKeyAlias(rawKey) {
+  const lower = String(rawKey || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!lower) return '';
+  return ASPECT_KEY_ALIASES[lower] || lower;
+}
+
+/** Normalizes listing_status vocabulary across Sell Inventory offers and active listings. */
+export function normalizeListingStatusForSnapshot(raw) {
+  if (raw === null || raw === undefined) return null;
+  const lower = String(raw).replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!lower) return null;
+  if (lower === 'active' || lower === 'published' || lower === 'listed') return 'active';
+  if (lower === 'ended' || lower === 'completed' || lower === 'unsold') return 'ended';
+  if (lower === 'out_of_stock' || lower === 'out of stock') return 'out_of_stock';
+  if (lower === 'unpublished' || lower === 'draft') return 'draft';
+  return lower;
+}
+
+/** Normalizes aspects map: canonical key aliases sorted, values trimmed/deduped/sorted. */
+export function normalizeAspectsForSnapshot(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const grouped = new Map();
+  for (const [k, v] of Object.entries(raw)) {
+    const keyLower = normalizeAspectKeyAlias(k);
+    if (!keyLower) continue;
+    const rawList = Array.isArray(v) ? v : [v];
+    if (!grouped.has(keyLower)) grouped.set(keyLower, new Set());
+    const set = grouped.get(keyLower);
+    for (const entry of rawList) {
+      if (entry === null || entry === undefined) continue;
+      let clean = String(entry).replace(/\s+/g, ' ').trim();
+      if (!clean) continue;
+      if (keyLower === 'autograph authentication') {
+        clean = normalizeAuthenticatorForSnapshot(clean) || clean;
+      }
+      set.add(clean);
+    }
+  }
+  const out = {};
+  for (const key of Array.from(grouped.keys()).sort()) {
+    const vals = Array.from(grouped.get(key)).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b));
+    if (vals.length > 0) out[key] = vals;
+  }
+  return out;
+}
+
+/**
+ * Extracts a stable image identity key ignoring size suffixes (s-l1600, s-l500, _SX500_, etc.)
+ * and query parameters such as `set_id`.
+ */
+export function extractImageIdentity(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return '';
+  try {
+    const u = new URL(trimmed.startsWith('//') ? `https:${trimmed}` : trimmed);
+    const host = u.hostname.toLowerCase();
+    let pathname = u.pathname.replace(/\/+$/, '');
+    // eBay EPS image URLs: /images/g/<IMAGE_HASH>/s-l1600.jpg?set_id=...
+    const ebayMatch = pathname.match(/^(\/images\/g\/[^/]+)\/s-l\d+\.(?:jpe?g|png|webp|gif)$/i);
+    if (host.includes('ebayimg.com') && ebayMatch) {
+      return `ebayimg:${ebayMatch[1]}`;
+    }
+    // Amazon media URLs: strip dynamic resize modifiers like ._AC_SL1500_
+    if (host.includes('media-amazon.com') || host.includes('images-amazon.com')) {
+      pathname = pathname.replace(/\._[A-Za-z0-9,_]+_(?=\.(?:jpe?g|png|webp|gif)$)/i, '');
+      return `amazon:${pathname}`;
+    }
+    // Strip common resizing/set_id query params for generic hosts
+    const keepParams = new URLSearchParams();
+    for (const [k, v] of u.searchParams.entries()) {
+      const kl = k.toLowerCase();
+      if (['set_id', 'w', 'h', 'width', 'height', 'size', 'sz', 'quality', 'q', 'fit', 'fmt', 'format', 'impolicy'].includes(kl)) {
+        continue;
+      }
+      keepParams.append(k, v);
+    }
+    const qs = keepParams.toString();
+    return `${host}${pathname}${qs ? `?${qs}` : ''}`;
+  } catch (_) {
+    return trimmed.split('?')[0].replace(/\/s-l\d+\.(?:jpe?g|png|webp|gif)$/i, '').replace(/\/+$/, '').toLowerCase();
+  }
+}
+
+/**
+ * Normalizes photo URLs into both identity representation (for hash compare where order
+ * only matters for cover photo) and full ordered identity list (to report reorder separately).
+ */
+export function normalizePhotosForSnapshot(rawUrls) {
+  const arr = Array.isArray(rawUrls) ? rawUrls : [];
+  const orderedIds = [];
+  const seen = new Set();
+  for (const raw of arr) {
+    const id = extractImageIdentity(String(raw || ''));
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    orderedIds.push(id);
+  }
+  const sortedIds = [...orderedIds].sort();
+  return {
+    cover: orderedIds[0] || null,
+    set: sortedIds,
+    ordered: orderedIds
+  };
+}
+
+/** Compares two normalized photo objects and reports add, remove, cover change, and reorder separately. */
+export function describePhotoDiff(beforePhotos, afterPhotos) {
+  const a = beforePhotos && typeof beforePhotos === 'object' ? beforePhotos : normalizePhotosForSnapshot([]);
+  const b = afterPhotos && typeof afterPhotos === 'object' ? afterPhotos : normalizePhotosForSnapshot([]);
+  const aSet = new Set(a.set || []);
+  const bSet = new Set(b.set || []);
+  const added = (b.set || []).filter(id => !aSet.has(id));
+  const removed = (a.set || []).filter(id => !bSet.has(id));
+  const coverChanged = (a.cover || null) !== (b.cover || null);
+  const aOrdered = a.ordered || [];
+  const bOrdered = b.ordered || [];
+  const reordered = added.length === 0 && removed.length === 0 && aOrdered.length === bOrdered.length &&
+    aOrdered.some((id, idx) => id !== bOrdered[idx]);
+  return {
+    added,
+    removed,
+    cover_changed: coverChanged,
+    reordered,
+    reordered_non_cover: reordered && !coverChanged,
+    from_count: aOrdered.length,
+    to_count: bOrdered.length
+  };
+}
+
+/** Normalizes price to integer cents (null if absent or non-finite). */
+export function normalizePriceCents(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return null;
+  return Math.round(num * 100);
+}
+
+/** Normalizes a single snapshot field value to its canonical comparable representation. */
+export function normalizeSnapshotFieldValue(field, value) {
+  switch (field) {
+    case 'title':
+      return normalizeTitleForSnapshot(value);
+    case 'description':
+      return normalizeDescriptionForSnapshot(value);
+    case 'aspects':
+      return normalizeAspectsForSnapshot(value);
+    case 'category_id': {
+      const s = value == null ? '' : String(value).trim();
+      return s || null;
+    }
+    case 'condition': {
+      const s = value == null ? '' : String(value).trim();
+      if (!s) return null;
+      return resolveInventoryConditionEnum(null, s) || s.toUpperCase();
+    }
+    case 'current_list_price':
+      return normalizePriceCents(value);
+    case 'quantity': {
+      if (value === null || value === undefined || value === '') return null;
+      const n = Number(value);
+      return Number.isFinite(n) ? Math.trunc(n) : null;
+    }
+    case 'image_urls':
+      return normalizePhotosForSnapshot(value);
+    case 'listing_status':
+      return normalizeListingStatusForSnapshot(value);
+    case 'cert_number': {
+      const s = value == null ? '' : String(value).replace(/\s+/g, ' ').trim().toUpperCase();
+      return s || null;
+    }
+    case 'authenticator':
+      return normalizeAuthenticatorForSnapshot(value);
+    default:
+      return value ?? null;
+  }
+}
+
+/** Extracts the comparable hash payload for a normalized field (photos ignore non-cover order). */
+export function getHashPayloadForField(field, normalizedValue) {
+  if (field === 'image_urls' && normalizedValue && typeof normalizedValue === 'object') {
+    return { cover: normalizedValue.cover || null, set: normalizedValue.set || [] };
+  }
+  return normalizedValue;
+}
+
+/** Computes normalized snapshot values and per-field SHA-256 hashes for one side. */
+export async function buildSideSnapshot(stateObj = {}) {
+  const snapshot = {};
+  const fieldHashes = {};
+  for (const field of SNAPSHOT_FIELDS) {
+    const norm = normalizeSnapshotFieldValue(field, stateObj?.[field]);
+    snapshot[field] = norm;
+    fieldHashes[field] = await sha256Hex(getHashPayloadForField(field, norm));
+  }
+  const sideHash = await sha256Hex(fieldHashes);
+  return { snapshot, fieldHashes, sideHash };
+}
+
+/** Builds both Outpost and eBay normalized snapshots + field hashes for storage. */
+export async function buildSnapshotPair(outpostState = {}, ebayState = {}) {
+  const [outpost, ebay] = await Promise.all([
+    buildSideSnapshot(outpostState),
+    buildSideSnapshot(ebayState)
+  ]);
+  return {
+    outpost_snapshot: outpost.snapshot,
+    ebay_snapshot: ebay.snapshot,
+    outpost_field_hashes: outpost.fieldHashes,
+    ebay_field_hashes: ebay.fieldHashes,
+    outpost_hash: outpost.sideHash,
+    ebay_hash: ebay.sideHash
+  };
+}
+
+function safeParseJson(raw, fallback = {}) {
+  if (raw && typeof raw === 'object') return raw;
+  if (!raw || typeof raw !== 'string') return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+/**
+ * Checks whether a stored baseline row is missing or invalidated by listing ID / SKU change.
+ * @returns {{ valid: boolean, reason: string|null }}
+ */
+export function validateSnapshotIdentity(snapshotRow, item, ebayState = null) {
+  if (!snapshotRow) {
+    return { valid: false, reason: 'No baseline established yet for this item.' };
+  }
+  const baseListingId = String(snapshotRow.ebay_listing_id || '').trim();
+  const curListingId = String(ebayState?.ebay_listing_id || item?.ebay_listing_id || '').trim();
+  if (baseListingId !== curListingId) {
+    return {
+      valid: false,
+      reason: `Listing ID changed (${baseListingId || 'none'} -> ${curListingId || 'none'}); baseline invalidated.`
+    };
+  }
+  const baseSku = String(snapshotRow.ebay_inventory_sku || '').trim();
+  const curSku = String(ebayState?.ebay_inventory_sku || item?.ebay_inventory_sku || '').trim();
+  if (baseSku && curSku && baseSku !== curSku) {
+    return {
+      valid: false,
+      reason: `eBay Inventory SKU changed (${baseSku} -> ${curSku}); baseline invalidated.`
+    };
+  }
+  return { valid: true, reason: null };
+}
+
+/**
+ * Performs the exact three-way compare per field:
+ *   O = current Outpost, OB = Outpost baseline
+ *   E = current eBay,    EB = eBay baseline
+ *
+ * Returns { outcome, fields, field_summary, has_converged_fields }.
+ */
+export async function compareThreeWay(snapshotRow, item, outpostState, ebayState) {
+  const identity = validateSnapshotIdentity(snapshotRow, item, ebayState);
+  if (!identity.valid) {
+    return {
+      outcome: 'baseline_missing',
+      baseline_reason: identity.reason,
+      fields: [],
+      field_summary: {
+        pull_fields: [],
+        push_fields: [],
+        conflict_fields: [],
+        unchanged_fields: [],
+        converged_fields: [],
+        reordered_only_fields: []
+      },
+      has_converged_fields: false
+    };
+  }
+
+  const obSnap = safeParseJson(snapshotRow.outpost_snapshot_json, {});
+  const ebSnap = safeParseJson(snapshotRow.ebay_snapshot_json, {});
+  const obHashes = safeParseJson(snapshotRow.outpost_field_hashes_json, {});
+  const ebHashes = safeParseJson(snapshotRow.ebay_field_hashes_json, {});
+
+  const [curOutpost, curEbay] = await Promise.all([
+    buildSideSnapshot(outpostState),
+    buildSideSnapshot(ebayState)
+  ]);
+
+  const fields = [];
+  const pullFields = [];
+  const pushFields = [];
+  const conflictFields = [];
+  const unchangedFields = [];
+  const convergedFields = [];
+  const reorderedOnlyFields = [];
+
+  for (const field of SNAPSHOT_FIELDS) {
+    const oHash = curOutpost.fieldHashes[field];
+    const eHash = curEbay.fieldHashes[field];
+    const obHash = obHashes[field] || await sha256Hex(getHashPayloadForField(field, normalizeSnapshotFieldValue(field, obSnap[field])));
+    const ebHash = ebHashes[field] || await sha256Hex(getHashPayloadForField(field, normalizeSnapshotFieldValue(field, ebSnap[field])));
+
+    const oMoved = oHash !== obHash;
+    const eMoved = eHash !== ebHash;
+    let fieldOutcome = 'no_changes';
+    let converged = false;
+    let meta = null;
+
+    if (field === 'image_urls') {
+      const oPhotoMeta = describePhotoDiff(obSnap[field], curOutpost.snapshot[field]);
+      const ePhotoMeta = describePhotoDiff(ebSnap[field], curEbay.snapshot[field]);
+      const crossPhotoMeta = describePhotoDiff(curOutpost.snapshot[field], curEbay.snapshot[field]);
+      meta = {
+        outpost_vs_baseline: oPhotoMeta,
+        ebay_vs_baseline: ePhotoMeta,
+        outpost_vs_ebay: crossPhotoMeta
+      };
+      if (!oMoved && !eMoved && (oPhotoMeta.reordered_non_cover || ePhotoMeta.reordered_non_cover)) {
+        reorderedOnlyFields.push(field);
+      }
+    }
+
+    if (!oMoved && !eMoved) {
+      fieldOutcome = 'no_changes';
+    } else if (eMoved && !oMoved) {
+      fieldOutcome = 'pull_available';
+    } else if (oMoved && !eMoved) {
+      fieldOutcome = PUSHABLE_SNAPSHOT_FIELDS.has(field) ? 'push_available' : 'no_changes';
+    } else {
+      // Both moved: check if both converged to the same effective value
+      if (oHash === eHash) {
+        fieldOutcome = 'no_changes';
+        converged = true;
+      } else {
+        fieldOutcome = 'conflict';
+      }
+    }
+
+    if (fieldOutcome === 'pull_available') pullFields.push(field);
+    else if (fieldOutcome === 'push_available') pushFields.push(field);
+    else if (fieldOutcome === 'conflict') conflictFields.push(field);
+    else unchangedFields.push(field);
+    if (converged) convergedFields.push(field);
+
+    fields.push({
+      field,
+      outcome: fieldOutcome,
+      outpost_moved: oMoved,
+      ebay_moved: eMoved,
+      converged,
+      pushable: PUSHABLE_SNAPSHOT_FIELDS.has(field),
+      outpost_hash: oHash,
+      outpost_baseline_hash: obHash,
+      ebay_hash: eHash,
+      ebay_baseline_hash: ebHash,
+      outpost_baseline: obSnap[field] ?? null,
+      ebay_baseline: ebSnap[field] ?? null,
+      outpost_value: outpostState?.[field] ?? null,
+      ebay_value: ebayState?.[field] ?? null,
+      ...(meta ? { photo_diff: meta } : {})
+    });
+  }
+
+  // Highest-severity item outcome: conflict > pull_available / push_available > no_changes
+  let outcome = 'no_changes';
+  if (conflictFields.length > 0) outcome = 'conflict';
+  else if (pullFields.length > 0) outcome = 'pull_available';
+  else if (pushFields.length > 0) outcome = 'push_available';
+
+  return {
+    outcome,
+    baseline_reason: null,
+    fields,
+    field_summary: {
+      pull_fields: pullFields,
+      push_fields: pushFields,
+      conflict_fields: conflictFields,
+      unchanged_fields: unchangedFields,
+      converged_fields: convergedFields,
+      reordered_only_fields: reorderedOnlyFields
+    },
+    has_converged_fields: convergedFields.length > 0
+  };
+}
+
+/**
+ * Prepares an UPSERT statement to explicitly establish or refresh a baseline snapshot row.
+ * NEVER modifies auction_items or eBay.
+ */
+export async function buildEstablishBaselineStatement(db, userId, item, outpostState, ebayState, operationId = null, fetchMeta = null) {
+  const pair = await buildSnapshotPair(outpostState, ebayState);
+  const ebaySnapshotStored = fetchMeta
+    ? { ...pair.ebay_snapshot, _meta: fetchMeta }
+    : (ebayState?._fetch_meta ? { ...pair.ebay_snapshot, _meta: ebayState._fetch_meta } : pair.ebay_snapshot);
+  const id = `snap_${crypto.randomUUID()}`;
+  const listingId = String(ebayState?.ebay_listing_id || item?.ebay_listing_id || '').trim() || null;
+  const offerId = String(ebayState?.ebay_offer_id || item?.ebay_offer_id || '').trim() || null;
+  const invSku = String(ebayState?.ebay_inventory_sku || item?.ebay_inventory_sku || '').trim() || null;
+
+  return db.prepare(`
+    INSERT INTO ebay_sync_snapshots (
+      id, user_id, item_id, ebay_listing_id, ebay_offer_id, ebay_inventory_sku,
+      sku_snapshot, title_snapshot,
+      outpost_snapshot_json, ebay_snapshot_json,
+      outpost_field_hashes_json, ebay_field_hashes_json,
+      outpost_hash, ebay_hash,
+      baseline_established_at, last_advanced_at, last_operation_id,
+      created_at, updated_at
+    ) VALUES (
+      ?, ?, ?, ?, ?, ?,
+      ?, ?,
+      ?, ?,
+      ?, ?,
+      ?, ?,
+      datetime('now'), datetime('now'), ?,
+      datetime('now'), datetime('now')
+    )
+    ON CONFLICT(user_id, item_id) DO UPDATE SET
+      ebay_listing_id = excluded.ebay_listing_id,
+      ebay_offer_id = excluded.ebay_offer_id,
+      ebay_inventory_sku = excluded.ebay_inventory_sku,
+      sku_snapshot = excluded.sku_snapshot,
+      title_snapshot = excluded.title_snapshot,
+      outpost_snapshot_json = excluded.outpost_snapshot_json,
+      ebay_snapshot_json = excluded.ebay_snapshot_json,
+      outpost_field_hashes_json = excluded.outpost_field_hashes_json,
+      ebay_field_hashes_json = excluded.ebay_field_hashes_json,
+      outpost_hash = excluded.outpost_hash,
+      ebay_hash = excluded.ebay_hash,
+      baseline_established_at = datetime('now'),
+      last_advanced_at = datetime('now'),
+      last_operation_id = excluded.last_operation_id,
+      updated_at = datetime('now')
+  `).bind(
+    id,
+    String(userId),
+    String(item.id),
+    listingId,
+    offerId,
+    invSku,
+    item.sku || null,
+    item.item_name || null,
+    JSON.stringify(pair.outpost_snapshot),
+    JSON.stringify(ebaySnapshotStored),
+    JSON.stringify(pair.outpost_field_hashes),
+    JSON.stringify(pair.ebay_field_hashes),
+    pair.outpost_hash,
+    pair.ebay_hash,
+    operationId || null
+  );
+}
+
+/**
+ * Advances specific fields on an EXISTING baseline snapshot row (pull, push, undo, or dismiss).
+ * Leaves unselected fields untouched so declined changes continue to surface until resolved.
+ * Never silently creates a baseline for an item that does not already have one.
+ *
+ * @param {object} db
+ * @param {string} userId
+ * @param {object} item
+ * @param {Array<{ field: string, outpostValue: any, ebayValue: any }>} fieldUpdates
+ * @param {string|null} operationId
+ * @returns {Promise<object|null>} Prepared D1 statement or null if no existing valid row
+ */
+export async function buildAdvanceBaselineStatement(db, userId, item, fieldUpdates = [], operationId = null, fetchMeta = null) {
+  if (!db || !userId || !item?.id || !Array.isArray(fieldUpdates) || fieldUpdates.length === 0) return null;
+  let existing = null;
+  try {
+    existing = await db.prepare(
+      'SELECT * FROM ebay_sync_snapshots WHERE user_id = ? AND item_id = ?'
+    ).bind(userId, item.id).first();
+  } catch (e) {
+    if (/no such table/i.test(String(e?.message || ''))) return null;
+    throw e;
+  }
+  if (!existing) return null;
+  const identity = validateSnapshotIdentity(existing, item, null);
+  if (!identity.valid) return null;
+
+  const obSnap = safeParseJson(existing.outpost_snapshot_json, {});
+  const ebSnap = safeParseJson(existing.ebay_snapshot_json, {});
+  const obHashes = safeParseJson(existing.outpost_field_hashes_json, {});
+  const ebHashes = safeParseJson(existing.ebay_field_hashes_json, {});
+  let touched = 0;
+
+  for (const upd of fieldUpdates) {
+    const field = String(upd?.field || '').trim();
+    if (!SNAPSHOT_FIELDS.includes(field)) continue;
+    const oNorm = normalizeSnapshotFieldValue(field, upd.outpostValue);
+    const eNorm = normalizeSnapshotFieldValue(field, upd.ebayValue);
+    obSnap[field] = oNorm;
+    ebSnap[field] = eNorm;
+    obHashes[field] = await sha256Hex(getHashPayloadForField(field, oNorm));
+    ebHashes[field] = await sha256Hex(getHashPayloadForField(field, eNorm));
+    touched++;
+  }
+  if (touched === 0) return null;
+  if (fetchMeta) {
+    ebSnap._meta = fetchMeta;
+  }
+
+  const [outpostHash, ebayHash] = await Promise.all([
+    sha256Hex(obHashes),
+    sha256Hex(ebHashes)
+  ]);
+
+  return db.prepare(`
+    UPDATE ebay_sync_snapshots
+    SET outpost_snapshot_json = ?,
+        ebay_snapshot_json = ?,
+        outpost_field_hashes_json = ?,
+        ebay_field_hashes_json = ?,
+        outpost_hash = ?,
+        ebay_hash = ?,
+        last_advanced_at = datetime('now'),
+        last_operation_id = COALESCE(?, last_operation_id),
+        updated_at = datetime('now')
+    WHERE user_id = ? AND item_id = ?
+  `).bind(
+    JSON.stringify(obSnap),
+    JSON.stringify(ebSnap),
+    JSON.stringify(obHashes),
+    JSON.stringify(ebHashes),
+    outpostHash,
+    ebayHash,
+    operationId || null,
+    userId,
+    item.id
+  );
+}
+
+/**
+ * Convenience wrapper for advancing baseline safely (never fails the primary committed sync write
+ * if the snapshot table isn't migrated yet in an older unit test fixture).
+ */
+export async function advanceBaselineSafe(db, userId, item, fieldUpdates, operationId, fetchMeta = null) {
+  try {
+    const stmt = await buildAdvanceBaselineStatement(db, userId, item, fieldUpdates, operationId, fetchMeta);
+    if (stmt) await stmt.run();
+  } catch (e) {
+    console.warn('[syncSnapshot] advanceBaselineSafe skipped:', e?.message || e);
+  }
+}
+
+export function isValidSnapshotField(field) {
+  return SNAPSHOT_FIELDS.includes(String(field || ''));
+}
+
+export function snapshotsEqualCanonical(a, b) {
+  return canonicalizeJson(a) === canonicalizeJson(b);
+}

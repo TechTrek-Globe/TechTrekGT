@@ -1,5 +1,7 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { cleanItemName, daysBetween, validateNonNegativeMoney, markItemSold } from '../../utils/auction.js';
+import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
+import { resolveActor, createOperationId, writeSyncAuditSafe } from '../../utils/syncAudit.js';
 
 /**
  * GET /api/sync/vinescout-catalog
@@ -154,28 +156,53 @@ export async function onRequestPost(context) {
       return err('Item does not appear to be VScout-sourced (no ASIN or order_id in attributes)', 400);
     }
 
-    if (parsedSalePrice == null) {
-      try {
-        parsedSalePrice = validateNonNegativeMoney(row.actual_sell_price ?? row.current_list_price ?? 0, 'actual_sell_price');
-      } catch (_) {
-        parsedSalePrice = 0;
+    const actor = resolveActor(request);
+    // TUBR safeguard: NEVER invent sale_price (no current_list_price or $0 fallback) or sale_date (no today fallback).
+    const saleDateMatch = sale_date ? String(sale_date).trim().match(/^(\d{4}-\d{2}-\d{2})/) : null;
+    const hasRealPrice = parsedSalePrice !== null && Number.isFinite(parsedSalePrice) && parsedSalePrice > 0;
+    const hasRealDate = Boolean(saleDateMatch);
+
+    if (!hasRealPrice || !hasRealDate) {
+      const existingAlert = await env.DB.prepare(
+        `SELECT id FROM auction_market_alerts WHERE user_id = ? AND item_id = ? AND alert_type = 'PENDING_SALE_MATCH' AND is_read = 0 LIMIT 1`
+      ).bind(userId, item_id).first().catch(() => null);
+      const alertId = existingAlert?.id || `alt_${crypto.randomUUID()}`;
+      if (!existingAlert?.id) {
+        await env.DB.prepare(`
+          INSERT INTO auction_market_alerts (id, user_id, item_id, alert_type, old_value, new_value, percentage_change, is_read, created_at)
+          VALUES (?, ?, ?, 'PENDING_SALE_MATCH', ?, ?, 0, 0, datetime('now'))
+        `).bind(alertId, userId, item_id, Number(row.current_list_price || 0), hasRealPrice ? parsedSalePrice : 0).run().catch(() => {});
       }
+      await writeSyncAuditSafe(env, {
+        operation_id: createOperationId('vs'),
+        phase: 'single',
+        user_id: userId,
+        item: row,
+        actor,
+        operation: SYNC_OPERATIONS.PULL_FROM_EBAY,
+        direction: 'ebay_to_outpost',
+        route: '/api/sync/vinescout-catalog',
+        changes: [],
+        result: 'conflict',
+        reversible: false,
+        irreversible_reason: 'Missing real sale_price (>0) or sale_date (YYYY-MM-DD); parked PENDING_SALE_MATCH instead of guessing.'
+      });
+      return ok({
+        success: false,
+        conflict: true,
+        pending_review: true,
+        alert_id: alertId,
+        code: 'REAL_SALE_DATA_REQUIRED',
+        error: 'Real sale_price (> $0) and sale_date (YYYY-MM-DD) are required to mark an item Sold. Parked a PENDING_SALE_MATCH conflict instead.'
+      }, 409);
     }
 
-    const finalSaleDate = sale_date ? String(sale_date) : (row.date_sold || new Date().toISOString().split('T')[0]);
+    const finalSaleDate = saleDateMatch[1];
     const daysOnMarket = daysBetween(row.date_listed || row.date_acquired, finalSaleDate);
 
     // Merge sale metadata
     attrs.outpost_liquidated = 1;
-    if (sale_price != null) {
-      try {
-        attrs.sale_price = validateNonNegativeMoney(sale_price, 'sale_price');
-      } catch (e) {
-        return err(e.message, 400);
-      }
-    } else if (parsedSalePrice != null) {
-      attrs.sale_price = parsedSalePrice;
-    }
+    attrs.sale_price = parsedSalePrice;
     if (finalSaleDate) attrs.sold_at = String(finalSaleDate);
     if (ebay_order_id) attrs.ebay_order_id = String(ebay_order_id);
 
@@ -203,6 +230,24 @@ export async function onRequestPost(context) {
         gross_sale_price: parsedSalePrice,
         ebay_order_id: ebay_order_id ? String(ebay_order_id) : null,
         days_to_sell: daysOnMarket
+      });
+      await writeSyncAuditSafe(env, {
+        operation_id: createOperationId('vs'),
+        phase: 'single',
+        user_id: userId,
+        item: row,
+        actor,
+        operation: SYNC_OPERATIONS.SALE_CREATE,
+        direction: 'ebay_to_outpost',
+        route: '/api/sync/vinescout-catalog',
+        changes: [
+          { field: 'status', before: row.status, after: 'Sold' },
+          { field: 'actual_sell_price', before: row.actual_sell_price, after: parsedSalePrice },
+          { field: 'date_sold', before: row.date_sold, after: finalSaleDate }
+        ],
+        result: 'applied',
+        reversible: false,
+        irreversible_reason: 'Sale creation cannot be undone automatically.'
       });
     } catch (saleErr) {
       console.error('[vinescout-catalog] Failed to record sale in Sold Tracker, reverting item:', saleErr);

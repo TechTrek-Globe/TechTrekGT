@@ -12,6 +12,7 @@ import { computePricingFloors } from '../../utils/auction.js';
 import { enforceMinShippingCost } from '../../utils/constants.js';
 import { resolveDefaultItemCondition } from '../../../src/utils/itemCategories.js';
 import { resolveItemType, getSmartShippingDefault } from '../../utils/itemTypeSchema.js';
+import { getListedCountsBreakdown } from '../ebay/reconcile-inventory.js';
 
 // ============================================================
 // GET /api/items/enriched
@@ -502,6 +503,8 @@ export async function onRequestGet(context) {
       }
     } catch (_) {}
 
+    const listedCounts = await getListedCountsBreakdown(env.DB, payload.userId).catch(() => null);
+
     return ok({
       items: enrichedItems,
       pagination: {
@@ -511,6 +514,7 @@ export async function onRequestGet(context) {
         pages: Math.ceil(total / limit)
       },
       status_counts: statusCounts,
+      listed_counts: listedCounts,
       kpis: kpisData
     });
   });

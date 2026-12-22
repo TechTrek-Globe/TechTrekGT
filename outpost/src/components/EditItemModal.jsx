@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { getItem, updateItem, saveComp, getComps, fetchLiveComps, getActiveEbayListings, syncEbayItem, fetchEbayItemAnalytics, fetchEbayItemDetail } from '../utils/auctionApi';
+import { getItem, updateItem, saveComp, getComps, fetchLiveComps, getActiveEbayListings, fetchEbayItemAnalytics, fetchEbayItemDetail } from '../utils/auctionApi';
 import { computeFeeBreakdown } from '../utils/feeEngine';
 import { roundPrice, round2 } from '../utils/formulaPreview';
 import {
@@ -27,6 +27,8 @@ import { EditTabDetails } from './edit/EditTabDetails';
 import { EditTabComps } from './edit/EditTabComps';
 import { EditTabPerformance } from './edit/EditTabPerformance';
 import { EditTabVineScout } from './edit/EditTabVineScout';
+import { EditTabHistory } from './edit/EditTabHistory';
+import { SyncDiffModal } from './sync/SyncDiffModal';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { resolvePlatformSaleDefaults } from '../utils/platformSaleDefaults';
 
@@ -96,6 +98,9 @@ export function EditItemModal({
   const [saleData, setSaleData] = useState(null);
   const [reconData, setReconData] = useState(null);
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
+  const [syncDiffOpen, setSyncDiffOpen] = useState(false);
+  const [syncDiffDirection, setSyncDiffDirection] = useState('pull');
+  const [saleConfirmState, setSaleConfirmState] = useState(null);
 
   // Auto-saving state for immediate seller assumption synchronization
   const [autoSaving, setAutoSaving] = useState(false);
@@ -466,56 +471,12 @@ export function EditItemModal({
     }));
   };
 
-  const handleSyncWithEbay = async (targetListingId = null, targetPromotedRate = null) => {
+  const handleSyncWithEbay = async (targetListingId = null) => {
     const listingIdToSync = targetListingId || form.ebay_listing_id;
-    if (!listingIdToSync) return;
-    setSyncingEbay(true);
-    setError('');
-    setSuccess('');
-    try {
-      const rateToSync = targetPromotedRate != null ? targetPromotedRate : form.ebay_promoted_rate;
-      const res = await syncEbayItem(item.id, listingIdToSync, rateToSync);
-      if (res?.item) {
-        const it = res.item;
-        const liveListing = res.liveListing || {};
-        const syncPromotedRate = (it.ebay_promoted_rate != null && Number(it.ebay_promoted_rate) > 0)
-          ? String(it.ebay_promoted_rate)
-          : (liveListing.promoted_rate != null && Number(liveListing.promoted_rate) > 0
-              ? String(liveListing.promoted_rate)
-              : (Number(rateToSync) > 0 ? String(rateToSync) : ''));
-
-        const syncBuyerShipping = liveListing.buyer_shipping_cost != null && liveListing.buyer_shipping_cost > 0
-          ? String(Number(liveListing.buyer_shipping_cost).toFixed(2))
-          : (liveListing.is_free_shipping ? '0.00' : form.buyer_shipping_cost || '0.00');
-
-        setForm(prev => ({
-          ...prev,
-          ebay_listing_id: listingIdToSync,
-          current_list_price: it.current_list_price != null ? Number(it.current_list_price).toFixed(2) : prev.current_list_price,
-          status: it.status || (res.is_sold ? 'Sold' : 'Listed'),
-          platform: 'eBay',
-          platform_fee_pct: it.platform_fee_pct != null ? String((it.platform_fee_pct * 100).toFixed(2)) : '13.25',
-          platform_flat_fee: it.platform_flat_fee != null ? String(Number(it.platform_flat_fee).toFixed(2)) : '0.40',
-          date_listed: it.date_listed || prev.date_listed || new Date().toISOString().split('T')[0],
-          est_shipping_cost: enforceMinShippingCost(it.est_shipping_cost ?? prev.est_shipping_cost).toFixed(2),
-          buyer_shipping_cost: syncBuyerShipping,
-          ebay_promoted_rate: syncPromotedRate
-        }));
-        if (res.is_sold || res.sale) {
-          const grossStr = res.sale?.gross_sale_price != null ? `$${Number(res.sale.gross_sale_price).toFixed(2)}` : `$${it.current_list_price || '--'}`;
-          const netStr = res.sale?.net_proceeds != null ? `$${Number(res.sale.net_proceeds).toFixed(2)}` : '--';
-          const profitStr = res.sale?.net_profit != null ? `${res.sale.net_profit >= 0 ? '+' : ''}$${Number(res.sale.net_profit).toFixed(2)}` : '--';
-          setSuccess(`🎉 Item Sold on eBay! Auto-recorded Sale: ${grossStr} (Net: ${netStr}, Profit: ${profitStr})`);
-        } else {
-          setSuccess(`Synchronized with live eBay listing #${listingIdToSync} (Price: $${it.current_list_price || '--'}, Ad Rate: ${syncPromotedRate || '0'}%)`);
-        }
-        if (onUpdated) onUpdated(item.id, { ...it, status: it.status || (res.is_sold ? 'Sold' : 'Listed'), platform: 'eBay' }, { fromEbaySync: true, is_sold: res.is_sold, sale: res.sale });
-      }
-    } catch (e) {
-      setError(e.message || 'Sync with eBay failed');
-    } finally {
-      setSyncingEbay(false);
-    }
+    if (!listingIdToSync || !item?.id) return;
+    // Open side-by-side Pull from eBay diff preview before writing anything
+    setSyncDiffDirection('pull');
+    setSyncDiffOpen(true);
   };
 
   const handlePairEbayListing = async (listingOrId) => {
@@ -800,21 +761,13 @@ export function EditItemModal({
     form.target_margin_pct
   ]);
 
-  // Form Submit Handler
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    if (!form.item_name.trim()) {
-      setError('Item title & description is required.');
-      setActiveTab('details');
-      return;
-    }
+  // Execute item save (after Sold/leave-Sold confirmation when applicable)
+  const commitSavePayload = async (payload) => {
     setSaving(true);
     setError('');
     setSuccess('');
 
     try {
-      const payload = buildItemPayloadFromForm(form);
-
       // Auto-save comps if any comp value exists in draft
       const hasCompsData = [
         compsDraft.comp_1, compsDraft.comp_2, compsDraft.comp_3,
@@ -854,9 +807,7 @@ export function EditItemModal({
       };
       if (onUpdated) onUpdated(item.id, merged);
 
-      // Snapshot new state as clean initial state
       setInitialForm(form);
-
       setTimeout(() => {
         onClose();
       }, 700);
@@ -865,6 +816,39 @@ export function EditItemModal({
     } finally {
       setSaving(false);
     }
+  };
+
+  // Form Submit Handler with Sold / leave-Sold preview safeguard
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!form.item_name.trim()) {
+      setError('Item title & description is required.');
+      setActiveTab('details');
+      return;
+    }
+    const payload = buildItemPayloadFromForm(form);
+    const statusTransitionTouchesSold = (
+      (item.status !== 'Sold' && payload.status === 'Sold') ||
+      (item.status === 'Sold' && payload.status !== 'Sold')
+    );
+    if (statusTransitionTouchesSold) {
+      setSaving(true);
+      setError('');
+      try {
+        const previewRes = await updateItem(item.id, { ...payload, dry_run: true });
+        if (previewRes?.sale_effect) {
+          setSaleConfirmState({ payload, saleEffect: previewRes.sale_effect });
+          setSaving(false);
+          return;
+        }
+      } catch (err) {
+        setError(err.message || 'Failed to preview status transition.');
+        setSaving(false);
+        return;
+      }
+      setSaving(false);
+    }
+    await commitSavePayload(payload);
   };
 
   if (!isOpen || !item) return null;
@@ -991,10 +975,29 @@ export function EditItemModal({
               item={item}
             />
           )}
+
+          {activeTab === 'history' && (
+            <EditTabHistory
+              item={item}
+              onAfterUndo={async () => {
+                try {
+                  const res = await getItem(item.id);
+                  if (res?.item) {
+                    const refreshed = buildFormFromItem(res.item);
+                    setForm(refreshed);
+                    setInitialForm(refreshed);
+                    onUpdated?.(item.id, res.item);
+                  }
+                } catch (_) {}
+              }}
+            />
+          )}
         </form>
 
         {/* Sticky Footer */}
         <EditModalFooter
+          form={form}
+          item={item}
           isDirty={isDirty}
           saving={saving}
           saveSuccess={saveSuccess}
@@ -1004,6 +1007,37 @@ export function EditItemModal({
           onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
         />
       </div>
+
+      <SyncDiffModal
+        isOpen={syncDiffOpen}
+        item={item}
+        direction={syncDiffDirection}
+        onClose={() => setSyncDiffOpen(false)}
+        onApplied={(res) => {
+          if (res?.item) {
+            const refreshed = buildFormFromItem(res.item);
+            setForm(refreshed);
+            setInitialForm(refreshed);
+            onUpdated?.(item.id, res.item, { fromEbaySync: true });
+          }
+          setSuccess(res?.message || 'Applied diff successfully.');
+        }}
+      />
+
+      <ConfirmModal
+        isOpen={Boolean(saleConfirmState)}
+        title={saleConfirmState?.saleEffect?.action === 'delete_sale' ? 'Confirm Sale Deletion' : 'Confirm Sale Record Creation'}
+        message={saleConfirmState?.saleEffect?.message || 'Confirm status change?'}
+        confirmLabel={saleConfirmState?.saleEffect?.action === 'delete_sale' ? 'Delete Sale & Change Status' : 'Confirm & Save Sold'}
+        variant="danger"
+        loading={saving}
+        onConfirm={async () => {
+          const pending = saleConfirmState?.payload;
+          setSaleConfirmState(null);
+          if (pending) await commitSavePayload(pending);
+        }}
+        onCancel={() => setSaleConfirmState(null)}
+      />
 
       <ConfirmModal
         isOpen={showDiscardConfirm}

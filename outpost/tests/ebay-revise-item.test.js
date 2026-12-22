@@ -274,6 +274,14 @@ function postRevise(fixture, payload) {
   });
 }
 
+async function postReviseLive(fixture, payload) {
+  const dryRes = await postRevise(fixture, { ...payload, dry_run: true });
+  if (dryRes.status !== 200) return dryRes;
+  const dryBody = await dryRes.json();
+  if (!dryBody.preview_token) return new Response(JSON.stringify(dryBody), { status: dryRes.status, headers: { 'Content-Type': 'application/json' } });
+  return postRevise(fixture, { ...payload, preview_token: dryBody.preview_token });
+}
+
 function guardNoFetch() {
   const calls = [];
   const originalFetch = globalThis.fetch;
@@ -458,7 +466,7 @@ describe('POST /api/ebay/revise-item', () => {
       insertItem(fixture.db);
       const stub = stubEbayRest({ offersMissing: true });
       try {
-        const res = await postRevise(fixture, { item_id: ITEM_ID, title: 'New Title' });
+        const res = await postRevise(fixture, { item_id: ITEM_ID, title: 'New Title', dry_run: true });
         assert.equal(res.status, 409);
         const body = await res.json();
         assert.equal(body.code, 'EBAY_OFFER_NOT_FOUND');
@@ -474,7 +482,7 @@ describe('POST /api/ebay/revise-item', () => {
         offer: makeLiveOffer({ listing: { listingId: '999999999999', listingStatus: 'ACTIVE' } })
       });
       try {
-        const res = await postRevise(fixture, { item_id: ITEM_ID, title: 'New Title' });
+        const res = await postRevise(fixture, { item_id: ITEM_ID, title: 'New Title', dry_run: true });
         assert.equal(res.status, 409);
         const body = await res.json();
         assert.equal(body.code, 'EBAY_LISTING_ID_MISMATCH');
@@ -550,7 +558,7 @@ describe('POST /api/ebay/revise-item', () => {
         assert.deepEqual(body.changed, ['title']);
         assert.deepEqual(body.description_matches[0], { find: 'NO-SUCH-TOKEN', replace: 'X', matches: 0 });
         assert.ok(body.warnings.some(w => w.code === 'DESCRIPTION_REPLACE_NO_MATCH'));
-        assert.match(body.message, /Dry run/);
+        assert.match(body.message, /Push to eBay/);
         assert.equal(putsOf(stub).length, 0);
         assert.equal(publishCallsOf(stub).length, 0);
       } finally { stub.restore(); }
@@ -558,13 +566,26 @@ describe('POST /api/ebay/revise-item', () => {
   });
 
   describe('live revision (title, description, aspects)', () => {
+    test('live call without preview_token returns 400 PREVIEW_TOKEN_MISSING and makes zero eBay calls', async () => {
+      const fixture = await buildFixture();
+      insertItem(fixture.db);
+      const guard = guardNoFetch();
+      try {
+        const res = await postRevise(fixture, { item_id: ITEM_ID, title: 'No Token Title' });
+        assert.equal(res.status, 400);
+        const body = await res.json();
+        assert.equal(body.code, 'PREVIEW_TOKEN_MISSING');
+        assert.equal(guard.calls.length, 0);
+      } finally { guard.restore(); }
+    });
+
     test('title revision writes only the inventory item, keeps shipping/photos/aspects intact, and syncs D1', async () => {
       const fixture = await buildFixture();
       insertItem(fixture.db);
       insertActiveListing(fixture.db);
       const stub = stubEbayRest();
       try {
-        const res = await postRevise(fixture, { item_id: ITEM_ID, title: 'New Revised Title 2026' });
+        const res = await postReviseLive(fixture, { item_id: ITEM_ID, title: 'New Revised Title 2026' });
         assert.equal(res.status, 200);
         const body = await res.json();
         assert.equal(body.success, true);
@@ -611,7 +632,7 @@ describe('POST /api/ebay/revise-item', () => {
       const stub = stubEbayRest();
       const newDescription = '<p>Brand new description 2026</p>';
       try {
-        const res = await postRevise(fixture, { item_id: ITEM_ID, description: newDescription });
+        const res = await postReviseLive(fixture, { item_id: ITEM_ID, description: newDescription });
         assert.equal(res.status, 200);
         const body = await res.json();
         assert.deepEqual(body.changed, ['description']);
@@ -659,7 +680,7 @@ describe('POST /api/ebay/revise-item', () => {
         'Grade': ['10']
       };
       try {
-        const res = await postRevise(fixture, {
+        const res = await postReviseLive(fixture, {
           item_id: ITEM_ID,
           aspects: { 'Certification Number': 'CU30128', 'Grade': ['10', '10'] }
         });
@@ -689,7 +710,7 @@ describe('POST /api/ebay/revise-item', () => {
       insertItem(fixture.db);
       const stub = stubEbayRest();
       try {
-        const res = await postRevise(fixture, {
+        const res = await postReviseLive(fixture, {
           item_id: ITEM_ID,
           description_replace: [{ find: 'CU30128', replace: 'CU30129' }]
         });
@@ -711,7 +732,7 @@ describe('POST /api/ebay/revise-item', () => {
       const stub = stubEbayRest();
       const longDescription = `<p>${'X'.repeat(4100)}</p>`;
       try {
-        const res = await postRevise(fixture, { item_id: ITEM_ID, description: longDescription });
+        const res = await postReviseLive(fixture, { item_id: ITEM_ID, description: longDescription });
         assert.equal(res.status, 200);
         const body = await res.json();
         assert.deepEqual(body.changed, ['description']);
@@ -734,7 +755,7 @@ describe('POST /api/ebay/revise-item', () => {
       insertItem(fixture.db);
       const stub = stubEbayRest();
       try {
-        const res = await postRevise(fixture, {
+        const res = await postReviseLive(fixture, {
           item_id: ITEM_ID,
           description_replace: [{ find: LIVE_DESCRIPTION, replace: '' }]
         });
@@ -756,7 +777,7 @@ describe('POST /api/ebay/revise-item', () => {
         }
       });
       try {
-        const res = await postRevise(fixture, {
+        const res = await postReviseLive(fixture, {
           item_id: ITEM_ID,
           aspects: { 'Certification Number': ['NEW-CERT'] }
         });
@@ -783,7 +804,7 @@ describe('POST /api/ebay/revise-item', () => {
         }
       });
       try {
-        const res = await postRevise(fixture, {
+        const res = await postReviseLive(fixture, {
           item_id: ITEM_ID,
           aspects: { 'Certification Number': ['NEW-CERT'] }
         });
@@ -801,12 +822,12 @@ describe('POST /api/ebay/revise-item', () => {
       insertItem(fixture.db);
       const stub = stubEbayRest();
       try {
-        const first = await postRevise(fixture, { item_id: ITEM_ID, title: 'Idempotent Title 2026' });
+        const first = await postReviseLive(fixture, { item_id: ITEM_ID, title: 'Idempotent Title 2026' });
         assert.equal(first.status, 200);
         assert.deepEqual((await first.json()).changed, ['title']);
         assert.equal(putsOf(stub).length, 1);
 
-        const second = await postRevise(fixture, { item_id: ITEM_ID, title: 'Idempotent Title 2026' });
+        const second = await postReviseLive(fixture, { item_id: ITEM_ID, title: 'Idempotent Title 2026' });
         assert.equal(second.status, 200);
         const secondBody = await second.json();
         assert.equal(secondBody.no_changes, true);
@@ -829,7 +850,7 @@ describe('POST /api/ebay/revise-item', () => {
         }, 400)
       });
       try {
-        const res = await postRevise(fixture, { item_id: ITEM_ID, title: 'Rejected Title' });
+        const res = await postReviseLive(fixture, { item_id: ITEM_ID, title: 'Rejected Title' });
         assert.equal(res.status, 400);
         const body = await res.json();
         assert.equal(body.success, false);
@@ -856,7 +877,7 @@ describe('POST /api/ebay/revise-item', () => {
         }, 429)
       });
       try {
-        const res = await postRevise(fixture, { item_id: ITEM_ID, description: '<p>Too fast</p>' });
+        const res = await postReviseLive(fixture, { item_id: ITEM_ID, description: '<p>Too fast</p>' });
         assert.equal(res.status, 429);
         const body = await res.json();
         assert.equal(body.code, 'EBAY_API_ERROR');
@@ -875,7 +896,7 @@ describe('POST /api/ebay/revise-item', () => {
         inventoryPut: () => { throw Object.assign(new Error('Request timeout'), { name: 'TimeoutError' }); }
       });
       try {
-        const res = await postRevise(fixture, { item_id: ITEM_ID, title: 'Slow Title' });
+        const res = await postReviseLive(fixture, { item_id: ITEM_ID, title: 'Slow Title' });
         assert.equal(res.status, 504);
         const body = await res.json();
         assert.equal(body.code, 'EBAY_API_ERROR');
@@ -893,7 +914,7 @@ describe('POST /api/ebay/revise-item', () => {
         browse: () => jsonResponse({ errors: [{ errorId: 10001, message: 'Internal error' }] }, 500)
       });
       try {
-        const res = await postRevise(fixture, { item_id: ITEM_ID, title: 'Snapshot Fails Title' });
+        const res = await postReviseLive(fixture, { item_id: ITEM_ID, title: 'Snapshot Fails Title' });
         assert.equal(res.status, 200);
         const body = await res.json();
         assert.equal(body.success, true);
@@ -911,7 +932,7 @@ describe('POST /api/ebay/revise-item', () => {
       insertItem(fixture.db);
       const stub = stubEbayRest({ inventoryNotFound: true });
       try {
-        const res = await postRevise(fixture, { item_id: ITEM_ID, title: 'Orphan Title' });
+        const res = await postReviseLive(fixture, { item_id: ITEM_ID, title: 'Orphan Title' });
         assert.equal(res.status, 409);
         const body = await res.json();
         assert.equal(body.code, 'EBAY_INVENTORY_ITEM_NOT_FOUND');

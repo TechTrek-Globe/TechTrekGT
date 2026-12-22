@@ -44,12 +44,13 @@ import { getApiUrl } from './utils/api';
 import { apiFetch } from './utils/auctionApi';
 
 const DashboardView = lazyWithRetry(() => import('./components/DashboardView').then(m => ({ default: m.DashboardView })));
+const AttentionView = lazyWithRetry(() => import('./components/AttentionView').then(m => ({ default: m.AttentionView })));
 const InventoryHubView = lazyWithRetry(() => import('./components/InventoryHubView').then(m => ({ default: m.InventoryHubView })));
 const SalesLogView = lazyWithRetry(() => import('./components/SalesLogView').then(m => ({ default: m.SalesLogView })));
 const SettingsView = lazyWithRetry(() => import('./components/SettingsView').then(m => ({ default: m.SettingsView })));
 const AdminView = lazyWithRetry(() => import('./components/AdminView').then(m => ({ default: m.AdminView })));
 
-const VIEWS = ['dashboard', 'inventory', 'sales', 'settings', 'admin', 'reset-password', 'verify-email'];
+const VIEWS = ['dashboard', 'attention', 'inventory', 'sales', 'settings', 'admin', 'reset-password', 'verify-email'];
 
 function getViewFromPathname(pathname) {
   const path = (pathname || '').toLowerCase().replace(/\/$/, '');
@@ -225,7 +226,8 @@ function MainContent({ pathname, navigateTo }) {
   }
 
   const handleNavigate = (view) => {
-    setActiveView(view);
+    const [baseView] = String(view || '').split('?');
+    setActiveView(baseView);
     navigateTo(`/outpost/${view}`);
   };
 
@@ -257,6 +259,7 @@ function MainContent({ pathname, navigateTo }) {
             </div>
           }>
             {activeView === 'dashboard' && <DashboardView onNavigate={handleNavigate} />}
+            {activeView === 'attention' && <AttentionView onNavigate={handleNavigate} />}
             {activeView === 'inventory' && <InventoryHubView onNavigate={handleNavigate} />}
             {activeView === 'sales' && <SalesLogView onNavigate={handleNavigate} />}
             {activeView === 'settings' && <SettingsView />}

@@ -1,5 +1,7 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { computeSaleMetrics } from '../../utils/auction.js';
+import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
+import { resolveActor, createOperationId, writeSyncAuditSafe } from '../../utils/syncAudit.js';
 import {
   getEbayUserToken,
   fetchEbayOrderFinances,
@@ -9,10 +11,11 @@ import {
 } from './tokenHelper.js';
 
 /**
- * POST /api/ebay/reconcile
+ * POST /api/ebay/reconcile (Legacy alias: "Pull eBay fees")
  *
- * Fetches actual eBay fee data via direct Finances API call using tokenHelper
- * and inserts/updates an ebay_fee_reconciliations row in D1.
+ * NOTE: Read-only inventory compare ("Reconcile") lives at POST /api/ebay/reconcile-inventory.
+ * This route pulls actual eBay fee transactions from the Finances API and updates
+ * ebay_fee_reconciliations and auction_sales.
  *
  * Body: { sale_id, ebay_order_id }
  */
@@ -250,8 +253,33 @@ export async function onRequestPost(context) {
       console.warn('[reconcile] Order ID metadata update skipped:', metaErr?.message || metaErr);
     }
 
+    const actor = resolveActor(request);
+    const feeOpId = createOperationId('fees');
+    await writeSyncAuditSafe(env, {
+      operation_id: feeOpId,
+      phase: 'single',
+      user_id: payload.userId,
+      item_id: sale.item_id || null,
+      actor,
+      operation: SYNC_OPERATIONS.PULL_EBAY_FEES,
+      direction: 'ebay_to_outpost',
+      route: '/api/ebay/reconcile',
+      changes: [
+        { field: 'platform_fees_amt', before: sale.platform_fees_amt, after: parseFloat((finalValueFee + regulatoryFee).toFixed(2)) },
+        { field: 'promoted_listing_fee', before: sale.promoted_listing_fee, after: promotedListingFee },
+        { field: 'actual_shipping_cost', before: sale.actual_shipping_cost, after: shippingLabelCost > 0 ? shippingLabelCost : sale.actual_shipping_cost },
+        { field: 'net_profit', before: sale.net_profit, after: reconciledNetProfit }
+      ],
+      result: 'applied',
+      reversible: false,
+      irreversible_reason: 'Fee pull stores verified eBay Finances API figures; re-pull from eBay Finances to refresh.'
+    });
+
     return ok({
       reconciled: true,
+      operation: SYNC_OPERATIONS.PULL_EBAY_FEES,
+      operation_id: feeOpId,
+      deprecated_alias: 'POST /api/ebay/reconcile is labeled "Pull eBay fees". Read-only Reconcile is POST /api/ebay/reconcile-inventory.',
       sale_id,
       ebay_order_id: resolvedOrderId,
       fee_breakdown: {

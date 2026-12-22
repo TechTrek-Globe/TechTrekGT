@@ -171,17 +171,17 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
     assert.strictEqual(body.success, true);
     assert.strictEqual(body.updated_count, 1);
 
-    // Verify database attributes
+    // Verify database attributes preserved untouched and shared price NOT overwritten
     const row = mockDb._raw.prepare("SELECT * FROM auction_items WHERE id = 'item_med14_active'").get();
     assert.strictEqual(row.status, 'Listed');
-    assert.strictEqual(row.current_list_price, 34.99);
+    assert.strictEqual(row.listing_status, 'Active');
+    assert.strictEqual(row.current_list_price, 29.99, 'Pull must not overwrite shared current_list_price');
 
     const parsedAttrs = JSON.parse(row.attributes);
     assert.strictEqual(parsedAttrs.asin, 'B0TESTASIN1');
     assert.strictEqual(parsedAttrs.order_id, '111-222-333');
     assert.strictEqual(parsedAttrs.tax_cost, 5.25);
     assert.strictEqual(parsedAttrs.notes, 'Vine item initial');
-    assert.strictEqual(parsedAttrs.ebay_image_url, 'https://pics.ebay.com/test-active-image.jpg');
     assert.strictEqual(parsedAttrs.outpost_liquidated, undefined);
   });
 
@@ -270,29 +270,21 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
     assert.strictEqual(res.status, 200);
     const body = await res.json();
     assert.strictEqual(body.success, true);
-    assert.strictEqual(body.sold_recorded_count, 1);
+    assert.strictEqual(body.sold_recorded_count, 0, 'TUBR safeguard: must not auto-record sale');
+    assert.strictEqual(body.conflict_count, 1);
 
-    // Verify row
+    // Verify row remains Listed with attributes preserved and no auto-created sale
     const row = mockDb._raw.prepare("SELECT * FROM auction_items WHERE id = 'item_med14_sold'").get();
-    assert.strictEqual(row.status, 'Sold');
+    assert.strictEqual(row.status, 'Listed');
 
     const parsedAttrs = JSON.parse(row.attributes);
-    // Preserved initial attributes
     assert.strictEqual(parsedAttrs.asin, 'B0TESTASIN2');
     assert.strictEqual(parsedAttrs.order_id, '444-555-666');
     assert.strictEqual(parsedAttrs.etv, 49.99);
+    assert.strictEqual(parsedAttrs.outpost_liquidated, undefined);
 
-    // Consolidated enriched image AND VineScout write-back fields
-    assert.strictEqual(parsedAttrs.ebay_image_url, 'https://pics.ebay.com/test-sold-image.jpg');
-    assert.strictEqual(parsedAttrs.outpost_liquidated, 1);
-    assert.strictEqual(parsedAttrs.sale_price, 59.99);
-    assert.strictEqual(parsedAttrs.ebay_order_id, 'EBAY-ORDER-MED14-01');
-    assert.strictEqual(parsedAttrs.sold_at, '2026-09-22T14:30:00.000Z');
-
-    // Also verify auction_sales record was created
     const saleRow = mockDb._raw.prepare("SELECT * FROM auction_sales WHERE item_id = 'item_med14_sold'").get();
-    assert.ok(saleRow, 'auction_sales record should exist');
-    assert.strictEqual(saleRow.gross_sale_price, 59.99);
+    assert.strictEqual(saleRow, undefined, 'auction_sales record must not be auto-created');
   });
 
   test('Recent orders match (Branch 1) performs single parse and write-back', async () => {
@@ -365,13 +357,13 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
     const row = mockDb._raw.prepare("SELECT * FROM auction_items WHERE id = 'item_med14_recent_order'").get();
     const parsedAttrs = JSON.parse(row.attributes);
 
+    assert.strictEqual(row.status, 'Listed');
     assert.strictEqual(parsedAttrs.asin, 'B0TESTASIN3');
     assert.strictEqual(parsedAttrs.order_id, '777-888-999');
     assert.strictEqual(parsedAttrs.cert_verified, true);
-    assert.strictEqual(parsedAttrs.outpost_liquidated, 1);
-    assert.strictEqual(parsedAttrs.sale_price, 45.00);
-    assert.strictEqual(parsedAttrs.ebay_order_id, 'EBAY-ORDER-RECENT-100');
-    assert.strictEqual(parsedAttrs.sold_at, '2026-09-25T11:00:00.000Z');
+    assert.strictEqual(parsedAttrs.outpost_liquidated, undefined);
+    const alert = mockDb._raw.prepare("SELECT * FROM auction_market_alerts WHERE item_id = 'item_med14_recent_order' AND alert_type = 'PENDING_SALE_MATCH'").get();
+    assert.ok(alert);
   });
 
   test('Fallback single listing (Branch 3) correctly combines image and sold write-back in attrs', async () => {
@@ -469,13 +461,12 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
     const row = mockDb._raw.prepare("SELECT * FROM auction_items WHERE id = 'item_med14_fallback'").get();
     const parsedAttrs = JSON.parse(row.attributes);
 
+    assert.strictEqual(row.status, 'Listed');
     assert.strictEqual(parsedAttrs.asin, 'B0TESTASIN4');
     assert.strictEqual(parsedAttrs.order_id, '123-456-789');
-    assert.strictEqual(parsedAttrs.ebay_image_url, 'https://pics.ebay.com/fallback-image.jpg');
-    assert.strictEqual(parsedAttrs.outpost_liquidated, 1);
-    assert.strictEqual(parsedAttrs.sale_price, 65.00);
-    assert.strictEqual(parsedAttrs.ebay_order_id, 'EBAY-ORDER-FALLBACK-01');
-    assert.strictEqual(parsedAttrs.sold_at, '2026-09-24T18:00:00.000Z');
+    assert.strictEqual(parsedAttrs.outpost_liquidated, undefined);
+    const saleCount = mockDb._raw.prepare("SELECT COUNT(*) AS c FROM auction_sales WHERE item_id = 'item_med14_fallback'").get().c;
+    assert.strictEqual(saleCount, 0, 'sync-all must never auto-create sales');
   });
 
   test('Handles null, invalid JSON, or empty attributes gracefully without crash', async () => {
@@ -540,7 +531,7 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
     assert.strictEqual(res.status, 200);
 
     const row = mockDb._raw.prepare("SELECT * FROM auction_items WHERE id = 'item_med14_bad_json'").get();
-    const parsedAttrs = JSON.parse(row.attributes);
-    assert.strictEqual(parsedAttrs.ebay_image_url, 'https://pics.ebay.com/bad-json-img.jpg');
+    assert.strictEqual(row.listing_status, 'Active');
+    assert.strictEqual(row.attributes, 'NOT_VALID_JSON{[', 'Invalid JSON attributes must not crash or be silently wiped by pull');
   });
 });

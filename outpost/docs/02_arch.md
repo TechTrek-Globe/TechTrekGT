@@ -84,7 +84,9 @@ Outpost manages over 50 serverless endpoints organized into modular handler file
 - DELETE /api/items/:id: Removes item record and clears platform associations.
 - GET /api/items/enriched: Fast fuzzy search endpoint powering the Global Command Palette.
 - POST /api/items/auto-sku: Generates collision-free internal SKUs.
-- GET /api/items/image-preview: Fetches external product imagery for visual verification.
+- GET /api/items/image-preview: Read-only external product image preview (never writes D1).
+- POST /api/items/image-preview: Pulls and persists selected item image URL with `sync_audit` logging (`pull_item_image`).
+- GET /api/items/:id/history: Returns append-only `sync_audit` history for an item (supports `actor`, `direction`, `operation` filters).
 
 ### 4.4 Sales & Performance Handlers
 - GET /api/sales: Sales log entries with net proceeds and profit calculations.
@@ -127,18 +129,29 @@ Outpost manages over 50 serverless endpoints organized into modular handler file
 - GET /api/ebay/taxonomy/aspects: Queries required and recommended eBay Item Specifics for a leaf category with RATE_LIMIT_KV caching.
 - GET /api/ebay/category-conditions: Queries eBay Sell Metadata get_item_condition_policies for a category with the application api_scope token, dual-layer caches.default plus RATE_LIMIT_KV caching (force=1 bypass), and returns normalized condition options including requires_descriptors.
 - GET /api/ebay/account-policies: Fetches seller fulfillment, return, and payment Business Policies via Account API.
-- POST /api/ebay/sync-item: Syncs single item price and quantity to eBay.
-- POST /api/ebay/sync-all: Triggers store-wide synchronization.
-- GET /api/ebay/match-sold-vinescout: Identifies sold marketplace listings.
-- POST /api/ebay/match-sold-vinescout: Reconciles marketplace sales against internal inventory.
-- POST /api/ebay/push-sku: Updates eBay listing custom label with internal SKU.
-- GET /api/ebay/analytics: Pulls eBay Analytics API traffic reports.
-- POST /api/ebay/analytics/ingest-traffic: Ingests traffic metrics into local analytics tables.
-- POST /api/ebay/reconcile: Cross-references active inventory against eBay listings.
+- POST /api/ebay/sync-preview: Unified read-only diff preview (`Pull from eBay` or `Push to eBay`) returning Field Ownership decisions, risk flags, and 15-minute HMAC `preview_token`.
+- POST /api/ebay/sync-apply: Applies selected fields from a verified `preview_token` (409 on stale drift, idempotency key replay returns 200 `no_changes`, mismatch returns 409).
+- POST /api/ebay/sync-undo: Guarded undo preview and apply for reversible `sync_audit` operations (409 conflict diff if drifted; irreversible operations rejected with reason).
+- POST /api/ebay/reconcile-inventory: Three-way read-only compare across all listed items vs live eBay against `ebay_sync_snapshots` via single-pass `fetchCanonicalInventorySnapshots` (~30 subrequests for 28 items, no duplicate `fetchLiveEbayState` calls); records `_fetch_meta` (`fetch_source`, `fetched_at`) per run item; groups missing/invalidated baselines as `baseline_missing`; returns `listed_counts` (`listed_total`, `listed_with_ebay_id`, `listed_without_ebay_id`, `excluded_items`, `push_sku_eligible`, `data_warnings`).
+- POST /api/ebay/reconcile-baseline: Explicit baseline establishment via single-pass `fetchCanonicalInventorySnapshots` (strict, zero silent fallback); seeds `attributes.ebay_title` from live eBay title when empty without changing internal `item_name` or eBay; stores `_meta` inside `ebay_snapshot_json`; audited as `baseline_established`.
+- GET /api/ebay/reconcile-runs/latest: Retrieves latest persisted Reconcile review queue for reload survival without starting a scan; returns ISO 8601 `Z` timestamps, `run_age_seconds`, `stale`, and `last_applied_at`.
+- POST /api/ebay/reconcile-runs/item-status: Updates per-item queue progress/status (`applied`, `no_changes`, `conflict`, `failed`, `skipped`, `dismissed`) and recalculates run group counts.
+- POST /api/ebay/reconcile-runs/dismiss: Per-field or per-item dismiss advancing both sides of `ebay_sync_snapshots` to current values; audited as `reconcile_dismissed`.
+- GET /api/sync/audit: Global append-only `sync_audit` recent activity feed (survives item deletion; actor/direction/operation filters).
+- POST /api/ebay/create-listing: Publish to eBay ONLY (new listing when no `ebay_listing_id` exists; returns 409 `LISTING_ALREADY_EXISTS` if linked; `force_new` requires `confirm_duplicate_listing_id`).
+- POST /api/ebay/revise-item: Push to eBay for live listings (title, description, aspects); requires `preview_token` from `dry_run: true` (400 if missing, 409 if stale/mismatched); idempotency replay runs before token check.
+- POST /api/ebay/sync-item: Deprecated pull alias (`Pull from eBay`, eBay -> Outpost; eBay-authoritative fields only by default, never overwrites Outpost-only or unselected shared fields, never auto-creates/deletes sales).
+- POST /api/ebay/sync-all: Deprecated batch pull alias (`Pull from eBay`, eBay-authoritative fields only, parks `PENDING_SALE_MATCH` conflicts).
+- GET /api/ebay/match-sold-vinescout: Discovers recent sold eBay orders and suggests Vine Scout matches.
+- POST /api/ebay/match-sold-vinescout: Records confirmed match using real `sale_price` (> 0) and `sale_date` (YYYY-MM-DD); never invents price or date.
+- POST /api/ebay/push-sku: Push to eBay custom label SKU (two-phase intent/outcome `sync_audit`).
+- GET /api/ebay/analytics: Pull eBay analytics traffic reports (`pull_ebay_analytics` audited when upstream fetch occurs).
+- POST /api/ebay/analytics/ingest-traffic: Pulls traffic metrics into local analytics tables.
+- POST /api/ebay/reconcile: Deprecated legacy alias for `Pull eBay fees` (Finances API fee pull; read-only compare lives at `POST /api/ebay/reconcile-inventory`).
 - GET /api/ebay/webhook: Verifies eBay webhook notification subscriptions.
 - POST /api/ebay/webhook: Ingests real-time marketplace event notifications.
 
-### 4.8 API Integrations & Export Handlers
+### 4.8 API Integrations, Export & Attention Handlers
 - GET /api/integrations: Lists active external API integration credentials.
 - POST /api/integrations: Issues new scoped integration API keys.
 - POST /api/integrations/:id/revoke: Revokes API access credentials with immediate invalidation.
@@ -149,6 +162,13 @@ Outpost manages over 50 serverless endpoints organized into modular handler file
 - POST /api/sync/vinescout-catalog: Pushes catalog updates.
 - GET /api/sync/settings: Retrieves synchronization intervals and flags.
 - PUT /api/sync/settings: Updates synchronization configuration.
+- GET /api/attention: Unified Attention Queue reader (auto-wakes expired snoozes atomically with `attention_reopened` `sync_audit` entries).
+- POST /api/attention/run: Executes Attention detection (`full` or `d1_only`), reusing single-pass `fetchCanonicalInventorySnapshots`.
+- POST /api/attention/:id/dismiss: Dismisses an item with required reason (both UI and `muse_api`), capturing `dismiss_snapshot` for `price_below_floor`.
+- POST /api/attention/:id/snooze: Snoozes an item for 7/30 days (reason required for `muse_api`).
+- POST /api/attention/:id/reopen: Reopens a snoozed or dismissed item back to `open`.
+
+Worker Cron Trigger (`outpost/wrangler.jsonc`): `triggers.crons = ["0 10 * * *", "0 11 * * *"]` invokes `scheduled()` in `src/worker.js`, executing nightly Attention detection strictly at 6:00 AM `America/New_York` (DST-safe). Scheduled Pull (`ebay_auto_sync`) remains browser-driven in v1.
 
 ## 5. Database Infrastructure & Persistence Bindings
 
@@ -157,7 +177,7 @@ Outpost Tracker operates on its own dedicated Cloudflare D1 SQLite database (`ou
 - D1 Database Binding: DB mapped to `outpost-db` (ID: `c41ad6c7-26f1-4ca8-9af8-82990ccb4566`).
 - Durable Object: Bound to `RATE_LIMIT_DO` (class `RateLimitCounter`) with migration tag `v1-rate-limit-do` for distributed rate limiting.
 - Cloudflare KV: Bound to `RATE_LIMIT_KV` (ID: `12a9495ec88b45cdb492f1a63786066c`).
-- Structured Schema & Deep Relational Normalization (`outpost/auction-schema.sql` & Migration 0011): Manages 24 structured tables:
+- Structured Schema & Deep Relational Normalization (`outpost/auction-schema.sql`, Migrations 0011, 0022, and 0023): Manages 31 structured tables (including append-only `sync_audit` with SQLite immutability triggers, `sync_reconcile_runs`, `sync_reconcile_items` from Migration 0022, and `ebay_sync_snapshots` from Migration 0023 with snake_case `CHECK` constraints on `sync_audit.operation` and `sync_reconcile_items.outcome`):
   - Identity & Auth: `users`, `email_verifications`, `password_resets`
   - Inventory & Invoicing: `auction_invoices`, `auction_items`, `auction_sales`, `auction_comps`, `auction_platforms`, `auction_supplies`, `market_comps`, `auction_market_alerts`
   - Normalized Item Attributes (Migration 0011): `auction_item_images` (replaces `images` JSON array), `auction_item_specs` (replaces `specs` / `features` JSON blobs), `auction_item_platform_listings` (replaces `platform_listings` JSON blob)

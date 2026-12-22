@@ -22,6 +22,8 @@
 
 import { ok, err } from '../../utils/guard.js';
 import { markItemSold } from '../../utils/auction.js';
+import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
+import { createOperationId, writeSyncAuditSafe } from '../../utils/syncAudit.js';
 
 /**
  * Timing-safe string comparison to mitigate timing attacks.
@@ -238,7 +240,11 @@ export async function dispatchWebhookEvent(eventType, payload, eventId, env) {
     );
 
     if (eventType === 'ITEM_SOLD' && ebayItemId) {
-      // Set item to delist_pending - seller must de-list from other platforms
+      const targetItem = await env.DB.prepare(
+        "SELECT id, user_id, sku, item_name, status, ebay_listing_id, ebay_offer_id, ebay_inventory_sku FROM auction_items WHERE ebay_listing_id = ? AND status IN ('Listed', 'Available') LIMIT 1"
+      ).bind(String(ebayItemId)).first().catch(() => null);
+
+      // Set item to delist_pending - seller must de-list from other platforms (no sale invented here)
       await env.DB.prepare(`
         UPDATE auction_items SET
           status = 'delist_pending',
@@ -246,6 +252,23 @@ export async function dispatchWebhookEvent(eventType, payload, eventId, env) {
         WHERE ebay_listing_id = ?
           AND status IN ('Listed', 'Available')
       `).bind(String(ebayItemId)).run();
+
+      if (targetItem) {
+        await writeSyncAuditSafe(env, {
+          operation_id: createOperationId('whk'),
+          phase: 'single',
+          user_id: targetItem.user_id,
+          item: targetItem,
+          actor: 'ebay_webhook',
+          operation: SYNC_OPERATIONS.PULL_FROM_EBAY,
+          direction: 'ebay_to_outpost',
+          route: '/api/ebay/webhook',
+          changes: [{ field: 'status', before: targetItem.status, after: 'delist_pending' }],
+          result: 'applied',
+          reversible: true,
+          notes: `ITEM_SOLD webhook event ${eventId}`
+        });
+      }
 
       await env.DB.prepare(
         'UPDATE ebay_webhook_events SET processed = 1, processed_at = ? WHERE id = ?'
@@ -255,8 +278,8 @@ export async function dispatchWebhookEvent(eventType, payload, eventId, env) {
 
     if (eventType === 'ORDER_PAYMENT_STATUS') {
       const paymentStatus = (
-        payload.PaymentStatus || payload.paymentStatus ||
-        payload.notification?.data?.paymentStatus || ''
+        safePayload.PaymentStatus || safePayload.paymentStatus ||
+        safePayload.notification?.data?.paymentStatus || ''
       ).toUpperCase();
 
       if (paymentStatus === 'PAID' && ebayItemId) {
@@ -266,52 +289,109 @@ export async function dispatchWebhookEvent(eventType, payload, eventId, env) {
         ).bind(String(ebayItemId)).first();
 
         if (item) {
-          const saleDate = new Date().toISOString().split('T')[0];
-          const grossPrice = parseFloat(
-            payload.Price || payload.price || payload.notification?.data?.amount || item.actual_sell_price || item.current_list_price || 0
-          );
+          // TUBR safeguard: NEVER invent sale price (no current_list_price fallback) or date (no today fallback).
+          const rawAmount = safePayload.Price ?? safePayload.price ?? safePayload.notification?.data?.amount;
+          const parsedAmount = rawAmount !== undefined && rawAmount !== null && rawAmount !== '' ? parseFloat(rawAmount) : NaN;
+          const hasRealPrice = Number.isFinite(parsedAmount) && parsedAmount > 0;
+          const rawSaleDate = safePayload.saleDate || safePayload.SaleDate || safePayload.orderDate ||
+            safePayload.creationDate || safePayload.notification?.data?.saleDate ||
+            safePayload.notification?.data?.orderDate || '';
+          const saleDateMatch = String(rawSaleDate || '').trim().match(/^(\d{4}-\d{2}-\d{2})/);
+          const hasRealDate = Boolean(saleDateMatch);
 
-          // Mark item Sold
-          await env.DB.prepare(`
-            UPDATE auction_items SET
-              status = 'Sold',
-              actual_sell_price = ?,
-              date_sold = ?,
-              updated_at = datetime('now')
-            WHERE id = ?
-          `).bind(grossPrice > 0 ? grossPrice : null, saleDate, item.id).run();
-
-          // Check for existing sale row
-          const existing = await env.DB.prepare(
-            'SELECT id, ebay_order_id FROM auction_sales WHERE item_id = ? AND user_id = ?'
-          ).bind(item.id, item.user_id).first();
-
-          if (!existing && grossPrice > 0) {
-            try {
-              // Upsert sale via shared markItemSold helper
-              await markItemSold(env, item.user_id, item, {
-                sale_date: saleDate,
-                platform: item.platform || 'eBay',
-                gross_sale_price: grossPrice,
-                ebay_order_id: ebayOrderId || null
-              });
-            } catch (saleErr) {
-              console.error(`[ebayWebhook] Failed to mark sale for item ${item.id}, reverting item status:`, saleErr);
+          if (!hasRealPrice || !hasRealDate) {
+            // Park a PENDING_SALE_MATCH conflict awaiting real eBay order data or Jon's input
+            const existingAlert = await env.DB.prepare(
+              `SELECT id FROM auction_market_alerts WHERE user_id = ? AND item_id = ? AND alert_type = 'PENDING_SALE_MATCH' AND is_read = 0 LIMIT 1`
+            ).bind(item.user_id, item.id).first().catch(() => null);
+            if (!existingAlert?.id) {
               await env.DB.prepare(`
-                UPDATE auction_items SET
-                  status = ?,
-                  actual_sell_price = ?,
-                  date_sold = ?,
-                  updated_at = datetime('now')
-                WHERE id = ?
-              `).bind(item.status, item.actual_sell_price, item.date_sold, item.id).run().catch(() => {});
-              throw saleErr;
+                INSERT INTO auction_market_alerts (id, user_id, item_id, alert_type, old_value, new_value, percentage_change, is_read, created_at)
+                VALUES (?, ?, ?, 'PENDING_SALE_MATCH', ?, ?, 0, 0, datetime('now'))
+              `).bind(
+                `alt_${crypto.randomUUID()}`,
+                item.user_id,
+                item.id,
+                Number(item.current_list_price || 0),
+                hasRealPrice ? parsedAmount : 0
+              ).run().catch(() => {});
             }
-          } else if (existing && ebayOrderId && !existing.ebay_order_id) {
-            // Patch existing sale with eBay order ID
-            await env.DB.prepare(
-              'UPDATE auction_sales SET ebay_order_id = ? WHERE id = ? AND ebay_order_id IS NULL'
-            ).bind(ebayOrderId, existing.id).run();
+            await writeSyncAuditSafe(env, {
+              operation_id: createOperationId('whk'),
+              phase: 'single',
+              user_id: item.user_id,
+              item,
+              actor: 'ebay_webhook',
+              operation: SYNC_OPERATIONS.PULL_FROM_EBAY,
+              direction: 'ebay_to_outpost',
+              route: '/api/ebay/webhook',
+              changes: [],
+              result: 'conflict',
+              reversible: false,
+              irreversible_reason: 'ORDER_PAYMENT_STATUS webhook lacked real sale price or date; parked PENDING_SALE_MATCH instead of guessing.',
+              notes: `Order ${ebayOrderId || 'unknown'} event ${eventId}`
+            });
+          } else {
+            const saleDate = saleDateMatch[1];
+            const grossPrice = parsedAmount;
+
+            // Mark item Sold with verified webhook price and date
+            await env.DB.prepare(`
+              UPDATE auction_items SET
+                status = 'Sold',
+                actual_sell_price = ?,
+                date_sold = ?,
+                updated_at = datetime('now')
+              WHERE id = ?
+            `).bind(grossPrice, saleDate, item.id).run();
+
+            const existing = await env.DB.prepare(
+              'SELECT id, ebay_order_id FROM auction_sales WHERE item_id = ? AND user_id = ?'
+            ).bind(item.id, item.user_id).first();
+
+            if (!existing) {
+              try {
+                await markItemSold(env, item.user_id, item, {
+                  sale_date: saleDate,
+                  platform: item.platform || 'eBay',
+                  gross_sale_price: grossPrice,
+                  ebay_order_id: ebayOrderId || null
+                });
+                await writeSyncAuditSafe(env, {
+                  operation_id: createOperationId('whk'),
+                  phase: 'single',
+                  user_id: item.user_id,
+                  item,
+                  actor: 'ebay_webhook',
+                  operation: SYNC_OPERATIONS.SALE_CREATE,
+                  direction: 'ebay_to_outpost',
+                  route: '/api/ebay/webhook',
+                  changes: [
+                    { field: 'status', before: item.status, after: 'Sold' },
+                    { field: 'actual_sell_price', before: item.actual_sell_price, after: grossPrice },
+                    { field: 'date_sold', before: item.date_sold, after: saleDate }
+                  ],
+                  result: 'applied',
+                  reversible: false,
+                  irreversible_reason: 'Sale creation cannot be undone automatically.'
+                });
+              } catch (saleErr) {
+                console.error(`[ebayWebhook] Failed to mark sale for item ${item.id}, reverting item status:`, saleErr);
+                await env.DB.prepare(`
+                  UPDATE auction_items SET
+                    status = ?,
+                    actual_sell_price = ?,
+                    date_sold = ?,
+                    updated_at = datetime('now')
+                  WHERE id = ?
+                `).bind(item.status, item.actual_sell_price, item.date_sold, item.id).run().catch(() => {});
+                throw saleErr;
+              }
+            } else if (ebayOrderId && !existing.ebay_order_id) {
+              await env.DB.prepare(
+                'UPDATE auction_sales SET ebay_order_id = ? WHERE id = ? AND ebay_order_id IS NULL'
+              ).bind(ebayOrderId, existing.id).run();
+            }
           }
         }
       }

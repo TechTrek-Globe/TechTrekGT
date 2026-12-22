@@ -218,7 +218,7 @@ export function SoldEbayVineMatcherModal({ isOpen, onClose, onMatched }) {
                 </span>
               </div>
               <p className="text-xs text-slate-400 mt-0.5 line-clamp-1 sm:line-clamp-none">
-                Reconcile completed eBay transactions with Amazon Vine inventory to log accurate COGS, calculate net profits, and stamp liquidation status.
+                Match completed eBay orders with Amazon Vine inventory to log verified sale data, COGS, and net profits.
               </p>
             </div>
           </div>
@@ -533,7 +533,7 @@ export function SoldEbayVineMatcherModal({ isOpen, onClose, onMatched }) {
                                   className="px-4 py-1.5 rounded-lg text-xs font-bold bg-emerald-500 hover:bg-emerald-600 text-slate-950 flex items-center gap-1.5 transition-all shadow-md shadow-emerald-500/20 disabled:opacity-50"
                                 >
                                   {isSaving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Check className="w-3.5 h-3.5" />}
-                                  Confirm Match & Reconcile
+                                  Confirm Match &amp; Pull Sale
                                 </button>
                               </>
                             )}

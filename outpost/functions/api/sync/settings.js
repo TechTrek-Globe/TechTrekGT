@@ -1,5 +1,6 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { ensureSyncHistoryTable } from '../../utils/syncLogger.js';
+import { getListedCountsBreakdown } from '../ebay/reconcile-inventory.js';
 
 const DEFAULTS = {
   ebay_auto_sync: 0,
@@ -49,7 +50,8 @@ export async function onRequestGet(context) {
       updated_at: row.updated_at ?? null
     } : { ...DEFAULTS };
 
-    return ok({ settings, sync_history: historyRows.results || [] });
+    const listedCounts = await getListedCountsBreakdown(env.DB, userId).catch(() => null);
+    return ok({ settings, sync_history: historyRows.results || [], listed_counts: listedCounts });
   });
 }
 

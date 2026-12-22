@@ -13,6 +13,7 @@ export function ConfirmModal({
   cancelLabel = 'Cancel',
   variant = 'danger', // 'danger' | 'warning' | 'primary'
   loading = false,
+  zIndexClass = 'z-50',
   onConfirm,
   onCancel
 }) {
@@ -46,7 +47,7 @@ export function ConfirmModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in"
+      className={`fixed inset-0 ${zIndexClass} flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in`}
       onClick={() => { if (!loading) onCancel?.(); }}
       role="dialog"
       aria-modal="true"

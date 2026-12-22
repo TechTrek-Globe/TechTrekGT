@@ -3,7 +3,7 @@ import {
   LayoutDashboard, Package, ShoppingCart,
   Settings, LogOut, ChevronRight, ArrowRightLeft,
   FileSpreadsheet, PanelLeftClose, PanelLeftOpen, Globe, ShieldCheck,
-  Search, Command, RefreshCw, AlertCircle, CheckCircle2, X
+  Search, Command, RefreshCw, AlertCircle, CheckCircle2, X, ShieldAlert
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useInventory } from '../context/InventoryContext';
@@ -11,11 +11,13 @@ import { useCommandPalette } from '../context/CommandPaletteContext';
 import { CommandPalette } from './ui/CommandPalette';
 import { FinanceSyncModal } from './FinanceSyncModal';
 import { TaxReportModal } from './TaxReportModal';
+import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
 
 import outpostLogo from '../assets/outpost-logo.webp';
 
 const NAV_ITEMS = [
   { id: 'dashboard',   label: 'Dashboard',             icon: LayoutDashboard },
+  { id: 'attention',   label: 'Attention',             icon: ShieldAlert },
   { id: 'inventory',   label: 'Inventory & Pricing',   icon: Package },
   { id: 'sales',       label: 'Sales Log',             icon: ShoppingCart },
   { id: 'settings',    label: 'Settings',              icon: Settings },
@@ -33,40 +35,20 @@ export function AppLayout({ activeView, onNavigate, children }) {
     inventoryCtx = null;
   }
   const [financeSyncOpen, setFinanceSyncOpen] = useState(false);
-  const [localMobileSyncing, setLocalMobileSyncing] = useState(false);
+  const [reconcileOpen, setReconcileOpen] = useState(false);
   const [mobileSyncBanner, setMobileSyncBanner] = useState(null);
 
-  const isMobileSyncing = Boolean(inventoryCtx?.ebaySyncing || localMobileSyncing);
+  const isMobileSyncing = Boolean(inventoryCtx?.ebaySyncing);
+  const attentionCounts = inventoryCtx?.attentionSummary?.counts || null;
+  const attentionTotal = Number(attentionCounts?.open_total || 0);
+  const attentionBadgeCls = (attentionCounts?.critical || 0) > 0
+    ? 'bg-red-500/20 text-red-200 border-red-500/40'
+    : (attentionCounts?.warning || 0) > 0
+      ? 'bg-amber-500/20 text-amber-200 border-amber-500/40'
+      : 'bg-slate-800 text-slate-200 border-slate-700';
 
-  const handleMobileEbaySync = async () => {
-    if (!inventoryCtx?.handleSyncEbay) {
-      setFinanceSyncOpen(true);
-      return;
-    }
-    setLocalMobileSyncing(true);
-    setMobileSyncBanner(null);
-    try {
-      const res = await inventoryCtx.handleSyncEbay({ manual: true });
-      if (res?.success === false) {
-        setMobileSyncBanner({
-          type: 'error',
-          message: res.error || 'eBay sync failed. Please try again.'
-        });
-      } else {
-        const syncedCount = res?.synced ?? res?.updated ?? 0;
-        setMobileSyncBanner({
-          type: 'success',
-          message: syncedCount > 0 ? `Synced ${syncedCount} eBay listings.` : 'eBay inventory sync complete.'
-        });
-      }
-    } catch (err) {
-      setMobileSyncBanner({
-        type: 'error',
-        message: err?.message || 'eBay sync failed.'
-      });
-    } finally {
-      setLocalMobileSyncing(false);
-    }
+  const handleMobileEbaySync = () => {
+    setReconcileOpen(true);
   };
   
   const adminEmail = import.meta.env.VITE_ADMIN_EMAIL || 'jgk1865@gmail.com';
@@ -213,11 +195,15 @@ export function AppLayout({ activeView, onNavigate, children }) {
                     : 'text-slate-400 hover:bg-slate-800/60 hover:text-slate-200 border border-transparent'
                 }`}
               >
-                <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2.5 min-w-0">
                   <Icon className={`w-4 h-4 flex-shrink-0 ${isActive ? 'text-amber-400' : 'text-slate-500 group-hover:text-slate-300'}`} />
                   <span className="truncate">{label}</span>
                 </div>
-                {isActive && <ChevronRight className="w-3 h-3 text-amber-500/60 flex-shrink-0" />}
+                {id === 'attention' && attentionTotal > 0 ? (
+                  <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-mono font-bold border ${attentionBadgeCls}`}>
+                    {attentionTotal}
+                  </span>
+                ) : (isActive && <ChevronRight className="w-3 h-3 text-amber-500/60 flex-shrink-0" />)}
               </button>
             );
           })}
@@ -234,7 +220,7 @@ export function AppLayout({ activeView, onNavigate, children }) {
                   className="w-full flex items-center gap-2.5 px-3 py-1.5 rounded-xl text-xs font-semibold text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 transition-all text-left group"
                 >
                   <ArrowRightLeft className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-                  <span>Finance Sync</span>
+                  <span>Finance Bridge</span>
                 </button>
 
                 <button
@@ -254,7 +240,7 @@ export function AppLayout({ activeView, onNavigate, children }) {
                 type="button"
                 id="sidebar-finance-sync-btn"
                 onClick={() => setFinanceSyncOpen(true)}
-                title="Finance Sync"
+                title="Finance Bridge"
                 className="w-10 h-10 flex items-center justify-center rounded-xl text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/20 transition-all"
               >
                 <ArrowRightLeft className="w-4 h-4 text-emerald-400" />
@@ -378,11 +364,11 @@ export function AppLayout({ activeView, onNavigate, children }) {
             <button
               onClick={handleMobileEbaySync}
               disabled={isMobileSyncing}
-              title="Sync eBay Listings"
+              title="Reconcile Outpost vs eBay (Read-Only Review Queue)"
               className="min-h-[40px] px-2.5 py-2 rounded-lg bg-emerald-500/15 text-emerald-400 border border-emerald-500/30 text-xs font-bold flex items-center gap-1 disabled:opacity-60"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${isMobileSyncing ? 'animate-spin' : ''}`} />
-              <span>{isMobileSyncing ? 'Syncing' : 'Sync'}</span>
+              <span>Reconcile</span>
             </button>
 
             <button
@@ -415,6 +401,11 @@ export function AppLayout({ activeView, onNavigate, children }) {
             >
               <Icon className="w-3.5 h-3.5" />
               {label}
+              {id === 'attention' && attentionTotal > 0 && (
+                <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-mono font-bold border ${attentionBadgeCls}`}>
+                  {attentionTotal}
+                </span>
+              )}
             </button>
           ))}
         </nav>
@@ -440,7 +431,7 @@ export function AppLayout({ activeView, onNavigate, children }) {
               type="button"
               onClick={() => setMobileSyncBanner(null)}
               className="text-slate-400 hover:text-slate-200 flex-shrink-0"
-              aria-label="Dismiss sync notice"
+              aria-label="Dismiss notice"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -468,6 +459,11 @@ export function AppLayout({ activeView, onNavigate, children }) {
       <TaxReportModal
         isOpen={taxReportOpen}
         onClose={() => setTaxReportOpen(false)}
+      />
+      <ReconcileQueueModal
+        isOpen={reconcileOpen}
+        onClose={() => setReconcileOpen(false)}
+        onApplied={() => inventoryCtx?.fetchItems?.(1)}
       />
     </div>
   );

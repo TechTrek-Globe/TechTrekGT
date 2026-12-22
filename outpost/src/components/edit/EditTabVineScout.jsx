@@ -176,7 +176,7 @@ export function EditTabVineScout({ form, updateField, item }) {
             </div>
             <div>
               <div className="flex items-center gap-2">
-                <span className="text-sm font-bold text-white">VineScout &amp; Amazon Vine Sync</span>
+                <span className="text-sm font-bold text-white">VineScout &amp; Amazon Vine Pull</span>
                 {isLinked && (
                   <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-teal-500/20 text-teal-300 border border-teal-500/40 flex items-center gap-1">
                     <CheckCircle2 className="w-3 h-3 text-teal-400" />
@@ -185,7 +185,7 @@ export function EditTabVineScout({ form, updateField, item }) {
                 )}
               </div>
               <p className="text-[11px] text-slate-400">
-                Synchronizes live eBay pricing, Vine tax basis, and automated sold reconciliation with VScout.
+                Pulls Vine tax basis and links VScout items for verified sale matching.
               </p>
             </div>
           </div>
@@ -232,14 +232,14 @@ export function EditTabVineScout({ form, updateField, item }) {
       <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
         <div className="flex items-center justify-between">
           <h4 className="text-xs font-bold text-slate-200 uppercase tracking-wider flex items-center gap-1.5">
-            <Layers className="w-3.5 h-3.5 text-amber-400" /> Select from Synced VineScout Items ({catalog.length})
+            <Layers className="w-3.5 h-3.5 text-amber-400" /> Select from Pulled VineScout Items ({catalog.length})
           </h4>
           <button
             type="button"
             onClick={loadCatalog}
             disabled={loadingCatalog}
             className="text-[11px] font-bold text-slate-400 hover:text-amber-400 flex items-center gap-1 transition-colors"
-            title="Refresh synced Vine items list"
+            title="Refresh Vine items list"
           >
             <RefreshCw className={`w-3 h-3 ${loadingCatalog ? 'animate-spin text-amber-400' : ''}`} />
             <span>Refresh</span>
@@ -247,7 +247,7 @@ export function EditTabVineScout({ form, updateField, item }) {
         </div>
 
         <p className="text-[11px] text-slate-400">
-          Pick an item from your synced Vine items to automatically link its ASIN, Order ID, ETV, and Tax Cost:
+          Pick an item from your VineScout catalog to link its ASIN, Order ID, ETV, and Tax Cost:
         </p>
 
         {/* Search Filter for Catalog */}
@@ -267,7 +267,7 @@ export function EditTabVineScout({ form, updateField, item }) {
           {loadingCatalog ? (
             <div className="py-8 text-center text-xs text-slate-400 flex items-center justify-center gap-2">
               <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-              <span>Loading synced Vine items...</span>
+              <span>Loading Vine items...</span>
             </div>
           ) : filteredCatalog.length === 0 ? (
             <div className="py-6 text-center text-xs text-slate-500 bg-slate-950/40 rounded-lg border border-slate-800/60">

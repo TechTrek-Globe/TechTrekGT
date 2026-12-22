@@ -1,7 +1,10 @@
 import React from 'react';
 import { Save, Loader2, CheckCircle2, AlertCircle, Sparkles, X } from 'lucide-react';
+import { getEbayPublishAction } from '../../../functions/utils/syncModel.js';
 
 export function EditModalFooter({
+  form,
+  item,
   isDirty,
   saving,
   saveSuccess,
@@ -10,6 +13,7 @@ export function EditModalFooter({
   onClose,
   onOpenCopyModal
 }) {
+  const publishAction = getEbayPublishAction({ ...item, ...form });
   return (
     <div className="border-t border-slate-800 bg-slate-950/95 backdrop-blur-md px-3.5 py-3 sm:px-6 sm:py-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
       {/* Left side actions */}
@@ -31,8 +35,8 @@ export function EditModalFooter({
             title="Open Multi-Channel Listing Creator with current item details"
           >
             <Sparkles className="w-3.5 h-3.5 flex-shrink-0" />
-            <span className="hidden sm:inline">Create Listing</span>
-            <span className="sm:hidden">Create Listing</span>
+            <span className="hidden sm:inline">{publishAction.label}</span>
+            <span className="sm:hidden">{publishAction.label}</span>
           </button>
         )}
       </div>

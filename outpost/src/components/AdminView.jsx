@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../utils/auctionApi';
+import { formatEasternDate } from '../utils/dateFormat';
 import { Users, Package, AlertTriangle, ShieldCheck, CheckCircle2, Lock, ChevronLeft, ChevronRight } from 'lucide-react';
 
 export function AdminView() {
@@ -157,8 +158,8 @@ export function AdminView() {
                     </span>
                   </td>
                   <td className="px-5 py-3 text-slate-300 font-bold text-right">{u.item_count || 0}</td>
-                  <td className="px-5 py-3 text-slate-500 text-right text-xs">
-                    {new Date(u.created_at).toLocaleDateString()}
+                  <td className="px-5 py-3 text-slate-300 text-right text-xs">
+                    {formatEasternDate(u.created_at)}
                   </td>
                 </tr>
               ))}

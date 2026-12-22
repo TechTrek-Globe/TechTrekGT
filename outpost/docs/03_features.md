@@ -12,7 +12,7 @@ The Global Command Palette provides keyboard-first rapid navigation and fuzzy se
    - Interactive trigger buttons in desktop sidebar and mobile header for point-and-click accessibility.
 2. **Fuzzy Search & Routing**:
    - Instant filtering across primary views: Dashboard, Inventory & Pricing, Sales Log, Settings, and Admin Controls.
-   - Quick launcher for platform utilities: Finance Sync, Tax / Schedule C Report, Sync eBay Store, and TechTrekGT Launch Pad.
+   - Quick launcher for platform utilities: Finance Bridge, Tax / Schedule C Report, Reconcile eBay Store, and TechTrekGT Launch Pad.
 3. **Dynamic Remote SKU Search**:
    - Debounced (250ms) query against `GET /api/items/enriched?q=<query>&limit=8`.
    - In-flight request cancellation via `AbortController` and client-side memory caching to eliminate duplicate API requests.
@@ -282,7 +282,7 @@ Resolved eBay Sell Analytics API single-listing dimension aggregation to elimina
    - Dispatches exactly 1 API request to `GET /sell/analytics/v1/traffic_report?dimension=LISTING&metric=...&filter=marketplace_ids:{EBAY_US},listing_ids:{...},date_range:[...]`.
    - Distributes impressions and views across active dates and writes daily telemetry rows to `listing_traffic` for every listing in the store simultaneously in chunks of 90 (respecting Cloudflare D1 batch limits).
    - Updates 30-day snapshot columns (`total_impressions_30d`, `total_page_views_30d`, `avg_ctr_30d`, `avg_conversion_30d`, `analytics_fetched_at`) on `auction_items` for every listing.
-   - Hooked into `POST /api/ebay/sync-all` so "Sync eBay Store" updates telemetry across all 30+ listings in 1 single API call.
+   - Hooked into `POST /api/ebay/sync-all` (deprecated batch pull alias) so scheduled pulls update telemetry across active listings in 1 single API call.
    - Subsequent modal views load directly from local D1 database cache in <50ms with zero external API calls.
 7. **Resilient Multi-Key Metric Parsing, Range Coverage Expansion, and Monotonic Request Tracking [ACTION ID: PERF-003 / TRAFFIC-003]**:
    - **Multi-Key Metric Parser (`functions/api/ebay/analytics.js`)**: Handles varying eBay Analytics response formats where page views are reported under `LISTING_VIEWS_TOTAL` or `TOTAL_LISTING_VIEWS`, or broken down across source keys (`LISTING_VIEWS_SOURCE_DIRECT`, `LISTING_VIEWS_SOURCE_SEARCH_RESULTS_PAGE`, `LISTING_VIEWS_SOURCE_STORE`, `LISTING_VIEWS_SOURCE_OTHER`). Aggregates granular sources when totals are not provided. Supports both structured objects (`{ value: ... }`) and primitive numeric values in `metricValues`.
@@ -341,7 +341,7 @@ Resolved tooltip clipping in modal KPI cards and introduced real-time quota trac
    - Interactive `InfoTooltip` on the quota badge explaining daily call limits, midnight Pacific reset time, and cache benefits.
    - Added a quota summary readout in the footer bar: `Daily Quota: X/100 used (Y remaining • resets in Zh)`.
 4. **Settings View eBay Quota Management (`SettingsView.jsx`)**:
-   - Added a dedicated **eBay Sell Analytics Daily Quota (100 Calls / Day)** card under `eBay Sales Auto-Sync` in the Integrations tab.
+   - Added a dedicated **eBay Sell Analytics Daily Quota (100 Calls / Day)** card under `eBay Scheduled Pull` in the Integrations tab.
    - Features a visual progress bar, used count, remaining count, hours until reset, and an interactive "Refresh Quota" button calling `fetchEbayAnalyticsQuota()`.
 
 ## 30, 60, and 90-Day Analytics Window Isolation & Ingestion Decoupling [ACTION ID: PERF-005 / RANGE-001]
@@ -1488,4 +1488,130 @@ The Multi-Channel Listing Creator (`ListingCopyModal`) and its details form (`Li
    - `EbayAspectFields.jsx` renders a strict `<select>` only for `SELECTION_ONLY` aspects with values; `FREE_TEXT` aspects with suggested `values[]` (such as Player on category 27269) render `<input type="text">` paired with a `<datalist>` so custom values like "Marcus Smart" are never dropped or hidden.
    - `matchAspectAllowedValue` runs `SELECTION_ONLY` dropping only when `mode === 'SELECTION_ONLY'`; for `FREE_TEXT` it normalizes confident matches while preserving custom text.
    - `TEAM_SHORTHAND_ALIASES` resolves common active pro-team shorthands (such as "Lakers" to "Los Angeles Lakers" even when "Minneapolis Lakers" or "South Bay Lakers" exist) while keeping cross-sport ambiguous nicknames (such as Giants, Jets, Cardinals, Kings, Rangers, Panthers) unmapped to preserve the ambiguity guard.
+
+## Unified Sync Model, Preview/Diff, Append-Only Audit & Guarded Undo [ACTION ID: SYNC-010 / AUDIT-010]
+
+Replaces ambiguous bare "Sync" operations across UI, API, and logs with four explicit named operations, a field ownership matrix, diff preview with stale-preview guard, append-only audit log with immutability triggers, guarded undo, status/sale safeguards, and reload-persistent reconcile review queue.
+
+### Four Named Operations
+- **Pull from eBay** (`pull_from_ebay`, `eBay -> Outpost`): eBay is the source; Outpost updates. Deprecated alias: `POST /api/ebay/sync-item` and `POST /api/ebay/sync-all`.
+- **Push to eBay** (`push_to_ebay`, `Outpost -> eBay`): Outpost is the source; live eBay listing updates via `POST /api/ebay/revise-item` or `POST /api/ebay/sync-apply`.
+- **Publish to eBay** (`publish_to_ebay`, `Outpost -> eBay`): Creates a NEW listing only via `POST /api/ebay/create-listing`. Existing `ebay_listing_id` returns 409 `LISTING_ALREADY_EXISTS`; `force_new: true` requires `confirm_duplicate_listing_id` matching the existing listing ID.
+- **Reconcile** (`reconcile`, `Read-only compare`): Compares Outpost vs live eBay and populates `sync_reconcile_runs` + `sync_reconcile_items` without writing to items, sales, or eBay. Legacy route `POST /api/ebay/reconcile` is relabeled **Pull eBay fees** (kept as deprecated alias).
+
+### Field Ownership Matrix
+- **Outpost-only** (never overwritten by Pull from eBay): `unit_price`, `true_total_cost`, `min_sell_price`, `suggested_list_price`, `floor_price`, `target_margin_pct`, `target_net`, `est_shipping_cost`, `platform_fee_pct`, `platform_flat_fee`, `storage_location`, `notes`, `condition_notes`, `cert_verified`, package dimensions/weight.
+- **eBay-authoritative on pull** (shown in diff, selected by default except status conflicts): `listing_status`, `quantity`, `quantity_sold` (conflict only), `ebay_offer_id`, `ebay_listing_id`, `ebay_inventory_sku`, `ebay_promoted_rate`, `boost_pct`.
+- **Shared** (explicit per-field selection required, never silent last-write-wins): `title`, `description`, `aspects`, `category_id`, `condition`, `cert_number`, `authenticator`, `athlete_person`, `sport_genre`, `size`, `current_list_price`, `buyer_shipping_cost`, `image_urls`.
+- **Push-protected** (unchecked by default; left byte-identical on title/aspect pushes): `current_list_price`, `quantity`, `fulfillment_policy_id`, `buyer_shipping_cost`, `return_policy_id`, `image_urls`.
+
+### Diff Preview, Stale-Preview Guard & Idempotency
+- `POST /api/ebay/sync-preview` computes side-by-side Outpost vs eBay diffs with risk flags (`price_below_floor`, `cert_mismatch`, `title_over_limit`, `status_conflict`, `quantity_change`, `photo_set_change`, `category_change`, `condition_change`), safe defaults, plain-language confirmation summary, and a 15-minute HMAC `preview_token` bound to user, actor, item, operation, payload hash, and both side hashes.
+- Every apply (`sync-apply`, strict live `revise-item`, `sync-item` when token passed) re-fetches both sides and verifies `preview_token`. Missing token on live `revise-item` returns 400 `PREVIEW_TOKEN_MISSING`. Stale/expired/mismatched tokens return 409 with a fresh diff.
+- Idempotency scope `(user_id, operation, idempotency_key, phase)` with `payload_hash`: repeating the same apply returns 200 `no_changes: true, idempotent_replay: true`; reusing a key with a different payload returns 409 `IDEMPOTENCY_KEY_CONFLICT`.
+- Actor (`jon_ui`, `muse_api`, `system_job`, `ebay_webhook`) is resolved strictly from auth, never accepted from the request body.
+
+### Append-Only Audit Log & Guarded Undo (Migration 0022)
+- Table `sync_audit`: append-only (SQLite `BEFORE UPDATE` and `BEFORE DELETE` triggers abort mutations), survives item deletion (no cascade FK; stores `sku_snapshot` and `title_snapshot`), two-phase `intent` + `outcome` rows linked by `operation_id` for external eBay writes, atomic D1 `batch` with local/pull writes.
+- Covers local edits (`PUT /api/items/:id`), `bulk-update`, `reprice-apply` (rollback/no local write when eBay fails, verbatim eBay error audited), sales create/update/delete (irreversible), `platform-listings`, `POST /api/items/image-preview` (`GET` is strictly read-only), `push-sku`, `analytics`, `active-listings`, `find-listings`, `webhook`, `vinescout-catalog`, and `match-sold-vinescout`.
+- `POST /api/ebay/sync-undo`: requires preview (`dry_run: true`) + `preview_token`. Blocks with 409 `UNDO_CONFLICT` if Outpost or eBay drifted after the original operation. Irreversible operations carry explicit `irreversible_reason`.
+- UI components: `SyncDiffModal.jsx`, `EditTabHistory.jsx` (per-item History tab with actor/direction filters & undo), `ReconcileQueueModal.jsx` (reload-persistent 5-group review queue replacing blind sync-all), `GlobalActivityPanel.jsx` (global audit feed in Settings > Integrations). All readable at 375px width.
+
+### Status & Sale Safeguards (TUBR Lesson)
+- Pull, Reconcile, webhook (`ORDER_PAYMENT_STATUS`), `vinescout-catalog`, and `match-sold-vinescout` never invent sale prices (`current_list_price`/`$0`) or dates (`today`). Missing real sale data parks `PENDING_SALE_MATCH` or returns 400/409 `REAL_SALE_DATA_REQUIRED`.
+- Pull/Reconcile never auto-marks Listed items Sold/Unsold and never silently deletes an existing sale record.
+- `PUT /api/items/:id` supports `dry_run: true` returning `sale_effect` preview before setting or leaving `Sold` (confirmed in `EditItemModal`).
+- Duplicate cert, listing ID, or SKU blocks pull and push with 409 `DUPLICATE_RECORD_BLOCKED`.
+
+### Route Direction Reference Table (Post-Step-0)
+| Route | Direction | Notes |
+| :--- | :--- | :--- |
+| `POST /api/ebay/sync-preview` | Read-only compare | Unified pull/push diff + HMAC `preview_token` |
+| `POST /api/ebay/sync-apply` | `eBay -> Outpost` or `Outpost -> eBay` | Verified apply + `sync_audit` |
+| `POST /api/ebay/sync-undo` | Inverse of original | Guarded preview/apply undo |
+| `POST /api/ebay/reconcile-inventory` | Read-only compare | Populates reload-persistent review queue |
+| `GET /api/ebay/reconcile-runs/latest` | Read-only | Fetches latest review queue |
+| `POST /api/ebay/reconcile-runs/item-status` | Local queue state | Tracks subset apply progress |
+| `GET /api/sync/audit` | Read-only | Global immutable audit feed |
+| `GET /api/items/:id/history` | Read-only | Per-item immutable audit feed |
+| `POST /api/ebay/revise-item` | `Outpost -> eBay` | Push to eBay (strict `preview_token`) |
+| `POST /api/ebay/create-listing` | `Outpost -> eBay` | Publish to eBay (new listing only) |
+| `POST /api/ebay/push-sku` | `Outpost -> eBay` | Push SKU custom label |
+| `POST /api/ebay/sync-item` | `eBay -> Outpost` | Deprecated pull alias |
+| `POST /api/ebay/sync-all` | `eBay -> Outpost` | Deprecated batch pull alias |
+| `POST /api/ebay/reconcile` | `eBay -> Outpost` | Deprecated `Pull eBay fees` alias |
+| `GET /api/items/image-preview` | Read-only | Never writes `image_url` |
+| `POST /api/items/image-preview` | `eBay -> Outpost` | Pull & persist image URL (audited) |
+
+## Last-Synced Snapshot Baseline, Three-Way Reconcile & UI Polish [ACTION ID: SYNC-011 / UI-011]
+
+### Snapshot Baseline & Three-Way Compare (`Migration 0023`, `ebay_sync_snapshots`)
+- Tracks shared fields only: `title`, `description`, `aspects`, `category_id`, `condition`, `current_list_price` (integer cents), `quantity`, `image_urls` (identity ignoring size/`set_id`; cover change separate from non-cover reorder), `listing_status`, `cert_number`, `authenticator`. Outpost-only fields (`floor_price`, `min_sell_price`, `unit_price`, `true_total_cost`, `addon_cost`, `target_net`, `notes`, `storage_location`) never participate in snapshot compare or create `push_available`.
+- Normalized hashing (`functions/utils/syncSnapshot.js`): whitespace/HTML entity normalization for `description`, sorted case-insensitive keys/values for `aspects`, image identity extraction for `image_urls`, trimmed collapsed `title` (keeping emoji/punctuation).
+- Per-field three-way compare (`O`, `OB`, `E`, `EB`): `no_changes`, `pull_available`, `push_available` (pushable fields only), `conflict` (both moved differently, never auto-resolved), and `baseline_missing` (no baseline row or invalidated by listing ID/SKU change). Item outcome takes highest severity while `field_summary_json` preserves both pull and push directions.
+- Explicit baseline lifecycle: `POST /api/ebay/reconcile-baseline` (`operation = 'baseline_established'`) establishes baseline for one item or all listed items without modifying item fields or eBay; first Reconcile never silently seeds baselines.
+- Per-field advancing: successful pull/push/undo advances only applied fields via `advanceBaselineSafe`. `POST /api/ebay/reconcile-runs/dismiss` (`operation = 'reconcile_dismissed'`) dismisses permanent representation differences by advancing both sides to current values (audited).
+- Queue behavior (`ReconcileQueueModal.jsx`): opens `GET /api/ebay/reconcile-runs/latest` without starting a scan, shows run time in Eastern + age + group counts including `Missing Baseline`, stale run banner vs last applied change, separate `Run Reconcile again`, per-field direction badges, and subset pull apply.
+
+### UI Fixes & Readability
+- Publish label split (`getEbayPublishAction`): unlisted -> `Publish to eBay`, listed -> `Push to eBay`, ended with ID -> `Republish to eBay` (with `ConfirmModal` naming old listing ID). Removed `Create Listing` and `Re-Publish` visible labels.
+- Removed user-visible `sync`/`synchron` copy: renamed analytics counters to `eBay Analytics API Calls Today` / `Remaining` (real metric: `outpost_sync_history` `ebay_analytics` count), rewrote Finance Bridge copy, updated pull/telemetry labels.
+- Collapsed History & Recent Activity (`src/utils/auditDisplay.js`, `EditTabHistory.jsx`, `GlobalActivityPanel.jsx`): one row per `operation_id` with outcome badge, expandable intent/outcome Eastern times and per-field before/after, and `Needs attention: stuck operation` warning for pending intents older than 60s.
+- Human-readable diff rendering (`src/components/sync/DiffFieldView.jsx`, `SyncDiffModal.jsx`): sandboxed iframe description preview + plain summary + Raw HTML toggle, photo thumbnail grids with counts and Added/Removed/Cover changed/Reordered badges, aspects name/value table with changed rows highlighted, `ExpandableText` for long values, defensive `(f.ownership || 'shared')` guard.
+- Settings eBay card (`EbayConnectBanner.jsx`): mutually exclusive `CONNECTED`, `NOT CONNECTED`, or `STATUS UNKNOWN` (on fetch error with Retry), showing account, granted scopes highlighting `sell.inventory` write, refresh token expiry in Eastern, separate `Scheduled Pull` line, and `View latest Reconcile run`.
+- Timezone standardization (`src/utils/dateFormat.js`): UTC stored, API returns ISO 8601 `Z`, UI formats `America/New_York` with timezone named (e.g. `Dec 21, 2026, 9:33 PM EST`) across History, Recent Activity, Reconcile runs, Settings, Sales, Dashboard, and Tax Report.
+- WCAG AA contrast: upgraded muted dark-theme metadata text from `text-slate-500` (`#64748b`, ~3.7:1 on `#0f172a`) and `text-slate-600` (`#475569`) to `text-slate-300` (`#cbd5e1`, ~10.3:1) / `text-slate-200` (`#e2e8f0`) / `text-slate-400` (`#94a3b8`, ~5.7:1).
+- 375px mobile polish: prevented mid-word wrap of `listing #...` in `EditTabHistory.jsx` and added `min-w-0 break-all` on run ID in `ReconcileQueueModal.jsx`.
+- Additional routes (110 -> **112 routes**): `POST /api/ebay/reconcile-baseline`, `POST /api/ebay/reconcile-runs/dismiss`.
+
+## Baseline Stability, Canonical Fetch, `ebay_title` & UI Count Integrity [ACTION ID: SYNC-012 / UI-012]
+
+### Root Cause Fix (Subrequest Cliff & Silent Fallback)
+- Previous Reconcile and Baseline runs executed ~30 subrequests inside `mergeInventoryActiveListings` (discarding full `inventory_item` + `offer` payloads) and then ~56 duplicate subrequests inside `fetchLiveEbayState` (~86 total), crossing Cloudflare Workers' 50-subrequest limit while `fetchLiveEbayState` swallowed non-429/504 errors.
+- Added `fetchCanonicalInventorySnapshots(env, accessToken, { strict })` in `functions/api/ebay/tokenHelper.js`: fetches `/sell/inventory/v1/inventory_item` once and `/sell/inventory/v1/offer?sku=...` once per SKU (~30 subrequests total), retaining full payloads for `activeListings`, `rawBySku`, and `rawByListingId`.
+- `reconcile-inventory.js` (`onRequestPost` and `onRequestEstablishBaseline`) and `sync-all.js` share `fetchCanonicalInventorySnapshots`; `fetchLiveEbayState` now ignores only HTTP 404 and propagates all transient/limit errors loudly.
+- Records `_meta` (`fetch_source`, `fetched_at`, `has_inventory`, `has_offer`) in `ebay_sync_snapshots.ebay_snapshot_json` and `sync_reconcile_items.diff_json._fetch_meta` with zero D1 schema change.
+- Scheduled pull (`sync-all.js`) and `sync-item.js` advance the snapshot baseline (`advanceBaselineSafe`) strictly after commit for applied fields so Reconcile does not re-flag its own pulls.
+
+### Normalization Aliases (`functions/utils/syncSnapshot.js`)
+- `normalizeAuthenticatorForSnapshot`: maps JSA (`James Spence Authentication (JSA)`), Beckett (`Beckett Authentication Services (BAS)`), PSA/DNA (`PSA/DNA Authentication Services`), Fanatics, Steiner, Schwartz, Leaf, TriStar, and COJO.
+- `normalizeAspectKeyAlias`: maps `player`/`athlete` -> `player/athlete`, `certificate number`/`cert number`/`cert #` -> `certification number`, `authentication`/`authenticator` -> `autograph authentication` (normalizing `autograph authentication` values).
+- `normalizeListingStatusForSnapshot`: maps `listed`/`published`/`active` -> `active`, `ended`/`completed`/`unsold` -> `ended`, `out_of_stock`/`out of stock` -> `out_of_stock`, `unpublished`/`draft` -> `draft`.
+
+### Separate `ebay_title` vs Internal `item_name`
+- Added `ebay_title` and `ebay_description` to `CLIENT_SETTABLE_ATTR_KEYS` (`functions/utils/itemTypeSchema.js`) and direct `PUT /api/items/:id` persistence.
+- `buildOutpostComparableState` compares linked items strictly against `attributes.ebay_title` (never internal `item_name`), seeded from live eBay title during `POST /api/ebay/reconcile-baseline` when blank (`item_name` untouched).
+- Exposed `eBay Title` input with live `X/80` counter in `EditTabDetails.jsx` (relabeling `item_name` as `Internal Item Name`), mapped in `src/utils/itemFormMapper.js`, and hydrated/persisted `customEbayTitle` in `ListingCopyModal.jsx`.
+
+### Count Integrity & Modal/Diff UI Fixes
+- Added `getListedCountsBreakdown(db, userId)` returning `listed_total`, `listed_with_ebay_id`, `listed_without_ebay_id`, `excluded_items`, `zero_price_listed`, `push_sku_eligible`, `push_sku_ineligible`, and `data_warnings` across `reconcile-inventory`, `reconcile-runs/latest`, `GET /api/sync/settings`, and `GET /api/items/enriched`.
+- Surfaced excluded/unlinked warning badges in `InventoryCommandBar.jsx` (`1 unlinked` tooltip naming `OP-261107-S3G9`), `ReconcileQueueModal.jsx` (`28 compared, 1 excluded: Listed without eBay listing ID` + warning banner), and `SettingsView.jsx` (`Push All SKUs to eBay` live eligible pill + breakdown).
+- Portaled `ReconcileQueueModal.jsx` and `SyncDiffModal.jsx` to `document.body` with sticky headers, `scrollTop = 0` on open, `Escape` closing (topmost dialog only), and focus restoration to opener.
+- Made unchanged `aspects` (plus `description` and `image_urls`) inside `SyncDiffModal.jsx`'s `Unchanged Fields` expandable to the full `DiffFieldView` table.
+
+## Unified Attention Queue & Attribute-Edit Audit Fix [ACTION ID: ATT-001 / AUDIT-011]
+
+### Prerequisite Attribute-Edit Audit Fix (`PUT /api/items/:id`)
+- Extended `diffSnapshotsForAudit` and `buildLocalDiff` in `functions/api/items/[id].js` to include all `CLIENT_SETTABLE_ATTR_KEYS` (`ebay_title`, `ebay_description`, `ebay_aspects`, `weight_oz`, `pkg_*`, etc.) alongside the 44 top-level `auditedFields` without duplicating mirrored columns.
+- Attribute-only edits now return a non-null `operation_id`, write a `local_edit` `sync_audit` row with exact before/after values, and appear in `dry_run: true` `changed` / `fields` output.
+
+### Additive Storage (`Migration 0024`, `attention_items` + `detection_runs`)
+- `attention_items`: unique `(user_id, fingerprint)`, severity (`critical`, `warning`, `info`), status (`open`, `snoozed`, `dismissed`, `resolved`), `occurrence_count`, `snoozed_until`, `dismissed_reason`, `dismissed_by`, `resolved_at`, `resolution_evidence`.
+- `detection_runs`: `run_id`, `user_id`, `trigger` (`nightly`, `manual`, `post_pull`), `rules_evaluated`, `items_opened`, `items_updated`, `items_auto_resolved`, `errors_json`, `subrequest_count`.
+
+### Detection Engine (`functions/utils/attentionEngine.js`)
+- Evaluates 30 rules across Critical (pipeline overdue, reconcile conflicts/errors/stale, Sold+Active live, active qty 0, orphan/missing listings, exact duplicates, failed detection run), Warning (listed without eBay IDs, Sold+Active stale local, Listed ended/draft, Available with listing ID, below floor with `dismiss_snapshot` preservation & auto-reopen on price cut/floor raise, zero price, cert unverified >14d, cert/auth mismatch, fuzzy duplicate candidates labeled candidate-only, token expiry, analytics quota >80%, last pull error), and Info (grouped missing weight/dims, grouped missing storage, >90d and >180d aging, mode-switching missing cert on signed and missing `ebay_title`, empty Outpost description vs eBay).
+- Reuses single-pass `fetchCanonicalInventorySnapshots(..., { strict: true })` (31 subrequests for full run; 0 extra subrequests in `post_pull` mode reusing `sync-all`'s snapshot). Never degrades to fallback data or auto-fixes data.
+- `wakeExpiredSnoozes` atomically wakes expired snoozes via `env.DB.batch()` with `attention_reopened` `sync_audit` rows on both read (`GET /api/attention`) and run.
+- Shrinking grouped rules log `attention_member_cleared` with exact cleared members and counts; cleared per-item rules, zeroed groups, and mode-switching rules (`per_item` <-> `grouped`) set `status = 'resolved'` with `resolution_evidence` and `attention_auto_resolved` audit rows.
+- `d1_only` runs never auto-resolve canonical-dependent rules (`cert_or_auth_reconcile_mismatch`) when live eBay fetch is skipped.
+- Added `'james spence (jsa)'` alias to `normalizeAuthenticatorForSnapshot` in `functions/utils/syncSnapshot.js`.
+- Future notification hook stub: `onAttentionRunCompleted` (no-op in v1; in-app queue only).
+
+### API, Cron & UI Integration (`112 -> 117` routes)
+- Routes (`functions/api/attention.js`, `auth: 'session'` supporting cookie SSO and `X-Muse-Api-Key`): `GET /api/attention`, `POST /api/attention/run`, `POST /api/attention/:id/dismiss` (mandatory reason >=3 chars for all actors), `POST /api/attention/:id/snooze` (mandatory reason for `muse_api`), `POST /api/attention/:id/reopen`.
+- Nightly Worker Cron Trigger (`0 10 * * *`, `0 11 * * *`) runs strictly at 6:00 AM `America/New_York` (`scheduled()` in `src/worker.js`). Scheduled Pull (`ebay_auto_sync`) remains browser-driven in v1.
+- UI (`src/components/AttentionView.jsx`, `DashboardView.jsx`, `AppLayout.jsx`, `InventoryCommandBar.jsx`, `InventoryGridRow.jsx`, `SettingsView.jsx`, `EbayConnectBanner.jsx`): top Dashboard summary with plain calm zero state, `/outpost/attention` view with status/severity/rule filters, expandable grouped rows with Bulk Edit deep link, side-by-side fuzzy candidate cards, portaled Dismiss modal (Escape close + focus return), Eastern timestamps with timezone named, live nav badge from shared `InventoryContext.attentionSummary`, and deep links from Inventory/Settings warnings.
+
+
 

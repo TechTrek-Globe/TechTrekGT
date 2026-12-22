@@ -9,6 +9,7 @@ import {
   getImportBatchFileUrl
 } from '../utils/auctionApi';
 import { fmtCurrency } from '../utils/formulaPreview';
+import { formatEasternDateTime } from '../utils/dateFormat';
 
 function formatBytes(bytes) {
   const n = Number(bytes) || 0;
@@ -330,7 +331,7 @@ export function ImportHistoryPanel({ refreshSignal = 0 }) {
                         )}
                       </div>
                       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400 mt-1">
-                        <span>{b.created_at ? new Date(b.created_at + (b.created_at.includes('Z') ? '' : 'Z')).toLocaleString() : '--'}</span>
+                        <span>{b.created_at ? formatEasternDateTime(b.created_at) : '--'}</span>
                         <span>{b.invoice_count || 0} inv · {b.item_count || 0} items</span>
                         <span className="font-mono font-semibold text-amber-300">
                           {fmtCurrency(b.total_cost_basis || 0)}

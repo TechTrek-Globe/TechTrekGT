@@ -139,7 +139,7 @@ export function CommandPalette({
         type: 'route',
         category: 'Navigation',
         title: 'Settings',
-        subtitle: 'Account configuration, eBay OAuth & sync settings',
+        subtitle: 'Account configuration, eBay OAuth & integration settings',
         icon: Settings,
         keywords: 'config preferences ebay credentials account api integrations profile',
         action: () => onNavigate && onNavigate('settings')
@@ -148,10 +148,10 @@ export function CommandPalette({
         id: 'action-finance-sync',
         type: 'action',
         category: 'Quick Actions',
-        title: 'Finance Sync',
-        subtitle: 'Transfer sales and reconcile with personal budget',
+        title: 'Finance Bridge',
+        subtitle: 'Push realized profit summary to personal budget',
         icon: ArrowRightLeft,
-        keywords: 'finance budget sync transfer reconcile export money',
+        keywords: 'finance budget bridge transfer export money',
         action: () => onOpenFinanceSync && onOpenFinanceSync()
       },
       {
@@ -168,10 +168,10 @@ export function CommandPalette({
         id: 'action-sync-ebay',
         type: 'action',
         category: 'Quick Actions',
-        title: 'Sync eBay Store',
-        subtitle: 'Refresh active listings, orders & sync fees',
+        title: 'Reconcile eBay Store',
+        subtitle: 'Pull and compare live eBay listings, orders & fees',
         icon: RefreshCw,
-        keywords: 'ebay refresh sync all listings orders sales fetch',
+        keywords: 'ebay refresh reconcile pull listings orders sales fetch',
         action: async () => {
           if (inventoryContext?.handleSyncEbay) {
             await inventoryContext.handleSyncEbay();

@@ -3,6 +3,8 @@ import { getEbayUserToken, getEbayApiBase, fetchWithTimeout } from './tokenHelpe
 import { ANALYTICS_CACHE_TTL_HOURS } from '../../utils/constants.js';
 import { recordSyncRun, ensureSyncHistoryTable } from '../../utils/syncLogger.js';
 import { chunkedBatch } from '../../utils/d1Batch.js';
+import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
+import { resolveActor, createOperationId, writeSyncAuditSafe } from '../../utils/syncAudit.js';
 
 /**
  * Calculates start of current Pacific day in UTC ISO format (midnight America/Los_Angeles).
@@ -1047,6 +1049,24 @@ export async function onRequestGet(context) {
         itemId,
         payload.userId
       ).run();
+      await writeSyncAuditSafe(env, {
+        operation_id: createOperationId('analytics'),
+        phase: 'single',
+        user_id: payload.userId,
+        item_id: itemId,
+        ebay_listing_id: cleanListingId,
+        actor: resolveActor(request),
+        operation: SYNC_OPERATIONS.PULL_EBAY_ANALYTICS,
+        direction: 'ebay_to_outpost',
+        route: 'GET /api/ebay/analytics',
+        changes: [
+          { field: 'total_impressions_30d', before: null, after: totalImpressions },
+          { field: 'total_page_views_30d', before: null, after: totalPageViews }
+        ],
+        result: 'applied',
+        reversible: false,
+        irreversible_reason: 'Analytics telemetry cache refresh; does not modify listing or financial data.'
+      });
     }
 
     const quota = await getEbayAnalyticsQuota(env, payload.userId);

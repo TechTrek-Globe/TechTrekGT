@@ -159,7 +159,8 @@ describe('eBay Ended/Unsold Listing Safeguards', () => {
     const body = await res.json();
     assert.strictEqual(body.is_sold, false);
     assert.strictEqual(body.auto_saved, false);
-    assert.strictEqual(body.item.status, 'Unsold');
+    assert.strictEqual(body.item.status, 'Listed', 'Ended listing must remain Listed pending explicit confirmation');
+    assert.ok(body.conflict || body.conflicts?.length > 0, 'Must surface status conflict');
 
     // Confirm no sale record was created
     const salesCount = mockDb._raw.prepare(
@@ -270,15 +271,15 @@ describe('eBay Ended/Unsold Listing Safeguards', () => {
 
     const body = await res.json();
     assert.strictEqual(body.is_sold, false);
-    assert.strictEqual(body.item.status, 'Unsold');
-    assert.strictEqual(body.item.actual_sell_price, null);
-    assert.strictEqual(body.item.date_sold, null);
+    assert.strictEqual(body.item.status, 'Sold');
+    assert.strictEqual(body.item.actual_sell_price, 50.00);
+    assert.ok(body.conflict || body.conflicts?.length > 0, 'Must surface status conflict instead of silently deleting sale');
 
-    // Phantom sale must be deleted
+    // TUBR safeguard: pull must NEVER silently delete an existing sale record
     const saleRow = mockDb._raw.prepare(
       "SELECT * FROM auction_sales WHERE item_id = 'item_ended_03'"
     ).get();
-    assert.strictEqual(saleRow, undefined);
+    assert.ok(saleRow, 'Existing sale record must NOT be silently deleted on pull');
   });
 
   test('sync-all marks ended listing with QuantitySold=0 as Unsold without recording a sale', async () => {
@@ -335,11 +336,12 @@ describe('eBay Ended/Unsold Listing Safeguards', () => {
 
     const body = await res.json();
     assert.strictEqual(body.sold_recorded_count, 0);
+    assert.ok(body.conflict_count >= 1, 'Ended listing conflict must be surfaced for review');
 
     const itemRow = mockDb._raw.prepare(
       "SELECT status FROM auction_items WHERE id = 'item_ended_04'"
     ).get();
-    assert.strictEqual(itemRow.status, 'Unsold');
+    assert.strictEqual(itemRow.status, 'Listed', 'Ended listing must stay Listed until user confirms status change');
 
     const salesCount = mockDb._raw.prepare(
       "SELECT COUNT(*) AS count FROM auction_sales WHERE item_id = 'item_ended_04'"

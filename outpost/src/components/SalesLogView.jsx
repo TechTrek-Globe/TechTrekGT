@@ -16,6 +16,7 @@ import { SoldEbayVineMatcherModal } from './inventory/SoldEbayVineMatcherModal';
 import { InlineEditableCell } from './ui/InlineEditableCell';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { resolvePlatformSaleDefaults } from '../utils/platformSaleDefaults';
+import { formatEasternDate } from '../utils/dateFormat';
 
 export function SalesLogView() {
   const {
@@ -553,16 +554,16 @@ export function SalesLogView() {
             </div>
           )}
 
-          {/* Sync eBay Sales Button */}
+          {/* Pull from eBay Button */}
           <button
             id="sales-sync-ebay-btn"
             onClick={handleSyncEbay}
             disabled={ebaySyncing || loading}
             className="px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 border border-blue-500/20 flex items-center gap-1 transition-all disabled:opacity-50 flex-shrink-0 h-7"
-            title="Pull latest eBay orders and reconcile sold items"
+            title="Pull latest eBay orders into Outpost"
           >
             <RefreshCw className={`w-3 h-3 ${ebaySyncing ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">Sync eBay</span>
+            <span className="hidden sm:inline">Pull from eBay</span>
           </button>
 
           {/* Match Sold eBay to VScout Button */}
@@ -707,7 +708,7 @@ export function SalesLogView() {
                       {sale.item_name}
                     </button>
                     <div className="flex items-center gap-2 mt-1 text-[10px] text-slate-400">
-                      <span>{sale.sale_date}</span>
+                      <span>{formatEasternDate(sale.sale_date)}</span>
                       <span className="px-1.5 py-0.5 rounded bg-slate-900 border border-slate-700 text-amber-300 font-semibold">{sale.platform}</span>
                       {sale.fee_reconciled_at && <span className="text-emerald-400 font-bold">Reconciled</span>}
                     </div>
@@ -821,7 +822,7 @@ export function SalesLogView() {
                         }}
                         className="py-1 px-2 font-mono text-slate-400 whitespace-nowrap text-[11px] overflow-hidden truncate"
                       >
-                        {sale.sale_date}
+                        {formatEasternDate(sale.sale_date)}
                       </td>
 
                       {/* Item & Details - Click to open full details */}
@@ -1077,7 +1078,7 @@ export function SalesLogView() {
                                   ? 'text-amber-400 bg-amber-500/20 border border-amber-500/40'
                                   : 'text-slate-400 hover:text-amber-400 hover:bg-slate-800'
                               }`}
-                              title="Reconcile eBay fees"
+                              title="Pull eBay fees"
                             >
                               <DollarSign className="w-3.5 h-3.5 sm:w-2.5 sm:h-2.5" />
                             </button>
@@ -1322,7 +1323,7 @@ export function SalesLogView() {
               <div className="pt-1 border-t border-slate-800/60 text-[10px] text-slate-400 space-y-0.5">
                 {hoverTooltip.sale.buyer_handle && <div>Buyer: <strong className="text-slate-200">@{hoverTooltip.sale.buyer_handle}</strong></div>}
                 {hoverTooltip.sale.ebay_order_id && <div>Order ID: <strong className="text-slate-200">{hoverTooltip.sale.ebay_order_id}</strong></div>}
-                {hoverTooltip.sale.sale_date && <div>Sale Date: <strong className="text-slate-200">{hoverTooltip.sale.sale_date}</strong></div>}
+                {hoverTooltip.sale.sale_date && <div>Sale Date: <strong className="text-slate-200">{formatEasternDate(hoverTooltip.sale.sale_date)}</strong></div>}
               </div>
             </div>
           )}

@@ -198,7 +198,10 @@ describe('LOW-3: Campaign-Rate Cache Scoped to sync-item Execution', () => {
         'Content-Type': 'application/json',
         'Cookie': `auth_token=${userJwt}`
       },
-      body: JSON.stringify({ item_id: 'item-sync-01' })
+      body: JSON.stringify({
+        item_id: 'item-sync-01',
+        selected_fields: ['current_list_price', 'ebay_promoted_rate']
+      })
     });
 
     const res = await syncItemHandler({ request: req, env });
@@ -209,7 +212,7 @@ describe('LOW-3: Campaign-Rate Cache Scoped to sync-item Execution', () => {
     assert.strictEqual(data.item.id, 'item-sync-01');
     assert.strictEqual(data.item.current_list_price, 55);
 
-    // Verify item updated in D1
+    // Verify item updated in D1 when shared price field is explicitly selected
     const dbItem = mockDb._raw.prepare('SELECT current_list_price FROM auction_items WHERE id = ?').get('item-sync-01');
     assert.strictEqual(dbItem.current_list_price, 55);
   });

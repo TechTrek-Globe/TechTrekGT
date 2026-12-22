@@ -71,6 +71,9 @@ import { ListingPreviewPane } from './listing/ListingPreviewPane';
 import { FacebookListingPanel } from './listing/FacebookListingPanel';
 import { PlatformQuickCopyPanels } from './listing/PlatformQuickCopyPanels';
 import { ListingDetailsForm } from './listing/ListingDetailsForm';
+import { SyncDiffModal } from './sync/SyncDiffModal';
+import { ConfirmModal } from './ui/ConfirmModal';
+import { getEbayPublishAction } from '../../functions/utils/syncModel.js';
 
 /**
  * Extracts Order ID or ASIN from an item's notes or invoice_ref.
@@ -181,6 +184,9 @@ export function ListingCopyModal({
   // 1-Click Publish to eBay State
   const [publishingEbay, setPublishingEbay] = useState(false);
   const [publishResult, setPublishResult] = useState(null);
+  const [pushDiffOpen, setPushDiffOpen] = useState(false);
+  const [pushDiffPatch, setPushDiffPatch] = useState(null);
+  const [republishConfirmOpen, setRepublishConfirmOpen] = useState(false);
 
   // Phase 2 Interactive Title & Facebook Studio State
   const [customEbayTitle, setCustomEbayTitle] = useState('');
@@ -369,7 +375,7 @@ export function ListingCopyModal({
       setSavingItem(false);
       setSaveSuccess(false);
       setSaveError('');
-      setCustomEbayTitle('');
+      setCustomEbayTitle(parsedAttrs.ebay_title ? String(parsedAttrs.ebay_title) : '');
       setFbCustomLocalPrice('');
       setFbCopyNotice('');
       setPulledImageUrl('');
@@ -662,6 +668,7 @@ export function ListingCopyModal({
         model: item.model ?? existingAttrs.model ?? null,
         included_in_sale: includedInSale?.trim() || null,
         ai_middle_section: aiGeneratedMiddleSection?.trim() || null,
+        ebay_title: customEbayTitle.trim() || null,
         notes: description?.trim() || item.notes || null
       };
 
@@ -696,6 +703,7 @@ export function ListingCopyModal({
         model: listingFields.model,
         included_in_sale: listingFields.included_in_sale,
         ai_middle_section: listingFields.ai_middle_section,
+        ebay_title: listingFields.ebay_title,
         category_id: ebayCategoryId?.trim() || null,
         category_path: ebayCategoryPath?.trim() || null,
         shipping_policy: shippingPolicy?.trim() || null,
@@ -1608,31 +1616,7 @@ export function ListingCopyModal({
     setConditionPolicyMessage(`Condition set to ${label} for this eBay category.`);
   };
 
-  const handlePublishToEbay = async () => {
-    if (!item?.id) return;
-    if (hasPolicyOptions && !isConditionAllowed) {
-      setPublishResult({
-        success: false,
-        error: `Condition "${condition}" is not allowed for eBay category ${ebayCategoryId}. Allowed: ${allowedPolicyLabels.join(', ')}.`
-      });
-      return;
-    }
-    if (conditionDescriptorDefs.length > 0 && missingDescriptorNames.length > 0) {
-      setPublishResult({
-        success: false,
-        error: `Missing required eBay condition details: ${missingDescriptorNames.join(', ')}. Fill them in under Condition Details before publishing.`,
-        errorLines: [`Missing required eBay condition details: ${missingDescriptorNames.join(', ')}`]
-      });
-      return;
-    }
-    if (aspectDefs.length > 0 && missingAspectNames.length > 0) {
-      setPublishResult({
-        success: false,
-        error: `Missing required eBay item specifics: ${missingAspectNames.join(', ')}. Fill them in under eBay Item Specifics before publishing.`,
-        errorLines: [`Missing required eBay item specifics: ${missingAspectNames.join(', ')}`]
-      });
-      return;
-    }
+  const executePublishToEbay = async ({ forceNew = false, confirmDuplicateListingId = '' } = {}) => {
     setPublishingEbay(true);
     setPublishResult(null);
 
@@ -1670,7 +1654,8 @@ export function ListingCopyModal({
         required_aspects: aspectDefs.filter(def => def.required).map(def => def.name),
         use_ai: Boolean(middleSection),
         shipping_cost: item.buyer_shipping_cost || 0,
-        free_shipping: item.buyer_shipping_cost === 0
+        free_shipping: item.buyer_shipping_cost === 0,
+        ...(forceNew ? { force_new: true, confirm_duplicate_listing_id: confirmDuplicateListingId } : {})
       });
 
       if (res?.success) {
@@ -1687,7 +1672,7 @@ export function ListingCopyModal({
       } else {
         setPublishResult({
           success: false,
-          error: res?.error || 'Failed to create listing on eBay',
+          error: res?.error || 'Failed to publish listing to eBay',
           errorLines: formatEbayPublishError(res)
         });
       }
@@ -1701,6 +1686,55 @@ export function ListingCopyModal({
     } finally {
       setPublishingEbay(false);
     }
+  };
+
+  const publishAction = getEbayPublishAction(item);
+
+  const handlePublishToEbay = async () => {
+    if (!item?.id) return;
+    if (hasPolicyOptions && !isConditionAllowed) {
+      setPublishResult({
+        success: false,
+        error: `Condition "${condition}" is not allowed for eBay category ${ebayCategoryId}. Allowed: ${allowedPolicyLabels.join(', ')}.`
+      });
+      return;
+    }
+    if (conditionDescriptorDefs.length > 0 && missingDescriptorNames.length > 0) {
+      setPublishResult({
+        success: false,
+        error: `Missing required eBay condition details: ${missingDescriptorNames.join(', ')}. Fill them in under Condition Details before publishing.`,
+        errorLines: [`Missing required eBay condition details: ${missingDescriptorNames.join(', ')}`]
+      });
+      return;
+    }
+    if (aspectDefs.length > 0 && missingAspectNames.length > 0) {
+      setPublishResult({
+        success: false,
+        error: `Missing required eBay item specifics: ${missingAspectNames.join(', ')}. Fill them in under eBay Item Specifics before publishing.`,
+        errorLines: [`Missing required eBay item specifics: ${missingAspectNames.join(', ')}`]
+      });
+      return;
+    }
+
+    // Ended listing with an existing ID -> require explicit duplicate/relist confirm naming old listing ID
+    if (publishAction.mode === 'republish') {
+      setRepublishConfirmOpen(true);
+      return;
+    }
+
+    // Existing live listing -> route strictly through Push to eBay diff preview
+    if (publishAction.mode === 'push') {
+      const aspectsObj = aspectDefs.length > 0 ? sanitizeAspectValues(aspectDefs, aspectValues) : undefined;
+      setPushDiffPatch({
+        title: curEbay.title || title || item.item_name,
+        description_html: curEbay.htmlBody,
+        ...(aspectsObj && Object.keys(aspectsObj).length > 0 ? { aspects: aspectsObj } : {})
+      });
+      setPushDiffOpen(true);
+      return;
+    }
+
+    await executePublishToEbay();
   };
 
   return (
@@ -2141,20 +2175,26 @@ export function ListingCopyModal({
                     <div className="flex items-center gap-2">
                       <span className="text-xs font-bold text-slate-100 flex items-center gap-1.5">
                         <Globe className="w-4 h-4 text-blue-400" />
-                        1-Click eBay Listing Creator
+                        {publishAction.mode === 'push'
+                          ? 'Push to eBay'
+                          : (publishAction.mode === 'republish' ? 'Republish to eBay' : 'Publish to eBay')}
                       </span>
                       {item.ebay_listing_id ? (
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                          Listed #{item.ebay_listing_id}
+                          {publishAction.mode === 'republish' ? `Ended #${item.ebay_listing_id}` : `Listed #${item.ebay_listing_id}`}
                         </span>
                       ) : (
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                          Ready to List
+                          Ready to Publish
                         </span>
                       )}
                     </div>
-                    <p className="text-[11px] text-slate-400">
-                      Creates the full live listing on eBay with Gemini description, category, specs, and policies. Just add photos on eBay!
+                    <p className="text-[11px] text-slate-300">
+                      {publishAction.mode === 'push'
+                        ? `Preview and push changes to live eBay listing #${item.ebay_listing_id}. Nothing changes until confirmed.`
+                        : (publishAction.mode === 'republish'
+                          ? `Previous listing #${item.ebay_listing_id} ended. Republishing creates a new listing after confirmation.`
+                          : 'Publishes a new live listing on eBay with description, category, specs, and policies.')}
                     </p>
                   </div>
 
@@ -2179,12 +2219,12 @@ export function ListingCopyModal({
                       {publishingEbay ? (
                         <>
                           <Loader2 className="w-4 h-4 animate-spin text-slate-950" />
-                          <span>Creating Listing on eBay...</span>
+                          <span>{publishAction.mode === 'push' ? 'Preparing Push...' : 'Publishing to eBay...'}</span>
                         </>
                       ) : (
                         <>
                           <Sparkles className="w-4 h-4 text-slate-950" />
-                          <span>{item.ebay_listing_id ? 'Re-Publish / Update on eBay' : 'Create Listing on eBay'}</span>
+                          <span>{publishAction.label}</span>
                         </>
                       )}
                     </button>
@@ -2229,7 +2269,7 @@ export function ListingCopyModal({
                           ? `Successfully ${publishResult.action === 'revised' ? 'updated' : 'created'} eBay listing #${publishResult.listing_id}!${publishResult.warning ? ` (${publishResult.warning})` : ''}`
                           : (Array.isArray(publishResult.errorLines) && publishResult.errorLines.length > 0
                             ? publishResult.errorLines.join('\n')
-                            : (publishResult.error || 'Failed to create listing on eBay'))}
+                            : (publishResult.error || 'Failed to publish listing to eBay'))}
                       </span>
                     </div>
                     {publishResult.success && publishResult.ebay_url && (
@@ -2497,6 +2537,45 @@ export function ListingCopyModal({
           </div>
         </div>
       </div>
+
+      <SyncDiffModal
+        isOpen={pushDiffOpen}
+        item={item}
+        direction="push"
+        pushPatch={pushDiffPatch}
+        onClose={() => setPushDiffOpen(false)}
+        onApplied={(res) => {
+          setPushDiffOpen(false);
+          setPublishResult({
+            success: true,
+            action: 'pushed',
+            listing_id: res?.listing_id || item.ebay_listing_id,
+            ebay_url: item.ebay_listing_id ? `https://www.ebay.com/itm/${item.ebay_listing_id}` : undefined,
+            warning: res?.no_changes ? 'No changes needed on eBay.' : undefined
+          });
+          if (onItemUpdated && res?.item) {
+            onItemUpdated(res.item);
+          }
+        }}
+      />
+
+      <ConfirmModal
+        isOpen={republishConfirmOpen}
+        title="Confirm Republish to eBay"
+        message={`This item was previously listed as eBay listing #${publishAction.oldListingId || item.ebay_listing_id}. Republishing creates a NEW listing on eBay and will duplicate #${publishAction.oldListingId || item.ebay_listing_id} if it is still active. Confirm you want to republish?`}
+        confirmLabel={`Republish to eBay (old #${publishAction.oldListingId || item.ebay_listing_id})`}
+        variant="warning"
+        zIndexClass="z-[80]"
+        loading={publishingEbay}
+        onConfirm={async () => {
+          setRepublishConfirmOpen(false);
+          await executePublishToEbay({
+            forceNew: true,
+            confirmDuplicateListingId: String(publishAction.oldListingId || item.ebay_listing_id || '')
+          });
+        }}
+        onCancel={() => setRepublishConfirmOpen(false)}
+      />
     </div>
   );
 }

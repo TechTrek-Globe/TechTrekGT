@@ -314,6 +314,7 @@ describe('T-06: Negative Net Proceeds & Loss-Making Sales (CRIT-007)', () => {
           item_id: 'item-loss-2',
           ebay_order_id: 'ebay-ord-999',
           sale_price: 5.00,
+          sale_date: '2026-08-25',
           buyer_shipping_paid: 0,
           actual_shipping_cost: 8.00
         })

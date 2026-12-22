@@ -37,6 +37,7 @@ export function InventoryCommandBar({
   statusFilter,
   setStatusFilter,
   statusCounts = {},
+  listedCounts = null,
   totalCount = 0,
   showMetrics,
   setShowMetrics,
@@ -175,6 +176,21 @@ export function InventoryCommandBar({
                 }`}>
                   {count}
                 </span>
+                {tab.id === 'Listed' && listedCounts?.listed_without_ebay_id > 0 && (
+                  <a
+                    href="/outpost/attention?rule=listed_without_ebay_id"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      e.preventDefault();
+                      window.history.pushState({}, '', '/outpost/attention?rule=listed_without_ebay_id');
+                      window.dispatchEvent(new PopStateEvent('popstate'));
+                    }}
+                    className="px-1 py-0.2 rounded text-[9px] font-bold bg-amber-500/20 text-amber-200 border border-amber-500/40 hover:bg-amber-500/30"
+                    title={(listedCounts.data_warnings || []).map(w => w.message).join(' | ') || `${listedCounts.listed_without_ebay_id} listed without eBay ID`}
+                  >
+                    {listedCounts.listed_without_ebay_id} unlinked
+                  </a>
+                )}
               </button>
             );
           })}
@@ -467,10 +483,10 @@ export function InventoryCommandBar({
           onClick={onSyncEbay}
           disabled={syncing || loading}
           className="px-2.5 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded-lg text-xs font-semibold bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 border border-blue-500/20 flex items-center gap-1 transition-all disabled:opacity-50 cursor-pointer"
-          title="Pull latest eBay sales and reconcile inventory"
+          title="Reconcile Outpost vs eBay (read-only compare & review queue)"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
-          <span className="hidden sm:inline">Sync eBay</span>
+          <span className="hidden sm:inline">Reconcile</span>
         </button>
 
         {onOpenSoldMatcher && (

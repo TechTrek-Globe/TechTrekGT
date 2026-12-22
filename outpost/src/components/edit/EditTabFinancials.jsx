@@ -53,7 +53,7 @@ export function EditTabFinancials({
   const [isPairingManual, setIsPairingManual] = useState(false);
   const [showChangePicker, setShowChangePicker] = useState(false);
 
-  // 1-Click Create Listing state
+  // 1-Click Publish to eBay state
   const [creatingListing, setCreatingListing] = useState(false);
   const [createListingMsg, setCreateListingMsg] = useState(null);
 
@@ -81,7 +81,7 @@ export function EditTabFinancials({
       } else {
         setCreateListingMsg({
           type: 'error',
-          text: formatEbayPublishError(res, 'Failed to create listing').join('\n'),
+          text: formatEbayPublishError(res, 'Failed to publish to eBay').join('\n'),
           needsCreator: String(res?.code || '').startsWith('EBAY_CONDITION_DESCRIPTORS') || res?.code === 'EBAY_ASPECTS_REQUIRED'
         });
       }
@@ -661,10 +661,10 @@ export function EditTabFinancials({
                   disabled={syncingEbay}
                   onClick={() => handleSyncWithEbay && handleSyncWithEbay()}
                   className="px-3 py-1.5 rounded-xl text-xs font-semibold text-emerald-300 hover:text-white bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                  title="Re-sync latest order fulfillment and fee reconciliation from live eBay API"
+                  title="Pull latest eBay order fees into Outpost"
                 >
                   {syncingEbay ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                  <span>{syncingEbay ? 'Syncing...' : 'Sync Order & Fees'}</span>
+                  <span>{syncingEbay ? 'Pulling...' : 'Pull eBay fees'}</span>
                 </button>
 
                 <button
@@ -773,10 +773,10 @@ export function EditTabFinancials({
                   disabled={syncingEbay}
                   onClick={() => handleSyncWithEbay && handleSyncWithEbay()}
                   className="px-3 py-1.5 rounded-xl text-xs font-semibold text-emerald-300 hover:text-white bg-emerald-500/10 hover:bg-emerald-500/20 border border-emerald-500/30 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
-                  title="Sync title, price, status, shipping and ad rate from live eBay API"
+                  title="Preview and pull live eBay fields into Outpost"
                 >
                   {syncingEbay ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-                  <span>{syncingEbay ? 'Syncing...' : 'Sync Live Data'}</span>
+                  <span>{syncingEbay ? 'Pulling...' : 'Pull from eBay'}</span>
                 </button>
 
                 <button
@@ -867,10 +867,10 @@ export function EditTabFinancials({
                     onClick={handle1ClickCreateListing}
                     disabled={creatingListing}
                     className="px-2.5 py-1 rounded-lg text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-300 hover:to-amber-200 transition-all flex items-center gap-1.5 shadow-sm disabled:opacity-50 cursor-pointer"
-                    title="Generate AI copy & publish fixed-price listing directly to eBay"
+                    title="Generate AI copy and publish a new fixed-price listing to eBay"
                   >
                     {creatingListing ? <Loader2 className="w-3 h-3 animate-spin text-slate-950" /> : <Sparkles className="w-3 h-3 text-slate-950" />}
-                    <span>{creatingListing ? 'Creating on eBay...' : '1-Click Create on eBay'}</span>
+                    <span>{creatingListing ? 'Publishing...' : 'Publish to eBay'}</span>
                   </button>
                 )}
                 {isEbaySynced && (

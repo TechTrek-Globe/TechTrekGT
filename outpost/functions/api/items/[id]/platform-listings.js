@@ -1,4 +1,6 @@
 import { requireAuth, withAuth, ok, err } from '../../../utils/guard.js';
+import { SYNC_OPERATIONS } from '../../../utils/syncModel.js';
+import { resolveActor, createOperationId, writeSyncAuditSafe } from '../../../utils/syncAudit.js';
 
 const ALLOWED_PLATFORMS = new Set([
   'eBay',
@@ -74,7 +76,7 @@ export async function onRequestPost(context) {
     if (!itemId) return err('Item ID required', 400);
 
     const item = await env.DB.prepare(
-      'SELECT id FROM auction_items WHERE id = ? AND user_id = ?'
+      'SELECT id, sku, item_name, ebay_listing_id, ebay_offer_id, ebay_inventory_sku FROM auction_items WHERE id = ? AND user_id = ?'
     ).bind(itemId, userId).first();
     if (!item) return err('Item not found', 404);
 
@@ -97,6 +99,10 @@ export async function onRequestPost(context) {
       return err(`status must be one of: ${Array.from(ALLOWED_STATUSES).join(', ')}`, 400);
     }
 
+    const prevRow = await env.DB.prepare(
+      'SELECT external_listing_id, listing_url, status FROM auction_item_platform_listings WHERE item_id = ? AND user_id = ? AND platform_name = ?'
+    ).bind(itemId, userId, platformName).first().catch(() => null);
+
     await env.DB.prepare(`
       INSERT INTO auction_item_platform_listings (item_id, user_id, platform_name, external_listing_id, listing_url, status, synced_at)
       VALUES (?, ?, ?, ?, ?, ?, datetime('now'))
@@ -108,7 +114,26 @@ export async function onRequestPost(context) {
     `).bind(itemId, userId, platformName, externalId.slice(0, 120), listingUrl, status).run();
 
     const listings = await syncOtherPlatformJson(env, itemId, userId);
-    return ok({ listings });
+    const opId = createOperationId('plat');
+    await writeSyncAuditSafe(env, {
+      operation_id: opId,
+      phase: 'single',
+      user_id: userId,
+      item,
+      actor: resolveActor(request),
+      operation: SYNC_OPERATIONS.PLATFORM_LISTING_CHANGE,
+      direction: 'local_only',
+      route: '/api/items/:id/platform-listings',
+      changes: [{
+        field: `platform_listing.${platformName}`,
+        before: prevRow || null,
+        after: { external_listing_id: externalId.slice(0, 120), listing_url: listingUrl, status }
+      }],
+      result: 'applied',
+      reversible: false,
+      irreversible_reason: 'Cross-channel status records are edited directly per platform.'
+    });
+    return ok({ listings, operation_id: opId });
   });
 }
 
@@ -132,11 +157,35 @@ export async function onRequestDelete(context) {
     const platformName = String(url.searchParams.get('platform_name') || body.platform_name || '').trim();
     if (!platformName) return err('platform_name is required', 400);
 
+    const prevRow = await env.DB.prepare(
+      'SELECT external_listing_id, listing_url, status FROM auction_item_platform_listings WHERE item_id = ? AND user_id = ? AND platform_name = ?'
+    ).bind(itemId, userId, platformName).first().catch(() => null);
+    const itemMeta = await env.DB.prepare(
+      'SELECT id, sku, item_name, ebay_listing_id, ebay_offer_id, ebay_inventory_sku FROM auction_items WHERE id = ? AND user_id = ?'
+    ).bind(itemId, userId).first().catch(() => null);
+
     await env.DB.prepare(
       'DELETE FROM auction_item_platform_listings WHERE item_id = ? AND user_id = ? AND platform_name = ?'
     ).bind(itemId, userId, platformName).run();
 
     const listings = await syncOtherPlatformJson(env, itemId, userId);
-    return ok({ listings });
+    const opId = createOperationId('plat');
+    if (prevRow && itemMeta) {
+      await writeSyncAuditSafe(env, {
+        operation_id: opId,
+        phase: 'single',
+        user_id: userId,
+        item: itemMeta,
+        actor: resolveActor(request),
+        operation: SYNC_OPERATIONS.PLATFORM_LISTING_CHANGE,
+        direction: 'local_only',
+        route: 'DELETE /api/items/:id/platform-listings',
+        changes: [{ field: `platform_listing.${platformName}`, before: prevRow, after: null }],
+        result: 'applied',
+        reversible: false,
+        irreversible_reason: 'Deleted cross-channel listing link.'
+      });
+    }
+    return ok({ listings, operation_id: opId });
   });
 }

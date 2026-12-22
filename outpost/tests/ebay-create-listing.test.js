@@ -809,84 +809,52 @@ describe('1-Click eBay Listing Creation Engine (Sell Inventory API)', () => {
       }
     });
 
-    it('revises an existing listing through the Inventory API when an offer exists', async () => {
+    it('rejects existing ebay_listing_id with 409 LISTING_ALREADY_EXISTS instead of revising', async () => {
       const existingListingId = '110999888777';
       mockDb._raw.prepare('UPDATE auction_items SET ebay_listing_id = ? WHERE id = ?').run(existingListingId, ITEM_ID);
 
-      const stub = stubEbayInventoryFetch({
-        offersBySku: {
-          [SKU]: [{ offerId: 'OFFER-EXIST', sku: SKU, listing: { listingId: existingListingId } }]
-        },
-        inventoryItems: {
-          [SKU]: {
-            sku: SKU,
-            condition: 'USED_GOOD',
-            product: { title: 'Old title', description: 'Old body', imageUrls: [ITEM_IMAGE], aspects: { Brand: ['Panini'] } },
-            availability: { shipToLocationAvailability: { quantity: 1 } }
-          }
-        }
-      });
+      const stub = stubEbayInventoryFetch();
       try {
         const res = await ebayCreateListingHandler({ request: postCreate({ item_id: ITEM_ID, price: 159.99, use_ai: false }), env: mockEnv });
-        assert.equal(res.status, 200);
+        assert.equal(res.status, 409);
         const data = await res.json();
-        assert.equal(data.action, 'revised');
-        assert.equal(data.listing_id, existingListingId);
-
-        const itemPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes(`/sell/inventory/v1/inventory_item/${SKU}`));
-        assert.ok(itemPut, 'Must PUT the merged inventory item');
-        assert.deepEqual(itemPut.body.product.imageUrls, [ITEM_IMAGE]);
-        assert.equal(Object.prototype.hasOwnProperty.call(itemPut.body, 'sku'), false, 'Inventory item payload must not include sku');
-
-        const offerPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/offer/OFFER-EXIST'));
-        assert.ok(offerPut, 'Must PUT the offer price update');
-        assert.deepEqual(offerPut.body.pricingSummary.price, { currency: 'USD', value: '159.99' });
-
-        const row = mockDb._raw.prepare('SELECT ebay_offer_id, ebay_inventory_sku FROM auction_items WHERE id = ?').get(ITEM_ID);
-        assert.equal(row.ebay_offer_id, 'OFFER-EXIST');
-        assert.equal(row.ebay_inventory_sku, SKU);
+        assert.equal(data.success, false);
+        assert.equal(data.code, 'LISTING_ALREADY_EXISTS');
+        assert.equal(stub.calls.length, 0, 'Must not make any eBay write calls when listing already exists');
       } finally {
         stub.restore();
       }
     });
 
-    it('republishes a fresh Inventory listing when the existing listing has ended', async () => {
+    it('requires confirm_duplicate_listing_id when force_new is true on an already-linked item', async () => {
       const endedListingId = '110999888777';
       mockDb._raw.prepare('UPDATE auction_items SET ebay_listing_id = ? WHERE id = ?').run(endedListingId, ITEM_ID);
-      let offerPutAttempts = 0;
 
-      const stub = stubEbayInventoryFetch({
-        createOfferId: 'OFFER-NEW',
-        publishListingId: '110999888999',
-        offersBySku: {
-          [SKU]: [{ offerId: 'OFFER-ENDED', sku: SKU, listing: { listingId: endedListingId } }]
-        },
-        inventoryItems: {
-          [SKU]: {
-            sku: SKU,
-            condition: 'USED_GOOD',
-            product: { title: 'Old title', description: 'Old body', imageUrls: [ITEM_IMAGE], aspects: { Brand: ['Panini'] } },
-            availability: { shipToLocationAvailability: { quantity: 1 } }
-          }
-        },
-        extra: ({ method, url }) => {
-          if (method === 'PUT' && url.includes('/sell/inventory/v1/offer/OFFER-ENDED')) {
-            offerPutAttempts += 1;
-            return jsonResponse({ errors: [{ errorId: 291, message: 'This listing has ended and cannot be revised.' }] }, 400);
-          }
-          return null;
-        }
-      });
+      const stub = stubEbayInventoryFetch();
       try {
-        const res = await ebayCreateListingHandler({ request: postCreate({ item_id: ITEM_ID, price: 159.99, use_ai: false }), env: mockEnv });
-        assert.equal(res.status, 200);
-        const data = await res.json();
-        assert.equal(data.action, 'republished');
-        assert.equal(data.listing_id, '110999888999');
-        assert.equal(offerPutAttempts, 1, 'Revise must be attempted before republishing');
-        const offerPost = stub.calls.find(c => c.method === 'POST' && c.url.endsWith('/sell/inventory/v1/offer'));
-        assert.ok(offerPost, 'Republish must create a fresh offer');
-        assert.equal(offerPost.body.sku, SKU);
+        const unconfirmed = await ebayCreateListingHandler({
+          request: postCreate({ item_id: ITEM_ID, price: 159.99, use_ai: false, force_new: true }),
+          env: mockEnv
+        });
+        assert.equal(unconfirmed.status, 409);
+        const unconfirmedBody = await unconfirmed.json();
+        assert.equal(unconfirmedBody.code, 'DUPLICATE_LISTING_CONFIRM_REQUIRED');
+        assert.equal(stub.calls.length, 0, 'Unconfirmed force_new must not call eBay');
+
+        const confirmed = await ebayCreateListingHandler({
+          request: postCreate({
+            item_id: ITEM_ID,
+            price: 159.99,
+            use_ai: false,
+            force_new: true,
+            confirm_duplicate_listing_id: endedListingId
+          }),
+          env: mockEnv
+        });
+        assert.equal(confirmed.status, 200);
+        const data = await confirmed.json();
+        assert.equal(data.success, true);
+        assert.equal(data.listing_id, LISTING_ID);
       } finally {
         stub.restore();
       }

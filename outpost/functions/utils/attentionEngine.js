@@ -1,0 +1,1836 @@
+/**
+ * attentionEngine.js - Unified Attention Queue detection engine & lifecycle manager.
+ *
+ * Design invariants:
+ *   - Pure ESM, positional ? SQLite bindings only, env.DB.batch() for atomic mutations.
+ *   - Reuses canonical single-pass fetchCanonicalInventorySnapshots() (zero per-item eBay loops).
+ *   - Never auto-fixes inventory/eBay data; only auto-resolves items when condition verifiably clears.
+ *   - Every dismiss, snooze, wakeup, reopen, member-clear, and auto-resolve writes sync_audit.
+ *   - Zero em dashes in titles, descriptions, or comments.
+ */
+
+import { fetchCanonicalInventorySnapshots } from '../api/ebay/tokenHelper.js';
+import { getEbayAnalyticsQuota } from '../api/ebay/analytics.js';
+import { SYNC_OPERATIONS, resolveItemEffectiveFloor } from './syncModel.js';
+import { buildAuditStatement, createOperationId } from './syncAudit.js';
+import { normalizeAuthenticatorForSnapshot, normalizeListingStatusForSnapshot } from './syncSnapshot.js';
+import { parseAttributesObject, buildEbayComparableState } from './syncPreview.js';
+import { toIsoUtc, parseUtcDate } from '../../src/utils/dateFormat.js';
+
+export const ATTENTION_RULES = Object.freeze({
+  // Critical
+  SCHEDULED_PULL_OVERDUE: 'scheduled_pull_overdue',
+  RECONCILE_CONFLICT_OR_ERROR: 'reconcile_conflict_or_error',
+  RECONCILE_STALE: 'reconcile_stale',
+  SOLD_OUTPOST_ACTIVE_EBAY: 'sold_outpost_active_ebay',
+  EBAY_ACTIVE_ZERO_QTY: 'ebay_active_zero_qty',
+  EBAY_ACTIVE_NO_OUTPOST: 'ebay_active_no_outpost',
+  OUTPOST_LISTED_MISSING_ON_EBAY: 'outpost_listed_missing_on_ebay',
+  DUPLICATE_EXACT_LISTING_ID: 'duplicate_exact_listing_id',
+  DUPLICATE_EXACT_SKU: 'duplicate_exact_sku',
+  DUPLICATE_EXACT_CERT: 'duplicate_exact_cert',
+  DETECTION_RUN_FAILED: 'detection_run_failed',
+  // Warning
+  LISTED_WITHOUT_EBAY_ID: 'listed_without_ebay_id',
+  STATUS_MISMATCH_SOLD_ACTIVE: 'status_mismatch_sold_active',
+  STATUS_MISMATCH_LISTED_ENDED_OR_DRAFT: 'status_mismatch_listed_ended_or_draft',
+  STATUS_MISMATCH_AVAILABLE_WITH_LISTING_ID: 'status_mismatch_available_with_listing_id',
+  PRICE_BELOW_FLOOR: 'price_below_floor',
+  PRICE_ZERO_OR_MISSING: 'price_zero_or_missing',
+  CERT_UNVERIFIED_AGED: 'cert_unverified_aged',
+  CERT_OR_AUTH_RECONCILE_MISMATCH: 'cert_or_auth_reconcile_mismatch',
+  DUPLICATE_FUZZY_CANDIDATE: 'duplicate_fuzzy_candidate',
+  EBAY_REFRESH_TOKEN_EXPIRING: 'ebay_refresh_token_expiring',
+  EBAY_ANALYTICS_QUOTA_HIGH: 'ebay_analytics_quota_high',
+  EBAY_LAST_PULL_ERROR: 'ebay_last_pull_error',
+  // Info
+  MISSING_PACKAGE_WEIGHT_DIMS: 'missing_package_weight_dims',
+  MISSING_STORAGE_LOCATION: 'missing_storage_location',
+  AGING_LISTED_180D: 'aging_listed_180d',
+  AGING_LISTED_90D: 'aging_listed_90d',
+  MISSING_CERT_ON_SIGNED: 'missing_cert_on_signed',
+  MISSING_EBAY_TITLE: 'missing_ebay_title',
+  OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT: 'outpost_description_empty_ebay_present'
+});
+
+export const RULE_LABELS = Object.freeze({
+  [ATTENTION_RULES.SCHEDULED_PULL_OVERDUE]: 'Scheduled Pull Overdue',
+  [ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR]: 'Reconcile Conflict or Error',
+  [ATTENTION_RULES.RECONCILE_STALE]: 'Reconcile Run Stale',
+  [ATTENTION_RULES.SOLD_OUTPOST_ACTIVE_EBAY]: 'Sold in Outpost, Active on eBay',
+  [ATTENTION_RULES.EBAY_ACTIVE_ZERO_QTY]: 'Active on eBay with Zero Quantity',
+  [ATTENTION_RULES.EBAY_ACTIVE_NO_OUTPOST]: 'Active on eBay Without Outpost Record',
+  [ATTENTION_RULES.OUTPOST_LISTED_MISSING_ON_EBAY]: 'Listed in Outpost, Absent on eBay',
+  [ATTENTION_RULES.DUPLICATE_EXACT_LISTING_ID]: 'Exact Duplicate eBay Listing ID',
+  [ATTENTION_RULES.DUPLICATE_EXACT_SKU]: 'Exact Duplicate SKU',
+  [ATTENTION_RULES.DUPLICATE_EXACT_CERT]: 'Exact Duplicate Cert Number',
+  [ATTENTION_RULES.DETECTION_RUN_FAILED]: 'Detection Run Failed',
+  [ATTENTION_RULES.LISTED_WITHOUT_EBAY_ID]: 'Listed Without eBay Link IDs',
+  [ATTENTION_RULES.STATUS_MISMATCH_SOLD_ACTIVE]: 'Status Mismatch: Sold + Active',
+  [ATTENTION_RULES.STATUS_MISMATCH_LISTED_ENDED_OR_DRAFT]: 'Status Mismatch: Listed + Ended/Draft',
+  [ATTENTION_RULES.STATUS_MISMATCH_AVAILABLE_WITH_LISTING_ID]: 'Status Mismatch: Available with eBay ID',
+  [ATTENTION_RULES.PRICE_BELOW_FLOOR]: 'Price Below Floor',
+  [ATTENTION_RULES.PRICE_ZERO_OR_MISSING]: 'Price Zero or Missing',
+  [ATTENTION_RULES.CERT_UNVERIFIED_AGED]: 'Cert Unverified > 14 Days',
+  [ATTENTION_RULES.CERT_OR_AUTH_RECONCILE_MISMATCH]: 'Cert / Authenticator Mismatch',
+  [ATTENTION_RULES.DUPLICATE_FUZZY_CANDIDATE]: 'Fuzzy Duplicate Candidate',
+  [ATTENTION_RULES.EBAY_REFRESH_TOKEN_EXPIRING]: 'eBay Refresh Token Expiring',
+  [ATTENTION_RULES.EBAY_ANALYTICS_QUOTA_HIGH]: 'eBay Analytics Quota High',
+  [ATTENTION_RULES.EBAY_LAST_PULL_ERROR]: 'Last eBay Pull Error',
+  [ATTENTION_RULES.MISSING_PACKAGE_WEIGHT_DIMS]: 'Missing Package Weight / Dimensions',
+  [ATTENTION_RULES.MISSING_STORAGE_LOCATION]: 'Missing Storage Location',
+  [ATTENTION_RULES.AGING_LISTED_180D]: 'Listed > 180 Days',
+  [ATTENTION_RULES.AGING_LISTED_90D]: 'Listed > 90 Days',
+  [ATTENTION_RULES.MISSING_CERT_ON_SIGNED]: 'Missing Cert on Signed Item',
+  [ATTENTION_RULES.MISSING_EBAY_TITLE]: 'Missing eBay Title',
+  [ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT]: 'Outpost Description Empty, eBay Has One'
+});
+
+const GROUPED_MEMBER_RULES = new Set([
+  ATTENTION_RULES.MISSING_PACKAGE_WEIGHT_DIMS,
+  ATTENTION_RULES.MISSING_STORAGE_LOCATION,
+  ATTENTION_RULES.AGING_LISTED_180D,
+  ATTENTION_RULES.AGING_LISTED_90D,
+  ATTENTION_RULES.MISSING_CERT_ON_SIGNED,
+  ATTENTION_RULES.MISSING_EBAY_TITLE,
+  ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT
+]);
+
+const D1_ONLY_RULES = new Set([
+  ATTENTION_RULES.SCHEDULED_PULL_OVERDUE,
+  ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR,
+  ATTENTION_RULES.RECONCILE_STALE,
+  ATTENTION_RULES.DUPLICATE_EXACT_LISTING_ID,
+  ATTENTION_RULES.DUPLICATE_EXACT_SKU,
+  ATTENTION_RULES.DUPLICATE_EXACT_CERT,
+  ATTENTION_RULES.LISTED_WITHOUT_EBAY_ID,
+  ATTENTION_RULES.STATUS_MISMATCH_LISTED_ENDED_OR_DRAFT,
+  ATTENTION_RULES.STATUS_MISMATCH_AVAILABLE_WITH_LISTING_ID,
+  ATTENTION_RULES.PRICE_BELOW_FLOOR,
+  ATTENTION_RULES.PRICE_ZERO_OR_MISSING,
+  ATTENTION_RULES.CERT_UNVERIFIED_AGED,
+  ATTENTION_RULES.DUPLICATE_FUZZY_CANDIDATE,
+  ATTENTION_RULES.EBAY_REFRESH_TOKEN_EXPIRING,
+  ATTENTION_RULES.EBAY_ANALYTICS_QUOTA_HIGH,
+  ATTENTION_RULES.EBAY_LAST_PULL_ERROR,
+  ATTENTION_RULES.MISSING_PACKAGE_WEIGHT_DIMS,
+  ATTENTION_RULES.MISSING_STORAGE_LOCATION,
+  ATTENTION_RULES.AGING_LISTED_180D,
+  ATTENTION_RULES.AGING_LISTED_90D,
+  ATTENTION_RULES.MISSING_CERT_ON_SIGNED,
+  ATTENTION_RULES.MISSING_EBAY_TITLE
+]);
+
+const POST_PULL_EBAY_RULES = new Set([
+  ATTENTION_RULES.SOLD_OUTPOST_ACTIVE_EBAY,
+  ATTENTION_RULES.EBAY_ACTIVE_ZERO_QTY,
+  ATTENTION_RULES.EBAY_ACTIVE_NO_OUTPOST,
+  ATTENTION_RULES.OUTPOST_LISTED_MISSING_ON_EBAY,
+  ATTENTION_RULES.STATUS_MISMATCH_SOLD_ACTIVE,
+  ATTENTION_RULES.CERT_OR_AUTH_RECONCILE_MISMATCH
+]);
+
+const FULL_EBAY_RULES = new Set([
+  ...POST_PULL_EBAY_RULES,
+  ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT
+]);
+
+const UNCERTIFIED_AUTH_SET = new Set(['', 'none', 'raw', 'uncertified', 'n/a', 'na', 'unlabeled']);
+const ENDED_OR_DRAFT_STATUSES = new Set(['ended', 'draft', 'unsold', 'completed', 'out_of_stock', 'out of stock', 'unpublished']);
+const GROUP_SWITCH_THRESHOLD = 5;
+
+function safeJsonParse(raw, fallback = {}) {
+  if (raw && typeof raw === 'object') return raw;
+  if (!raw || typeof raw !== 'string') return fallback;
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : fallback;
+  } catch (_) {
+    return fallback;
+  }
+}
+
+function normTokenKey(raw) {
+  return String(raw || '').trim().toUpperCase();
+}
+
+function normTitleTokens(title) {
+  const tokens = String(title || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim()
+    .split(/\s+/)
+    .filter(Boolean);
+  return Array.from(new Set(tokens)).sort().join(' ');
+}
+
+function tokenOverlapRatio(a, b) {
+  const setA = new Set(String(a || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(t => t.length > 2));
+  const setB = new Set(String(b || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim().split(/\s+/).filter(t => t.length > 2));
+  if (setA.size === 0 || setB.size === 0) return 0;
+  let shared = 0;
+  for (const t of setA) if (setB.has(t)) shared++;
+  return shared / Math.min(setA.size, setB.size);
+}
+
+function levenshtein(a, b) {
+  const s = String(a || '');
+  const t = String(b || '');
+  if (s === t) return 0;
+  if (!s.length) return t.length;
+  if (!t.length) return s.length;
+  const dp = new Array(t.length + 1);
+  for (let j = 0; j <= t.length; j++) dp[j] = j;
+  for (let i = 1; i <= s.length; i++) {
+    let prev = i - 1;
+    dp[0] = i;
+    for (let j = 1; j <= t.length; j++) {
+      const tmp = dp[j];
+      const cost = s[i - 1] === t[j - 1] ? 0 : 1;
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost);
+      prev = tmp;
+    }
+  }
+  return dp[t.length];
+}
+
+function daysSince(rawDate, nowMs) {
+  if (!rawDate) return 0;
+  const parsed = parseUtcDate(rawDate);
+  if (!parsed) return 0;
+  return Math.max(0, Math.floor((nowMs - parsed.getTime()) / (24 * 60 * 60 * 1000)));
+}
+
+function isLiveActiveStatus(rawStatus) {
+  const norm = normalizeListingStatusForSnapshot(rawStatus);
+  return norm === 'active';
+}
+
+function extractAspectValue(aspects, aliases) {
+  if (!aspects || typeof aspects !== 'object') return null;
+  const aliasSet = new Set(aliases.map(a => a.toLowerCase()));
+  for (const [k, v] of Object.entries(aspects)) {
+    if (!aliasSet.has(String(k || '').trim().toLowerCase())) continue;
+    const val = Array.isArray(v) ? v[0] : v;
+    if (val != null && String(val).trim() !== '') return String(val).trim();
+  }
+  return null;
+}
+
+function buildCanonicalLookup(canonical) {
+  const byListingId = new Map();
+  const bySku = new Map();
+  const activeListings = Array.isArray(canonical?.activeListings) ? canonical.activeListings : [];
+  if (canonical?.rawByListingId instanceof Map) {
+    for (const [k, v] of canonical.rawByListingId.entries()) {
+      byListingId.set(String(k).trim(), v);
+    }
+  }
+  if (canonical?.rawBySku instanceof Map) {
+    for (const [k, v] of canonical.rawBySku.entries()) {
+      bySku.set(String(k).trim().toLowerCase(), v);
+    }
+  }
+  return { byListingId, bySku, activeListings };
+}
+
+function getLiveRecordForItem(lookup, item) {
+  if (!lookup) return null;
+  const lid = String(item.ebay_listing_id || '').trim();
+  const invSku = String(item.ebay_inventory_sku || '').trim().toLowerCase();
+  const sku = String(item.sku || '').trim().toLowerCase();
+  return (lid && lookup.byListingId.get(lid))
+    || (invSku && lookup.bySku.get(invSku))
+    || (sku && lookup.bySku.get(sku))
+    || null;
+}
+
+function isBundlePair(a, b) {
+  return (a.bundle_parent_id && a.bundle_parent_id === b.id) ||
+    (b.bundle_parent_id && b.bundle_parent_id === a.id);
+}
+
+/**
+ * Pure rule evaluator: converts loaded D1 + optional canonical eBay state into
+ * candidate attention findings plus the set of evaluated rule IDs.
+ */
+export function evaluateAttentionRules({
+  items = [],
+  sales = [],
+  syncSettings = null,
+  latestReconcileRun = null,
+  reconcileItems = [],
+  oauthToken = null,
+  analyticsQuota = null,
+  canonical = null,
+  canonicalError = null,
+  mode = 'full',
+  nowMs = Date.now()
+}) {
+  const findings = [];
+  const evaluatedRules = new Set();
+  const hasCanonical = Boolean(canonical && !canonicalError);
+
+  const salesByItem = new Map();
+  for (const s of sales) {
+    if (s?.item_id && !salesByItem.has(s.item_id)) salesByItem.set(s.item_id, s);
+  }
+
+  const lookup = hasCanonical ? buildCanonicalLookup(canonical) : null;
+  const listedItems = items.filter(it => it.status === 'Listed');
+  const activeOrAvailable = items.filter(it => it.status === 'Listed' || it.status === 'Available');
+
+  const pushFinding = (f) => findings.push(f);
+
+  // ------------------------------------------------------------------
+  // 1. PIPELINE HEALTH RULES
+  // ------------------------------------------------------------------
+  if (mode === 'full' || mode === 'd1_only' || mode === 'post_pull') {
+    // Scheduled pull overdue
+    evaluatedRules.add(ATTENTION_RULES.SCHEDULED_PULL_OVERDUE);
+    const autoSyncOn = Boolean(Number(syncSettings?.ebay_auto_sync || 0));
+    if (autoSyncOn) {
+      const intervalM = Math.max(5, Number(syncSettings?.ebay_sync_interval_m || 30));
+      const thresholdM = (2 * intervalM) + 15;
+      const lastSyncIso = syncSettings?.last_ebay_sync_at ? toIsoUtc(syncSettings.last_ebay_sync_at) : null;
+      const lastSyncDate = lastSyncIso ? parseUtcDate(lastSyncIso) : null;
+      const ageM = lastSyncDate ? (nowMs - lastSyncDate.getTime()) / 60000 : Infinity;
+      if (!lastSyncDate || ageM > thresholdM) {
+        const ageDisplay = Number.isFinite(ageM) ? `${Math.round(ageM)} min` : 'never';
+        pushFinding({
+          rule: ATTENTION_RULES.SCHEDULED_PULL_OVERDUE,
+          severity: 'critical',
+          fingerprint: `pipeline:${ATTENTION_RULES.SCHEDULED_PULL_OVERDUE}`,
+          item_id: null,
+          title: `Scheduled Pull overdue (${ageDisplay} since last success, threshold ${thresholdM} min)`,
+          evidence: {
+            ebay_auto_sync: 1,
+            interval_minutes: intervalM,
+            overdue_threshold_minutes: thresholdM,
+            last_ebay_sync_at: lastSyncIso,
+            elapsed_minutes: Number.isFinite(ageM) ? Math.round(ageM) : null,
+            last_ebay_sync_status: syncSettings?.last_ebay_sync_status || null,
+            clears_when: 'Next successful Pull from eBay completes or Scheduled Pull is turned off.'
+          }
+        });
+      }
+    }
+
+    // Last pull error / partial
+    evaluatedRules.add(ATTENTION_RULES.EBAY_LAST_PULL_ERROR);
+    const lastPullStatus = String(syncSettings?.last_ebay_sync_status || '').toLowerCase();
+    if (lastPullStatus === 'failed' || lastPullStatus === 'partial') {
+      pushFinding({
+        rule: ATTENTION_RULES.EBAY_LAST_PULL_ERROR,
+        severity: 'warning',
+        fingerprint: `pipeline:${ATTENTION_RULES.EBAY_LAST_PULL_ERROR}`,
+        item_id: null,
+        title: `Last Pull from eBay ended with status "${lastPullStatus}"`,
+        evidence: {
+          last_ebay_sync_status: lastPullStatus,
+          last_ebay_sync_error: syncSettings?.last_ebay_sync_error || null,
+          last_ebay_sync_at: syncSettings?.last_ebay_sync_at ? toIsoUtc(syncSettings.last_ebay_sync_at) : null,
+          clears_when: 'Next Pull from eBay succeeds with zero item errors.'
+        }
+      });
+    }
+
+    // Reconcile conflict or error
+    evaluatedRules.add(ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR);
+    if (latestReconcileRun) {
+      const conflicts = Number(latestReconcileRun.conflict_count || 0);
+      const errors = Number(latestReconcileRun.error_count || 0);
+      if (conflicts > 0 || errors > 0) {
+        pushFinding({
+          rule: ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR,
+          severity: 'critical',
+          fingerprint: `pipeline:${ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR}`,
+          item_id: null,
+          title: `Latest Reconcile run has ${conflicts} conflict(s) and ${errors} error(s)`,
+          evidence: {
+            run_id: latestReconcileRun.id,
+            completed_at: toIsoUtc(latestReconcileRun.completed_at || latestReconcileRun.started_at),
+            conflict_count: conflicts,
+            error_count: errors,
+            source: 'reconcile',
+            clears_when: 'A newer Reconcile run completes with 0 conflicts and 0 errors.'
+          }
+        });
+      }
+    }
+
+    // Reconcile stale (> 48h while listed items exist)
+    evaluatedRules.add(ATTENTION_RULES.RECONCILE_STALE);
+    if (listedItems.length > 0) {
+      const runIso = latestReconcileRun ? toIsoUtc(latestReconcileRun.completed_at || latestReconcileRun.started_at) : null;
+      const runDate = runIso ? parseUtcDate(runIso) : null;
+      const ageHours = runDate ? (nowMs - runDate.getTime()) / 3600000 : Infinity;
+      if (!runDate || ageHours > 48) {
+        pushFinding({
+          rule: ATTENTION_RULES.RECONCILE_STALE,
+          severity: 'critical',
+          fingerprint: `pipeline:${ATTENTION_RULES.RECONCILE_STALE}`,
+          item_id: null,
+          title: runDate
+            ? `Reconcile stale (${Math.round(ageHours)}h since last run)`
+            : 'Reconcile has never run while listed items exist',
+          evidence: {
+            last_run_id: latestReconcileRun?.id || null,
+            last_run_at: runIso,
+            elapsed_hours: Number.isFinite(ageHours) ? Math.round(ageHours * 10) / 10 : null,
+            threshold_hours: 48,
+            listed_items_count: listedItems.length,
+            source: 'reconcile',
+            clears_when: 'Run Reconcile completes successfully within 48 hours.'
+          }
+        });
+      }
+    }
+
+    // OAuth refresh token expiry (< 30 days)
+    evaluatedRules.add(ATTENTION_RULES.EBAY_REFRESH_TOKEN_EXPIRING);
+    if (oauthToken?.refresh_token_exp) {
+      const expIso = toIsoUtc(oauthToken.refresh_token_exp);
+      const expDate = expIso ? parseUtcDate(expIso) : null;
+      if (expDate) {
+        const daysLeft = Math.floor((expDate.getTime() - nowMs) / (24 * 60 * 60 * 1000));
+        if (daysLeft <= 30) {
+          pushFinding({
+            rule: ATTENTION_RULES.EBAY_REFRESH_TOKEN_EXPIRING,
+            severity: 'warning',
+            fingerprint: `pipeline:${ATTENTION_RULES.EBAY_REFRESH_TOKEN_EXPIRING}`,
+            item_id: null,
+            title: `eBay refresh token expires in ${Math.max(0, daysLeft)} day(s)`,
+            evidence: {
+              refresh_token_exp: expIso,
+              days_until_expiry: daysLeft,
+              threshold_days: 30,
+              ebay_username: oauthToken.ebay_username || null,
+              clears_when: 'Disconnect and reconnect eBay in Settings > Integrations.'
+            }
+          });
+        }
+      }
+    }
+
+    // Analytics quota > 80%
+    evaluatedRules.add(ATTENTION_RULES.EBAY_ANALYTICS_QUOTA_HIGH);
+    if (analyticsQuota && Number(analyticsQuota.daily_limit) > 0) {
+      const used = Number(analyticsQuota.used || 0);
+      const limit = Number(analyticsQuota.daily_limit);
+      const pct = (used / limit) * 100;
+      if (pct > 80) {
+        pushFinding({
+          rule: ATTENTION_RULES.EBAY_ANALYTICS_QUOTA_HIGH,
+          severity: 'warning',
+          fingerprint: `pipeline:${ATTENTION_RULES.EBAY_ANALYTICS_QUOTA_HIGH}`,
+          item_id: null,
+          title: `eBay Analytics API usage high (${used}/${limit}, ${Math.round(pct)}%)`,
+          evidence: {
+            used,
+            daily_limit: limit,
+            remaining: Number(analyticsQuota.remaining ?? Math.max(0, limit - used)),
+            usage_pct: Math.round(pct * 10) / 10,
+            resets_at: analyticsQuota.resets_at || null,
+            clears_when: 'Daily quota resets at midnight Pacific Time (below 80% used).'
+          }
+        });
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // 2. MISMATCH & CANONICAL EBAY RULES
+  // ------------------------------------------------------------------
+  const liveActiveByListingId = new Map();
+  if (hasCanonical) {
+    for (const a of lookup.activeListings) {
+      const lid = String(a?.listing_id || '').trim();
+      if (lid && isLiveActiveStatus(a.status)) {
+        liveActiveByListingId.set(lid, a);
+      }
+    }
+
+    evaluatedRules.add(ATTENTION_RULES.SOLD_OUTPOST_ACTIVE_EBAY);
+    evaluatedRules.add(ATTENTION_RULES.EBAY_ACTIVE_ZERO_QTY);
+    evaluatedRules.add(ATTENTION_RULES.EBAY_ACTIVE_NO_OUTPOST);
+    evaluatedRules.add(ATTENTION_RULES.OUTPOST_LISTED_MISSING_ON_EBAY);
+    evaluatedRules.add(ATTENTION_RULES.STATUS_MISMATCH_SOLD_ACTIVE);
+    evaluatedRules.add(ATTENTION_RULES.CERT_OR_AUTH_RECONCILE_MISMATCH);
+
+    const outpostByListingId = new Map();
+    for (const it of items) {
+      const lid = String(it.ebay_listing_id || '').trim();
+      if (lid) outpostByListingId.set(lid, it);
+    }
+
+    // eBay active listing with no Outpost record + zero quantity check
+    for (const [lid, listing] of liveActiveByListingId.entries()) {
+      const qty = Number(listing.quantity ?? 0);
+      if (qty === 0) {
+        pushFinding({
+          rule: ATTENTION_RULES.EBAY_ACTIVE_ZERO_QTY,
+          severity: 'critical',
+          fingerprint: `item:${ATTENTION_RULES.EBAY_ACTIVE_ZERO_QTY}:${lid}`,
+          item_id: outpostByListingId.get(lid)?.id || null,
+          title: `eBay listing #${lid} is Active with quantity 0`,
+          evidence: {
+            ebay_listing_id: lid,
+            sku: listing.sku || null,
+            ebay_title: listing.title || null,
+            ebay_price: listing.price != null ? Number(listing.price) : null,
+            ebay_status: listing.status || null,
+            quantity: qty,
+            safeguard: 'Review only. Never invent a sale, price, or date.',
+            clears_when: 'Listing quantity becomes > 0 or listing ends on eBay.'
+          }
+        });
+      }
+      if (!outpostByListingId.has(lid)) {
+        pushFinding({
+          rule: ATTENTION_RULES.EBAY_ACTIVE_NO_OUTPOST,
+          severity: 'critical',
+          fingerprint: `ebay:${ATTENTION_RULES.EBAY_ACTIVE_NO_OUTPOST}:${lid}`,
+          item_id: null,
+          title: `Active eBay listing #${lid} has no Outpost record`,
+          evidence: {
+            ebay_listing_id: lid,
+            sku: listing.sku || null,
+            ebay_title: listing.title || null,
+            ebay_price: listing.price != null ? Number(listing.price) : null,
+            ebay_status: listing.status || null,
+            clears_when: 'Link this listing ID to an Outpost item or end the listing on eBay.'
+          }
+        });
+      }
+    }
+
+    // Outpost Listed with ebay_listing_id absent from live canonical eBay fetch
+    for (const it of listedItems) {
+      const lid = String(it.ebay_listing_id || '').trim();
+      if (!lid) continue;
+      if (!liveActiveByListingId.has(lid)) {
+        const rawRec = getLiveRecordForItem(lookup, it);
+        const activeFallback = rawRec?.activeListing || null;
+        pushFinding({
+          rule: ATTENTION_RULES.OUTPOST_LISTED_MISSING_ON_EBAY,
+          severity: 'critical',
+          fingerprint: `item:${ATTENTION_RULES.OUTPOST_LISTED_MISSING_ON_EBAY}:${it.id}`,
+          item_id: it.id,
+          title: `${it.sku || it.id}: Listed in Outpost but listing #${lid} absent from active eBay`,
+          evidence: {
+            sku: it.sku || null,
+            item_name: it.item_name || null,
+            ebay_listing_id: lid,
+            outpost_price: it.current_list_price != null ? Number(it.current_list_price) : null,
+            ebay_status: activeFallback?.status || 'NOT_FOUND',
+            ebay_title: activeFallback?.title || null,
+            ebay_price: activeFallback?.price != null ? Number(activeFallback.price) : null,
+            safeguard: 'Review only. Confirm real sale data or ended status before changing.',
+            clears_when: 'Listing returns to Active on eBay or Outpost status is updated after review.'
+          }
+        });
+      }
+    }
+
+    // Sold items: live active on eBay => Critical; local-only Sold + Active => Warning
+    for (const it of items) {
+      if (it.status !== 'Sold') continue;
+      const lid = String(it.ebay_listing_id || '').trim();
+      const liveMatch = lid ? liveActiveByListingId.get(lid) : null;
+      const sale = salesByItem.get(it.id) || null;
+      if (liveMatch) {
+        pushFinding({
+          rule: ATTENTION_RULES.SOLD_OUTPOST_ACTIVE_EBAY,
+          severity: 'critical',
+          fingerprint: `item:${ATTENTION_RULES.SOLD_OUTPOST_ACTIVE_EBAY}:${it.id}`,
+          item_id: it.id,
+          title: `${it.sku || it.id}: Sold in Outpost but listing #${lid} is Active on eBay`,
+          evidence: {
+            sku: it.sku || null,
+            item_name: it.item_name || null,
+            ebay_listing_id: lid,
+            ebay_title: liveMatch.title || null,
+            ebay_price: liveMatch.price != null ? Number(liveMatch.price) : null,
+            sale_id: sale?.id || null,
+            sale_date: sale?.sale_date || it.date_sold || null,
+            gross_sale_price: sale?.gross_sale_price ?? it.actual_sell_price ?? null,
+            ebay_order_id: sale?.ebay_order_id || null,
+            safeguard: 'Double-sell risk. Review on eBay Seller Hub immediately.',
+            clears_when: 'Listing is ended on eBay or Outpost status is corrected.'
+          }
+        });
+      } else if (String(it.listing_status || '').trim().toLowerCase() === 'active') {
+        pushFinding({
+          rule: ATTENTION_RULES.STATUS_MISMATCH_SOLD_ACTIVE,
+          severity: 'warning',
+          fingerprint: `item:${ATTENTION_RULES.STATUS_MISMATCH_SOLD_ACTIVE}:${it.id}`,
+          item_id: it.id,
+          title: `${it.sku || it.id}: Sold in Outpost with stale local listing_status "Active"`,
+          evidence: {
+            sku: it.sku || null,
+            item_name: it.item_name || null,
+            status: it.status,
+            listing_status: it.listing_status,
+            ebay_listing_id: lid || null,
+            sale_id: sale?.id || null,
+            sale_platform: sale?.platform || null,
+            sale_date: sale?.sale_date || it.date_sold || null,
+            gross_sale_price: sale?.gross_sale_price ?? it.actual_sell_price ?? null,
+            ebay_order_id: sale?.ebay_order_id || null,
+            live_ebay_active: false,
+            record_class: sale?.ebay_order_id ? 'order_backed_stale_status' : 'unlinked_sale_stale_status',
+            clears_when: 'Verify not live on eBay and update local listing_status to Sold or Ended.'
+          }
+        });
+      }
+    }
+
+    // Cert / Authenticator mismatch vs canonical eBay aspects (review only, no edits)
+    for (const it of listedItems) {
+      const rawRec = getLiveRecordForItem(lookup, it);
+      if (!rawRec || (!rawRec.liveInventory && !rawRec.liveOffer)) continue;
+      const ebayState = buildEbayComparableState(rawRec.liveInventory, rawRec.liveOffer, rawRec.activeListing);
+      const ebayCert = extractAspectValue(ebayState.aspects, ['certification number', 'cert number', 'certificate number', 'cert #']) || ebayState.cert_number || null;
+      const ebayAuthRaw = extractAspectValue(ebayState.aspects, ['autograph authentication', 'authentication', 'authenticator']) || ebayState.authenticator || null;
+      const opCert = it.cert_number ? normTokenKey(it.cert_number) : '';
+      const ebCert = ebayCert ? normTokenKey(ebayCert) : '';
+      const opAuth = normalizeAuthenticatorForSnapshot(it.authenticator) || '';
+      const ebAuth = normalizeAuthenticatorForSnapshot(ebayAuthRaw) || '';
+
+      const certDiff = Boolean(opCert && ebCert && opCert !== ebCert);
+      const authDiff = Boolean(opAuth && ebAuth && !UNCERTIFIED_AUTH_SET.has(opAuth.toLowerCase()) && opAuth.toLowerCase() !== ebAuth.toLowerCase());
+      if (certDiff || authDiff) {
+        pushFinding({
+          rule: ATTENTION_RULES.CERT_OR_AUTH_RECONCILE_MISMATCH,
+          severity: 'warning',
+          fingerprint: `item:${ATTENTION_RULES.CERT_OR_AUTH_RECONCILE_MISMATCH}:${it.id}`,
+          item_id: it.id,
+          title: `${it.sku || it.id}: Cert/authenticator mismatch between Outpost and eBay`,
+          evidence: {
+            sku: it.sku || null,
+            item_name: it.item_name || null,
+            ebay_listing_id: it.ebay_listing_id || null,
+            outpost_cert: it.cert_number || null,
+            ebay_cert: ebayCert || null,
+            outpost_authenticator: it.authenticator || null,
+            ebay_authenticator: ebayAuthRaw || null,
+            cert_diff: certDiff,
+            auth_diff: authDiff,
+            source: 'reconcile',
+            safeguard: 'Review only. Verify physical hologram before editing either side.',
+            clears_when: 'Outpost and eBay aspects agree on normalized authenticator and cert number.'
+          }
+        });
+      }
+    }
+  } else if (reconcileItems.length > 0 && mode === 'd1_only') {
+    // Do NOT add CERT_OR_AUTH_RECONCILE_MISMATCH to evaluatedRules in d1_only mode,
+    // so canonical-sourced mismatches are never falsely auto-resolved when eBay fetch is skipped.
+    for (const ri of reconcileItems) {
+      const diffObj = safeJsonParse(ri.diff_json, {});
+      const fields = Array.isArray(diffObj.three_way_fields) ? diffObj.three_way_fields : (Array.isArray(diffObj.fields) ? diffObj.fields : []);
+      const certField = fields.find(f => f.field === 'cert_number' && f.outcome && f.outcome !== 'no_changes');
+      const authField = fields.find(f => f.field === 'authenticator' && f.outcome && f.outcome !== 'no_changes');
+      if (certField || authField) {
+        pushFinding({
+          rule: ATTENTION_RULES.CERT_OR_AUTH_RECONCILE_MISMATCH,
+          severity: 'warning',
+          fingerprint: `item:${ATTENTION_RULES.CERT_OR_AUTH_RECONCILE_MISMATCH}:${ri.item_id}`,
+          item_id: ri.item_id,
+          title: `${ri.sku_snapshot || ri.item_id}: Cert/authenticator mismatch in latest Reconcile`,
+          evidence: {
+            sku: ri.sku_snapshot || null,
+            item_name: ri.title_snapshot || null,
+            ebay_listing_id: ri.ebay_listing_id || null,
+            outpost_cert: certField?.outpost_value ?? null,
+            ebay_cert: certField?.ebay_value ?? null,
+            outpost_authenticator: authField?.outpost_value ?? null,
+            ebay_authenticator: authField?.ebay_value ?? null,
+            source: 'reconcile',
+            safeguard: 'Review only. Verify physical hologram before editing either side.',
+            clears_when: 'Outpost and eBay aspects agree on normalized authenticator and cert number.'
+          }
+        });
+      }
+    }
+  }
+
+  // Local status mismatches (do not require canonical fetch)
+  evaluatedRules.add(ATTENTION_RULES.STATUS_MISMATCH_LISTED_ENDED_OR_DRAFT);
+  evaluatedRules.add(ATTENTION_RULES.STATUS_MISMATCH_AVAILABLE_WITH_LISTING_ID);
+  for (const it of items) {
+    const ls = String(it.listing_status || '').trim().toLowerCase();
+    if (it.status === 'Listed' && ENDED_OR_DRAFT_STATUSES.has(ls)) {
+      pushFinding({
+        rule: ATTENTION_RULES.STATUS_MISMATCH_LISTED_ENDED_OR_DRAFT,
+        severity: 'warning',
+        fingerprint: `item:${ATTENTION_RULES.STATUS_MISMATCH_LISTED_ENDED_OR_DRAFT}:${it.id}`,
+        item_id: it.id,
+        title: `${it.sku || it.id}: Status Listed but listing_status is "${it.listing_status}"`,
+        evidence: {
+          sku: it.sku || null,
+          item_name: it.item_name || null,
+          status: it.status,
+          listing_status: it.listing_status,
+          ebay_listing_id: it.ebay_listing_id || null,
+          clears_when: 'Resolve item status and listing_status mismatch.'
+        }
+      });
+    }
+    if (it.status === 'Available' && String(it.ebay_listing_id || '').trim() !== '') {
+      pushFinding({
+        rule: ATTENTION_RULES.STATUS_MISMATCH_AVAILABLE_WITH_LISTING_ID,
+        severity: 'warning',
+        fingerprint: `item:${ATTENTION_RULES.STATUS_MISMATCH_AVAILABLE_WITH_LISTING_ID}:${it.id}`,
+        item_id: it.id,
+        title: `${it.sku || it.id}: Status Available while linked to eBay listing #${it.ebay_listing_id}`,
+        evidence: {
+          sku: it.sku || null,
+          item_name: it.item_name || null,
+          status: it.status,
+          listing_status: it.listing_status || null,
+          ebay_listing_id: it.ebay_listing_id,
+          clears_when: 'Transition item to Listed or clear stale ebay_listing_id.'
+        }
+      });
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // 3. EXACT & FUZZY DUPLICATE RULES (full & d1_only)
+  // ------------------------------------------------------------------
+  if (mode === 'full' || mode === 'd1_only') {
+    evaluatedRules.add(ATTENTION_RULES.DUPLICATE_EXACT_LISTING_ID);
+    evaluatedRules.add(ATTENTION_RULES.DUPLICATE_EXACT_SKU);
+    evaluatedRules.add(ATTENTION_RULES.DUPLICATE_EXACT_CERT);
+    evaluatedRules.add(ATTENTION_RULES.DUPLICATE_FUZZY_CANDIDATE);
+
+    const exactPairKeys = new Set();
+    const recordExactGroup = (rule, field, groups) => {
+      for (const [val, groupItems] of groups.entries()) {
+        if (groupItems.length < 2) continue;
+        // Exclude pure bundle parent/child tie for listing_id
+        if (field === 'ebay_listing_id' && groupItems.length === 2 && isBundlePair(groupItems[0], groupItems[1])) {
+          continue;
+        }
+        for (let i = 0; i < groupItems.length; i++) {
+          for (let j = i + 1; j < groupItems.length; j++) {
+            const pairKey = [groupItems[i].id, groupItems[j].id].sort().join('::');
+            exactPairKeys.add(pairKey);
+          }
+        }
+        pushFinding({
+          rule,
+          severity: 'critical',
+          fingerprint: `dup:exact:${field}:${val}`,
+          item_id: groupItems[0].id,
+          title: `Duplicate ${field} "${val}" across ${groupItems.length} items`,
+          evidence: {
+            field,
+            normalized_value: val,
+            items: groupItems.map(x => ({
+              item_id: x.id,
+              sku: x.sku || null,
+              item_name: x.item_name || null,
+              status: x.status,
+              ebay_listing_id: x.ebay_listing_id || null,
+              cert_number: x.cert_number || null
+            })),
+            clears_when: `Ensure fewer than 2 items share ${field} "${val}".`
+          }
+        });
+      }
+    };
+
+    const lidGroups = new Map();
+    const skuGroups = new Map();
+    const certGroups = new Map();
+    for (const it of items) {
+      const lid = normTokenKey(it.ebay_listing_id);
+      const sku = normTokenKey(it.sku);
+      const cert = normTokenKey(it.cert_number);
+      if (lid) {
+        if (!lidGroups.has(lid)) lidGroups.set(lid, []);
+        lidGroups.get(lid).push(it);
+      }
+      if (sku) {
+        if (!skuGroups.has(sku)) skuGroups.set(sku, []);
+        skuGroups.get(sku).push(it);
+      }
+      if (cert) {
+        if (!certGroups.has(cert)) certGroups.set(cert, []);
+        certGroups.get(cert).push(it);
+      }
+    }
+
+    recordExactGroup(ATTENTION_RULES.DUPLICATE_EXACT_LISTING_ID, 'ebay_listing_id', lidGroups);
+    recordExactGroup(ATTENTION_RULES.DUPLICATE_EXACT_SKU, 'sku', skuGroups);
+    recordExactGroup(ATTENTION_RULES.DUPLICATE_EXACT_CERT, 'cert_number', certGroups);
+
+    // Fuzzy duplicate candidates (never auto-merged; labeled candidate only)
+    for (let i = 0; i < items.length; i++) {
+      for (let j = i + 1; j < items.length; j++) {
+        const a = items[i];
+        const b = items[j];
+        if (isBundlePair(a, b)) continue;
+        // Skip pairs where both are terminal (Sold/Returned)
+        const aDone = a.status === 'Sold' || a.status === 'Returned';
+        const bDone = b.status === 'Sold' || b.status === 'Returned';
+        if (aDone && bDone) continue;
+
+        const pairKey = [a.id, b.id].sort().join('::');
+        if (exactPairKeys.has(pairKey)) continue;
+
+        const authA = (normalizeAuthenticatorForSnapshot(a.authenticator) || '').toLowerCase();
+        const authB = (normalizeAuthenticatorForSnapshot(b.authenticator) || '').toLowerCase();
+        const sameAuth = authA === authB;
+        const tokA = normTitleTokens(a.item_name);
+        const tokB = normTitleTokens(b.item_name);
+        const certA = normTokenKey(a.cert_number);
+        const certB = normTokenKey(b.cert_number);
+        const bothVerifiedDiffCert = Boolean(certA && certB && certA !== certB && a.cert_verified && b.cert_verified);
+
+        let reason = null;
+        if (tokA && tokA === tokB && sameAuth && !bothVerifiedDiffCert) {
+          reason = 'same_normalized_title_and_authenticator';
+        } else if (
+          certA && certB && certA !== certB &&
+          certA.length >= 5 && certA.length === certB.length &&
+          certA.slice(0, 5) === certB.slice(0, 5) &&
+          sameAuth &&
+          levenshtein(certA, certB) <= 2 &&
+          tokenOverlapRatio(a.item_name, b.item_name) >= 0.5
+        ) {
+          reason = 'similar_cert_prefix_and_title';
+        }
+
+        if (reason) {
+          const [first, second] = [a, b].sort((x, y) => String(x.id).localeCompare(String(y.id)));
+          pushFinding({
+            rule: ATTENTION_RULES.DUPLICATE_FUZZY_CANDIDATE,
+            severity: 'warning',
+            fingerprint: `dup:fuzzy:${first.id}:${second.id}`,
+            item_id: first.id,
+            title: `Fuzzy duplicate candidate: ${first.sku || first.id} and ${second.sku || second.id}`,
+            evidence: {
+              candidate_only: true,
+              never_auto_merge: true,
+              match_reason: reason,
+              pair: [
+                {
+                  item_id: first.id,
+                  sku: first.sku || null,
+                  item_name: first.item_name || null,
+                  status: first.status,
+                  authenticator: first.authenticator || null,
+                  cert_number: first.cert_number || null,
+                  ebay_listing_id: first.ebay_listing_id || null,
+                  current_list_price: first.current_list_price != null ? Number(first.current_list_price) : null
+                },
+                {
+                  item_id: second.id,
+                  sku: second.sku || null,
+                  item_name: second.item_name || null,
+                  status: second.status,
+                  authenticator: second.authenticator || null,
+                  cert_number: second.cert_number || null,
+                  ebay_listing_id: second.ebay_listing_id || null,
+                  current_list_price: second.current_list_price != null ? Number(second.current_list_price) : null
+                }
+              ],
+              clears_when: 'Verify whether these are distinct units; dismiss with reason if distinct.'
+            }
+          });
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // 4. WARNING ITEM-LEVEL RULES (full & d1_only)
+  // ------------------------------------------------------------------
+  if (mode === 'full' || mode === 'd1_only') {
+    evaluatedRules.add(ATTENTION_RULES.LISTED_WITHOUT_EBAY_ID);
+    evaluatedRules.add(ATTENTION_RULES.PRICE_BELOW_FLOOR);
+    evaluatedRules.add(ATTENTION_RULES.PRICE_ZERO_OR_MISSING);
+    evaluatedRules.add(ATTENTION_RULES.CERT_UNVERIFIED_AGED);
+
+    for (const it of listedItems) {
+      const lid = String(it.ebay_listing_id || '').trim();
+      const offerId = String(it.ebay_offer_id || '').trim();
+      const invSku = String(it.ebay_inventory_sku || '').trim();
+      const sku = String(it.sku || '').trim();
+      if (!lid || !offerId || (!invSku && !sku)) {
+        const missing = [];
+        if (!lid) missing.push('ebay_listing_id');
+        if (!offerId) missing.push('ebay_offer_id');
+        if (!invSku && !sku) missing.push('sku');
+        pushFinding({
+          rule: ATTENTION_RULES.LISTED_WITHOUT_EBAY_ID,
+          severity: 'warning',
+          fingerprint: `item:${ATTENTION_RULES.LISTED_WITHOUT_EBAY_ID}:${it.id}`,
+          item_id: it.id,
+          title: `${it.sku || it.id}: Listed without ${missing.join(', ')}`,
+          evidence: {
+            sku: it.sku || null,
+            item_name: it.item_name || null,
+            status: it.status,
+            listing_status: it.listing_status || null,
+            current_list_price: it.current_list_price != null ? Number(it.current_list_price) : 0,
+            missing_fields: missing,
+            clears_when: 'Link eBay listing ID, offer ID, and SKU, or update item status.'
+          }
+        });
+      }
+
+      const cert = String(it.cert_number || '').trim();
+      const verified = Boolean(Number(it.cert_verified || 0));
+      const daysListed = daysSince(it.date_listed || it.created_at, nowMs);
+      if (cert && !verified && daysListed > 14) {
+        pushFinding({
+          rule: ATTENTION_RULES.CERT_UNVERIFIED_AGED,
+          severity: 'warning',
+          fingerprint: `item:${ATTENTION_RULES.CERT_UNVERIFIED_AGED}:${it.id}`,
+          item_id: it.id,
+          title: `${it.sku || it.id}: Cert ${cert} unverified (${daysListed} days listed)`,
+          evidence: {
+            sku: it.sku || null,
+            item_name: it.item_name || null,
+            authenticator: it.authenticator || null,
+            cert_number: cert,
+            cert_verified: false,
+            days_listed: daysListed,
+            threshold_days: 14,
+            clears_when: 'Mark cert_verified after confirming the physical hologram with the authenticator.'
+          }
+        });
+      }
+    }
+
+    for (const it of activeOrAvailable) {
+      const price = it.current_list_price != null && it.current_list_price !== '' ? Number(it.current_list_price) : 0;
+      const floor = resolveItemEffectiveFloor(it);
+      if (!(Number.isFinite(price) && price > 0)) {
+        pushFinding({
+          rule: ATTENTION_RULES.PRICE_ZERO_OR_MISSING,
+          severity: 'warning',
+          fingerprint: `item:${ATTENTION_RULES.PRICE_ZERO_OR_MISSING}:${it.id}`,
+          item_id: it.id,
+          title: `${it.sku || it.id}: ${it.status} item has ${price === 0 ? '$0.00' : 'missing'} list price`,
+          evidence: {
+            sku: it.sku || null,
+            item_name: it.item_name || null,
+            status: it.status,
+            current_list_price: Number.isFinite(price) ? price : null,
+            floor_price: floor,
+            clears_when: 'Set current_list_price above $0.00.'
+          }
+        });
+      } else if (floor != null && floor > 0 && price < floor) {
+        const shortfall = Math.round((floor - price) * 100) / 100;
+        pushFinding({
+          rule: ATTENTION_RULES.PRICE_BELOW_FLOOR,
+          severity: 'warning',
+          fingerprint: `item:${ATTENTION_RULES.PRICE_BELOW_FLOOR}:${it.id}`,
+          item_id: it.id,
+          title: `${it.sku || it.id}: Listed at $${price.toFixed(2)}, below floor $${floor.toFixed(2)} (-$${shortfall.toFixed(2)})`,
+          evidence: {
+            sku: it.sku || null,
+            item_name: it.item_name || null,
+            status: it.status,
+            ebay_listing_id: it.ebay_listing_id || null,
+            price,
+            floor,
+            shortfall,
+            clears_when: 'Raise price to at least the floor or lower floor; dismissed items reopen on later price cut or floor raise.'
+          }
+        });
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // 5. INFO RULES (grouped + mode-switching)
+    // ------------------------------------------------------------------
+    evaluatedRules.add(ATTENTION_RULES.MISSING_PACKAGE_WEIGHT_DIMS);
+    evaluatedRules.add(ATTENTION_RULES.MISSING_STORAGE_LOCATION);
+    evaluatedRules.add(ATTENTION_RULES.AGING_LISTED_180D);
+    evaluatedRules.add(ATTENTION_RULES.AGING_LISTED_90D);
+    evaluatedRules.add(ATTENTION_RULES.MISSING_CERT_ON_SIGNED);
+    evaluatedRules.add(ATTENTION_RULES.MISSING_EBAY_TITLE);
+
+    const missingPkgRows = [];
+    const missingStorageRows = [];
+    const aging180Rows = [];
+    const aging90Rows = [];
+    const missingCertRows = [];
+    const missingEbayTitleRows = [];
+
+    for (const it of listedItems) {
+      const attrs = parseAttributesObject(it.attributes).value || {};
+      const weight = Number(attrs.weight_oz || 0);
+      const hasDims = Number(attrs.pkg_length_in || 0) > 0 && Number(attrs.pkg_width_in || 0) > 0 && Number(attrs.pkg_height_in || 0) > 0;
+      if (!(weight > 0) || !hasDims) {
+        missingPkgRows.push({
+          item_id: it.id,
+          sku: it.sku || null,
+          item_name: it.item_name || null,
+          missing_weight: !(weight > 0),
+          missing_dimensions: !hasDims
+        });
+      }
+      if (!String(it.storage_location || '').trim()) {
+        missingStorageRows.push({
+          item_id: it.id,
+          sku: it.sku || null,
+          item_name: it.item_name || null
+        });
+      }
+      const daysListed = daysSince(it.date_listed || it.created_at, nowMs);
+      const agingRow = {
+        item_id: it.id,
+        sku: it.sku || null,
+        item_name: it.item_name || null,
+        days_listed: daysListed,
+        price: it.current_list_price != null ? Number(it.current_list_price) : null,
+        floor: resolveItemEffectiveFloor(it),
+        views_30d: it.total_page_views_30d != null ? Number(it.total_page_views_30d) : null,
+        impressions_30d: it.total_impressions_30d != null ? Number(it.total_impressions_30d) : null
+      };
+      if (daysListed > 180) {
+        aging180Rows.push(agingRow);
+      } else if (daysListed > 90) {
+        aging90Rows.push(agingRow);
+      }
+
+      const authStr = String(it.authenticator || '').trim();
+      const hasCert = String(it.cert_number || '').trim() !== '';
+      if (authStr && !UNCERTIFIED_AUTH_SET.has(authStr.toLowerCase()) && !hasCert) {
+        missingCertRows.push({
+          item_id: it.id,
+          sku: it.sku || null,
+          item_name: it.item_name || null,
+          authenticator: authStr
+        });
+      }
+
+      if (!String(attrs.ebay_title || '').trim()) {
+        missingEbayTitleRows.push({
+          item_id: it.id,
+          sku: it.sku || null,
+          item_name: it.item_name || null,
+          ebay_listing_id: it.ebay_listing_id || null
+        });
+      }
+    }
+
+    if (missingPkgRows.length > 0) {
+      pushFinding({
+        rule: ATTENTION_RULES.MISSING_PACKAGE_WEIGHT_DIMS,
+        severity: 'info',
+        fingerprint: `group:${ATTENTION_RULES.MISSING_PACKAGE_WEIGHT_DIMS}`,
+        item_id: null,
+        title: `${missingPkgRows.length} Listed item(s) missing package weight or dimensions`,
+        evidence: {
+          grouped: true,
+          count: missingPkgRows.length,
+          bulk_edit_supported: true,
+          items: missingPkgRows,
+          clears_when: 'Populate weight_oz and pkg_length_in/width/height on Listed items.'
+        }
+      });
+    }
+
+    if (missingStorageRows.length > 0) {
+      pushFinding({
+        rule: ATTENTION_RULES.MISSING_STORAGE_LOCATION,
+        severity: 'info',
+        fingerprint: `group:${ATTENTION_RULES.MISSING_STORAGE_LOCATION}`,
+        item_id: null,
+        title: `${missingStorageRows.length} Listed item(s) missing storage location`,
+        evidence: {
+          grouped: true,
+          count: missingStorageRows.length,
+          bulk_edit_supported: true,
+          items: missingStorageRows,
+          clears_when: 'Populate storage_location on Listed items.'
+        }
+      });
+    }
+
+    if (aging180Rows.length > 0) {
+      aging180Rows.sort((a, b) => b.days_listed - a.days_listed);
+      pushFinding({
+        rule: ATTENTION_RULES.AGING_LISTED_180D,
+        severity: 'info',
+        fingerprint: `group:${ATTENTION_RULES.AGING_LISTED_180D}`,
+        item_id: null,
+        title: `${aging180Rows.length} Listed item(s) aged over 180 days`,
+        evidence: {
+          grouped: true,
+          threshold_days: 180,
+          count: aging180Rows.length,
+          items: aging180Rows,
+          clears_when: 'Review pricing/relisting or sell items older than 180 days.'
+        }
+      });
+    }
+
+    if (aging90Rows.length > 0) {
+      aging90Rows.sort((a, b) => b.days_listed - a.days_listed);
+      pushFinding({
+        rule: ATTENTION_RULES.AGING_LISTED_90D,
+        severity: 'info',
+        fingerprint: `group:${ATTENTION_RULES.AGING_LISTED_90D}`,
+        item_id: null,
+        title: `${aging90Rows.length} Listed item(s) aged 91 to 180 days`,
+        evidence: {
+          grouped: true,
+          threshold_days: 90,
+          count: aging90Rows.length,
+          items: aging90Rows,
+          clears_when: 'Review pricing/relisting or sell items aged 91 to 180 days.'
+        }
+      });
+    }
+
+    // Mode-switching rules (per-item when < 5, grouped when >= 5)
+    if (missingCertRows.length >= GROUP_SWITCH_THRESHOLD) {
+      pushFinding({
+        rule: ATTENTION_RULES.MISSING_CERT_ON_SIGNED,
+        severity: 'info',
+        fingerprint: `group:${ATTENTION_RULES.MISSING_CERT_ON_SIGNED}`,
+        item_id: null,
+        title: `${missingCertRows.length} signed Listed item(s) missing cert number`,
+        evidence: {
+          grouped: true,
+          mode: 'grouped',
+          count: missingCertRows.length,
+          items: missingCertRows,
+          clears_when: 'Populate cert_number on signed items.'
+        }
+      });
+    } else {
+      for (const row of missingCertRows) {
+        pushFinding({
+          rule: ATTENTION_RULES.MISSING_CERT_ON_SIGNED,
+          severity: 'info',
+          fingerprint: `item:${ATTENTION_RULES.MISSING_CERT_ON_SIGNED}:${row.item_id}`,
+          item_id: row.item_id,
+          title: `${row.sku || row.item_id}: Missing cert number (${row.authenticator})`,
+          evidence: {
+            mode: 'per_item',
+            ...row,
+            clears_when: 'Populate cert_number on this signed item.'
+          }
+        });
+      }
+    }
+
+    if (missingEbayTitleRows.length >= GROUP_SWITCH_THRESHOLD) {
+      pushFinding({
+        rule: ATTENTION_RULES.MISSING_EBAY_TITLE,
+        severity: 'info',
+        fingerprint: `group:${ATTENTION_RULES.MISSING_EBAY_TITLE}`,
+        item_id: null,
+        title: `${missingEbayTitleRows.length} Listed item(s) missing eBay Title`,
+        evidence: {
+          grouped: true,
+          mode: 'grouped',
+          count: missingEbayTitleRows.length,
+          items: missingEbayTitleRows,
+          clears_when: 'Populate attributes.ebay_title on Listed items.'
+        }
+      });
+    } else {
+      for (const row of missingEbayTitleRows) {
+        pushFinding({
+          rule: ATTENTION_RULES.MISSING_EBAY_TITLE,
+          severity: 'info',
+          fingerprint: `item:${ATTENTION_RULES.MISSING_EBAY_TITLE}:${row.item_id}`,
+          item_id: row.item_id,
+          title: `${row.sku || row.item_id}: Missing eBay Title`,
+          evidence: {
+            mode: 'per_item',
+            ...row,
+            clears_when: 'Populate attributes.ebay_title on this item.'
+          }
+        });
+      }
+    }
+  }
+
+  // Empty Outpost description while eBay has one (requires canonical fetch)
+  if (mode === 'full' && hasCanonical) {
+    evaluatedRules.add(ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT);
+    const descRows = [];
+    for (const it of listedItems) {
+      const attrs = parseAttributesObject(it.attributes).value || {};
+      const outpostDesc = String(attrs.ebay_description || '').trim();
+      if (outpostDesc) continue;
+      const rawRec = getLiveRecordForItem(lookup, it);
+      if (!rawRec || (!rawRec.liveInventory && !rawRec.liveOffer)) continue;
+      const ebayState = buildEbayComparableState(rawRec.liveInventory, rawRec.liveOffer, rawRec.activeListing);
+      const ebayDesc = String(ebayState.description || '').trim();
+      if (ebayDesc) {
+        descRows.push({
+          item_id: it.id,
+          sku: it.sku || null,
+          item_name: it.item_name || null,
+          ebay_listing_id: it.ebay_listing_id || null,
+          ebay_description_length: ebayDesc.length
+        });
+      }
+    }
+    if (descRows.length >= GROUP_SWITCH_THRESHOLD) {
+      pushFinding({
+        rule: ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT,
+        severity: 'info',
+        fingerprint: `group:${ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT}`,
+        item_id: null,
+        title: `${descRows.length} Listed item(s) have empty Outpost description while eBay has one`,
+        evidence: {
+          grouped: true,
+          mode: 'grouped',
+          count: descRows.length,
+          items: descRows,
+          clears_when: 'Pull description from eBay or populate attributes.ebay_description.'
+        }
+      });
+    } else {
+      for (const row of descRows) {
+        pushFinding({
+          rule: ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT,
+          severity: 'info',
+          fingerprint: `item:${ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT}:${row.item_id}`,
+          item_id: row.item_id,
+          title: `${row.sku || row.item_id}: Outpost description empty while eBay has one`,
+          evidence: {
+            mode: 'per_item',
+            ...row,
+            clears_when: 'Pull description from eBay or populate attributes.ebay_description.'
+          }
+        });
+      }
+    }
+  }
+
+  return { findings, evaluatedRules };
+}
+
+/**
+ * Atomically wakes any snoozed attention items whose snoozed_until has passed,
+ * writing an attention_reopened sync_audit row for every woken item.
+ */
+export async function wakeExpiredSnoozes(db, userId, actor = 'system_job') {
+  if (!db || !userId) return [];
+  const res = await db.prepare(`
+    SELECT * FROM attention_items
+    WHERE user_id = ? AND status = 'snoozed' AND snoozed_until IS NOT NULL AND datetime(snoozed_until) <= datetime('now')
+  `).bind(userId).all();
+  const expired = res?.results || [];
+  if (expired.length === 0) return [];
+
+  const stmts = [];
+  const wokenIds = [];
+  for (const row of expired) {
+    const opId = createOperationId('attwake');
+    stmts.push(
+      db.prepare(`
+        UPDATE attention_items
+        SET status = 'open',
+            snoozed_until = NULL,
+            updated_at = datetime('now')
+        WHERE id = ? AND user_id = ? AND status = 'snoozed'
+      `).bind(row.id, userId)
+    );
+    stmts.push(
+      buildAuditStatement(db, {
+        operation_id: opId,
+        phase: 'single',
+        user_id: userId,
+        item_id: row.item_id || null,
+        actor,
+        operation: SYNC_OPERATIONS.ATTENTION_REOPENED,
+        direction: 'local_only',
+        route: 'wakeExpiredSnoozes',
+        changes: [{ field: 'status', before: 'snoozed', after: 'open' }],
+        result: 'applied',
+        reversible: false,
+        irreversible_reason: 'Automatic snooze expiration wakeup.',
+        notes: `Snooze expired (${row.snoozed_until}) for ${row.rule} (${row.id}).`
+      })
+    );
+    wokenIds.push(row.id);
+  }
+  await db.batch(stmts);
+  return wokenIds;
+}
+
+/**
+ * Future notification hook attachment point (email via SEND_EMAIL, push, SMS).
+ * Intentionally a no-op in v1 (in-app Attention Queue only).
+ */
+export async function onAttentionRunCompleted(_payload) {
+  return { delivered: false, channel: 'in_app_only' };
+}
+
+/**
+ * Executes a detection pass, persists detection_runs telemetry, reconciles
+ * attention_items with idempotent fingerprints + audit rows, and invokes
+ * the notification hook stub.
+ */
+export async function runAttentionDetection(env, userId, options = {}) {
+  const db = env?.DB;
+  if (!db) throw new Error('Database binding unavailable');
+
+  const trigger = ['nightly', 'manual', 'post_pull'].includes(options.trigger) ? options.trigger : 'manual';
+  const actor = options.actor || (trigger === 'nightly' ? 'system_job' : 'jon_ui');
+  const mode = ['full', 'd1_only', 'post_pull'].includes(options.mode) ? options.mode : 'full';
+  const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  const startedAtIso = new Date(nowMs).toISOString().replace(/\.000Z$/, 'Z');
+  const runId = `det_${crypto.randomUUID()}`;
+  const errors = [];
+  let subrequestCount = 0;
+
+  // 1. Wake expired snoozes atomically with audit before evaluating
+  await wakeExpiredSnoozes(db, userId, actor);
+
+  // 2. Load D1 datasets (single batch)
+  const [itemsRes, salesRes, syncRes, recRunRes, oauthRes, existingAttRes] = await db.batch([
+    db.prepare('SELECT * FROM auction_items WHERE user_id = ?').bind(userId),
+    db.prepare('SELECT * FROM auction_sales WHERE user_id = ?').bind(userId),
+    db.prepare('SELECT * FROM outpost_sync_settings WHERE user_id = ?').bind(userId),
+    db.prepare('SELECT * FROM sync_reconcile_runs WHERE user_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1').bind(userId),
+    db.prepare('SELECT user_id, ebay_user_id, ebay_username, refresh_token_exp FROM ebay_oauth_tokens WHERE user_id = ? LIMIT 1').bind(userId),
+    db.prepare('SELECT * FROM attention_items WHERE user_id = ?').bind(userId)
+  ]);
+
+  const items = itemsRes?.results || [];
+  const sales = salesRes?.results || [];
+  const syncSettings = syncRes?.results?.[0] || null;
+  const latestReconcileRun = recRunRes?.results?.[0] || null;
+  const oauthToken = oauthRes?.results?.[0] || null;
+  const existingRows = existingAttRes?.results || [];
+
+  let reconcileItems = [];
+  if (latestReconcileRun?.id) {
+    const riRes = await db.prepare(
+      'SELECT item_id, sku_snapshot, title_snapshot, ebay_listing_id, outcome, diff_json FROM sync_reconcile_items WHERE run_id = ? AND user_id = ?'
+    ).bind(latestReconcileRun.id, userId).all().catch(() => ({ results: [] }));
+    reconcileItems = riRes?.results || [];
+  }
+
+  let analyticsQuota = null;
+  try {
+    analyticsQuota = options.preloadedQuota ?? await getEbayAnalyticsQuota(env, userId);
+  } catch (qErr) {
+    errors.push({ stage: 'analytics_quota', message: qErr?.message || 'Quota query failed' });
+  }
+
+  // 3. Canonical eBay fetch (reuse preloadedCanonical when available, never fallback!)
+  let canonical = options.preloadedCanonical || null;
+  let canonicalError = null;
+  if (mode === 'full' && !canonical) {
+    try {
+      let accessToken = options.accessToken || null;
+      if (!accessToken) {
+        const { getEbayUserToken } = await import('../api/ebay/tokenHelper.js');
+        subrequestCount++;
+        accessToken = await getEbayUserToken(env, userId);
+      }
+      canonical = await fetchCanonicalInventorySnapshots(env, accessToken, { strict: true });
+      subrequestCount += Number(canonical?.stats?.subrequests || 0);
+    } catch (e) {
+      canonicalError = e;
+      errors.push({
+        stage: 'canonical_ebay_fetch',
+        message: e?.message || 'Canonical eBay fetch failed',
+        status_code: e?.statusCode || null
+      });
+    }
+  }
+
+  // 4. Evaluate rules
+  const { findings, evaluatedRules } = evaluateAttentionRules({
+    items,
+    sales,
+    syncSettings,
+    latestReconcileRun,
+    reconcileItems,
+    oauthToken,
+    analyticsQuota,
+    canonical,
+    canonicalError,
+    mode,
+    nowMs
+  });
+
+  // If canonical fetch or any stage failed, open/update critical detection_run_failed
+  evaluatedRules.add(ATTENTION_RULES.DETECTION_RUN_FAILED);
+  if (errors.length > 0) {
+    findings.push({
+      rule: ATTENTION_RULES.DETECTION_RUN_FAILED,
+      severity: 'critical',
+      fingerprint: `pipeline:${ATTENTION_RULES.DETECTION_RUN_FAILED}`,
+      item_id: null,
+      title: `Detection run encountered ${errors.length} error(s)`,
+      evidence: {
+        run_id: runId,
+        trigger,
+        mode,
+        errors,
+        clears_when: 'Next detection run completes with zero errors.'
+      }
+    });
+  }
+
+  // 5. Reconcile findings against existing attention_items
+  const existingByFp = new Map();
+  for (const row of existingRows) {
+    existingByFp.set(String(row.fingerprint), row);
+  }
+  const firedByFp = new Map();
+  for (const f of findings) {
+    firedByFp.set(f.fingerprint, f);
+  }
+
+  const stmts = [];
+  let itemsOpened = 0;
+  let itemsUpdated = 0;
+  let itemsAutoResolved = 0;
+  const newlyOpenedCritical = [];
+  const reopenedCritical = [];
+
+  for (const f of findings) {
+    const existing = existingByFp.get(f.fingerprint);
+    if (!existing) {
+      const id = `att_${crypto.randomUUID()}`;
+      const evJson = JSON.stringify(f.evidence || {});
+      stmts.push(
+        db.prepare(`
+          INSERT INTO attention_items (
+            id, user_id, rule, severity, fingerprint, item_id, title, evidence_json,
+            status, first_seen_at, last_seen_at, occurrence_count,
+            created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', datetime('now'), datetime('now'), 1, datetime('now'), datetime('now'))
+        `).bind(id, userId, f.rule, f.severity, f.fingerprint, f.item_id || null, f.title, evJson)
+      );
+      itemsOpened++;
+      if (f.severity === 'critical') newlyOpenedCritical.push({ id, rule: f.rule, title: f.title });
+      continue;
+    }
+
+    const prevEvidence = safeJsonParse(existing.evidence_json, {});
+    const mergedEvidence = { ...(f.evidence || {}) };
+
+    // Edge case #1: Preserve dismiss_snapshot on dismissed price_below_floor items
+    if (existing.status === 'dismissed' && f.rule === ATTENTION_RULES.PRICE_BELOW_FLOOR) {
+      const snap = prevEvidence.dismiss_snapshot || null;
+      const curPrice = Number(f.evidence?.price);
+      const curFloor = Number(f.evidence?.floor);
+      const shouldReopen = Boolean(
+        snap &&
+        Number.isFinite(curPrice) &&
+        Number.isFinite(curFloor) &&
+        (
+          (Number.isFinite(Number(snap.price)) && curPrice < Number(snap.price)) ||
+          (Number.isFinite(Number(snap.floor)) && curFloor > Number(snap.floor))
+        )
+      );
+
+      if (shouldReopen) {
+        const reopenReason = curPrice < Number(snap.price)
+          ? `Price cut from $${Number(snap.price).toFixed(2)} to $${curPrice.toFixed(2)} after dismissal.`
+          : `Floor raised from $${Number(snap.floor).toFixed(2)} to $${curFloor.toFixed(2)} after dismissal.`;
+        delete mergedEvidence.dismiss_snapshot;
+        stmts.push(
+          db.prepare(`
+            UPDATE attention_items
+            SET status = 'open',
+                severity = ?,
+                title = ?,
+                evidence_json = ?,
+                last_seen_at = datetime('now'),
+                occurrence_count = occurrence_count + 1,
+                dismissed_reason = NULL,
+                dismissed_by = NULL,
+                resolved_at = NULL,
+                resolution_evidence = NULL,
+                updated_at = datetime('now')
+            WHERE id = ? AND user_id = ?
+          `).bind(f.severity, f.title, JSON.stringify(mergedEvidence), existing.id, userId)
+        );
+        stmts.push(
+          buildAuditStatement(db, {
+            operation_id: createOperationId('attreop'),
+            phase: 'single',
+            user_id: userId,
+            item_id: f.item_id || null,
+            actor,
+            operation: SYNC_OPERATIONS.ATTENTION_REOPENED,
+            direction: 'local_only',
+            route: `attention:${trigger}`,
+            changes: [{ field: 'status', before: 'dismissed', after: 'open' }],
+            result: 'applied',
+            reversible: false,
+            irreversible_reason: 'Automatic reopen after price cut or floor raise.',
+            notes: reopenReason
+          })
+        );
+        itemsUpdated++;
+        continue;
+      }
+
+      // Preserve dismiss_snapshot in place without reopening!
+      if (snap) mergedEvidence.dismiss_snapshot = snap;
+      stmts.push(
+        db.prepare(`
+          UPDATE attention_items
+          SET severity = ?,
+              title = ?,
+              evidence_json = ?,
+              last_seen_at = datetime('now'),
+              occurrence_count = occurrence_count + 1,
+              updated_at = datetime('now')
+          WHERE id = ? AND user_id = ?
+        `).bind(f.severity, f.title, JSON.stringify(mergedEvidence), existing.id, userId)
+      );
+      itemsUpdated++;
+      continue;
+    }
+
+    // Other dismissed items stay dismissed while refreshing last_seen_at & occurrence_count
+    if (existing.status === 'dismissed') {
+      stmts.push(
+        db.prepare(`
+          UPDATE attention_items
+          SET severity = ?,
+              title = ?,
+              evidence_json = ?,
+              last_seen_at = datetime('now'),
+              occurrence_count = occurrence_count + 1,
+              updated_at = datetime('now')
+          WHERE id = ? AND user_id = ?
+        `).bind(f.severity, f.title, JSON.stringify(mergedEvidence), existing.id, userId)
+      );
+      itemsUpdated++;
+      continue;
+    }
+
+    // Edge case #3: Audit grouped member removals (e.g. Lehman sets storage_location: 29 -> 28)
+    if (GROUPED_MEMBER_RULES.has(f.rule) && Array.isArray(prevEvidence.items) && Array.isArray(mergedEvidence.items)) {
+      const nextIds = new Set(mergedEvidence.items.map(x => String(x.item_id || '')));
+      const clearedMembers = prevEvidence.items.filter(x => x.item_id && !nextIds.has(String(x.item_id)));
+      if (clearedMembers.length > 0) {
+        const resEv = {
+          run_id: runId,
+          rule: f.rule,
+          previous_count: prevEvidence.items.length,
+          new_count: mergedEvidence.items.length,
+          cleared_members: clearedMembers.map(m => ({
+            item_id: m.item_id,
+            sku: m.sku || null,
+            item_name: m.item_name || null
+          })),
+          cleared_at: new Date(nowMs).toISOString().replace(/\.000Z$/, 'Z')
+        };
+        mergedEvidence.last_member_cleared = resEv;
+        stmts.push(
+          buildAuditStatement(db, {
+            operation_id: createOperationId('attclr'),
+            phase: 'single',
+            user_id: userId,
+            item_id: clearedMembers.length === 1 ? clearedMembers[0].item_id : null,
+            sku_snapshot: clearedMembers.length === 1 ? (clearedMembers[0].sku || null) : null,
+            title_snapshot: clearedMembers.length === 1 ? (clearedMembers[0].item_name || null) : `${clearedMembers.length} cleared`,
+            actor,
+            operation: SYNC_OPERATIONS.ATTENTION_MEMBER_CLEARED,
+            direction: 'local_only',
+            route: `attention:${trigger}`,
+            changes: [{
+              field: f.rule,
+              before: { count: prevEvidence.items.length },
+              after: { count: mergedEvidence.items.length, cleared: resEv.cleared_members }
+            }],
+            result: 'applied',
+            reversible: false,
+            irreversible_reason: 'Recorded when members clear out of a grouped Attention rule.',
+            notes: `Cleared ${clearedMembers.length} item(s) from ${f.rule} (${prevEvidence.items.length} -> ${mergedEvidence.items.length}).`
+          })
+        );
+      }
+    }
+
+    // Previously resolved item recurring -> reopen to open
+    if (existing.status === 'resolved') {
+      stmts.push(
+        db.prepare(`
+          UPDATE attention_items
+          SET status = 'open',
+              severity = ?,
+              title = ?,
+              evidence_json = ?,
+              last_seen_at = datetime('now'),
+              occurrence_count = occurrence_count + 1,
+              resolved_at = NULL,
+              resolution_evidence = NULL,
+              updated_at = datetime('now')
+          WHERE id = ? AND user_id = ?
+        `).bind(f.severity, f.title, JSON.stringify(mergedEvidence), existing.id, userId)
+      );
+      stmts.push(
+        buildAuditStatement(db, {
+          operation_id: createOperationId('attrec'),
+          phase: 'single',
+          user_id: userId,
+          item_id: f.item_id || null,
+          actor,
+          operation: SYNC_OPERATIONS.ATTENTION_REOPENED,
+          direction: 'local_only',
+          route: `attention:${trigger}`,
+          changes: [{ field: 'status', before: 'resolved', after: 'open' }],
+          result: 'applied',
+          reversible: false,
+          irreversible_reason: 'Condition recurred during detection run.',
+          notes: `Condition ${f.rule} recurred (run ${runId}).`
+        })
+      );
+      itemsUpdated++;
+      if (f.severity === 'critical') reopenedCritical.push({ id: existing.id, rule: f.rule, title: f.title });
+      continue;
+    }
+
+    // Existing open or snoozed item -> idempotent in-place update
+    stmts.push(
+      db.prepare(`
+        UPDATE attention_items
+        SET severity = ?,
+            title = ?,
+            evidence_json = ?,
+            last_seen_at = datetime('now'),
+            occurrence_count = occurrence_count + 1,
+            updated_at = datetime('now')
+        WHERE id = ? AND user_id = ?
+      `).bind(f.severity, f.title, JSON.stringify(mergedEvidence), existing.id, userId)
+    );
+    itemsUpdated++;
+  }
+
+  // Auto-resolve ONLY evaluated rules whose fingerprint did NOT fire in this run.
+  // Also handles Edge case #4: fingerprint mode transitions (per-item <-> grouped) cleanly resolve old rows!
+  for (const existing of existingRows) {
+    if (existing.status !== 'open' && existing.status !== 'snoozed') continue;
+    if (!evaluatedRules.has(existing.rule)) continue;
+    if (firedByFp.has(existing.fingerprint)) continue;
+
+    // Detect mode transition reason for missing_cert_on_signed / missing_ebay_title / description
+    const sameRuleFired = findings.filter(f => f.rule === existing.rule);
+    let reason = `Condition cleared during ${trigger} detection run ${runId}.`;
+    if (sameRuleFired.length > 0) {
+      const oldMode = existing.fingerprint.startsWith('group:') ? 'grouped' : 'per_item';
+      const newMode = sameRuleFired[0].fingerprint.startsWith('group:') ? 'grouped' : 'per_item';
+      if (oldMode !== newMode) {
+        reason = `Mode transition (${oldMode} -> ${newMode}) during run ${runId}.`;
+      }
+    }
+
+    const resEvidence = {
+      run_id: runId,
+      trigger,
+      rule: existing.rule,
+      fingerprint: existing.fingerprint,
+      cleared_reason: reason,
+      resolved_at: new Date(nowMs).toISOString().replace(/\.000Z$/, 'Z')
+    };
+
+    stmts.push(
+      db.prepare(`
+        UPDATE attention_items
+        SET status = 'resolved',
+            snoozed_until = NULL,
+            resolved_at = datetime('now'),
+            resolution_evidence = ?,
+            updated_at = datetime('now')
+        WHERE id = ? AND user_id = ?
+      `).bind(JSON.stringify(resEvidence), existing.id, userId)
+    );
+    stmts.push(
+      buildAuditStatement(db, {
+        operation_id: createOperationId('attres'),
+        phase: 'single',
+        user_id: userId,
+        item_id: existing.item_id || null,
+        actor,
+        operation: SYNC_OPERATIONS.ATTENTION_AUTO_RESOLVED,
+        direction: 'local_only',
+        route: `attention:${trigger}`,
+        changes: [{ field: 'status', before: existing.status, after: 'resolved' }],
+        result: 'applied',
+        reversible: false,
+        irreversible_reason: 'Automatic resolution when detection rule verifiably clears.',
+        notes: reason
+      })
+    );
+    itemsAutoResolved++;
+  }
+
+  // Persist detection_runs telemetry row
+  stmts.push(
+    db.prepare(`
+      INSERT INTO detection_runs (
+        run_id, user_id, trigger, started_at, completed_at,
+        rules_evaluated, items_opened, items_updated, items_auto_resolved,
+        errors_json, subrequest_count
+      ) VALUES (?, ?, ?, ?, datetime('now'), ?, ?, ?, ?, ?, ?)
+    `).bind(
+      runId,
+      userId,
+      trigger,
+      startedAtIso,
+      evaluatedRules.size,
+      itemsOpened,
+      itemsUpdated,
+      itemsAutoResolved,
+      JSON.stringify(errors),
+      subrequestCount
+    )
+  );
+
+  // Chunk batch execution safely under D1 limits
+  const BATCH_CHUNK = 80;
+  for (let i = 0; i < stmts.length; i += BATCH_CHUNK) {
+    await db.batch(stmts.slice(i, i + BATCH_CHUNK));
+  }
+
+  const runSummary = {
+    run_id: runId,
+    trigger,
+    mode,
+    started_at: startedAtIso,
+    completed_at: new Date().toISOString().replace(/\.000Z$/, 'Z'),
+    rules_evaluated: evaluatedRules.size,
+    items_opened: itemsOpened,
+    items_updated: itemsUpdated,
+    items_auto_resolved: itemsAutoResolved,
+    errors,
+    subrequest_count: subrequestCount
+  };
+
+  // Future notification hook (no-op in v1)
+  await onAttentionRunCompleted({
+    userId,
+    runId,
+    trigger,
+    newlyOpenedCritical,
+    reopenedCritical
+  });
+
+  return runSummary;
+}
+
+/**
+ * Loads counts, oldest critical item, latest detection run, and hydrated items list.
+ */
+export async function getAttentionQueue(db, userId, filters = {}) {
+  const statusFilter = String(filters.status || 'open').toLowerCase();
+  const severityFilter = String(filters.severity || 'all').toLowerCase();
+  const ruleFilter = String(filters.rule || '').trim();
+  const itemIdFilter = String(filters.item_id || '').trim();
+
+  const [allRowsRes, latestRunRes, itemsMetaRes] = await db.batch([
+    db.prepare(`
+      SELECT * FROM attention_items
+      WHERE user_id = ?
+      ORDER BY
+        CASE severity WHEN 'critical' THEN 1 WHEN 'warning' THEN 2 ELSE 3 END ASC,
+        first_seen_at ASC
+    `).bind(userId),
+    db.prepare('SELECT * FROM detection_runs WHERE user_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1').bind(userId),
+    db.prepare('SELECT id, sku, item_name, ebay_listing_id, status, listing_status FROM auction_items WHERE user_id = ?').bind(userId)
+  ]);
+
+  const allRows = allRowsRes?.results || [];
+  const metaMap = new Map();
+  for (const m of (itemsMetaRes?.results || [])) metaMap.set(m.id, m);
+
+  const counts = {
+    open_total: 0,
+    critical: 0,
+    warning: 0,
+    info: 0,
+    snoozed: 0,
+    dismissed: 0,
+    resolved: 0,
+    by_rule: {}
+  };
+  let oldestCritical = null;
+
+  for (const row of allRows) {
+    if (row.status === 'open') {
+      counts.open_total++;
+      if (row.severity === 'critical') {
+        counts.critical++;
+        if (!oldestCritical) {
+          oldestCritical = {
+            id: row.id,
+            rule: row.rule,
+            title: row.title,
+            item_id: row.item_id || null,
+            first_seen_at: toIsoUtc(row.first_seen_at)
+          };
+        }
+      } else if (row.severity === 'warning') {
+        counts.warning++;
+      } else {
+        counts.info++;
+      }
+      counts.by_rule[row.rule] = (counts.by_rule[row.rule] || 0) + 1;
+    } else if (row.status === 'snoozed') {
+      counts.snoozed++;
+    } else if (row.status === 'dismissed') {
+      counts.dismissed++;
+    } else if (row.status === 'resolved') {
+      counts.resolved++;
+    }
+  }
+
+  const hydrated = allRows
+    .filter(r => statusFilter === 'all' || r.status === statusFilter)
+    .filter(r => severityFilter === 'all' || r.severity === severityFilter)
+    .filter(r => !ruleFilter || r.rule === ruleFilter)
+    .filter(r => !itemIdFilter || r.item_id === itemIdFilter)
+    .map(r => {
+      const meta = r.item_id ? metaMap.get(r.item_id) : null;
+      return {
+        ...r,
+        rule_label: RULE_LABELS[r.rule] || r.rule,
+        evidence: safeJsonParse(r.evidence_json, {}),
+        resolution_evidence: r.resolution_evidence ? safeJsonParse(r.resolution_evidence, null) : null,
+        first_seen_at: toIsoUtc(r.first_seen_at),
+        last_seen_at: toIsoUtc(r.last_seen_at),
+        snoozed_until: toIsoUtc(r.snoozed_until),
+        resolved_at: toIsoUtc(r.resolved_at),
+        created_at: toIsoUtc(r.created_at),
+        updated_at: toIsoUtc(r.updated_at),
+        sku: meta?.sku || null,
+        item_name: meta?.item_name || null,
+        ebay_listing_id: meta?.ebay_listing_id || null
+      };
+    });
+
+  const rawRun = latestRunRes?.results?.[0] || null;
+  const latestRun = rawRun ? {
+    ...rawRun,
+    started_at: toIsoUtc(rawRun.started_at),
+    completed_at: toIsoUtc(rawRun.completed_at),
+    errors: safeJsonParse(rawRun.errors_json, [])
+  } : null;
+
+  return {
+    items: hydrated,
+    counts,
+    oldest_critical: oldestCritical,
+    latest_run: latestRun
+  };
+}

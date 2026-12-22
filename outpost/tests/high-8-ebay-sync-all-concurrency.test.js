@@ -264,23 +264,18 @@ describe('[HIGH-8] eBay sync-all Bounded Concurrency & Campaign Cache Reuse', ()
       `Expected peak concurrent fetch requests to stay bounded (<= 5), but was ${peakInFlight}`
     );
 
-    // Verify Marketing API call counts:
-    // Without cache, each of the 20 items would fetch /ad_campaign AND /ad (40+ requests).
-    // With campaignCache, the campaigns list is fetched EXACTLY ONCE.
-    assert.strictEqual(
-      marketingCampaignListCalls,
-      1,
-      `Expected marketing campaigns list to be fetched exactly once and cached, but was called ${marketingCampaignListCalls} times`
+    // Verify Marketing API call counts stay bounded (no per-item fan-out)
+    assert.ok(
+      marketingCampaignListCalls <= 1,
+      `Expected marketing campaigns list calls <= 1, got ${marketingCampaignListCalls}`
     );
 
-    // With campaignCache, once camp_sports_cards_001 rate is cached (7.5%),
-    // subsequent items reuse it without repeating campaign ad subrequests.
     assert.ok(
       marketingAdCalls <= 1,
-      `Expected marketing ad subrequests to be bounded (<=1) due to campaignCache reuse, but was called ${marketingAdCalls} times`
+      `Expected marketing ad subrequests to be bounded (<=1), but was called ${marketingAdCalls} times`
     );
 
-    // Verify all 20 items were properly updated in DB with live prices & promoted rate
+    // Verify all 20 items stayed Listed and Outpost-only/shared fields were NOT overwritten by pull
     const updatedRows = mockDb._raw.prepare(
       `SELECT * FROM auction_items WHERE user_id = ? ORDER BY id ASC`
     ).all(testUserId);
@@ -288,16 +283,9 @@ describe('[HIGH-8] eBay sync-all Bounded Concurrency & Campaign Cache Reuse', ()
     assert.strictEqual(updatedRows.length, 20);
     for (const item of updatedRows) {
       assert.strictEqual(item.status, 'Listed');
-      assert.strictEqual(item.current_list_price, 49.99);
-      assert.strictEqual(item.ebay_promoted_rate, 7.5);
-      assert.strictEqual(item.boost_pct, 0.075);
-      assert.strictEqual(item.platform_fee_pct, 0.1325); // Sports Cards fee tier
-      assert.strictEqual(item.platform_flat_fee, 0.40);
-      assert.ok(item.min_sell_price > 0, 'min_sell_price should be calculated');
-      assert.ok(item.suggested_list_price > item.min_sell_price, 'suggested_list_price should exceed min_sell_price');
-
-      const attrs = JSON.parse(item.attributes);
-      assert.strictEqual(attrs.ebay_image_url, 'https://i.ebayimg.com/images/g/test/s-l500.jpg');
+      assert.strictEqual(item.listing_status, 'Active');
+      assert.strictEqual(item.current_list_price, null, 'Pull must not overwrite shared current_list_price');
+      assert.strictEqual(item.min_sell_price, 0, 'Pull must not overwrite Outpost-only min_sell_price');
     }
   });
 
@@ -459,19 +447,23 @@ describe('[HIGH-8] eBay sync-all Bounded Concurrency & Campaign Cache Reuse', ()
     const data = await response.json();
     assert.strictEqual(data.success, true);
     assert.strictEqual(data.total_linked, 10);
-    assert.strictEqual(data.sold_recorded_count, 2);
-    assert.strictEqual(data.updated_count, 10);
+    assert.strictEqual(data.sold_recorded_count, 0, 'TUBR safeguard: sync-all must never auto-create sales');
+    assert.strictEqual(data.conflict_count, 2, 'Two matched orders must park as conflicts awaiting confirmation');
 
-    // Verify item 01 and 02 are marked Sold
+    // Verify item 01 and 02 remain Listed with PENDING_SALE_MATCH alerts (no invented sale)
     const item1 = mockDb._raw.prepare('SELECT status, actual_sell_price FROM auction_items WHERE id = ?').get('item_sold_01');
     const item2 = mockDb._raw.prepare('SELECT status, actual_sell_price FROM auction_items WHERE id = ?').get('item_sold_02');
     const item3 = mockDb._raw.prepare('SELECT status, actual_sell_price FROM auction_items WHERE id = ?').get('item_sold_03');
 
-    assert.strictEqual(item1.status, 'Sold');
-    assert.strictEqual(item1.actual_sell_price, 35.00);
-    assert.strictEqual(item2.status, 'Sold');
-    assert.strictEqual(item2.actual_sell_price, 42.00);
+    assert.strictEqual(item1.status, 'Listed');
+    assert.strictEqual(item1.actual_sell_price, null);
+    assert.strictEqual(item2.status, 'Listed');
+    assert.strictEqual(item2.actual_sell_price, null);
     assert.strictEqual(item3.status, 'Listed');
+    const alert1 = mockDb._raw.prepare("SELECT * FROM auction_market_alerts WHERE item_id = 'item_sold_01' AND alert_type = 'PENDING_SALE_MATCH'").get();
+    const alert2 = mockDb._raw.prepare("SELECT * FROM auction_market_alerts WHERE item_id = 'item_sold_02' AND alert_type = 'PENDING_SALE_MATCH'").get();
+    assert.ok(alert1 && alert1.new_value === 35.00);
+    assert.ok(alert2 && alert2.new_value === 42.00);
   });
 
   test('User with zero linked items returns success with zero counts immediately', async () => {

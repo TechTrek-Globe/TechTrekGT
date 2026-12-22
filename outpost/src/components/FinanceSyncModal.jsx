@@ -52,16 +52,16 @@ export function FinanceSyncModal({ isOpen, onClose }) {
       });
 
       if (res && res.bridge_unavailable) {
-        setSuccess(`Finance bridge not yet configured. Live Outpost net profit: ${fmtCurrency(res.synced_net_profit)}. Configure a shared Worker service binding to enable cross-portal sync.`);
+        setSuccess(`Finance bridge not yet configured. Live Outpost net profit: ${fmtCurrency(res.synced_net_profit)}. Configure a shared Worker service binding to enable cross-portal transfers.`);
       } else if (res && res.success) {
-        setSuccess(`Successfully synchronized ${fmtCurrency(res.synced_net_profit)} to your TechTrek Finance account!`);
+        setSuccess(`Successfully transferred ${fmtCurrency(res.synced_net_profit)} to your TechTrek Finance account!`);
         // Refresh metrics
         await fetchMetrics();
       } else {
-        setError(res?.error || 'Synchronization failed.');
+        setError(res?.error || 'Transfer failed.');
       }
     } catch (err) {
-      setError(err.message || 'Synchronization failed.');
+      setError(err.message || 'Transfer failed.');
     } finally {
       setSyncing(false);
     }
@@ -89,7 +89,7 @@ export function FinanceSyncModal({ isOpen, onClose }) {
                   Live D1 Bridge
                 </span>
               </h2>
-              <p className="text-xs text-slate-400 line-clamp-1 sm:line-clamp-none">Sync realized auction net profits to your household budget</p>
+              <p className="text-xs text-slate-400 line-clamp-1 sm:line-clamp-none">Push realized auction net profits to your household budget</p>
             </div>
           </div>
           <button
@@ -163,7 +163,7 @@ export function FinanceSyncModal({ isOpen, onClose }) {
 
                 {data?.bridge_status === 'unavailable' ? (
                   <div className="p-3 rounded-lg bg-amber-950/30 border border-amber-700/30 text-amber-300 text-[11px] leading-relaxed">
-                    <strong className="text-amber-400">Bridge not configured.</strong> Cross-portal Finance sync requires a shared Worker service binding between Outpost and Finance. Contact your administrator to enable this feature.
+                    <strong className="text-amber-400">Bridge not configured.</strong> Cross-portal Finance transfers require a shared Worker service binding between Outpost and Finance. Contact your administrator to enable this feature.
                   </div>
                 ) : (
                   <>
@@ -181,7 +181,7 @@ export function FinanceSyncModal({ isOpen, onClose }) {
                     </select>
 
                     <p className="text-[11px] text-slate-500 leading-relaxed">
-                      Syncing updates the starting balance of the selected TechTrek Finance account to match your cumulative realized net profit (${metrics.total_realized_profit?.toFixed(2) || '0.00'}).
+                      Pushing updates the starting balance of the selected TechTrek Finance account to match your cumulative realized net profit (${metrics.total_realized_profit?.toFixed(2) || '0.00'}).
                     </p>
                   </>
                 )}
@@ -216,12 +216,12 @@ export function FinanceSyncModal({ isOpen, onClose }) {
                     {syncing ? (
                       <>
                         <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-950" />
-                        <span>Synchronizing...</span>
+                        <span>Pushing...</span>
                       </>
                     ) : (
                       <>
                         <Sparkles className="w-3.5 h-3.5 text-slate-950" />
-                        <span>Sync with Finance</span>
+                        <span>Push to Finance Bridge</span>
                       </>
                     )}
                   </button>

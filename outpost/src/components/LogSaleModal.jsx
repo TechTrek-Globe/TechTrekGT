@@ -108,7 +108,7 @@ export function LogSaleModal({ open, isOpen, saleToEdit, preselectedItem, item, 
 
         setAutoFillNotice({
           type: 'success',
-          text: `🎉 Synced live from eBay Order #${s.ebay_order_id || it.ebay_listing_id || 'Live'} (Buyer: ${s.buyer_handle || 'Verified'}, Net: $${Number(s.net_proceeds || 0).toFixed(2)})`
+          text: `Pulled live from eBay Order #${s.ebay_order_id || it.ebay_listing_id || 'Live'} (Buyer: ${s.buyer_handle || 'Verified'}, Net: $${Number(s.net_proceeds || 0).toFixed(2)})`
         });
       } else if (res?.item) {
         const it = res.item;
@@ -138,7 +138,7 @@ export function LogSaleModal({ open, isOpen, saleToEdit, preselectedItem, item, 
         
         setAutoFillNotice({
           type: 'info',
-          text: `Synced active listing info for #${it.ebay_listing_id || target.ebay_listing_id || 'Item'}. Pre-populated listed price & fee rates.`
+          text: `Pulled active listing info for #${it.ebay_listing_id || target.ebay_listing_id || 'Item'}. Pre-populated listed price & fee rates.`
         });
       }
     } catch (e) {
@@ -435,7 +435,7 @@ export function LogSaleModal({ open, isOpen, saleToEdit, preselectedItem, item, 
                   title="Auto-fetch buyer name, gross sale, and fee deductions directly from eBay"
                 >
                   {syncingEbay ? <Loader2 className="w-3 h-3 animate-spin text-amber-400" /> : <Zap className="w-3 h-3 text-amber-400" />}
-                  <span>{syncingEbay ? 'Syncing eBay...' : 'Auto-Fill from eBay'}</span>
+                  <span>{syncingEbay ? 'Pulling from eBay...' : 'Auto-Fill from eBay'}</span>
                 </button>
               )}
             </div>

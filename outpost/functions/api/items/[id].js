@@ -16,6 +16,9 @@ import {
   sanitizeItemAttributes,
   getSmartShippingDefault
 } from '../../utils/itemTypeSchema.js';
+import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
+import { resolveActor, createOperationId, buildAuditStatement, writeSyncAuditSafe, diffSnapshotsForAudit } from '../../utils/syncAudit.js';
+import { buildLocalDiff } from '../../utils/syncPreview.js';
 
 export { CLIENT_SETTABLE_ATTR_KEYS };
 
@@ -619,6 +622,14 @@ export async function onRequestPut(context) {
     if (body.included_in_sale !== undefined) {
       nextAttrs.included_in_sale = body.included_in_sale ? String(body.included_in_sale).trim() : null;
     }
+    if (body.ebay_title !== undefined) {
+      nextAttrs.ebay_title = body.ebay_title ? String(body.ebay_title).trim() : null;
+    }
+    if (body.ebay_description !== undefined) {
+      nextAttrs.ebay_description = body.ebay_description != null && String(body.ebay_description).length > 0
+        ? String(body.ebay_description)
+        : null;
+    }
     if (body.ai_middle_section !== undefined) {
       nextAttrs.ai_middle_section = body.ai_middle_section ? String(body.ai_middle_section).trim() : null;
     }
@@ -706,6 +717,95 @@ export async function onRequestPut(context) {
       }
     }
 
+    // Status transition safeguard preview: dry_run shows exact changes + sale record side effect
+    const wasSoldPreview = item.status === 'Sold';
+    const isSoldPreview = updated.status === 'Sold';
+    const existingSaleForPreview = (wasSoldPreview || isSoldPreview)
+      ? await env.DB.prepare('SELECT id, sale_date, gross_sale_price, platform, ebay_order_id FROM auction_sales WHERE item_id = ? AND user_id = ? LIMIT 1').bind(id, payload.userId).first().catch(() => null)
+      : null;
+
+    let saleEffect = null;
+    if (!wasSoldPreview && isSoldPreview && !existingSaleForPreview) {
+      saleEffect = {
+        action: 'create_sale',
+        reversible: false,
+        requires_real_sale_data: true,
+        message: 'Setting status to Sold will create an auction_sales record. Confirm real sale price, date, and order ID before saving.',
+        proposed_sale: {
+          sale_date: updated.date_sold || null,
+          gross_sale_price: updated.actual_sell_price ?? null,
+          platform: updated.platform || item.platform || 'eBay'
+        }
+      };
+    } else if (wasSoldPreview && !isSoldPreview && existingSaleForPreview) {
+      saleEffect = {
+        action: 'delete_sale',
+        reversible: false,
+        sale_id: existingSaleForPreview.id,
+        message: `Leaving Sold will permanently delete sale ${existingSaleForPreview.id} ($${Number(existingSaleForPreview.gross_sale_price || 0).toFixed(2)} on ${existingSaleForPreview.sale_date}).`,
+        existing_sale: existingSaleForPreview
+      };
+    }
+
+    const auditedFields = [
+      'item_name', 'category', 'sport_genre', 'athlete_person', 'authenticator', 'cert_number',
+      'unit_price', 'true_total_cost', 'status', 'platform', 'platform_fee_pct', 'platform_flat_fee',
+      'est_shipping_cost', 'boost_pct', 'target_margin_pct', 'current_list_price', 'actual_sell_price',
+      'date_acquired', 'date_listed', 'date_sold', 'notes', 'best_listing_window',
+      'ebay_listing_id', 'cert_verification_url', 'ebay_promoted_rate', 'sku', 'listing_format',
+      'listing_status', 'quantity', 'purchase_date', 'floor_price', 'buy_it_now_price',
+      'buyer_shipping_cost', 'item_subtype', 'item_condition', 'condition_notes', 'auth_type',
+      'prep_status', 'framing_status', 'source_vendor', 'storage_location', 'item_type',
+      'addon_cost', 'bundle_parent_id'
+    ];
+    // Include all CLIENT_SETTABLE_ATTR_KEYS (ebay_title, ebay_description, ebay_aspects, weight_oz, pkg_*, etc.)
+    // without duplicating top-level columns already covered in auditedFields.
+    const topLevelAuditedSet = new Set(auditedFields);
+    const attrAuditKeys = Array.from(new Set(CLIENT_SETTABLE_ATTR_KEYS)).filter(k => !topLevelAuditedSet.has(k));
+    const allAuditedFields = [...auditedFields, ...attrAuditKeys];
+
+    let beforeAttrsForAudit = {};
+    if (item.attributes) {
+      try {
+        const parsed = typeof item.attributes === 'string' ? JSON.parse(item.attributes) : item.attributes;
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) beforeAttrsForAudit = parsed;
+      } catch (_) {}
+    }
+    const beforeAuditObj = { ...item };
+    const afterAuditObj = { ...updated };
+    for (const attrKey of attrAuditKeys) {
+      // Mirror canonical top-level columns where stored on the row if attribute is unset
+      if (attrKey === 'cert_verified') {
+        beforeAuditObj[attrKey] = Boolean(item.cert_verified || beforeAttrsForAudit.cert_verified);
+        afterAuditObj[attrKey] = Boolean(nextAttrs.cert_verified);
+      } else if (attrKey === 'is_vinescout') {
+        beforeAuditObj[attrKey] = Boolean(item.is_vinescout || beforeAttrsForAudit.is_vinescout);
+        afterAuditObj[attrKey] = Boolean(nextAttrs.is_vinescout);
+      } else if (attrKey === 'asin' || attrKey === 'order_id' || attrKey === 'image_url' || attrKey === 'etv' || attrKey === 'tax_cost' || attrKey === 'cert_verified_at') {
+        beforeAuditObj[attrKey] = beforeAttrsForAudit[attrKey] ?? item[attrKey] ?? null;
+        afterAuditObj[attrKey] = nextAttrs[attrKey] ?? null;
+      } else {
+        beforeAuditObj[attrKey] = beforeAttrsForAudit[attrKey] ?? null;
+        afterAuditObj[attrKey] = nextAttrs[attrKey] ?? null;
+      }
+    }
+    const diffChanges = diffSnapshotsForAudit(beforeAuditObj, afterAuditObj, allAuditedFields);
+
+    if (body.dry_run === true) {
+      return ok({
+        success: true,
+        dry_run: true,
+        operation: SYNC_OPERATIONS.LOCAL_EDIT,
+        direction: 'local_only',
+        item_id: id,
+        changed: diffChanges.map(c => c.field),
+        fields: buildLocalDiff(beforeAuditObj, afterAuditObj, allAuditedFields, 'local_only'),
+        sale_effect: saleEffect,
+        no_changes: diffChanges.length === 0 && !saleEffect
+      });
+    }
+
+    const actor = resolveActor(request);
     const primaryImg = nextAttrs.image_url || nextAttrs.ebay_image_url || null;
     const attributesJson = JSON.stringify(nextAttrs);
 
@@ -890,8 +990,37 @@ export async function onRequestPut(context) {
       return err('Failed to synchronize sale status. Item state restored.', 500);
     }
 
+    const itemOpId = createOperationId('edit');
+    const isSaleTransition = Boolean(saleEffect);
+    const auditOp = saleEffect?.action === 'create_sale'
+      ? SYNC_OPERATIONS.SALE_CREATE
+      : (saleEffect?.action === 'delete_sale' ? SYNC_OPERATIONS.SALE_DELETE : SYNC_OPERATIONS.LOCAL_EDIT);
+
+    if (diffChanges.length > 0 || isSaleTransition) {
+      await writeSyncAuditSafe(env, {
+        operation_id: itemOpId,
+        phase: 'single',
+        user_id: payload.userId,
+        item,
+        actor,
+        operation: auditOp,
+        direction: 'local_only',
+        route: 'PUT /api/items/:id',
+        changes: diffChanges,
+        result: 'applied',
+        reversible: !isSaleTransition,
+        irreversible_reason: isSaleTransition
+          ? (saleEffect.action === 'create_sale'
+            ? 'Sale creation cannot be undone automatically.'
+            : `Sale deletion (${saleEffect.sale_id}) cannot be undone automatically.`)
+          : null
+      });
+    }
+
     return ok({
       success: true,
+      operation_id: (diffChanges.length > 0 || isSaleTransition) ? itemOpId : null,
+      sale_effect: saleEffect,
       item: {
         ...nextAttrs,
         ...item,
@@ -920,7 +1049,7 @@ export async function onRequestDelete(context) {
     if (!id) return err('Item ID required', 400);
 
     const item = await env.DB.prepare(
-      'SELECT id FROM auction_items WHERE id = ? AND user_id = ?'
+      'SELECT id, sku, item_name, status, ebay_listing_id, ebay_offer_id, ebay_inventory_sku FROM auction_items WHERE id = ? AND user_id = ?'
     ).bind(id, payload.userId).first();
     if (!item) return err('Item not found', 404);
 
@@ -958,6 +1087,22 @@ export async function onRequestDelete(context) {
       }
     }
 
-    return ok({ success: true });
+    const deleteOpId = createOperationId('del');
+    await writeSyncAuditSafe(env, {
+      operation_id: deleteOpId,
+      phase: 'single',
+      user_id: payload.userId,
+      item,
+      actor: resolveActor(request),
+      operation: SYNC_OPERATIONS.LOCAL_EDIT,
+      direction: 'local_only',
+      route: 'DELETE /api/items/:id',
+      changes: [{ field: 'deleted', before: false, after: true }],
+      result: 'applied',
+      reversible: false,
+      irreversible_reason: 'Item deletion cannot be undone; audit snapshot preserved.'
+    });
+
+    return ok({ success: true, operation_id: deleteOpId });
   });
 }

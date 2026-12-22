@@ -1,6 +1,8 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { validateNonNegativeMoney, daysBetween } from '../../utils/auction.js';
 import { normalizeSaleInput, upsertSale } from '../../utils/sales.js';
+import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
+import { resolveActor, createOperationId, writeSyncAuditSafe } from '../../utils/syncAudit.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_TARGET_MARGIN_PCT,
@@ -393,14 +395,24 @@ export async function onRequestPost(context) {
 
     let price, bShip, aShip;
     try {
-      price = sale_price !== undefined ? validateNonNegativeMoney(sale_price, 'sale_price') : (parseFloat(item.current_list_price) || 0);
+      price = sale_price !== undefined ? validateNonNegativeMoney(sale_price, 'sale_price') : null;
       bShip = validateNonNegativeMoney(buyer_shipping_paid, 'buyer_shipping_paid') || 0;
       aShip = validateNonNegativeMoney(actual_shipping_cost, 'actual_shipping_cost') || 0;
     } catch (ve) {
       return err(ve.message, 400);
     }
 
-    const finalSaleDate = sale_date || new Date().toISOString().split('T')[0];
+    // TUBR safeguard: never invent sale price (current_list_price/$0) or sale date (today)
+    const saleDateMatch = sale_date ? String(sale_date).trim().match(/^(\d{4}-\d{2}-\d{2})/) : null;
+    if (price === null || !Number.isFinite(price) || price <= 0 || !saleDateMatch) {
+      return ok({
+        success: false,
+        conflict: true,
+        code: 'REAL_SALE_DATA_REQUIRED',
+        error: 'Real sale_price (> $0) and sale_date (YYYY-MM-DD) from eBay order data or manual input are required before marking an item Sold.'
+      }, 400);
+    }
+    const finalSaleDate = saleDateMatch[1];
     const buyer = buyer_handle || body.buyerHandle || '';
     const daysOnMarket = daysBetween(item.date_listed || item.date_acquired, finalSaleDate);
 
@@ -508,8 +520,30 @@ export async function onRequestPost(context) {
       console.warn('[match-sold-vinescout] Fee reconciliation background error:', reconErr);
     }
 
+    const matchOpId = createOperationId('match');
+    await writeSyncAuditSafe(env, {
+      operation_id: matchOpId,
+      phase: 'single',
+      user_id: payload.userId,
+      item,
+      actor: resolveActor(request),
+      operation: SYNC_OPERATIONS.SALE_CREATE,
+      direction: 'ebay_to_outpost',
+      route: 'POST /api/ebay/match-sold-vinescout',
+      changes: [
+        { field: 'status', before: item.status, after: 'Sold' },
+        { field: 'actual_sell_price', before: item.actual_sell_price, after: price },
+        { field: 'date_sold', before: item.date_sold, after: finalSaleDate },
+        { field: 'ebay_order_id', before: null, after: String(ebay_order_id) }
+      ],
+      result: 'applied',
+      reversible: false,
+      irreversible_reason: 'Sale creation cannot be undone automatically.'
+    });
+
     return ok({
       success: true,
+      operation_id: matchOpId,
       sale_id: saleId,
       item_id: item.id,
       ebay_order_id: String(ebay_order_id),

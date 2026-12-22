@@ -322,6 +322,7 @@ describe('Outpost eBay username display alignment', () => {
 describe('Phase 2B write endpoint preflight guards', () => {
   test('create-listing returns 403 EBAY_WRITE_SCOPE_REQUIRED when write scope is missing', async () => {
     const { env, cookie } = await buildFixture(READONLY_SCOPES);
+    env.DB._raw.prepare('UPDATE auction_items SET ebay_listing_id = NULL WHERE id = ?').run(ITEM_ID);
     let fetchCalls = 0;
     const originalFetch = globalThis.fetch;
     globalThis.fetch = async () => {
@@ -346,7 +347,7 @@ describe('Phase 2B write endpoint preflight guards', () => {
     }
   });
 
-  test('create-listing proceeds to revise when write scope is present', async () => {
+  test('create-listing returns 409 LISTING_ALREADY_EXISTS on already-linked item (split Publish vs Push)', async () => {
     const { env, cookie } = await buildFixture(WRITE_SCOPES);
     const restore = stubFetchEbayInventorySuccess();
     try {
@@ -356,10 +357,10 @@ describe('Phase 2B write endpoint preflight guards', () => {
         body: JSON.stringify({ item_id: ITEM_ID, price: 59.99, use_ai: false })
       });
       const res = await createListingPost({ request: req, env });
-      assert.equal(res.status, 200);
+      assert.equal(res.status, 409);
       const body = await res.json();
-      assert.equal(body.success, true);
-      assert.equal(body.action, 'revised');
+      assert.equal(body.success, false);
+      assert.equal(body.code, 'LISTING_ALREADY_EXISTS');
     } finally {
       restore();
     }

@@ -2,6 +2,7 @@ import React from 'react';
 import { Package, X, ShieldCheck, Tag, ExternalLink, Check, Loader2, AlertTriangle, Pencil, Sparkles } from 'lucide-react';
 import { STATUS_META } from '../../utils/constants';
 import { computeListingReadiness } from '../../utils/listingReadiness';
+import { getEbayPublishAction } from '../../../functions/utils/syncModel.js';
 
 function normalizeHttps(url) {
   if (!url || typeof url !== 'string') return null;
@@ -250,18 +251,21 @@ export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime
       </div>
 
       <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
-        {onOpenCopyModal && (
-          <button
-            type="button"
-            onClick={onOpenCopyModal}
-            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3.5 sm:py-1.5 rounded-full text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-400/60 shadow-md shadow-amber-500/20 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
-            title="Open Multi-Channel Listing Creator with current item details"
-          >
-            <Sparkles className="w-3.5 h-3.5 flex-shrink-0" />
-            <span className="hidden sm:inline">Create Listing</span>
-            <span className="sm:hidden">List</span>
-          </button>
-        )}
+        {onOpenCopyModal && (() => {
+          const publishAction = getEbayPublishAction({ ...item, ...form });
+          return (
+            <button
+              type="button"
+              onClick={onOpenCopyModal}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3.5 sm:py-1.5 rounded-full text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-400/60 shadow-md shadow-amber-500/20 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
+              title={`Open Multi-Channel Listing Creator (${publishAction.label})`}
+            >
+              <Sparkles className="w-3.5 h-3.5 flex-shrink-0" />
+              <span className="hidden sm:inline">{publishAction.label}</span>
+              <span className="sm:hidden">{publishAction.shortLabel}</span>
+            </button>
+          );
+        })()}
 
         <button
           type="button"

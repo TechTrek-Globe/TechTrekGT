@@ -42,7 +42,7 @@ export function FeeReconciliationPanel({ sale, onReconciled }) {
 
   const handleReconcile = async () => {
     const trimmedId = ebayOrderId.trim();
-    if (!trimmedId) { setError('Enter the eBay Order ID to reconcile.'); return; }
+    if (!trimmedId) { setError('Enter the eBay Order ID to pull fees.'); return; }
 
     setLoading(true);
     setError('');
@@ -84,7 +84,7 @@ export function FeeReconciliationPanel({ sale, onReconciled }) {
         </div>
         {alreadyReconciled && (
           <div className="flex items-center gap-1 text-[10px] text-green-400">
-            <CheckCircle2 className="w-3 h-3" /> Reconciled
+            <CheckCircle2 className="w-3 h-3" /> Fees Pulled
           </div>
         )}
       </div>
@@ -160,7 +160,7 @@ export function FeeReconciliationPanel({ sale, onReconciled }) {
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-all disabled:opacity-50 flex-shrink-0"
           >
             {loading ? <Loader2 className="w-3 h-3 animate-spin" /> : <DollarSign className="w-3 h-3" />}
-            {loading ? 'Loading...' : 'Reconcile'}
+            {loading ? 'Pulling...' : 'Pull eBay fees'}
           </button>
         </div>
       )}
@@ -171,7 +171,7 @@ export function FeeReconciliationPanel({ sale, onReconciled }) {
           onClick={() => setResult(null)}
           className="text-[10px] text-slate-500 hover:text-slate-300 transition-colors"
         >
-          Re-reconcile with different Order ID
+          Pull fees again with different Order ID
         </button>
       )}
 

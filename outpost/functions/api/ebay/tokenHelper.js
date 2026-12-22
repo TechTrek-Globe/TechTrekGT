@@ -1033,11 +1033,21 @@ function buildActiveInventoryListing(inv, offer, listingId) {
 }
 
 /**
- * Sell Inventory API active listing read. Pages through inventory_item in bounded pages and
- * resolves offers per SKU with bounded concurrency plus a subrequest budget guard.
+ * Canonical single-pass Sell Inventory reader used by Reconcile, Baseline Establishment,
+ * Scheduled Pull (sync-all), and Active Listings reads.
+ *
+ * Pages /sell/inventory/v1/inventory_item once and fetches /sell/inventory/v1/offer?sku=...
+ * once per SKU (~30 subrequests for 28 listed items, well inside the 50-subrequest Worker cap),
+ * retaining the FULL inventory item and offer payloads so callers never discard fields or
+ * issue duplicate fetchLiveEbayState calls.
+ *
+ * Non-404 errors (429, 503, 504, timeout, subrequest limit) propagate instead of silently
+ * degrading to stripped fallback objects.
  */
-async function mergeInventoryActiveListings(env, accessToken, listingsMap) {
+export async function fetchCanonicalInventorySnapshots(env, accessToken, options = {}) {
   const restBase = getEbayApiBase(env);
+  const fetchedAt = new Date().toISOString().replace(/\.000Z$/, 'Z');
+  const strict = options.strict === true;
   const inventoryItems = [];
   let offset = 0;
   let subrequestCount = 0;
@@ -1052,10 +1062,14 @@ async function mergeInventoryActiveListings(env, accessToken, listingsMap) {
         accessToken
       );
     } catch (e) {
+      if (strict) throw e;
       console.warn('[tokenHelper] Sell Inventory inventory_item page failed:', e.message || e);
       break;
     }
     if (!pageResult.ok) {
+      if (strict && pageResult.status !== 404) {
+        throw buildEbayRestError(pageResult.status, null, `Sell Inventory inventory_item page error (${pageResult.status})`);
+      }
       if (pageResult.status !== 404) {
         console.warn(`[tokenHelper] Sell Inventory inventory_item page error (${pageResult.status})`);
       }
@@ -1070,43 +1084,121 @@ async function mergeInventoryActiveListings(env, accessToken, listingsMap) {
     offset += INVENTORY_LISTING_PAGE_LIMIT;
   }
 
-  if (inventoryItems.length === 0) return;
-
   const offersBySku = new Map();
+  const offerErrorsBySku = new Map();
   let cursor = 0;
   const lookupWorker = async () => {
     while (cursor < inventoryItems.length) {
-      if (subrequestCount >= INVENTORY_SUBREQUEST_BUDGET) return;
+      if (subrequestCount >= INVENTORY_SUBREQUEST_BUDGET) {
+        if (strict) {
+          throw new Error(`Subrequest budget (${INVENTORY_SUBREQUEST_BUDGET}) exceeded while fetching eBay offers`);
+        }
+        return;
+      }
       const inv = inventoryItems[cursor];
       cursor++;
       subrequestCount++;
       try {
-        offersBySku.set(inv.sku, await getInventoryOffersBySku(env, accessToken, inv.sku));
-      } catch (_) {
-        offersBySku.set(inv.sku, []);
+        const cleanSku = String(inv.sku || '').trim();
+        const url = `${restBase}/sell/inventory/v1/offer?sku=${encodeURIComponent(cleanSku)}&limit=10&offset=0`;
+        const res = await ebayRestGetJson(url, accessToken);
+        if (!res.ok) {
+          if (res.status === 404) {
+            offersBySku.set(inv.sku, []);
+          } else {
+            offerErrorsBySku.set(inv.sku, `HTTP ${res.status}`);
+            offersBySku.set(inv.sku, null);
+          }
+        } else {
+          offersBySku.set(inv.sku, Array.isArray(res.data?.offers) ? res.data.offers : []);
+        }
+      } catch (e) {
+        offerErrorsBySku.set(inv.sku, e?.message || 'Offer fetch failed');
+        offersBySku.set(inv.sku, null);
       }
     }
   };
-  const workerCount = Math.min(INVENTORY_OFFER_LOOKUP_CONCURRENCY, inventoryItems.length);
-  await Promise.all(Array.from({ length: workerCount }, () => lookupWorker()));
+  if (inventoryItems.length > 0) {
+    const workerCount = Math.min(INVENTORY_OFFER_LOOKUP_CONCURRENCY, inventoryItems.length);
+    await Promise.all(Array.from({ length: workerCount }, () => lookupWorker()));
+  }
+
+  const listingsMap = new Map();
+  const rawBySku = new Map();
+  const rawByListingId = new Map();
 
   for (const inv of inventoryItems) {
-    const offers = offersBySku.get(inv.sku) || [];
+    const skuKey = String(inv.sku || '').trim().toLowerCase();
+    const rawOffers = offersBySku.get(inv.sku);
+    const offerError = offerErrorsBySku.get(inv.sku) || null;
+    const offers = Array.isArray(rawOffers) ? rawOffers : [];
+
     const listingOffers = offers
       .map(offer => ({ offer, listingId: String(offer?.listing?.listingId || offer?.listingId || '').trim() }))
       .filter(entry => entry.listingId);
 
+    const primaryOffer = listingOffers[0]?.offer || offers[0] || null;
+    const primaryListingId = listingOffers[0]?.listingId || null;
+    const activeListing = buildActiveInventoryListing(inv, primaryOffer, primaryListingId);
+    const fetchSource = primaryOffer
+      ? 'sell_inventory_item_and_offer'
+      : (offerError ? 'sell_inventory_item_offer_error' : 'sell_inventory_item_only');
+
+    const rawRecord = {
+      liveInventory: inv,
+      liveOffer: primaryOffer,
+      liveOffers: offers,
+      activeListing,
+      offerError,
+      fetchSource,
+      fetchedAt
+    };
+    if (skuKey) rawBySku.set(skuKey, rawRecord);
+
     if (listingOffers.length === 0) {
-      if (!listingsMap.has(inv.sku)) {
-        listingsMap.set(inv.sku, buildActiveInventoryListing(inv, offers[0] || null, null));
-      }
+      if (!listingsMap.has(inv.sku)) listingsMap.set(inv.sku, activeListing);
       continue;
     }
 
     for (const { offer, listingId } of listingOffers) {
-      if (listingsMap.has(listingId)) continue;
-      listingsMap.set(listingId, buildActiveInventoryListing(inv, offer, listingId));
+      const entryListing = buildActiveInventoryListing(inv, offer, listingId);
+      if (!listingsMap.has(listingId)) listingsMap.set(listingId, entryListing);
+      if (!rawByListingId.has(listingId)) {
+        rawByListingId.set(listingId, {
+          liveInventory: inv,
+          liveOffer: offer,
+          liveOffers: offers,
+          activeListing: entryListing,
+          offerError,
+          fetchSource: 'sell_inventory_item_and_offer',
+          fetchedAt
+        });
+      }
     }
+  }
+
+  return {
+    activeListings: Array.from(listingsMap.values()),
+    rawBySku,
+    rawByListingId,
+    fetchedAt,
+    stats: {
+      inventory_items: inventoryItems.length,
+      offer_errors: offerErrorsBySku.size,
+      subrequests: subrequestCount
+    }
+  };
+}
+
+/**
+ * Sell Inventory API active listing read. Reuses fetchCanonicalInventorySnapshots so all
+ * callers share one source order and payload construction path.
+ */
+async function mergeInventoryActiveListings(env, accessToken, listingsMap) {
+  const canonical = await fetchCanonicalInventorySnapshots(env, accessToken, { strict: false });
+  for (const row of canonical.activeListings) {
+    const key = row.listing_id || row.sku;
+    if (key && !listingsMap.has(key)) listingsMap.set(key, row);
   }
 }
 

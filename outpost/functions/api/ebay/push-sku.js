@@ -2,6 +2,8 @@ import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { getEbayUserToken, updateEbayListingSku } from './tokenHelper.js';
 import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
 import { generateSku, generateUniqueSku } from '../utils/sku.js';
+import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
+import { resolveActor, createOperationId, writeSyncAudit, extractEbayError } from '../../utils/syncAudit.js';
 
 /**
  * POST /api/ebay/push-sku
@@ -56,6 +58,23 @@ export async function onRequestPost(context) {
         ).bind(targetSku, item.id, payload.userId).run();
       }
 
+      const actor = resolveActor(request);
+      const skuOpId = createOperationId('sku');
+      await writeSyncAudit(env, {
+        operation_id: skuOpId,
+        phase: 'intent',
+        user_id: payload.userId,
+        item,
+        actor,
+        operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/push-sku',
+        changes: [{ field: 'ebay_inventory_sku', before: item.ebay_inventory_sku || null, after: targetSku }],
+        result: 'pending',
+        reversible: false,
+        irreversible_reason: 'Pending eBay confirmation'
+      }).catch(() => {});
+
       try {
         const result = await updateEbayListingSku(env, accessToken, item.ebay_listing_id, targetSku);
         const inventorySku = result.inventory_sku || targetSku;
@@ -67,8 +86,24 @@ export async function onRequestPost(context) {
                SELECT 1 FROM auction_items other WHERE other.ebay_inventory_sku = ? AND other.id != ?
              )`
         ).bind(inventorySku, item.id, payload.userId, item.ebay_listing_id, inventorySku, item.id).run();
+        await writeSyncAudit(env, {
+          operation_id: skuOpId,
+          phase: 'outcome',
+          user_id: payload.userId,
+          item,
+          actor,
+          operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
+          direction: 'outpost_to_ebay',
+          route: '/api/ebay/push-sku',
+          ebay_inventory_sku: inventorySku,
+          changes: [{ field: 'ebay_inventory_sku', before: item.ebay_inventory_sku || null, after: inventorySku }],
+          result: 'applied',
+          reversible: false,
+          irreversible_reason: 'SKU reassignment modifies the Inventory API key directly; push the prior SKU to change back.'
+        }).catch(() => {});
         return ok({
           success: true,
+          operation_id: skuOpId,
           item_id: item.id,
           ebay_listing_id: item.ebay_listing_id,
           sku: targetSku,
@@ -77,6 +112,21 @@ export async function onRequestPost(context) {
         });
       } catch (pushErr) {
         console.error('[push-sku] Failed to push SKU to eBay:', pushErr);
+        await writeSyncAudit(env, {
+          operation_id: skuOpId,
+          phase: 'outcome',
+          user_id: payload.userId,
+          item,
+          actor,
+          operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
+          direction: 'outpost_to_ebay',
+          route: '/api/ebay/push-sku',
+          changes: [{ field: 'ebay_inventory_sku', before: item.ebay_inventory_sku || null, after: targetSku }],
+          result: 'failed',
+          ebay_error: extractEbayError(pushErr),
+          reversible: false,
+          irreversible_reason: 'SKU push failed on eBay.'
+        }).catch(() => {});
         if (pushErr?.statusCode === 409) {
           return err(pushErr.message || 'SKU is already used by another eBay listing.', 409);
         }

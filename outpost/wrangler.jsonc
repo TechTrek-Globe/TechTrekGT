@@ -70,5 +70,8 @@
       "tag": "v1-rate-limit-do",
       "new_sqlite_classes": ["RateLimitCounter"]
     }
-  ]
+  ],
+  "triggers": {
+    "crons": ["0 10 * * *", "0 11 * * *"]
+  }
 }

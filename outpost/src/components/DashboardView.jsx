@@ -5,11 +5,13 @@ import {
   ShieldCheck, ShoppingBag, Layers, Tag, ArrowRight,
   TrendingDown, Sparkles, Plus, Lock, CheckCircle2
 } from 'lucide-react';
-import { getDashboard } from '../utils/auctionApi';
+import { getDashboard, runAttentionDetection } from '../utils/auctionApi';
 import { fmtCurrency, fmtPct } from '../utils/formulaPreview';
+import { formatEasternDate, formatEasternDateTime } from '../utils/dateFormat';
 import { MarketAlertsPanel } from './dashboard/MarketAlertsPanel';
 import { AgingMarkdownModal } from './inventory/AgingMarkdownModal';
 import { NonVinePnlCard } from './dashboard/NonVinePnlCard';
+import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
 import { useInventory } from '../context/InventoryContext';
 
 export function DashboardView({ onNavigate }) {
@@ -17,7 +19,7 @@ export function DashboardView({ onNavigate }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [repriceModalOpen, setRepriceModalOpen] = useState(false);
-  const [syncingEbayLocal, setSyncingEbayLocal] = useState(false);
+  const [reconcileOpen, setReconcileOpen] = useState(false);
   const [attrTab, setAttrTab] = useState('by_category');
   const fetchRequestIdRef = useRef(0);
 
@@ -31,8 +33,22 @@ export function DashboardView({ onNavigate }) {
 
   const setStatusFilter = inventoryCtx?.setStatusFilter;
   const setSearch = inventoryCtx?.setSearch;
-  const handleSyncEbay = inventoryCtx?.handleSyncEbay;
-  const isEbaySyncing = Boolean(inventoryCtx?.ebaySyncing || syncingEbayLocal);
+  const isEbaySyncing = Boolean(inventoryCtx?.ebaySyncing);
+  const attentionSummary = inventoryCtx?.attentionSummary || null;
+  const refreshAttentionSummary = inventoryCtx?.refreshAttentionSummary;
+  const [runningAttention, setRunningAttention] = useState(false);
+
+  const handleRunAttentionFromDashboard = async () => {
+    setRunningAttention(true);
+    try {
+      await runAttentionDetection({ mode: 'full' });
+      await refreshAttentionSummary?.();
+    } catch (e) {
+      setError(e?.message || 'Attention detection failed.');
+    } finally {
+      setRunningAttention(false);
+    }
+  };
 
   const fetchDashboard = useCallback(async () => {
     const reqId = ++fetchRequestIdRef.current;
@@ -58,19 +74,8 @@ export function DashboardView({ onNavigate }) {
     fetchDashboard();
   }, [fetchDashboard]);
 
-  const onTriggerEbaySync = async () => {
-    if (isEbaySyncing) return;
-    setSyncingEbayLocal(true);
-    try {
-      if (handleSyncEbay) {
-        await handleSyncEbay();
-      }
-      await fetchDashboard();
-    } catch (err) {
-      setError(err?.message || 'eBay sync failed');
-    } finally {
-      setSyncingEbayLocal(false);
-    }
+  const onTriggerEbaySync = () => {
+    setReconcileOpen(true);
   };
 
   if (loading && !data) {
@@ -175,15 +180,15 @@ export function DashboardView({ onNavigate }) {
             </button>
           )}
 
-          {/* eBay Quick Sync */}
+          {/* Reconcile Outpost vs eBay */}
           <button
             onClick={onTriggerEbaySync}
             disabled={isEbaySyncing}
             className="px-3 py-1.5 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1.5 transition-all disabled:opacity-50"
-            title="Sync live eBay listings, orders & traffic metrics"
+            title="Reconcile Outpost vs eBay (read-only compare & review queue)"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-cyan-400 ${isEbaySyncing ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">Sync eBay</span>
+            <span className="hidden sm:inline">Reconcile</span>
           </button>
 
           {/* All Sales Shortcut */}
@@ -216,6 +221,124 @@ export function DashboardView({ onNavigate }) {
           {error}
         </div>
       )}
+
+      {/* 1b. Unified Attention Queue Summary */}
+      {(() => {
+        const ac = attentionSummary?.counts || { open_total: 0, critical: 0, warning: 0, info: 0 };
+        const oldestCrit = attentionSummary?.oldest_critical || null;
+        const lastRun = attentionSummary?.latest_run || null;
+        const isZero = ac.open_total === 0;
+        if (isZero) {
+          return (
+            <div className="rounded-2xl p-4 bg-slate-900/60 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 text-xs text-slate-300">
+                <CheckCircle2 className="w-4 h-4 text-slate-400 flex-shrink-0" />
+                <div>
+                  <span className="font-semibold text-slate-200">No open attention items.</span>{' '}
+                  <span className="text-slate-400">
+                    {lastRun
+                      ? `Last detection run: ${formatEasternDateTime(lastRun.completed_at || lastRun.started_at)}.`
+                      : 'No detection run recorded yet.'}
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleRunAttentionFromDashboard}
+                  disabled={runningAttention}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${runningAttention ? 'animate-spin' : ''}`} />
+                  <span>{runningAttention ? 'Running...' : 'Run detection now'}</span>
+                </button>
+                {onNavigate && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('attention')}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                  >
+                    Open Queue
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        }
+        return (
+          <div className={`rounded-2xl p-4 border flex flex-col gap-3 ${
+            ac.critical > 0 ? 'bg-red-950/20 border-red-500/35' : 'bg-amber-950/15 border-amber-500/30'
+          }`}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-black uppercase tracking-wider text-white">Attention Queue</span>
+                <button
+                  type="button"
+                  onClick={() => onNavigate?.('attention?severity=critical')}
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-bold border cursor-pointer ${
+                    ac.critical > 0 ? 'bg-red-500/20 text-red-200 border-red-500/40' : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  {ac.critical} Critical
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate?.('attention?severity=warning')}
+                  className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-bold border cursor-pointer ${
+                    ac.warning > 0 ? 'bg-amber-500/20 text-amber-200 border-amber-500/40' : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  {ac.warning} Warning
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onNavigate?.('attention?severity=info')}
+                  className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-cyan-500/15 text-cyan-200 border border-cyan-500/35 cursor-pointer"
+                >
+                  {ac.info} Info
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleRunAttentionFromDashboard}
+                  disabled={runningAttention}
+                  className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${runningAttention ? 'animate-spin' : ''}`} />
+                  <span>{runningAttention ? 'Running...' : 'Run detection now'}</span>
+                </button>
+                {onNavigate && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('attention')}
+                    className="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>View Attention Queue</span>
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+            {oldestCrit && (
+              <div className="text-xs text-red-100 bg-red-950/40 border border-red-500/30 rounded-xl px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                <span className="min-w-0 break-words">
+                  <strong>Oldest critical:</strong> {oldestCrit.title}
+                </span>
+                {onNavigate && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate(`attention?rule=${encodeURIComponent(oldestCrit.rule)}`)}
+                    className="text-red-200 hover:text-white underline font-semibold whitespace-nowrap cursor-pointer"
+                  >
+                    Inspect
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* 2. Executive KPI Cards Grid (6 High-Impact Metrics) */}
       <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
@@ -742,7 +865,7 @@ export function DashboardView({ onNavigate }) {
                   <div className="min-w-0 pr-2">
                     <p className="text-xs font-semibold text-slate-200 truncate">{s.item_name}</p>
                     <p className="text-[10px] text-slate-500 mt-0.5">
-                      {s.sale_date} · <span className="text-amber-400">{s.platform}</span> · {s.athlete_person || s.category}
+                      {formatEasternDate(s.sale_date)} · <span className="text-amber-400">{s.platform}</span> · {s.athlete_person || s.category}
                     </p>
                   </div>
                   <div className="text-right flex-shrink-0">
@@ -920,6 +1043,11 @@ export function DashboardView({ onNavigate }) {
         onApplied={() => {
           fetchDashboard();
         }}
+      />
+      <ReconcileQueueModal
+        isOpen={reconcileOpen}
+        onClose={() => setReconcileOpen(false)}
+        onApplied={() => fetchDashboard()}
       />
     </div>
   );

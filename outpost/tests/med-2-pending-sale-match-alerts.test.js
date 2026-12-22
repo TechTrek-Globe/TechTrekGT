@@ -244,21 +244,21 @@ describe('[MED-2] Safe eBay Order/Listing Matching & Pending Confirmation Alerts
     assert.strictEqual(res.status, 200);
 
     const data = await res.json();
-    assert.strictEqual(data.is_sold, true, 'Item should be marked is_sold on exact match');
-    assert.strictEqual(data.auto_saved, true);
+    assert.strictEqual(data.is_sold, false, 'Pull must NOT auto-record sale without explicit confirmation (TUBR safeguard)');
+    assert.strictEqual(data.auto_saved, false);
 
-    // Verify auction_sales row WAS created
+    // Verify NO auction_sales row was auto-created
     const saleRow = mockDb._raw.prepare('SELECT * FROM auction_sales WHERE item_id = ?').get(itemId);
-    assert.ok(saleRow, 'auction_sales row must be created for exact SKU match');
-    assert.strictEqual(saleRow.gross_sale_price, 260.00);
+    assert.strictEqual(saleRow, undefined, 'auction_sales row must NOT be auto-created on pull');
 
-    // Verify item status is 'Sold'
+    // Verify item status remains 'Listed'
     const itemRow = mockDb._raw.prepare('SELECT status FROM auction_items WHERE id = ?').get(itemId);
-    assert.strictEqual(itemRow.status, 'Sold');
+    assert.strictEqual(itemRow.status, 'Listed');
 
-    // Verify NO pending review alert was created
+    // Verify PENDING_SALE_MATCH alert was created for explicit confirmation
     const alertRow = mockDb._raw.prepare('SELECT * FROM auction_market_alerts WHERE item_id = ? AND alert_type = ?').get(itemId, 'PENDING_SALE_MATCH');
-    assert.strictEqual(alertRow, undefined);
+    assert.ok(alertRow, 'PENDING_SALE_MATCH alert must be parked for confirmation');
+    assert.strictEqual(alertRow.new_value, 260.00);
   });
 
   test('POST /api/ebay/sync-all creates PENDING_SALE_MATCH alert and does NOT auto-record sale on title-only match', async () => {
@@ -349,6 +349,5 @@ describe('[MED-2] Safe eBay Order/Listing Matching & Pending Confirmation Alerts
     const alertRow = mockDb._raw.prepare('SELECT * FROM auction_market_alerts WHERE item_id = ? AND alert_type = ?').get(itemId, 'PENDING_SALE_MATCH');
     assert.ok(alertRow, 'auction_market_alerts must contain a PENDING_SALE_MATCH alert for human confirmation');
     assert.strictEqual(alertRow.user_id, userId);
-    assert.strictEqual(alertRow.new_value, 250.00);
   });
 });

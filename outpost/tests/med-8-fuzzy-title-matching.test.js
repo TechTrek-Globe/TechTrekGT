@@ -289,6 +289,7 @@ describe('MED-8: Fuzzy Title-Matching Heuristics and Safe Sales Attribution', ()
           item_id: testVScoutItemId,
           ebay_order_id: 'EBAY-ORD-12345',
           sale_price: 180.00,
+          sale_date: '2026-08-25',
           buyer_shipping_paid: 5.00,
           actual_shipping_cost: 4.50
         })

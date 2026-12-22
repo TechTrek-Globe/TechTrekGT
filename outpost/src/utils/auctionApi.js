@@ -57,6 +57,13 @@ function attachApiError(error, data, status) {
   if (data && typeof data === 'object') {
     if (data.code) error.code = data.code;
     if (data.details) error.details = data.details;
+    if (data.operation_id) error.operation_id = data.operation_id;
+    if (data.preview_token) error.preview_token = data.preview_token;
+    if (data.fresh_preview) error.fresh_preview = data.fresh_preview;
+    if (data.diff) error.diff = data.diff;
+    if (Array.isArray(data.conflicts)) error.conflicts = data.conflicts;
+    if (Array.isArray(data.ebay_errors)) error.ebay_errors = data.ebay_errors;
+    if (data.ebay_http_status) error.ebay_http_status = data.ebay_http_status;
     if (Array.isArray(data.missing)) error.missing = data.missing;
     if (Array.isArray(data.missing_descriptor_ids)) error.missing_descriptor_ids = data.missing_descriptor_ids;
   }
@@ -618,6 +625,168 @@ export const fetchEbayCategoryConditions = (categoryId, options = {}) =>
 
 export const fetchEbayAccountPolicies = (force = false, options = {}) =>
   apiFetch(`/api/ebay/account-policies${force ? '?force=1' : ''}`, options);
+
+// --- Unified Sync Model: Preview, Apply, Undo, Audit & Reconcile Queue ---
+export const previewEbaySync = ({ item_id, direction, selected_fields, patch, title, description, description_replace, aspects, current_list_price, quantity, image_urls }) =>
+  apiFetch('/api/ebay/sync-preview', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({
+      item_id,
+      direction,
+      ...(selected_fields ? { selected_fields } : {}),
+      ...(patch ? { patch } : {}),
+      ...(title !== undefined ? { title } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(description_replace !== undefined ? { description_replace } : {}),
+      ...(aspects !== undefined ? { aspects } : {}),
+      ...(current_list_price !== undefined ? { current_list_price } : {}),
+      ...(quantity !== undefined ? { quantity } : {}),
+      ...(image_urls !== undefined ? { image_urls } : {})
+    })
+  });
+
+export const applyEbaySync = ({ item_id, direction, preview_token, selected_fields, idempotency_key, patch, title, description, description_replace, aspects, current_list_price, quantity, image_urls }) =>
+  apiFetch('/api/ebay/sync-apply', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({
+      item_id,
+      direction,
+      preview_token,
+      selected_fields,
+      ...(idempotency_key ? { idempotency_key } : {}),
+      ...(patch ? { patch } : {}),
+      ...(title !== undefined ? { title } : {}),
+      ...(description !== undefined ? { description } : {}),
+      ...(description_replace !== undefined ? { description_replace } : {}),
+      ...(aspects !== undefined ? { aspects } : {}),
+      ...(current_list_price !== undefined ? { current_list_price } : {}),
+      ...(quantity !== undefined ? { quantity } : {}),
+      ...(image_urls !== undefined ? { image_urls } : {})
+    })
+  });
+
+export const previewSyncUndo = (operationId) =>
+  apiFetch('/api/ebay/sync-undo', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ operation_id: operationId, dry_run: true })
+  });
+
+export const applySyncUndo = (operationId, previewToken, idempotencyKey = null) =>
+  apiFetch('/api/ebay/sync-undo', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({
+      operation_id: operationId,
+      preview_token: previewToken,
+      dry_run: false,
+      ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {})
+    })
+  });
+
+export const runReconcileInventory = (options = {}) =>
+  apiFetch('/api/ebay/reconcile-inventory', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 90000,
+    body: JSON.stringify(options)
+  });
+
+export const establishReconcileBaseline = (payload = { all: true }) =>
+  apiFetch('/api/ebay/reconcile-baseline', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 90000,
+    body: JSON.stringify(payload)
+  });
+
+export const dismissReconcileFields = (payload) =>
+  apiFetch('/api/ebay/reconcile-runs/dismiss', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload)
+  });
+
+export const getLatestReconcileRun = () =>
+  apiFetch('/api/ebay/reconcile-runs/latest');
+
+export const updateReconcileItemStatus = (payload) =>
+  apiFetch('/api/ebay/reconcile-runs/item-status', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload)
+  });
+
+export const getItemAuditHistory = (itemId, filters = {}) => {
+  const params = new URLSearchParams();
+  if (filters.actor) params.set('actor', filters.actor);
+  if (filters.direction) params.set('direction', filters.direction);
+  if (filters.operation) params.set('operation', filters.operation);
+  if (filters.limit) params.set('limit', String(filters.limit));
+  const qs = params.toString();
+  return apiFetch(`/api/items/${encodeURIComponent(itemId)}/history${qs ? `?${qs}` : ''}`);
+};
+
+export const getGlobalSyncAudit = (filters = {}) => {
+  const params = new URLSearchParams();
+  if (filters.actor) params.set('actor', filters.actor);
+  if (filters.direction) params.set('direction', filters.direction);
+  if (filters.operation) params.set('operation', filters.operation);
+  if (filters.item_id) params.set('item_id', filters.item_id);
+  if (filters.limit) params.set('limit', String(filters.limit));
+  if (filters.offset) params.set('offset', String(filters.offset));
+  const qs = params.toString();
+  return apiFetch(`/api/sync/audit${qs ? `?${qs}` : ''}`);
+};
+
+export const pullItemImage = ({ id, ebay_listing_id, asin }) =>
+  apiFetch('/api/items/image-preview', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ id, ebay_listing_id, asin })
+  });
+
+// --- Unified Attention Queue ---
+export const getAttention = (filters = {}) => {
+  const params = new URLSearchParams();
+  if (filters.status) params.set('status', filters.status);
+  if (filters.severity) params.set('severity', filters.severity);
+  if (filters.rule) params.set('rule', filters.rule);
+  if (filters.item_id) params.set('item_id', filters.item_id);
+  const qs = params.toString();
+  return apiFetch(`/api/attention${qs ? `?${qs}` : ''}`);
+};
+
+export const runAttentionDetection = (options = {}) =>
+  apiFetch('/api/attention/run', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 90000,
+    body: JSON.stringify(options)
+  });
+
+export const dismissAttentionItem = (id, reason) =>
+  apiFetch(`/api/attention/${encodeURIComponent(id)}/dismiss`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ reason })
+  });
+
+export const snoozeAttentionItem = (id, payload = { days: 7 }) =>
+  apiFetch(`/api/attention/${encodeURIComponent(id)}/snooze`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload)
+  });
+
+export const reopenAttentionItem = (id, reason = '') =>
+  apiFetch(`/api/attention/${encodeURIComponent(id)}/reopen`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({ reason })
+  });
 
 
 

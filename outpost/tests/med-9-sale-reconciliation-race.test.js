@@ -225,6 +225,7 @@ describe('MED-9: Multiple Independent Sale-Reconciliation Code Paths Race & De-d
           item_id: testItemId,
           ebay_order_id: 'EBAY-MATCH-ORD-777',
           sale_price: 150.00,
+          sale_date: '2026-09-27',
           buyer_shipping_paid: 6.00,
           actual_shipping_cost: 5.00
         })
@@ -270,7 +271,8 @@ describe('MED-9: Multiple Independent Sale-Reconciliation Code Paths Race & De-d
           confirm: true,
           item_id: testItemId,
           ebay_order_id: 'NEW-ORDER-222',
-          sale_price: 140.00
+          sale_price: 140.00,
+          sale_date: '2026-09-27'
         })
       });
 

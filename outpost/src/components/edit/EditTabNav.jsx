@@ -1,5 +1,5 @@
 import React from 'react';
-import { Tag, DollarSign, TrendingUp, BarChart2, ShoppingBag, Sparkles } from 'lucide-react';
+import { Tag, DollarSign, TrendingUp, BarChart2, ShoppingBag, Sparkles, History } from 'lucide-react';
 
 export const TABS = [
   { id: 'financial',       label: 'Listing & Financials',    icon: ShoppingBag },
@@ -7,6 +7,7 @@ export const TABS = [
   { id: 'comps',           label: 'Market Comps',            icon: TrendingUp },
   { id: 'performance',     label: 'Performance & Traffic',   icon: BarChart2 },
   { id: 'vinescout',       label: '🔗 VineScout / Vine',      icon: Sparkles },
+  { id: 'history',         label: 'History',                 icon: History },
 ];
 
 export function EditTabNav({ activeTab, setActiveTab, form }) {

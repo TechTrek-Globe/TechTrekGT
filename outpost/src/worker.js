@@ -15,8 +15,9 @@ import { onRequestGet as invoiceGetHandler, onRequestPut as invoicePutHandler, o
 import { onRequestGet as itemsListHandler } from '../functions/api/items/index.js';
 import { onRequestGet as itemsEnrichedHandler } from '../functions/api/items/enriched.js';
 import { onRequestPost as itemsAutoSkuHandler } from '../functions/api/items/auto-sku.js';
-import { onRequestGet as itemImagePreviewHandler } from '../functions/api/items/image-preview.js';
+import { onRequestGet as itemImagePreviewHandler, onRequestPost as itemImagePreviewPostHandler } from '../functions/api/items/image-preview.js';
 import { onRequestGet as itemGetHandler, onRequestPut as itemPutHandler, onRequestDelete as itemDeleteHandler } from '../functions/api/items/[id].js';
+import { onRequestGet as itemHistoryHandler } from '../functions/api/items/[id]/history.js';
 import { onRequestGet as itemPlatformListingsGetHandler, onRequestPost as itemPlatformListingsPostHandler, onRequestPut as itemPlatformListingsPutHandler, onRequestDelete as itemPlatformListingsDeleteHandler } from '../functions/api/items/[id]/platform-listings.js';
 import { onRequestGet as repriceCandidatesHandler } from '../functions/api/items/reprice-candidates.js';
 import { onRequestPost as repriceApplyHandler } from '../functions/api/items/reprice-apply.js';
@@ -55,6 +56,25 @@ import { onRequestPost as ebayCreateListingHandler } from '../functions/api/ebay
 import { onRequestPost as ebayMigrateListingsHandler } from '../functions/api/ebay/migrate-listings.js';
 import { onRequestPost as reviseItemHandler } from '../functions/api/ebay/revise-item.js';
 import { onRequestPost as ebayReconcileHandler } from '../functions/api/ebay/reconcile.js';
+import {
+  onRequestPost as ebayReconcileInventoryHandler,
+  onRequestGetLatest as ebayReconcileLatestHandler,
+  onRequestUpdateItemStatus as ebayReconcileItemStatusHandler,
+  onRequestEstablishBaseline as ebayReconcileBaselineHandler,
+  onRequestDismissFields as ebayReconcileDismissHandler
+} from '../functions/api/ebay/reconcile-inventory.js';
+import { onRequestPost as ebaySyncPreviewHandler } from '../functions/api/ebay/sync-preview.js';
+import { onRequestPost as ebaySyncApplyHandler } from '../functions/api/ebay/sync-apply.js';
+import { onRequestPost as ebaySyncUndoHandler } from '../functions/api/ebay/sync-undo.js';
+import { onRequestGet as syncAuditGetHandler } from '../functions/api/sync/audit.js';
+import {
+  onRequestGet as attentionGetHandler,
+  onRequestRun as attentionRunHandler,
+  onRequestDismiss as attentionDismissHandler,
+  onRequestSnooze as attentionSnoozeHandler,
+  onRequestReopen as attentionReopenHandler
+} from '../functions/api/attention.js';
+import { runAttentionDetection } from '../functions/utils/attentionEngine.js';
 import { onRequestPost as ebaySyncItemHandler } from '../functions/api/ebay/sync-item.js';
 import { onRequestPost as ebaySyncAllHandler } from '../functions/api/ebay/sync-all.js';
 import { onRequestGet as matchSoldVinescoutGetHandler, onRequestPost as matchSoldVinescoutPostHandler } from '../functions/api/ebay/match-sold-vinescout.js';
@@ -218,15 +238,17 @@ export const ROUTES = [
   { method: 'PUT',    pattern: '/api/invoices/:id',           handler: invoicePutHandler,         auth: 'session' },
   { method: 'DELETE', pattern: '/api/invoices/:id',           handler: invoiceDeleteHandler,      auth: 'session' },
 
-  // Items (9 routes)
-  { method: 'GET',    pattern: '/api/items/image-preview',    handler: itemImagePreviewHandler,   auth: 'session' },
-  { method: 'GET',    pattern: '/api/items/enriched',         handler: itemsEnrichedHandler,      auth: 'session' },
-  { method: 'POST',   pattern: '/api/items/auto-sku',         handler: itemsAutoSkuHandler,       auth: 'session' },
-  { method: 'GET',    pattern: '/api/items/reprice-candidates', handler: repriceCandidatesHandler, auth: 'session' },
-  { method: 'POST',   pattern: '/api/items/reprice-apply',      handler: repriceApplyHandler,      auth: 'session' },
-  { method: 'POST',   pattern: '/api/items/bulk-update',        handler: itemsBulkUpdateHandler,   auth: 'session' },
-  { method: 'GET',    pattern: '/api/items',                  handler: itemsListHandler,          auth: 'session' },
-  { method: 'GET',    pattern: '/api/items/:id',              handler: itemGetHandler,            auth: 'session' },
+  // Items (11 routes)
+  { method: 'GET',    pattern: '/api/items/image-preview',    handler: itemImagePreviewHandler,     auth: 'session' },
+  { method: 'POST',   pattern: '/api/items/image-preview',    handler: itemImagePreviewPostHandler, auth: 'session' },
+  { method: 'GET',    pattern: '/api/items/enriched',         handler: itemsEnrichedHandler,        auth: 'session' },
+  { method: 'POST',   pattern: '/api/items/auto-sku',         handler: itemsAutoSkuHandler,         auth: 'session' },
+  { method: 'GET',    pattern: '/api/items/reprice-candidates', handler: repriceCandidatesHandler,  auth: 'session' },
+  { method: 'POST',   pattern: '/api/items/reprice-apply',      handler: repriceApplyHandler,       auth: 'session' },
+  { method: 'POST',   pattern: '/api/items/bulk-update',        handler: itemsBulkUpdateHandler,    auth: 'session' },
+  { method: 'GET',    pattern: '/api/items',                  handler: itemsListHandler,            auth: 'session' },
+  { method: 'GET',    pattern: '/api/items/:id/history',      handler: itemHistoryHandler,          auth: 'session' },
+  { method: 'GET',    pattern: '/api/items/:id',              handler: itemGetHandler,              auth: 'session' },
   { method: 'PUT',    pattern: '/api/items/:id',              handler: itemPutHandler,            auth: 'session' },
   { method: 'DELETE', pattern: '/api/items/:id',              handler: itemDeleteHandler,         auth: 'session' },
   { method: 'GET',    pattern: '/api/items/:id/platform-listings',    handler: itemPlatformListingsGetHandler,    auth: 'session' },
@@ -285,7 +307,7 @@ export const ROUTES = [
   { method: 'POST',   pattern: '/api/market-alerts/refresh-all', handler: marketAlertsPostHandler, auth: 'session' },
   { method: 'PUT',    pattern: '/api/market-alerts/:id',      handler: marketAlertsPutHandler,    auth: 'session' },
 
-  // eBay Operations & Analytics (21 routes)
+  // eBay Operations & Analytics (23 routes)
   { method: 'GET',    pattern: '/api/ebay/oauth-status',      handler: ebayOAuthStatusHandler,    auth: 'session' },
   { method: 'GET',    pattern: '/api/ebay/find-listings',     handler: ebayFindListingsHandler,   auth: 'session' },
   { method: 'GET',    pattern: '/api/ebay/active-listings',   handler: ebayActiveListingsHandler, auth: 'session' },
@@ -296,6 +318,14 @@ export const ROUTES = [
   { method: 'GET',    pattern: '/api/ebay/account-policies',  handler: ebayAccountPoliciesHandler, auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/create-listing',    handler: ebayCreateListingHandler,  auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/revise-item',       handler: reviseItemHandler,         auth: 'session' },
+  { method: 'POST',   pattern: '/api/ebay/sync-preview',      handler: ebaySyncPreviewHandler,    auth: 'session' },
+  { method: 'POST',   pattern: '/api/ebay/sync-apply',        handler: ebaySyncApplyHandler,      auth: 'session' },
+  { method: 'POST',   pattern: '/api/ebay/sync-undo',         handler: ebaySyncUndoHandler,       auth: 'session' },
+  { method: 'POST',   pattern: '/api/ebay/reconcile-inventory', handler: ebayReconcileInventoryHandler, auth: 'session' },
+  { method: 'POST',   pattern: '/api/ebay/reconcile-baseline',  handler: ebayReconcileBaselineHandler,  auth: 'session' },
+  { method: 'GET',    pattern: '/api/ebay/reconcile-runs/latest', handler: ebayReconcileLatestHandler, auth: 'session' },
+  { method: 'POST',   pattern: '/api/ebay/reconcile-runs/item-status', handler: ebayReconcileItemStatusHandler, auth: 'session' },
+  { method: 'POST',   pattern: '/api/ebay/reconcile-runs/dismiss', handler: ebayReconcileDismissHandler, auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/migrate-listings',  handler: ebayMigrateListingsHandler, auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/sync-item',         handler: ebaySyncItemHandler,       auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/sync-all',          handler: ebaySyncAllHandler,        auth: 'session' },
@@ -315,6 +345,7 @@ export const ROUTES = [
   { method: 'POST',   pattern: '/api/sync/vinescout-catalog', handler: vinescoutCatalogPostHandler, auth: 'session' },
   { method: 'GET',    pattern: '/api/sync/settings',          handler: syncSettingsGetHandler,    auth: 'session' },
   { method: 'PUT',    pattern: '/api/sync/settings',          handler: syncSettingsPutHandler,    auth: 'session' },
+  { method: 'GET',    pattern: '/api/sync/audit',             handler: syncAuditGetHandler,       auth: 'session' },
   { method: 'POST',   pattern: '/api/sync/item',              handler: amazonImportHandler,       auth: 'bearer_or_secret' },
 
   // API Integrations (4 routes)
@@ -324,7 +355,14 @@ export const ROUTES = [
   { method: 'DELETE', pattern: '/api/integrations/:id',       handler: integrationDeleteHandler,  auth: 'session' },
 
   // AI Listing Generation (1 route)
-  { method: 'POST',   pattern: '/api/ai/generate-ebay-details', handler: generateEbayDetailsHandler, auth: 'session' }
+  { method: 'POST',   pattern: '/api/ai/generate-ebay-details', handler: generateEbayDetailsHandler, auth: 'session' },
+
+  // Attention Queue (5 routes)
+  { method: 'GET',    pattern: '/api/attention',              handler: attentionGetHandler,       auth: 'session' },
+  { method: 'POST',   pattern: '/api/attention/run',          handler: attentionRunHandler,       auth: 'session' },
+  { method: 'POST',   pattern: '/api/attention/:id/dismiss',  handler: attentionDismissHandler,   auth: 'session' },
+  { method: 'POST',   pattern: '/api/attention/:id/snooze',   handler: attentionSnoozeHandler,    auth: 'session' },
+  { method: 'POST',   pattern: '/api/attention/:id/reopen',   handler: attentionReopenHandler,    auth: 'session' }
 ];
 
 export function compileRoute(entry) {
@@ -859,6 +897,50 @@ export default {
     }
 
     return addSecurityHeaders(response, isLocalhost, requestOrigin, nonce);
+  },
+
+  async scheduled(controller, env, ctx) {
+    // Runs at 10:00 and 11:00 UTC; executes strictly during the 6:00 AM America/New_York hour (DST-safe).
+    const now = controller?.scheduledTime ? new Date(controller.scheduledTime) : new Date();
+    const etHour = parseInt(
+      new Intl.DateTimeFormat('en-US', { timeZone: 'America/New_York', hour: 'numeric', hour12: false }).format(now),
+      10
+    );
+    if (etHour !== 6) return;
+    if (!env?.DB) return;
+
+    const job = (async () => {
+      const userIds = new Set();
+      if (env.MUSE_OWNER_USER_ID) userIds.add(String(env.MUSE_OWNER_USER_ID).trim());
+      try {
+        const res = await env.DB.prepare('SELECT user_id FROM outpost_sync_settings').all();
+        for (const row of (res?.results || [])) {
+          if (row?.user_id) userIds.add(String(row.user_id).trim());
+        }
+      } catch (e) {
+        console.error('[scheduled] Failed to list sync settings users:', e?.message || e);
+      }
+
+      for (const userId of userIds) {
+        if (!userId) continue;
+        try {
+          await runAttentionDetection(env, userId, {
+            trigger: 'nightly',
+            actor: 'system_job',
+            mode: 'full',
+            nowMs: now.getTime()
+          });
+        } catch (err) {
+          console.error(`[scheduled] Attention detection failed for ${userId}:`, err?.message || err);
+        }
+      }
+    })();
+
+    if (ctx && typeof ctx.waitUntil === 'function') {
+      ctx.waitUntil(job);
+    } else {
+      await job;
+    }
   }
 };
 

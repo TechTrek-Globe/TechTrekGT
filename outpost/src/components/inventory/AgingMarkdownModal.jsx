@@ -130,8 +130,14 @@ export function AgingMarkdownModal({ isOpen, onClose, onApplied }) {
         body: JSON.stringify({ items: itemsToApply })
       });
 
+      const failedItems = (result.results || []).filter(r => r && r.success === false);
+      const succeededCount = result.updated_count != null
+        ? result.updated_count
+        : Math.max(0, itemsToApply.length - failedItems.length);
       setSuccessResult({
-        count: result.updated_count || itemsToApply.length,
+        count: succeededCount,
+        failedCount: result.failed_count ?? failedItems.length,
+        failedItems,
         results: result.results || []
       });
 
@@ -181,22 +187,41 @@ export function AgingMarkdownModal({ isOpen, onClose, onApplied }) {
           </button>
         </div>
 
-        {/* Success Overlay Banner */}
+        {/* Result Banner */}
         {successResult && (
-          <div className="p-4 bg-emerald-950/40 border-b border-emerald-500/30 flex items-center justify-between gap-4 text-xs">
-            <div className="flex items-center gap-2 text-emerald-300">
-              <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-              <span>
-                Successfully repriced <strong>{successResult.count} item(s)</strong> in inventory!
-                {syncEbay && ' Listing revisions dispatched to active eBay channels.'}
-              </span>
+          <div className={`p-4 border-b flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs ${
+            successResult.failedCount > 0
+              ? 'bg-amber-950/40 border-amber-500/40'
+              : 'bg-emerald-950/40 border-emerald-500/30'
+          }`}>
+            <div className="space-y-1 min-w-0">
+              <div className={`flex items-center gap-2 ${successResult.failedCount > 0 ? 'text-amber-200' : 'text-emerald-300'}`}>
+                {successResult.failedCount > 0
+                  ? <AlertCircle className="w-4 h-4 text-amber-400 flex-shrink-0" />
+                  : <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />}
+                <span>
+                  Updated <strong>{successResult.count} item(s)</strong>
+                  {successResult.failedCount > 0
+                    ? <> - <strong>{successResult.failedCount} failed</strong> (local price unchanged for failed items).</>
+                    : (syncEbay ? ' and pushed updated prices to eBay.' : ' in Outpost.')}
+                </span>
+              </div>
+              {successResult.failedItems?.length > 0 && (
+                <ul className="pl-6 list-disc text-[11px] text-rose-300 space-y-0.5">
+                  {successResult.failedItems.map((fi, idx) => (
+                    <li key={fi.id || idx} className="break-words">
+                      {fi.id}: {fi.error || 'Push to eBay failed'}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
             <button
               onClick={() => {
                 setSuccessResult(null);
                 fetchCandidates();
               }}
-              className="px-3 py-1 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 rounded font-bold transition-colors"
+              className="px-3 py-1 bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 rounded font-bold transition-colors shrink-0"
             >
               Refresh Table
             </button>
@@ -250,7 +275,7 @@ export function AgingMarkdownModal({ isOpen, onClose, onApplied }) {
             </div>
           )}
 
-          {/* Controls Bar: Tier Filter Buttons + Select All + eBay Sync Toggle */}
+          {/* Controls Bar: Tier Filter Buttons + Select All + Push Price to eBay Toggle */}
           <div className="flex items-center justify-between gap-3 flex-wrap bg-slate-950/70 p-2.5 rounded-xl border border-slate-800 text-xs">
             {/* Filter Tabs */}
             <div className="flex items-center gap-1.5 flex-wrap">
@@ -276,7 +301,7 @@ export function AgingMarkdownModal({ isOpen, onClose, onApplied }) {
               ))}
             </div>
 
-            {/* Select All / eBay Sync */}
+            {/* Select All / Push Price to eBay */}
             <div className="flex items-center gap-4 flex-wrap">
               <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
                 <input
@@ -285,7 +310,7 @@ export function AgingMarkdownModal({ isOpen, onClose, onApplied }) {
                   onChange={e => setSyncEbay(e.target.checked)}
                   className="rounded border-slate-700 bg-slate-900 text-amber-500 focus:ring-0 focus:outline-none"
                 />
-                <span className="font-semibold text-[11px]">Sync to eBay Listings</span>
+                <span className="font-semibold text-[11px]">Push Price to eBay</span>
               </label>
 
               <button

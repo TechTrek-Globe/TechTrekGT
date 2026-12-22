@@ -328,7 +328,7 @@ export function AuthPage({ onAuthSuccess, initialMode = 'signin', verifyNotifica
           <div className="flex items-center gap-4 w-full mt-6 px-4 py-3 rounded-2xl bg-slate-900/40 border border-slate-800/60 text-xs text-slate-400">
             <span className="flex items-center gap-1.5"><ShieldCheck className="w-3.5 h-3.5 text-emerald-400" /> Encrypted</span>
             <span className="text-slate-700">•</span>
-            <span className="flex items-center gap-1.5"><Zap className="w-3.5 h-3.5 text-amber-400" /> Real-time Sync</span>
+            <span className="flex items-center gap-1.5"><Zap className="w-3.5 h-3.5 text-amber-400" /> Live eBay Updates</span>
             <span className="text-slate-700">•</span>
             <span className="flex items-center gap-1.5"><BarChart3 className="w-3.5 h-3.5 text-blue-400" /> ROI Analytics</span>
           </div>

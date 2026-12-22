@@ -95,7 +95,7 @@ export function CrossChannelSyncBar({
       });
       setFeedback({
         type: 'success',
-        text: `${canonicalName} channel status saved as "${status}" in cross-platform sync.`
+        text: `${canonicalName} channel status saved as "${status}" in cross-channel tracking.`
       });
     } catch (e) {
       setFeedback({
@@ -137,11 +137,11 @@ export function CrossChannelSyncBar({
         <div className="flex flex-wrap items-center gap-2 min-w-0">
           <Share2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
           <span className="text-xs font-bold text-slate-200">
-            {canonicalName} Cross-Channel Sync
+            {canonicalName} Cross-Channel Status
           </span>
           {loadingListings ? (
             <span className="text-[10px] text-slate-400 flex items-center gap-1">
-              <Loader2 className="w-3 h-3 animate-spin" /> Syncing...
+              <Loader2 className="w-3 h-3 animate-spin" /> Loading...
             </span>
           ) : effectiveStatus ? (
             <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${statusBadgeClass(effectiveStatus)}`}>

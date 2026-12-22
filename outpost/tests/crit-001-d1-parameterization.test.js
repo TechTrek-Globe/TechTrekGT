@@ -242,6 +242,7 @@ describe('CRIT-001 / SEC-001: Secure D1 Database Parameterization Protocol', () 
       body: JSON.stringify({
         item_id: injectionItemId,
         sale_price: 25.0,
+        sale_date: '2026-08-25',
         ebay_order_id: 'ord-123'
       })
     });
@@ -261,6 +262,7 @@ describe('CRIT-001 / SEC-001: Secure D1 Database Parameterization Protocol', () 
       body: JSON.stringify({
         item_id: 'item-vscout-sync-1',
         sale_price: 25.0,
+        sale_date: '2026-08-25',
         ebay_order_id: injectionOrderId
       })
     });
@@ -333,6 +335,7 @@ describe('CRIT-001 / SEC-001: Secure D1 Database Parameterization Protocol', () 
         ebay_order_id: injectionOrderId,
         buyer_handle: injectionBuyer,
         sale_price: 35.0,
+        sale_date: '2026-08-25',
         buyer_shipping_paid: 0,
         actual_shipping_cost: 4.5
       })

@@ -1,5 +1,15 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
-import { hasSellInventoryReadScope, hasSellInventoryWriteScope } from '../../utils/ebayScopes.js';
+import {
+  hasSellInventoryReadScope,
+  hasSellInventoryWriteScope,
+  hasSellFinancesScope,
+  hasSellFulfillmentReadScope,
+  hasSellFulfillmentWriteScope,
+  hasSellMarketingReadScope,
+  hasSellAnalyticsReadScope,
+  hasSellNegotiationReadScope,
+  hasSellPaymentDisputeScope
+} from '../../utils/ebayScopes.js';
 
 /**
  * GET /api/ebay/oauth-status
@@ -41,10 +51,14 @@ export async function onRequestGet(context) {
       scope_flags: {
         has_sell_inventory: hasSellInventoryReadScope(row.scopes),
         has_sell_inventory_write: hasSellInventoryWriteScope(row.scopes),
-        has_sell_finances: (row.scopes || '').includes('sell.finances'),
-        has_sell_fulfillment: (row.scopes || '').includes('sell.fulfillment.readonly'),
-        has_sell_marketing: (row.scopes || '').includes('sell.marketing.readonly'),
-        has_sell_analytics: (row.scopes || '').includes('sell.analytics.readonly')
+        has_sell_finances: hasSellFinancesScope(row.scopes),
+        has_sell_fulfillment: hasSellFulfillmentReadScope(row.scopes),
+        has_sell_fulfillment_read: hasSellFulfillmentReadScope(row.scopes),
+        has_sell_fulfillment_write: hasSellFulfillmentWriteScope(row.scopes),
+        has_sell_marketing: hasSellMarketingReadScope(row.scopes),
+        has_sell_analytics: hasSellAnalyticsReadScope(row.scopes),
+        has_sell_negotiation_read: hasSellNegotiationReadScope(row.scopes),
+        has_sell_payment_dispute: hasSellPaymentDisputeScope(row.scopes)
       }
     });
   });

@@ -717,3 +717,23 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **375px verification**: Headless Chrome CDP screenshots (`mobile_375_dashboard.png`, `mobile_375_attention.png`) verified `docScrollWidth: 375` (`hasHorizontalOverflow: false`) and `consoleErrors: 0`.
 - **Guardrails verified intact**: `OP-260624-SR2B` Ari Lehman exact restore (`storage_location = null`, UTF-8 `ebay_title` intact with emoji), Reconcile `rec_95432293-b79d-4446-9252-8a09a51bca26` `28 no_changes`, `revise-item` dry_run + strict token HTTP 400 verified, Scheduled Pull ON (`ebay_auto_sync = 1`, `30m`).
 
+## eBay Operations (Rec #3, Phase 3A) & Migration 0025 State [ACTION ID: OPS-001 / AUDIT-012]
+
+- **Migration `0025_operations_orders_cases_payouts_offers.sql`** (additive only, mirrored in `outpost/auction-schema.sql`, `num_tables: 39`; remember `git add -f outpost/migrations/0025_operations_orders_cases_payouts_offers.sql` due to repo `*.sql` ignore rule):
+  - Creates 6 tables (`ebay_orders`, `ebay_order_fulfillments`, `ebay_post_order_cases`, `ebay_payouts`, `ebay_funds_snapshots`, `ebay_offers`) plus partial unique index `idx_ebay_offers_user_source_ext`. Zero existing tables altered or rebuilt.
+  - Local validation passed (`32 -> 38` local tables, `PRAGMA foreign_key_check` empty).
+  - Pre-0025 remote Time Travel bookmark: `0000015c-00000000-00005149-1cc42dd223ba442443b49b6a341e2bbd`.
+  - Post-0025 remote Time Travel bookmark: `0000015c-00000006-00005149-f477754b416504857736c0967f59578b`.
+  - Post-apply remote verification: `total_tables = 39`, `PRAGMA foreign_key_check` empty, all 6 new tables at 0 rows, existing counts unchanged (`items: 64`, `sales: 23`, `audit: 67`, `att: 48`, `recon: 18`, `fee_lines: 0`).
+- **Route count & deploy state**: `117 -> 129` routes in `src/worker.js` (+12 under `/api/ebay/operations/*`). `npm test` **1,099/1,099** passing across `210` suites (`0` failures, `ebay-phase2d-zero-trading.test.js` green). Gated `npm run build` and `npm run deploy` succeeded: Worker `techtrek-outpost` Version ID **`42e8c4b0-f19a-4b50-88fc-b3f05eba8bd9`**.
+- **Live read-only acceptance telemetry (zero real sales/orders/offers mutated)**:
+  - `POST /api/ebay/operations/pull` (run #1 & repeat run #2): `200`, `status: "success"`, **`subrequest_count: 12`**, `orders: 13`, `finances_transactions: 35` (`staged_sales: 11`), `payouts: 25` (`$2,094.23` total), `tracking`: pull #1 fetched `6`, pull #2 skipped `6` cached and fetched remaining `6` (`total_fulfillments: 12`).
+  - **Post-Order API v2 (`Authorization: IAF`) probe**: **HTTP `200` (`capability: "available"`)**, discovering `2` real returns (`26-15526-34901` `READY_FOR_SHIPPING` `$41.14`, `11-15547-57816` `WAITING_FOR_RETURN_LABEL` `$63.20`). Note: `WAITING_FOR_RETURN_LABEL` is not yet in `OPEN_CASE_STATUSES`, so `requires_action` logged `0` for that case (both visible in Returns & Cancels; `$104.34` exact match in `funds_on_hold`).
+  - **Funds snapshot**: `available_funds: $82.87`, `processing_funds: $0.00`, `funds_on_hold: $104.34`, `total_funds: $187.21`.
+  - **Fee lines idempotency**: `ebay_reconciliation_fee_lines` = **`37`** after pull #1 and **`37`** after pull #2 (zero duplication).
+  - **Fee reconciliation preview (dry-run only)**: `11` drifted sales, `total_profit_delta: -$36.19` (notably `sale-2f09b972` `-$9.84`, `sale-83d5b0d0` `-$6.33`, `sale-17618a1e` `-$18.21` with `$22.71` label vs `$4.50` recorded).
+  - **`GET /api/sales`**: `200`, `returned: 23`, `total_count: 23` (zero fan-out), real `final_value_fee: 5.13`, `shipping_label_cost: 8.53`, `order_fulfillment_status: "FULFILLED"`, `tracking_number: "9334611047400026385130"`, `shipping_carrier_code: "USPS"`.
+  - **`POST /api/attention/run` (`mode: "d1_only"`)**: `200`, `rules_evaluated: 31`, `subrequest_count: 0`, `errors: []`.
+- **375px verification**: Headless Chrome CDP checks against compiled CSS (`index-Cg4aYOt1.css`) for `dashboard_strip`, `sales_shipping`, `sales_returns`, and `sales_fees`: all `scrollWidth: 375`, `clientWidth: 375`, `overflow: false`, `consoleErrors: []`.
+- **Guardrails verified intact**: `outpost_sync_settings.last_ebay_sync_at` unchanged (`2026-12-22 15:49:36`), `ebay_auto_sync = 1`, `ebay_sync_interval_m = 30`, `auction_items = 64`, `auction_sales = 23`, `OP-261107-S3G9` (`Listed`, `$0`) untouched, `landing/src/gateway/ebayOAuth.js` untouched (Phase 3B deferred).
+

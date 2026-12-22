@@ -788,6 +788,87 @@ export const reopenAttentionItem = (id, reason = '') =>
     body: JSON.stringify({ reason })
   });
 
+// --- Recommendation #3: eBay Operations (Offers, Shipping, Returns, Fees & Payouts) ---
+export const getOperationsSummary = () =>
+  apiFetch('/api/ebay/operations/summary');
+
+export const pullEbayOperations = (options = {}) =>
+  apiFetch('/api/ebay/operations/pull', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 90000,
+    body: JSON.stringify(options)
+  });
+
+export const getOperationsOrders = (filters = {}) => {
+  const params = new URLSearchParams();
+  if (filters.status) params.set('status', filters.status);
+  if (filters.q) params.set('q', filters.q);
+  if (filters.limit) params.set('limit', String(filters.limit));
+  const qs = params.toString();
+  return apiFetch(`/api/ebay/operations/orders${qs ? `?${qs}` : ''}`);
+};
+
+export const getOperationsCases = (filters = {}) => {
+  const params = new URLSearchParams();
+  if (filters.status) params.set('status', filters.status);
+  if (filters.type) params.set('type', filters.type);
+  const qs = params.toString();
+  return apiFetch(`/api/ebay/operations/cases${qs ? `?${qs}` : ''}`);
+};
+
+export const getOperationsPayouts = () =>
+  apiFetch('/api/ebay/operations/payouts');
+
+export const previewFeeReconciliation = (payload = {}) =>
+  apiFetch('/api/ebay/operations/fee-reconcile-preview', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload)
+  });
+
+export const applyFeeReconciliation = (payload = {}) =>
+  apiFetch('/api/ebay/operations/fee-reconcile-apply', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload)
+  });
+
+export const previewReturnReconciliation = (payload = {}) =>
+  apiFetch('/api/ebay/operations/return-reconcile-preview', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload)
+  });
+
+export const applyReturnReconciliation = (payload = {}) =>
+  apiFetch('/api/ebay/operations/return-reconcile-apply', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload)
+  });
+
+export const getOperationsOffers = (filters = {}) => {
+  const params = new URLSearchParams();
+  if (filters.status) params.set('status', filters.status);
+  const qs = params.toString();
+  return apiFetch(`/api/ebay/operations/offers${qs ? `?${qs}` : ''}`);
+};
+
+export const createOperationsOffer = (payload = {}) =>
+  apiFetch('/api/ebay/operations/offers', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload)
+  });
+
+export const updateOperationsOffer = (id, payload = {}) =>
+  apiFetch(`/api/ebay/operations/offers/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload)
+  });
+
 
 
 

@@ -5,7 +5,7 @@ import {
   ShieldCheck, ShoppingBag, Layers, Tag, ArrowRight,
   TrendingDown, Sparkles, Plus, Lock, CheckCircle2
 } from 'lucide-react';
-import { getDashboard, runAttentionDetection } from '../utils/auctionApi';
+import { getDashboard, runAttentionDetection, getOperationsSummary } from '../utils/auctionApi';
 import { fmtCurrency, fmtPct } from '../utils/formulaPreview';
 import { formatEasternDate, formatEasternDateTime } from '../utils/dateFormat';
 import { MarketAlertsPanel } from './dashboard/MarketAlertsPanel';
@@ -37,6 +37,22 @@ export function DashboardView({ onNavigate }) {
   const attentionSummary = inventoryCtx?.attentionSummary || null;
   const refreshAttentionSummary = inventoryCtx?.refreshAttentionSummary;
   const [runningAttention, setRunningAttention] = useState(false);
+  const [opsSummary, setOpsSummary] = useState(null);
+  const opsReqIdRef = useRef(0);
+
+  const loadOpsSummary = useCallback(async () => {
+    const reqId = ++opsReqIdRef.current;
+    try {
+      const res = await getOperationsSummary();
+      if (reqId === opsReqIdRef.current) setOpsSummary(res);
+    } catch (_) {
+      // Non-fatal: dashboard remains usable
+    }
+  }, []);
+
+  useEffect(() => {
+    loadOpsSummary();
+  }, [loadOpsSummary]);
 
   const handleRunAttentionFromDashboard = async () => {
     setRunningAttention(true);
@@ -336,6 +352,60 @@ export function DashboardView({ onNavigate }) {
                 )}
               </div>
             )}
+          </div>
+        );
+      })()}
+
+      {/* 1c. Compact Operations Strip (Rec #3: Shipping, Returns, Fee Drift, Funds) */}
+      {opsSummary && (() => {
+        const oc = opsSummary.counts || {};
+        const funds = opsSummary.funds || null;
+        return (
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <button
+              type="button"
+              onClick={() => onNavigate?.('sales?tab=shipping')}
+              className="rounded-xl p-3 bg-slate-900/70 hover:bg-slate-900 border border-slate-800 hover:border-cyan-500/40 text-left transition-colors cursor-pointer"
+            >
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">Needs to Ship</div>
+              <div className="text-lg font-black font-mono text-white mt-0.5 flex items-center gap-2">
+                <span>{oc.needs_to_ship ?? 0}</span>
+                {(oc.ship_overdue || 0) > 0 && (
+                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-red-500/20 text-red-200 border border-red-500/40">
+                    {oc.ship_overdue} overdue
+                  </span>
+                )}
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate?.('sales?tab=returns')}
+              className="rounded-xl p-3 bg-slate-900/70 hover:bg-slate-900 border border-slate-800 hover:border-amber-500/40 text-left transition-colors cursor-pointer"
+            >
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">Open Cases</div>
+              <div className="text-lg font-black font-mono text-white mt-0.5">{oc.open_cases ?? 0}</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate?.('sales?tab=fees')}
+              className="rounded-xl p-3 bg-slate-900/70 hover:bg-slate-900 border border-slate-800 hover:border-amber-500/40 text-left transition-colors cursor-pointer"
+            >
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">Fee Drift</div>
+              <div className="text-lg font-black font-mono text-amber-300 mt-0.5">{oc.fee_drift_sales ?? 0}</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => onNavigate?.('sales?tab=fees')}
+              className="rounded-xl p-3 bg-slate-900/70 hover:bg-slate-900 border border-slate-800 hover:border-emerald-500/40 text-left transition-colors cursor-pointer"
+            >
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-300">eBay Funds</div>
+              <div className="text-sm font-black font-mono text-emerald-300 mt-1">
+                {fmtCurrency(funds?.available_funds ?? 0)} <span className="text-[11px] font-normal text-slate-400">avail</span>
+              </div>
+              {(funds?.processing_funds || 0) > 0 && (
+                <div className="text-[10px] font-mono text-slate-400">+{fmtCurrency(funds.processing_funds)} processing</div>
+              )}
+            </button>
           </div>
         );
       })()}

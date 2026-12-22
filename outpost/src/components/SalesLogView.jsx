@@ -3,11 +3,15 @@ import {
   TrendingUp, Plus, Search, X, RefreshCw, Loader2, AlertCircle,
   Pencil, Trash2, RotateCcw, DollarSign, Calendar, Tag, Package, Percent, Clock, ArrowUpRight, ChevronDown, ChevronUp, ExternalLink, Sparkles
 } from 'lucide-react';
-import { getSales, deleteSale, getPlatforms, updateSale, getItem } from '../utils/auctionApi';
+import { getSales, deleteSale, getPlatforms, updateSale, getItem, getOperationsSummary, pullEbayOperations } from '../utils/auctionApi';
 import { getApiUrl } from '../utils/api';
 import { LogSaleModal } from './LogSaleModal';
 import { EditItemModal } from './EditItemModal';
 import { FeeReconciliationPanel } from './FeeReconciliationPanel';
+import { ShippingQueueTab } from './operations/ShippingQueueTab';
+import { ReturnsCasesTab } from './operations/ReturnsCasesTab';
+import { FeesPayoutsTab } from './operations/FeesPayoutsTab';
+import { OffersWatchlistTab } from './operations/OffersWatchlistTab';
 import { fmtCurrency, fmtPct, computeSaleMetrics } from '../utils/formulaPreview';
 import { useInventory } from '../context/InventoryContext';
 import { DEFAULT_SALES_COLUMNS, saveUserSettings } from '../utils/userSettings';
@@ -16,7 +20,21 @@ import { SoldEbayVineMatcherModal } from './inventory/SoldEbayVineMatcherModal';
 import { InlineEditableCell } from './ui/InlineEditableCell';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { resolvePlatformSaleDefaults } from '../utils/platformSaleDefaults';
-import { formatEasternDate } from '../utils/dateFormat';
+import { formatEasternDate, formatEasternDateTime } from '../utils/dateFormat';
+
+const OPS_TABS = [
+  { id: 'ledger', label: 'Sales Ledger' },
+  { id: 'shipping', label: 'Shipping' },
+  { id: 'returns', label: 'Returns & Cancels' },
+  { id: 'fees', label: 'Fees & Payouts' },
+  { id: 'offers', label: 'Offers' }
+];
+
+function readSalesTabFromUrl() {
+  if (typeof window === 'undefined') return 'ledger';
+  const t = new URLSearchParams(window.location.search).get('tab');
+  return OPS_TABS.some(x => x.id === t) ? t : 'ledger';
+}
 
 export function SalesLogView() {
   const {
@@ -86,6 +104,65 @@ export function SalesLogView() {
   const [excludeVine, setExcludeVine] = useState(false);
   const [reconciledOnly, setReconciledOnly] = useState(false);
   const [showMetrics, setShowMetrics] = useState(false); // Collapsed by default for maximum table space
+  const [activeTab, setActiveTab] = useState(() => readSalesTabFromUrl());
+  const [opsSummary, setOpsSummary] = useState(null);
+  const [opsPulling, setOpsPulling] = useState(false);
+  const [opsBanner, setOpsBanner] = useState(null);
+  const [opsRefreshTick, setOpsRefreshTick] = useState(0);
+  const opsSummaryReqIdRef = useRef(0);
+
+  const loadOpsSummary = useCallback(async () => {
+    const reqId = ++opsSummaryReqIdRef.current;
+    try {
+      const res = await getOperationsSummary();
+      if (reqId === opsSummaryReqIdRef.current) setOpsSummary(res);
+    } catch (_) {
+      // Non-fatal: Sales Ledger remains available
+    }
+  }, []);
+
+  useEffect(() => {
+    loadOpsSummary();
+  }, [loadOpsSummary]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onPop = () => setActiveTab(readSalesTabFromUrl());
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  const switchSalesTab = (tabId) => {
+    setActiveTab(tabId);
+    if (typeof window !== 'undefined') {
+      const target = tabId === 'ledger' ? '/outpost/sales' : `/outpost/sales?tab=${tabId}`;
+      if (`${window.location.pathname}${window.location.search}` !== target) {
+        window.history.pushState({}, '', target);
+      }
+    }
+  };
+
+  const handlePullOperations = async () => {
+    setOpsPulling(true);
+    setOpsBanner(null);
+    setError('');
+    try {
+      const res = await pullEbayOperations();
+      const poCap = res?.pillar_status?.post_order_returns?.capability;
+      const poNote = poCap && poCap !== 'available' ? ` | Post-Order Returns: ${poCap}` : '';
+      setOpsBanner({
+        type: res?.status === 'success' ? 'success' : 'warning',
+        message: `Operations pull (${res?.status || 'done'}): ${res?.pillar_status?.orders?.count ?? 0} order(s), ${res?.pillar_status?.finances_transactions?.count ?? 0} txn(s), ${res?.pillar_status?.payouts?.count ?? 0} payout(s) (${res?.subrequest_count ?? 0} subrequests)${poNote}.`
+      });
+      await loadOpsSummary();
+      setOpsRefreshTick(t => t + 1);
+      if (activeTab === 'ledger') fetchSales(pagination.page);
+    } catch (e) {
+      setError(e?.message || 'Operations pull failed.');
+    } finally {
+      setOpsPulling(false);
+    }
+  };
 
   const [modalOpen, setModalOpen] = useState(false);
   const [saleToEdit, setSaleToEdit] = useState(null);
@@ -432,6 +509,97 @@ export function SalesLogView() {
 
   return (
     <div className="w-full flex-1 flex flex-col min-h-0 space-y-1">
+      {/* Segmented Sales & Operations Sub-Tab Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 flex-shrink-0 bg-slate-900/80 px-2.5 py-1.5 rounded-xl border border-slate-800/80">
+        <div className="flex flex-wrap items-center gap-1 min-w-0">
+          {OPS_TABS.map(tab => {
+            const c = opsSummary?.counts || {};
+            const badge = tab.id === 'shipping' ? c.needs_to_ship
+              : tab.id === 'returns' ? c.open_cases
+                : tab.id === 'fees' ? c.fee_drift_sales
+                  : tab.id === 'offers' ? c.open_offers
+                    : 0;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                id={`sales-tab-${tab.id}`}
+                onClick={() => switchSalesTab(tab.id)}
+                className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 cursor-pointer ${
+                  active
+                    ? 'bg-amber-500/20 text-amber-200 border-amber-500/40'
+                    : 'bg-slate-950/60 text-slate-300 border-slate-800 hover:border-slate-700'
+                }`}
+              >
+                <span>{tab.label}</span>
+                {badge > 0 && (
+                  <span className={`px-1.5 py-0 rounded-full text-[10px] font-mono font-bold ${
+                    tab.id === 'returns' || (tab.id === 'shipping' && (c.ship_overdue || 0) > 0)
+                      ? 'bg-red-500/25 text-red-200'
+                      : 'bg-amber-500/25 text-amber-200'
+                  }`}>
+                    {badge}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 ml-auto">
+          {opsSummary?.last_synced_at && (
+            <span className="text-[10px] font-mono text-slate-400 hidden sm:inline">
+              Ops: {formatEasternDateTime(opsSummary.last_synced_at)} ({opsSummary?.funds?.last_pull_subreqs ?? 0} subreqs)
+            </span>
+          )}
+          <button
+            type="button"
+            id="btn-pull-ebay-operations"
+            onClick={handlePullOperations}
+            disabled={opsPulling}
+            className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/35 flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+          >
+            <RefreshCw className={`w-3 h-3 ${opsPulling ? 'animate-spin' : ''}`} />
+            <span>{opsPulling ? 'Pulling...' : 'Pull eBay Operations'}</span>
+          </button>
+        </div>
+      </div>
+
+      {opsBanner && (
+        <div className={`px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 flex-shrink-0 ${
+          opsBanner.type === 'success'
+            ? 'bg-emerald-950/40 border-emerald-500/35 text-emerald-200'
+            : 'bg-amber-950/40 border-amber-500/35 text-amber-200'
+        }`}>
+          <span className="min-w-0 break-words">{opsBanner.message}</span>
+          <button type="button" onClick={() => setOpsBanner(null)} className="text-slate-300 hover:text-white flex-shrink-0 cursor-pointer" aria-label="Dismiss banner">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {activeTab !== 'ledger' ? (
+        <div className="flex-1 min-h-0 overflow-y-auto pr-0.5">
+          {activeTab === 'shipping' && <ShippingQueueTab refreshTick={opsRefreshTick} />}
+          {activeTab === 'returns' && (
+            <ReturnsCasesTab
+              refreshTick={opsRefreshTick}
+              onMutated={() => { loadOpsSummary(); fetchSales(pagination.page); }}
+            />
+          )}
+          {activeTab === 'fees' && (
+            <FeesPayoutsTab
+              refreshTick={opsRefreshTick}
+              onMutated={() => { loadOpsSummary(); fetchSales(pagination.page); }}
+            />
+          )}
+          {activeTab === 'offers' && (
+            <OffersWatchlistTab items={items} refreshTick={opsRefreshTick} />
+          )}
+        </div>
+      ) : (
+        <>
       {/* Unified Compact Command Bar */}
       <div className="flex items-center justify-between gap-1.5 flex-wrap flex-shrink-0 bg-slate-900/80 px-2 py-1 rounded-xl border border-slate-800/80 backdrop-blur-sm">
         {/* Left: Title + Search Box + Platform Dropdown */}
@@ -1161,6 +1329,8 @@ export function SalesLogView() {
           </div>
         )}
       </div>
+        </>
+      )}
 
       {/* Floating Calculation Tooltip */}
       {hoverTooltip && (

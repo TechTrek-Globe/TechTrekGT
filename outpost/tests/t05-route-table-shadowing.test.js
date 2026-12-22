@@ -11,8 +11,8 @@ import {
 } from '../src/worker.js';
 
 describe('T-05: Route Table & Route Shadowing Elimination', () => {
-  it('defines exactly 117 routes in the route table with explicit auth descriptors', () => {
-    assert.equal(ROUTES.length, 117, `Expected exactly 117 routes, found ${ROUTES.length}`);
+  it('defines exactly 129 routes in the route table with explicit auth descriptors', () => {
+    assert.equal(ROUTES.length, 129, `Expected exactly 129 routes, found ${ROUTES.length}`);
     for (const r of ROUTES) {
       assert.ok(r.method, `Route ${r.pattern} must specify HTTP method`);
       assert.ok(r.pattern, `Route must specify pattern`);
@@ -24,12 +24,34 @@ describe('T-05: Route Table & Route Shadowing Elimination', () => {
     }
   });
 
-  it('exports ROUTE_MANIFEST with 117 entries', () => {
-    assert.equal(ROUTE_MANIFEST.length, 117);
+  it('exports ROUTE_MANIFEST with 129 entries', () => {
+    assert.equal(ROUTE_MANIFEST.length, 129);
     for (const item of ROUTE_MANIFEST) {
       assert.ok(item.method);
       assert.ok(item.pattern);
       assert.ok(item.auth);
+    }
+  });
+
+  it('resolves Recommendation #3 operations routes cleanly with session auth', () => {
+    for (const [method, path, expectedPattern] of [
+      ['GET', '/api/ebay/operations/summary', '/api/ebay/operations/summary'],
+      ['POST', '/api/ebay/operations/pull', '/api/ebay/operations/pull'],
+      ['GET', '/api/ebay/operations/orders', '/api/ebay/operations/orders'],
+      ['GET', '/api/ebay/operations/cases', '/api/ebay/operations/cases'],
+      ['GET', '/api/ebay/operations/payouts', '/api/ebay/operations/payouts'],
+      ['POST', '/api/ebay/operations/fee-reconcile-preview', '/api/ebay/operations/fee-reconcile-preview'],
+      ['POST', '/api/ebay/operations/fee-reconcile-apply', '/api/ebay/operations/fee-reconcile-apply'],
+      ['POST', '/api/ebay/operations/return-reconcile-preview', '/api/ebay/operations/return-reconcile-preview'],
+      ['POST', '/api/ebay/operations/return-reconcile-apply', '/api/ebay/operations/return-reconcile-apply'],
+      ['GET', '/api/ebay/operations/offers', '/api/ebay/operations/offers'],
+      ['POST', '/api/ebay/operations/offers', '/api/ebay/operations/offers'],
+      ['PUT', '/api/ebay/operations/offers/ofr_123', '/api/ebay/operations/offers/:id']
+    ]) {
+      const m = matchRoute(method, path);
+      assert.equal(m.methodNotAllowed, false, `${method} ${path} should match`);
+      assert.equal(m.route?.pattern, expectedPattern);
+      assert.equal(m.route?.auth, 'session');
     }
   });
 

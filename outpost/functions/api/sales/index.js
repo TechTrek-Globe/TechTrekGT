@@ -72,7 +72,7 @@ export async function onRequestGet(context) {
       + 'JOIN auction_items i ON i.id = s.item_id '
       + 'WHERE ' + whereClause;
 
-    const rowsSql = 'SELECT '
+    const baseRowsSql = 'SELECT '
       + 's.*, '
       + 'i.item_name, '
       + 'i.category, '
@@ -96,6 +96,12 @@ export async function onRequestGet(context) {
       + 'inv.shipping AS invoice_shipping, '
       + 'inv.tax AS invoice_tax, '
       + 'inv.discount AS invoice_discount, '
+      + 'fr.final_value_fee, '
+      + 'fr.promoted_listing_fee AS fr_promoted_listing_fee, '
+      + 'fr.shipping_label_cost, '
+      + 'fr.payment_processing_fee AS fr_payment_processing_fee, '
+      + 'fr.regulatory_fee, '
+      + 'fr.estimated_fees, '
       + 'fr.total_ebay_fees, '
       + 'fr.reconciled_net_profit, '
       + 'fr.fee_delta, '
@@ -109,26 +115,92 @@ export async function onRequestGet(context) {
       + 'ORDER BY s.sale_date DESC, s.created_at DESC '
       + 'LIMIT ? OFFSET ?';
 
+    // Mandatory zero fan-out: correlated subqueries pick only the latest fulfillment row.
+    const enrichedRowsSql = 'SELECT '
+      + 's.*, '
+      + 'i.item_name, '
+      + 'i.category, '
+      + 'i.athlete_person, '
+      + 'i.authenticator, '
+      + 'i.cert_number, '
+      + 'i.unit_price, '
+      + 'i.proration_weight, '
+      + 'i.prorated_shipping, '
+      + 'i.prorated_tax, '
+      + 'i.prorated_discount, '
+      + 'i.item_base_total, '
+      + 'i.date_acquired, '
+      + 'i.date_listed, '
+      + 'i.ebay_listing_id, '
+      + 'i.attributes, '
+      + 'i.notes, '
+      + 'i.sku, '
+      + 'inv.invoice_ref, '
+      + 'inv.base_total AS invoice_subtotal, '
+      + 'inv.shipping AS invoice_shipping, '
+      + 'inv.tax AS invoice_tax, '
+      + 'inv.discount AS invoice_discount, '
+      + 'fr.final_value_fee, '
+      + 'fr.promoted_listing_fee AS fr_promoted_listing_fee, '
+      + 'fr.shipping_label_cost, '
+      + 'fr.payment_processing_fee AS fr_payment_processing_fee, '
+      + 'fr.regulatory_fee, '
+      + 'fr.estimated_fees, '
+      + 'fr.total_ebay_fees, '
+      + 'fr.reconciled_net_profit, '
+      + 'fr.fee_delta, '
+      + 'fr.promoted_listing_active, '
+      + 'fr.reconciled_at AS fee_reconciled_at, '
+      + 'eo.order_fulfillment_status, '
+      + 'eo.ship_by_date, '
+      + 'eo.cancel_state, '
+      + 'eo.refund_total_amount, '
+      + 'eo.shipping_service_code, '
+      + "(SELECT eof.tracking_number FROM ebay_order_fulfillments eof WHERE eof.user_id = s.user_id AND eof.ebay_order_id = s.ebay_order_id AND eof.tracking_number IS NOT NULL AND eof.tracking_number != '' ORDER BY eof.shipped_date DESC, eof.created_at DESC LIMIT 1) AS tracking_number, "
+      + "(SELECT eof.shipping_carrier_code FROM ebay_order_fulfillments eof WHERE eof.user_id = s.user_id AND eof.ebay_order_id = s.ebay_order_id AND eof.tracking_number IS NOT NULL AND eof.tracking_number != '' ORDER BY eof.shipped_date DESC, eof.created_at DESC LIMIT 1) AS shipping_carrier_code "
+      + 'FROM auction_sales s '
+      + 'JOIN auction_items i ON i.id = s.item_id '
+      + 'LEFT JOIN auction_invoices inv ON inv.id = i.invoice_id '
+      + 'LEFT JOIN ebay_fee_reconciliations fr ON fr.sale_id = s.id '
+      + 'LEFT JOIN ebay_orders eo ON eo.user_id = s.user_id AND eo.ebay_order_id = s.ebay_order_id '
+      + 'WHERE ' + whereClause + ' '
+      + 'ORDER BY s.sale_date DESC, s.created_at DESC '
+      + 'LIMIT ? OFFSET ?';
+
+    const runSalesQuery = async (targetRowsSql) => {
+      if (typeof env.DB.batch === 'function') {
+        const batchResults = await env.DB.batch([
+          env.DB.prepare(aggSql).bind(...bindings),
+          env.DB.prepare(targetRowsSql).bind(...bindings, limit, offset)
+        ]);
+        if (batchResults && batchResults[0] && Array.isArray(batchResults[0].results)) {
+          return {
+            agg: batchResults[0].results[0] || null,
+            rowsResult: batchResults[1] || { results: [] }
+          };
+        }
+      }
+      const agg = await env.DB.prepare(aggSql).bind(...bindings).first();
+      const rowsResult = await env.DB.prepare(targetRowsSql).bind(...bindings, limit, offset).all();
+      return { agg, rowsResult };
+    };
+
     // OPT-B: Batch aggregate and paginated row queries into a single round trip
     let aggRow = null;
     let rows = { results: [] };
-
-    if (typeof env.DB.batch === 'function') {
-      const batchResults = await env.DB.batch([
-        env.DB.prepare(aggSql).bind(...bindings),
-        env.DB.prepare(rowsSql).bind(...bindings, limit, offset)
-      ]);
-      if (batchResults && batchResults[0] && Array.isArray(batchResults[0].results)) {
-        aggRow = batchResults[0].results[0] || null;
-        rows = batchResults[1] || { results: [] };
+    try {
+      const qRes = await runSalesQuery(enrichedRowsSql);
+      aggRow = qRes.agg;
+      rows = qRes.rowsResult;
+    } catch (qErr) {
+      const msg = String(qErr?.message || '');
+      if (msg.includes('no such table') && (msg.includes('ebay_orders') || msg.includes('ebay_order_fulfillments'))) {
+        const fallbackRes = await runSalesQuery(baseRowsSql);
+        aggRow = fallbackRes.agg;
+        rows = fallbackRes.rowsResult;
       } else {
-        // Fallback for test runner mock
-        aggRow = await env.DB.prepare(aggSql).bind(...bindings).first();
-        rows = await env.DB.prepare(rowsSql).bind(...bindings, limit, offset).all();
+        throw qErr;
       }
-    } else {
-      aggRow = await env.DB.prepare(aggSql).bind(...bindings).first();
-      rows = await env.DB.prepare(rowsSql).bind(...bindings, limit, offset).all();
     }
 
     const count = aggRow?.total_count || 0;

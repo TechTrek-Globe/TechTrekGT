@@ -25,14 +25,14 @@ export function FeeReconciliationPanel({ sale, onReconciled }) {
       ? {
           reconciled: true,
           fee_breakdown: {
-            final_value_fee: sale.total_ebay_fees ?? null,
-            promoted_listing_fee: null,
-            shipping_label_cost: null,
-            payment_processing_fee: null,
-            regulatory_fee: null,
+            final_value_fee: sale.final_value_fee ?? sale.total_ebay_fees ?? null,
+            promoted_listing_fee: sale.fr_promoted_listing_fee ?? sale.promoted_listing_fee ?? null,
+            shipping_label_cost: sale.shipping_label_cost ?? null,
+            payment_processing_fee: sale.fr_payment_processing_fee ?? sale.payment_processing_amt ?? null,
+            regulatory_fee: sale.regulatory_fee ?? null,
             total_ebay_fees: sale.total_ebay_fees ?? null
           },
-          estimated_fees: sale.platform_fees_amt,
+          estimated_fees: sale.estimated_fees ?? sale.platform_fees_amt,
           fee_delta: sale.fee_delta,
           reconciled_net_profit: sale.reconciled_net_profit,
           promoted_listing_active: sale.promoted_listing_active

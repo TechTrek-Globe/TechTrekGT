@@ -3269,7 +3269,8 @@ export async function reconcileAndSaveEbaySale(env, userId, item, orderData = nu
     if (ebayOrderId && financeData?.finances_available) {
       const reconId = `recon-${crypto.randomUUID()}`;
       const estimatedFees = parseFloat((item.platform_fees_amt || (grossSalePrice * feePct + flatFee)).toFixed(2));
-      const feeDelta = parseFloat((totalEbayFees - estimatedFees).toFixed(4));
+      const actualPlatformFees = parseFloat((finalValueFee + promotedListingFee + paymentProcessingFee + regulatoryFee).toFixed(2));
+      const feeDelta = parseFloat((actualPlatformFees - estimatedFees).toFixed(4));
 
       await env.DB.prepare(`
         INSERT INTO ebay_fee_reconciliations (
@@ -3572,6 +3573,514 @@ export async function fetchEbayItemSnapshot(env, { listingId, userId = null } = 
     new Error(`Failed to fetch eBay listing snapshot (${browseStatus || 'error'}): ${browseErrMsg || 'unavailable'}`),
     { statusCode: browseStatus && browseStatus >= 400 ? browseStatus : 502 }
   );
+}
+
+// ============================================================
+// Recommendation #3 (Phase 3A): Operations REST Helpers
+// Pure REST JSON only, AbortSignal.timeout(15000) via fetchWithTimeout.
+// ============================================================
+
+function getEbayFinancesBase(env) {
+  return isEbaySandbox(env)
+    ? 'https://apiz.sandbox.ebay.com'
+    : 'https://apiz.ebay.com';
+}
+
+/**
+ * Extracts normalized, deterministic ebay_reconciliation_fee_lines rows from a
+ * list of eBay Finances API transactions for a single order/reconciliation.
+ */
+export function extractFeeLinesFromTransactions(rawTransactions, meta = {}) {
+  const { reconciliationId, saleId, userId, ebayOrderId } = meta;
+  if (!reconciliationId || !saleId || !userId || !ebayOrderId) return [];
+  const txns = Array.isArray(rawTransactions) ? rawTransactions : [];
+  const lines = [];
+  let idx = 0;
+
+  const pushLine = (txnType, feeType, amount, description, occurredAt) => {
+    const num = Number(amount);
+    if (!Number.isFinite(num) || num === 0) return;
+    const rounded = parseFloat(Math.abs(num).toFixed(2));
+    if (rounded === 0) return;
+    lines.push({
+      id: `fl-${reconciliationId}-${idx++}`,
+      reconciliation_id: reconciliationId,
+      sale_id: saleId,
+      user_id: userId,
+      ebay_order_id: ebayOrderId,
+      transaction_type: String(txnType || 'UNKNOWN').toUpperCase(),
+      fee_type: String(feeType || 'OTHER').toUpperCase(),
+      amount: rounded,
+      description: description ? String(description).slice(0, 240) : null,
+      occurred_at: occurredAt || null
+    });
+  };
+
+  for (const txn of txns) {
+    const type = String(txn?.transactionType || '').toUpperCase();
+    const occurredAt = txn?.transactionDate || null;
+    const txnAmt = parseFloat(txn?.amount?.value || '0');
+    const memo = txn?.transactionMemo || null;
+
+    if (type === 'SALE') {
+      let sawMarketplaceFee = false;
+      const orderLineItems = Array.isArray(txn?.orderLineItems) ? txn.orderLineItems : [];
+      for (const oli of orderLineItems) {
+        const mpFees = Array.isArray(oli?.marketplaceFees) ? oli.marketplaceFees : [];
+        for (const mf of mpFees) {
+          const fAmt = parseFloat(mf?.amount?.value || '0');
+          if (fAmt !== 0) {
+            sawMarketplaceFee = true;
+            pushLine(type, mf?.feeType || 'FINAL_VALUE_FEE', fAmt, mf?.memo || memo, occurredAt);
+          }
+        }
+      }
+      if (!sawMarketplaceFee && txn?.totalFeeAmount?.value) {
+        pushLine(type, 'FINAL_VALUE_FEE', parseFloat(txn.totalFeeAmount.value), memo, occurredAt);
+      }
+    } else if (type === 'SHIPPING_LABEL') {
+      pushLine(type, 'SHIPPING_LABEL', txnAmt, memo || 'eBay shipping label', occurredAt);
+    } else if (type === 'NON_SALE_CHARGE') {
+      const fType = String(txn?.feeType || txn?.orderLineItems?.[0]?.feeType || 'NON_SALE_CHARGE').toUpperCase();
+      pushLine(type, fType, txnAmt, memo, occurredAt);
+    } else if (type === 'REFUND' || type === 'DISPUTE' || type === 'CREDIT') {
+      pushLine(type, type, txnAmt, memo, occurredAt);
+    }
+  }
+  return lines;
+}
+
+/**
+ * Parses a group of Finances API transactions for a single order into the
+ * exact summary structure stored in ebay_fee_reconciliations.
+ */
+export function summarizeOrderFinancesTransactions(orderId, rawTransactions = []) {
+  const transactions = Array.isArray(rawTransactions) ? rawTransactions : [];
+  let finalValueFee = 0;
+  let promotedListingFee = 0;
+  let shippingLabelCost = 0;
+  let paymentProcessingFee = 0;
+  let regulatoryFee = 0;
+  let refundTotal = 0;
+  let disputeTotal = 0;
+  let promotedListingRate = null;
+  let promotedListingActive = false;
+  let grossSaleAmount = 0;
+
+  for (const txn of transactions) {
+    const type = String(txn?.transactionType || '').toUpperCase();
+    const amount = Math.abs(parseFloat(txn?.amount?.value || '0'));
+
+    if (type === 'SALE') {
+      const basis = parseFloat(txn?.totalFeeBasisAmount?.value || txn?.orderLineItems?.[0]?.feeBasisAmount?.value || txn?.amount?.value || '0');
+      if (basis > 0) grossSaleAmount = basis;
+      const orderLineItems = Array.isArray(txn?.orderLineItems) ? txn.orderLineItems : [];
+      for (const oli of orderLineItems) {
+        if (oli?.promotedListingRate) {
+          promotedListingRate = parseFloat(oli.promotedListingRate);
+          promotedListingActive = true;
+        }
+        const mpFees = Array.isArray(oli?.marketplaceFees) ? oli.marketplaceFees : [];
+        for (const mf of mpFees) {
+          const fType = String(mf?.feeType || '').toUpperCase();
+          const fAmount = Math.abs(parseFloat(mf?.amount?.value || '0'));
+          if (fType.includes('FINAL_VALUE')) {
+            finalValueFee += fAmount;
+          } else if (fType.includes('AD_FEE') || fType.includes('PROMOTED')) {
+            promotedListingFee += fAmount;
+            promotedListingActive = true;
+          } else if (fType.includes('REGULATORY')) {
+            regulatoryFee += fAmount;
+          } else {
+            paymentProcessingFee += fAmount;
+          }
+        }
+      }
+      if (finalValueFee === 0 && txn?.totalFeeAmount?.value) {
+        finalValueFee = Math.abs(parseFloat(txn.totalFeeAmount.value));
+      }
+    } else if (type === 'SHIPPING_LABEL') {
+      shippingLabelCost += amount;
+    } else if (type === 'NON_SALE_CHARGE') {
+      const feeType = String(txn?.feeType || txn?.orderLineItems?.[0]?.feeType || '').toUpperCase();
+      if (feeType.includes('FINAL_VALUE')) {
+        finalValueFee += amount;
+      } else if (feeType.includes('AD_FEE') || feeType.includes('PROMOTED')) {
+        promotedListingFee += amount;
+        promotedListingActive = true;
+        if (txn?.orderLineItems?.[0]?.promotedListingRate) {
+          promotedListingRate = parseFloat(txn.orderLineItems[0].promotedListingRate);
+        }
+      } else if (feeType.includes('REGULATORY')) {
+        regulatoryFee += amount;
+      } else {
+        paymentProcessingFee += amount;
+      }
+    } else if (type === 'REFUND') {
+      refundTotal += amount;
+    } else if (type === 'DISPUTE') {
+      disputeTotal += amount;
+    }
+  }
+
+  const totalEbayFees = finalValueFee + promotedListingFee + shippingLabelCost + paymentProcessingFee + regulatoryFee;
+  return {
+    finances_available: true,
+    order_id: String(orderId || '').trim(),
+    gross_sale_amount: parseFloat(grossSaleAmount.toFixed(2)),
+    final_value_fee: parseFloat(finalValueFee.toFixed(2)),
+    promoted_listing_fee: parseFloat(promotedListingFee.toFixed(2)),
+    shipping_label_cost: parseFloat(shippingLabelCost.toFixed(2)),
+    payment_processing_fee: parseFloat(paymentProcessingFee.toFixed(2)),
+    regulatory_fee: parseFloat(regulatoryFee.toFixed(2)),
+    refund_total: parseFloat(refundTotal.toFixed(2)),
+    dispute_total: parseFloat(disputeTotal.toFixed(2)),
+    total_ebay_fees: parseFloat(totalEbayFees.toFixed(2)),
+    promoted_listing_rate: promotedListingRate,
+    promoted_listing_active: promotedListingActive,
+    transaction_count: transactions.length,
+    raw: transactions
+  };
+}
+
+/**
+ * GET /sell/fulfillment/v1/order/{orderId}
+ * Fetches detailed order metadata (used boundedly when cancelRequests is empty on bulk getOrders).
+ */
+export async function fetchEbayOrderById(env, accessToken, orderId, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
+  const cleanId = normalizeEbayOrderId(orderId);
+  if (!cleanId) return { ok: false, status: 400, order: null, error: 'orderId is required', subrequests: 0 };
+  const restBase = getEbayApiBase(env);
+  try {
+    const res = await fetchWithTimeout(`${restBase}/sell/fulfillment/v1/order/${encodeURIComponent(cleanId)}`, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US'
+      }
+    }, timeoutMs);
+    if (!res.ok) {
+      const payload = await res.json().catch(() => null);
+      const errObj = buildEbayRestError(res.status, payload, `eBay getOrder returned ${res.status}`);
+      return { ok: false, status: res.status, order: null, error: errObj.message, subrequests: 1 };
+    }
+    const order = await res.json().catch(() => null);
+    return { ok: true, status: res.status, order, subrequests: 1 };
+  } catch (e) {
+    return { ok: false, status: e?.isTimeout ? 504 : 502, order: null, error: e?.message || 'getOrder failed', subrequests: 1 };
+  }
+}
+
+/**
+ * GET /sell/fulfillment/v1/order/{orderId}/shipping_fulfillment
+ */
+export async function fetchEbayOrderShippingFulfillments(env, accessToken, orderId, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
+  const cleanId = normalizeEbayOrderId(orderId);
+  if (!cleanId) return { ok: false, status: 400, fulfillments: [], error: 'orderId is required', subrequests: 0 };
+  const restBase = getEbayApiBase(env);
+  try {
+    const res = await fetchWithTimeout(
+      `${restBase}/sell/fulfillment/v1/order/${encodeURIComponent(cleanId)}/shipping_fulfillment`,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US'
+        }
+      },
+      timeoutMs
+    );
+    if (!res.ok) {
+      const payload = await res.json().catch(() => null);
+      const errObj = buildEbayRestError(res.status, payload, `eBay shipping_fulfillment returned ${res.status}`);
+      return { ok: false, status: res.status, fulfillments: [], error: errObj.message, subrequests: 1 };
+    }
+    const data = await res.json().catch(() => ({}));
+    return {
+      ok: true,
+      status: res.status,
+      fulfillments: Array.isArray(data?.fulfillments) ? data.fulfillments : [],
+      subrequests: 1
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      status: e?.isTimeout ? 504 : 502,
+      fulfillments: [],
+      error: e?.message || 'shipping_fulfillment failed',
+      subrequests: 1
+    };
+  }
+}
+
+/**
+ * GET /sell/finances/v1/transaction with UTC transactionDate range filter.
+ * Bounded pagination (maxPages default 2, limit default 200) to avoid subrequest storms.
+ */
+export async function fetchEbayFinancesTransactionsRange(
+  env,
+  accessToken,
+  { sinceDays = 90, limit = 200, maxPages = 2, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS } = {}
+) {
+  const financesBase = getEbayFinancesBase(env);
+  const safeLimit = Math.min(Math.max(Number(limit) || 200, 1), 200);
+  const safeMaxPages = Math.min(Math.max(Number(maxPages) || 2, 1), 3);
+  const endIso = new Date().toISOString();
+  const startIso = new Date(Date.now() - sinceDays * 86400000).toISOString();
+  const dateFilter = `transactionDate:[${startIso}..${endIso}]`;
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US'
+  };
+
+  const transactions = [];
+  let offset = 0;
+  let subrequests = 0;
+  let useFilter = true;
+
+  for (let page = 0; page < safeMaxPages; page++) {
+    const qs = new URLSearchParams({ limit: String(safeLimit), offset: String(offset) });
+    if (useFilter && sinceDays > 0) qs.set('filter', dateFilter);
+    const url = `${financesBase}/sell/finances/v1/transaction?${qs.toString()}`;
+    let res;
+    try {
+      subrequests++;
+      res = await fetchWithTimeout(url, { headers }, timeoutMs);
+    } catch (e) {
+      return {
+        ok: false,
+        status: e?.isTimeout ? 504 : 502,
+        transactions,
+        error: e?.message || 'Finances transactions fetch failed',
+        subrequests
+      };
+    }
+
+    if (res.status === 400 && useFilter && page === 0) {
+      // Retry once without date filter if eBay rejects range syntax
+      useFilter = false;
+      page--;
+      continue;
+    }
+
+    if (res.status === 204) {
+      break;
+    }
+
+    if (!res.ok) {
+      const payload = await res.json().catch(() => null);
+      const errObj = buildEbayRestError(res.status, payload, `eBay Finances transaction returned ${res.status}`);
+      return {
+        ok: false,
+        status: res.status,
+        transactions: [],
+        pending_scope_approval: res.status === 403,
+        error: errObj.message,
+        subrequests
+      };
+    }
+
+    const data = await res.json().catch(() => ({}));
+    const pageTxns = Array.isArray(data?.transactions) ? data.transactions : [];
+    transactions.push(...pageTxns);
+    const total = Number(data?.total);
+    offset += pageTxns.length;
+    if (pageTxns.length < safeLimit) break;
+    if (Number.isFinite(total) && total > 0 && offset >= total) break;
+  }
+
+  return { ok: true, status: 200, transactions, subrequests };
+}
+
+/**
+ * GET /sell/finances/v1/payout
+ */
+export async function fetchEbayPayouts(
+  env,
+  accessToken,
+  { limit = 50, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS } = {}
+) {
+  const financesBase = getEbayFinancesBase(env);
+  const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  try {
+    const res = await fetchWithTimeout(
+      `${financesBase}/sell/finances/v1/payout?limit=${safeLimit}&sort=payoutDate`,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US'
+        }
+      },
+      timeoutMs
+    );
+    if (res.status === 204) {
+      return { ok: true, status: 204, payouts: [], subrequests: 1 };
+    }
+    if (!res.ok) {
+      const payload = await res.json().catch(() => null);
+      const errObj = buildEbayRestError(res.status, payload, `eBay Finances payout returned ${res.status}`);
+      return {
+        ok: false,
+        status: res.status,
+        payouts: [],
+        pending_scope_approval: res.status === 403,
+        error: errObj.message,
+        subrequests: 1
+      };
+    }
+    const data = await res.json().catch(() => ({}));
+    return {
+      ok: true,
+      status: res.status,
+      payouts: Array.isArray(data?.payouts) ? data.payouts : [],
+      subrequests: 1
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      status: e?.isTimeout ? 504 : 502,
+      payouts: [],
+      error: e?.message || 'Finances payouts fetch failed',
+      subrequests: 1
+    };
+  }
+}
+
+/**
+ * GET /sell/finances/v1/seller_funds_summary
+ */
+export async function fetchEbaySellerFundsSummary(env, accessToken, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
+  const financesBase = getEbayFinancesBase(env);
+  try {
+    const res = await fetchWithTimeout(
+      `${financesBase}/sell/finances/v1/seller_funds_summary`,
+      {
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US'
+        }
+      },
+      timeoutMs
+    );
+    if (!res.ok) {
+      const payload = await res.json().catch(() => null);
+      const errObj = buildEbayRestError(res.status, payload, `eBay seller_funds_summary returned ${res.status}`);
+      return {
+        ok: false,
+        status: res.status,
+        summary: null,
+        pending_scope_approval: res.status === 403,
+        error: errObj.message,
+        subrequests: 1
+      };
+    }
+    const data = await res.json().catch(() => null);
+    return {
+      ok: true,
+      status: res.status,
+      summary: {
+        available_funds: parseFloat(data?.availableFunds?.value || '0') || 0,
+        processing_funds: parseFloat(data?.processingFunds?.value || '0') || 0,
+        funds_on_hold: parseFloat(data?.fundsOnHold?.value || '0') || 0,
+        total_funds: parseFloat(data?.totalFunds?.value || '0') || 0,
+        currency: data?.totalFunds?.currency || data?.availableFunds?.currency || 'USD'
+      },
+      subrequests: 1
+    };
+  } catch (e) {
+    return {
+      ok: false,
+      status: e?.isTimeout ? 504 : 502,
+      summary: null,
+      error: e?.message || 'seller_funds_summary fetch failed',
+      subrequests: 1
+    };
+  }
+}
+
+/**
+ * GET /post-order/v2/return/search (Conditional Post-Order API v2 probe).
+ * IMPORTANT: Post-Order API v2 requires `Authorization: IAF <user_token>` (NOT Bearer)
+ * and may return 401/403 depending on eBay keyset provisioning. Never swallows failure.
+ */
+export async function fetchEbayPostOrderReturnsProbe(
+  env,
+  accessToken,
+  { sinceDays = 90, limit = 50, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS } = {}
+) {
+  const restBase = getEbayApiBase(env);
+  const fromIso = new Date(Date.now() - sinceDays * 86400000).toISOString();
+  const qs = new URLSearchParams({
+    creation_date_range_from: fromIso,
+    limit: String(Math.min(Math.max(Number(limit) || 50, 1), 200))
+  });
+  try {
+    const res = await fetchWithTimeout(
+      `${restBase}/post-order/v2/return/search?${qs.toString()}`,
+      {
+        headers: {
+          Authorization: `IAF ${accessToken}`,
+          Accept: 'application/json',
+          'Content-Type': 'application/json',
+          'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US'
+        }
+      },
+      timeoutMs
+    );
+    if (res.status === 401 || res.status === 403) {
+      const text = await res.text().catch(() => '');
+      return {
+        available: false,
+        ok: false,
+        status: res.status,
+        capability: 'unavailable_scope_or_app_approval',
+        returns: [],
+        error: `Post-Order API v2 returned HTTP ${res.status}${text ? `: ${text.slice(0, 180)}` : ''}`,
+        subrequests: 1
+      };
+    }
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      return {
+        available: false,
+        ok: false,
+        status: res.status,
+        capability: 'error',
+        returns: [],
+        error: `Post-Order API v2 returned HTTP ${res.status}${text ? `: ${text.slice(0, 180)}` : ''}`,
+        subrequests: 1
+      };
+    }
+    const data = await res.json().catch(() => ({}));
+    const members = Array.isArray(data?.members)
+      ? data.members
+      : (Array.isArray(data?.returns) ? data.returns : []);
+    return {
+      available: true,
+      ok: true,
+      status: res.status,
+      capability: 'available',
+      returns: members,
+      error: null,
+      subrequests: 1
+    };
+  } catch (e) {
+    return {
+      available: false,
+      ok: false,
+      status: e?.isTimeout ? 504 : 502,
+      capability: e?.isTimeout ? 'timeout' : 'error',
+      returns: [],
+      error: e?.message || 'Post-Order API v2 probe failed',
+      subrequests: 1
+    };
+  }
 }
 
 

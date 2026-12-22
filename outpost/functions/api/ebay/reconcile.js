@@ -6,6 +6,7 @@ import {
   getEbayUserToken,
   fetchEbayOrderFinances,
   buildFinancesSummary,
+  extractFeeLinesFromTransactions,
   normalizeEbayOrderId,
   ebayOrderIdsEquivalent
 } from './tokenHelper.js';
@@ -127,6 +128,7 @@ export async function onRequestPost(context) {
     const existingRecon = await env.DB.prepare(
       'SELECT id FROM ebay_fee_reconciliations WHERE sale_id = ? AND user_id = ?'
     ).bind(sale_id, payload.userId).first();
+    const effectiveReconId = existingRecon?.id || reconId;
 
     const reconStmt = env.DB.prepare(`
       INSERT INTO ebay_fee_reconciliations (
@@ -152,7 +154,7 @@ export async function onRequestPost(context) {
         finances_api_raw       = excluded.finances_api_raw,
         reconciled_at          = datetime('now')
     `).bind(
-      reconId, sale_id, payload.userId, resolvedOrderId,
+      effectiveReconId, sale_id, payload.userId, resolvedOrderId,
       finalValueFee,
       promotedListingFee,
       shippingLabelCost,
@@ -163,6 +165,29 @@ export async function onRequestPost(context) {
       promotedListingActive ? 1 : 0,
       buildFinancesSummary(transactions)
     );
+
+    const legacyOrderIdForLines = requestedOrderId && !ebayOrderIdsEquivalent(requestedOrderId, resolvedOrderId)
+      ? requestedOrderId
+      : null;
+    const feeLines = extractFeeLinesFromTransactions(transactions, {
+      reconciliationId: effectiveReconId,
+      saleId: sale_id,
+      userId: payload.userId,
+      ebayOrderId: resolvedOrderId,
+      legacyOrderId: legacyOrderIdForLines
+    });
+    const deleteFeeLinesStmt = env.DB.prepare(
+      'DELETE FROM ebay_reconciliation_fee_lines WHERE reconciliation_id = ? AND user_id = ?'
+    ).bind(effectiveReconId, payload.userId);
+    const insertFeeLineStmts = feeLines.map(line => env.DB.prepare(`
+      INSERT INTO ebay_reconciliation_fee_lines (
+        id, reconciliation_id, sale_id, user_id, ebay_order_id,
+        transaction_type, fee_type, amount, description, occurred_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).bind(
+      line.id, line.reconciliation_id, line.sale_id, line.user_id, line.ebay_order_id,
+      line.transaction_type, line.fee_type, line.amount, line.description, line.occurred_at
+    ));
 
     // Stamp the sale row with reconciled fees, net proceeds, and profit
     const saleUpdateStmt = env.DB.prepare(`
@@ -193,16 +218,16 @@ export async function onRequestPost(context) {
     );
 
     try {
+      const batchStmts = [reconStmt, deleteFeeLinesStmt, ...insertFeeLineStmts, saleUpdateStmt];
       if (typeof env.DB.batch === 'function') {
-        await env.DB.batch([reconStmt, saleUpdateStmt]);
+        await env.DB.batch(batchStmts);
       } else {
-        await reconStmt.run();
-        await saleUpdateStmt.run();
+        for (const stmt of batchStmts) await stmt.run();
       }
     } catch (dbErr) {
       console.error('[reconcile] Database transaction failed:', dbErr);
       if (!existingRecon) {
-        await env.DB.prepare('DELETE FROM ebay_fee_reconciliations WHERE id = ? AND user_id = ?').bind(reconId, payload.userId).run().catch(() => {});
+        await env.DB.prepare('DELETE FROM ebay_fee_reconciliations WHERE id = ? AND user_id = ?').bind(effectiveReconId, payload.userId).run().catch(() => {});
       }
       await env.DB.prepare(`
         UPDATE auction_sales SET

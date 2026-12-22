@@ -533,6 +533,15 @@ export function AttentionView({ onNavigate }) {
                         <GitCompare className="w-3 h-3" /> Review Diff
                       </button>
                     )}
+                    {ev.tab && ['shipping', 'returns', 'fees', 'offers'].includes(ev.tab) && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate?.(`sales?tab=${ev.tab}`)}
+                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 flex items-center gap-1 cursor-pointer"
+                      >
+                        <ExternalLink className="w-3 h-3" /> Open {ev.tab === 'shipping' ? 'Shipping' : ev.tab === 'returns' ? 'Returns' : ev.tab === 'fees' ? 'Fees & Payouts' : 'Offers'}
+                      </button>
+                    )}
                     {isGrouped && ev.bulk_edit_supported && (
                       <button
                         type="button"

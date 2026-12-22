@@ -50,7 +50,16 @@ export const ATTENTION_RULES = Object.freeze({
   AGING_LISTED_90D: 'aging_listed_90d',
   MISSING_CERT_ON_SIGNED: 'missing_cert_on_signed',
   MISSING_EBAY_TITLE: 'missing_ebay_title',
-  OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT: 'outpost_description_empty_ebay_present'
+  OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT: 'outpost_description_empty_ebay_present',
+  // Recommendation #3 (Offers, Shipping, Returns, Fees)
+  ORDER_SHIP_BY_OVERDUE: 'order_ship_by_overdue',
+  ORDER_SHIP_BY_SOON: 'order_ship_by_soon',
+  ORDER_SHIPPED_MISSING_TRACKING: 'order_shipped_missing_tracking',
+  OPEN_RETURN_OR_CANCEL_ACTION: 'open_return_or_cancel_action',
+  REFUND_NOT_REFLECTED_IN_OUTPOST: 'refund_not_reflected_in_outpost',
+  OFFER_EXPIRING_SOON: 'offer_expiring_soon',
+  SALE_FEE_DISCREPANCY: 'sale_fee_discrepancy',
+  UNMATCHED_EBAY_ORDER: 'unmatched_ebay_order'
 });
 
 export const RULE_LABELS = Object.freeze({
@@ -83,7 +92,15 @@ export const RULE_LABELS = Object.freeze({
   [ATTENTION_RULES.AGING_LISTED_90D]: 'Listed > 90 Days',
   [ATTENTION_RULES.MISSING_CERT_ON_SIGNED]: 'Missing Cert on Signed Item',
   [ATTENTION_RULES.MISSING_EBAY_TITLE]: 'Missing eBay Title',
-  [ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT]: 'Outpost Description Empty, eBay Has One'
+  [ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT]: 'Outpost Description Empty, eBay Has One',
+  [ATTENTION_RULES.ORDER_SHIP_BY_OVERDUE]: 'Order Ship-By Deadline Overdue',
+  [ATTENTION_RULES.ORDER_SHIP_BY_SOON]: 'Order Ship-By Deadline Soon (<24h)',
+  [ATTENTION_RULES.ORDER_SHIPPED_MISSING_TRACKING]: 'Shipped Order Missing Tracking',
+  [ATTENTION_RULES.OPEN_RETURN_OR_CANCEL_ACTION]: 'Open Return / Cancellation Action Needed',
+  [ATTENTION_RULES.REFUND_NOT_REFLECTED_IN_OUTPOST]: 'Refund / Cancel Not Reflected in Outpost',
+  [ATTENTION_RULES.OFFER_EXPIRING_SOON]: 'Buyer Offer Expiring Soon (<12h)',
+  [ATTENTION_RULES.SALE_FEE_DISCREPANCY]: 'eBay Sale Fee or Label Discrepancy',
+  [ATTENTION_RULES.UNMATCHED_EBAY_ORDER]: 'Unmatched Paid eBay Order'
 });
 
 const GROUPED_MEMBER_RULES = new Set([
@@ -118,7 +135,15 @@ const D1_ONLY_RULES = new Set([
   ATTENTION_RULES.AGING_LISTED_180D,
   ATTENTION_RULES.AGING_LISTED_90D,
   ATTENTION_RULES.MISSING_CERT_ON_SIGNED,
-  ATTENTION_RULES.MISSING_EBAY_TITLE
+  ATTENTION_RULES.MISSING_EBAY_TITLE,
+  ATTENTION_RULES.ORDER_SHIP_BY_OVERDUE,
+  ATTENTION_RULES.ORDER_SHIP_BY_SOON,
+  ATTENTION_RULES.ORDER_SHIPPED_MISSING_TRACKING,
+  ATTENTION_RULES.OPEN_RETURN_OR_CANCEL_ACTION,
+  ATTENTION_RULES.REFUND_NOT_REFLECTED_IN_OUTPOST,
+  ATTENTION_RULES.OFFER_EXPIRING_SOON,
+  ATTENTION_RULES.SALE_FEE_DISCREPANCY,
+  ATTENTION_RULES.UNMATCHED_EBAY_ORDER
 ]);
 
 const POST_PULL_EBAY_RULES = new Set([
@@ -264,6 +289,13 @@ export function evaluateAttentionRules({
   analyticsQuota = null,
   canonical = null,
   canonicalError = null,
+  opsOrders = [],
+  opsFulfillments = [],
+  opsCases = [],
+  opsOffers = [],
+  opsRecons = [],
+  opsTablesAvailable = false,
+  opsRefreshError = null,
   mode = 'full',
   nowMs = Date.now()
 }) {
@@ -1215,6 +1247,283 @@ export function evaluateAttentionRules({
     }
   }
 
+  // ------------------------------------------------------------------
+  // 5. RECOMMENDATION #3 OPERATIONS RULES (D1-ONLY, ZERO EXTRA CALLS)
+  // Guard: never evaluate/auto-resolve if ops tables are absent or refresh failed.
+  // ------------------------------------------------------------------
+  const shouldEvaluateOps = Boolean(opsTablesAvailable) && !opsRefreshError;
+  if (shouldEvaluateOps) {
+    const trackedOrders = new Set();
+    for (const f of opsFulfillments) {
+      if (f?.ebay_order_id && f?.tracking_number && String(f.tracking_number).trim() !== '') {
+        trackedOrders.add(String(f.ebay_order_id));
+      }
+    }
+    const salesById = new Map();
+    for (const s of sales) {
+      if (s?.id) salesById.set(s.id, s);
+    }
+    const reconBySaleId = new Map();
+    for (const r of opsRecons) {
+      if (r?.sale_id) reconBySaleId.set(r.sale_id, r);
+    }
+    const openCaseStatusSet = new Set([
+      'OPEN', 'IN_PROGRESS', 'WAITING_FOR_SELLER_RESPONSE', 'WAITING_FOR_RETURN_LABEL',
+      'WAITING_FOR_RMA', 'ACTION_NEEDED', 'PENDING', 'RETURN_REQUESTED',
+      'RETURN_WAITING_FOR_RMA', 'RETURN_ITEM_DELIVERED', 'ITEM_DELIVERED',
+      'REPLACEMENT_REQUESTED', 'DISPUTE_OPEN', 'UNDER_REVIEW'
+    ]);
+
+    evaluatedRules.add(ATTENTION_RULES.ORDER_SHIP_BY_OVERDUE);
+    evaluatedRules.add(ATTENTION_RULES.ORDER_SHIP_BY_SOON);
+    evaluatedRules.add(ATTENTION_RULES.ORDER_SHIPPED_MISSING_TRACKING);
+    evaluatedRules.add(ATTENTION_RULES.UNMATCHED_EBAY_ORDER);
+    const refundFlaggedOrders = new Set();
+
+    for (const o of opsOrders) {
+      const oid = String(o?.ebay_order_id || '').trim();
+      if (!oid) continue;
+      const pStatus = String(o.order_payment_status || '').toUpperCase();
+      const fStatus = String(o.order_fulfillment_status || '').toUpperCase();
+      const cState = String(o.cancel_state || '').toUpperCase();
+      const isPaid = pStatus === 'PAID' || pStatus === 'PARTIALLY_REFUNDED';
+      const isCanceled = cState === 'CANCELED';
+
+      if (isPaid && !isCanceled && (fStatus === 'NOT_STARTED' || fStatus === 'IN_PROGRESS')) {
+        const dueDate = o.ship_by_date ? parseUtcDate(o.ship_by_date) : null;
+        if (dueDate) {
+          const diffMs = dueDate.getTime() - nowMs;
+          if (diffMs < 0) {
+            pushFinding({
+              rule: ATTENTION_RULES.ORDER_SHIP_BY_OVERDUE,
+              severity: 'critical',
+              fingerprint: `order:${ATTENTION_RULES.ORDER_SHIP_BY_OVERDUE}:${oid}`,
+              item_id: o.item_id || null,
+              title: `Order ${oid} ship-by deadline overdue`,
+              evidence: {
+                ebay_order_id: oid,
+                sku: o.sku || null,
+                buyer_handle: o.buyer_handle || null,
+                ship_by_date: toIsoUtc(o.ship_by_date),
+                hours_overdue: Math.round(Math.abs(diffMs) / 3600000 * 10) / 10,
+                tab: 'shipping',
+                clears_when: 'Order transitions to FULFILLED or CANCELED on eBay.'
+              }
+            });
+          } else if (diffMs <= 24 * 3600000) {
+            pushFinding({
+              rule: ATTENTION_RULES.ORDER_SHIP_BY_SOON,
+              severity: 'warning',
+              fingerprint: `order:${ATTENTION_RULES.ORDER_SHIP_BY_SOON}:${oid}`,
+              item_id: o.item_id || null,
+              title: `Order ${oid} ship-by deadline within 24h`,
+              evidence: {
+                ebay_order_id: oid,
+                sku: o.sku || null,
+                buyer_handle: o.buyer_handle || null,
+                ship_by_date: toIsoUtc(o.ship_by_date),
+                hours_remaining: Math.round((diffMs / 3600000) * 10) / 10,
+                tab: 'shipping',
+                clears_when: 'Order transitions to FULFILLED or CANCELED on eBay.'
+              }
+            });
+          }
+        }
+      }
+
+      if (fStatus === 'FULFILLED' && !trackedOrders.has(oid)) {
+        const refDate = o.ship_by_date || o.order_created_at;
+        const refAgeDays = refDate ? daysSince(refDate, nowMs) : 0;
+        if (refAgeDays <= 30) {
+          pushFinding({
+            rule: ATTENTION_RULES.ORDER_SHIPPED_MISSING_TRACKING,
+            severity: 'warning',
+            fingerprint: `order:${ATTENTION_RULES.ORDER_SHIPPED_MISSING_TRACKING}:${oid}`,
+            item_id: o.item_id || null,
+            title: `Shipped order ${oid} missing tracking number`,
+            evidence: {
+              ebay_order_id: oid,
+              sku: o.sku || null,
+              order_fulfillment_status: fStatus,
+              tab: 'shipping',
+              clears_when: 'Tracking number is added and pulled into Outpost.'
+            }
+          });
+        }
+      }
+
+      if (isPaid && !isCanceled && !o.sale_id) {
+        const ageDays = o.order_created_at ? daysSince(o.order_created_at, nowMs) : 0;
+        if (ageDays <= 90) {
+          pushFinding({
+            rule: ATTENTION_RULES.UNMATCHED_EBAY_ORDER,
+            severity: 'warning',
+            fingerprint: `order:${ATTENTION_RULES.UNMATCHED_EBAY_ORDER}:${oid}`,
+            item_id: o.item_id || null,
+            title: `Paid eBay order ${oid} has no linked Outpost sale`,
+            evidence: {
+              ebay_order_id: oid,
+              sku: o.sku || null,
+              buyer_handle: o.buyer_handle || null,
+              gross_item_amount: Number(o.gross_item_amount || 0),
+              tab: 'shipping',
+              clears_when: 'Order is linked to an auction_sales record.'
+            }
+          });
+        }
+      }
+
+      if (Number(o.refund_total_amount || 0) > 0 && o.sale_id && salesById.has(o.sale_id)) {
+        const hasReconciledCase = opsCases.some(c => c.ebay_order_id === oid && Boolean(c.local_reconciled_at));
+        if (!hasReconciledCase && !refundFlaggedOrders.has(oid)) {
+          refundFlaggedOrders.add(oid);
+          pushFinding({
+            rule: ATTENTION_RULES.REFUND_NOT_REFLECTED_IN_OUTPOST,
+            severity: 'warning',
+            fingerprint: `case:${ATTENTION_RULES.REFUND_NOT_REFLECTED_IN_OUTPOST}:${oid}`,
+            item_id: o.item_id || null,
+            title: `Order ${oid} refunded ($${Number(o.refund_total_amount).toFixed(2)}) but sale still active`,
+            evidence: {
+              ebay_order_id: oid,
+              sale_id: o.sale_id,
+              refund_amount: Number(o.refund_total_amount || 0),
+              tab: 'returns',
+              clears_when: 'Preview and apply local return settlement in Sales > Returns.'
+            }
+          });
+        }
+      }
+    }
+
+    evaluatedRules.add(ATTENTION_RULES.OPEN_RETURN_OR_CANCEL_ACTION);
+    evaluatedRules.add(ATTENTION_RULES.REFUND_NOT_REFLECTED_IN_OUTPOST);
+    for (const c of opsCases) {
+      const cStatus = String(c.case_status || '').toUpperCase();
+      if (Number(c.requires_action) === 1 && openCaseStatusSet.has(cStatus)) {
+        pushFinding({
+          rule: ATTENTION_RULES.OPEN_RETURN_OR_CANCEL_ACTION,
+          severity: 'critical',
+          fingerprint: `case:${ATTENTION_RULES.OPEN_RETURN_OR_CANCEL_ACTION}:${c.case_source}:${c.external_case_id}`,
+          item_id: c.item_id || null,
+          title: `Action needed: ${c.case_type} on order ${c.ebay_order_id || c.external_case_id}`,
+          evidence: {
+            case_id: c.id,
+            case_source: c.case_source,
+            case_type: c.case_type,
+            case_status: cStatus,
+            ebay_order_id: c.ebay_order_id || null,
+            response_due_at: c.response_due_at ? toIsoUtc(c.response_due_at) : null,
+            claim_amount: Number(c.claim_amount || 0),
+            tab: 'returns',
+            clears_when: 'Resolve the case in eBay Seller Hub or mark reconciled locally.'
+          }
+        });
+      }
+
+      const oid = c.ebay_order_id || c.external_case_id;
+      if (
+        (c.case_type === 'refund' || c.case_type === 'cancellation') &&
+        c.sale_id &&
+        salesById.has(c.sale_id) &&
+        !c.local_reconciled_at &&
+        oid &&
+        !refundFlaggedOrders.has(oid)
+      ) {
+        refundFlaggedOrders.add(oid);
+        pushFinding({
+          rule: ATTENTION_RULES.REFUND_NOT_REFLECTED_IN_OUTPOST,
+          severity: 'warning',
+          fingerprint: `case:${ATTENTION_RULES.REFUND_NOT_REFLECTED_IN_OUTPOST}:${oid}`,
+          item_id: c.item_id || null,
+          title: `${c.case_type === 'cancellation' ? 'Cancellation' : 'Refund'} on order ${oid} not reflected locally`,
+          evidence: {
+            case_id: c.id,
+            ebay_order_id: oid,
+            sale_id: c.sale_id,
+            refund_amount: Number(c.refund_amount || 0),
+            tab: 'returns',
+            clears_when: 'Preview and apply local return settlement in Sales > Returns.'
+          }
+        });
+      }
+    }
+
+    evaluatedRules.add(ATTENTION_RULES.OFFER_EXPIRING_SOON);
+    for (const ofr of opsOffers) {
+      if (String(ofr.status || '').toLowerCase() !== 'open') continue;
+      if (!ofr.expires_at) continue;
+      const expDate = parseUtcDate(ofr.expires_at);
+      if (!expDate) continue;
+      const diffMs = expDate.getTime() - nowMs;
+      if (diffMs <= 12 * 3600000) {
+        pushFinding({
+          rule: ATTENTION_RULES.OFFER_EXPIRING_SOON,
+          severity: 'warning',
+          fingerprint: `offer:${ATTENTION_RULES.OFFER_EXPIRING_SOON}:${ofr.id}`,
+          item_id: ofr.item_id || null,
+          title: `Buyer offer ($${Number(ofr.offer_price || 0).toFixed(2)}) ${diffMs < 0 ? 'past expiration' : 'expiring within 12h'}`,
+          evidence: {
+            offer_id: ofr.id,
+            ebay_listing_id: ofr.ebay_listing_id || null,
+            buyer_handle: ofr.buyer_handle || null,
+            offer_price: Number(ofr.offer_price || 0),
+            expires_at: toIsoUtc(ofr.expires_at),
+            tab: 'offers',
+            clears_when: 'Update the offer status once handled in eBay Seller Hub.'
+          }
+        });
+      }
+    }
+
+    evaluatedRules.add(ATTENTION_RULES.SALE_FEE_DISCREPANCY);
+    for (const s of sales) {
+      if (!String(s.platform || '').toLowerCase().includes('ebay')) continue;
+      const rec = reconBySaleId.get(s.id);
+      if (rec) {
+        const fvfPlusReg = Math.round((Number(rec.final_value_fee || 0) + Number(rec.regulatory_fee || 0)) * 100) / 100;
+        const platAmt = Math.round(Number(s.platform_fees_amt || 0) * 100) / 100;
+        const shipLabel = Math.round(Number(rec.shipping_label_cost || 0) * 100) / 100;
+        const shipRec = Math.round(Number(s.actual_shipping_cost || 0) * 100) / 100;
+        const feeDiff = Math.abs(fvfPlusReg - platAmt);
+        const shipDiff = shipLabel > 0 ? Math.abs(shipLabel - shipRec) : 0;
+        if (feeDiff >= 1.00 || shipDiff >= 0.50) {
+          pushFinding({
+            rule: ATTENTION_RULES.SALE_FEE_DISCREPANCY,
+            severity: 'warning',
+            fingerprint: `sale:${ATTENTION_RULES.SALE_FEE_DISCREPANCY}:${s.id}`,
+            item_id: s.item_id || null,
+            title: `Sale fee/label drift on order ${s.ebay_order_id || s.id} (fee diff $${feeDiff.toFixed(2)}, label diff $${shipDiff.toFixed(2)})`,
+            evidence: {
+              sale_id: s.id,
+              ebay_order_id: s.ebay_order_id || null,
+              recorded_platform_fees: platAmt,
+              ebay_final_value_fee: fvfPlusReg,
+              recorded_shipping_cost: shipRec,
+              ebay_shipping_label_cost: shipLabel,
+              tab: 'fees',
+              clears_when: 'Preview and apply fee reconciliation in Sales > Fees & Payouts.'
+            }
+          });
+        }
+      } else if (!s.fee_reconciled_at && s.sale_date && daysSince(s.sale_date, nowMs) >= 7) {
+        pushFinding({
+          rule: ATTENTION_RULES.SALE_FEE_DISCREPANCY,
+          severity: 'warning',
+          fingerprint: `sale:${ATTENTION_RULES.SALE_FEE_DISCREPANCY}:${s.id}`,
+          item_id: s.item_id || null,
+          title: `eBay sale ${s.id} unreconciled (>7d old, estimated fees only)`,
+          evidence: {
+            sale_id: s.id,
+            sale_date: s.sale_date,
+            ebay_order_id: s.ebay_order_id || null,
+            tab: 'fees',
+            clears_when: 'Link eBay order ID and pull Finances fee data.'
+          }
+        });
+      }
+    }
+  }
+
   return { findings, evaluatedRules };
 }
 
@@ -1331,15 +1640,15 @@ export async function runAttentionDetection(env, userId, options = {}) {
   // 3. Canonical eBay fetch (reuse preloadedCanonical when available, never fallback!)
   let canonical = options.preloadedCanonical || null;
   let canonicalError = null;
+  let resolvedAccessToken = options.accessToken || null;
   if (mode === 'full' && !canonical) {
     try {
-      let accessToken = options.accessToken || null;
-      if (!accessToken) {
+      if (!resolvedAccessToken) {
         const { getEbayUserToken } = await import('../api/ebay/tokenHelper.js');
         subrequestCount++;
-        accessToken = await getEbayUserToken(env, userId);
+        resolvedAccessToken = await getEbayUserToken(env, userId);
       }
-      canonical = await fetchCanonicalInventorySnapshots(env, accessToken, { strict: true });
+      canonical = await fetchCanonicalInventorySnapshots(env, resolvedAccessToken, { strict: true });
       subrequestCount += Number(canonical?.stats?.subrequests || 0);
     } catch (e) {
       canonicalError = e;
@@ -1348,6 +1657,86 @@ export async function runAttentionDetection(env, userId, options = {}) {
         message: e?.message || 'Canonical eBay fetch failed',
         status_code: e?.statusCode || null
       });
+    }
+  }
+
+  // 3b. Load Rec #3 ops tables (gracefully skips on minimal mock schemas lacking Migration 0025)
+  let opsTablesAvailable = false;
+  let opsOrders = [];
+  let opsFulfillments = [];
+  let opsCases = [];
+  let opsOffers = [];
+  let opsRecons = [];
+  let opsSnapshotSyncedAt = null;
+  let opsRefreshError = null;
+
+  try {
+    const [oRes, fRes, cRes, ofRes, rRes, snRes] = await db.batch([
+      db.prepare('SELECT * FROM ebay_orders WHERE user_id = ?').bind(userId),
+      db.prepare('SELECT ebay_order_id, tracking_number FROM ebay_order_fulfillments WHERE user_id = ?').bind(userId),
+      db.prepare('SELECT * FROM ebay_post_order_cases WHERE user_id = ?').bind(userId),
+      db.prepare('SELECT * FROM ebay_offers WHERE user_id = ?').bind(userId),
+      db.prepare('SELECT sale_id, final_value_fee, regulatory_fee, shipping_label_cost FROM ebay_fee_reconciliations WHERE user_id = ?').bind(userId),
+      db.prepare('SELECT synced_at FROM ebay_funds_snapshots WHERE user_id = ?').bind(userId)
+    ]);
+    opsOrders = oRes?.results || [];
+    opsFulfillments = fRes?.results || [];
+    opsCases = cRes?.results || [];
+    opsOffers = ofRes?.results || [];
+    opsRecons = rRes?.results || [];
+    opsSnapshotSyncedAt = snRes?.results?.[0]?.synced_at || null;
+    opsTablesAvailable = true;
+  } catch (opsLoadErr) {
+    const msg = String(opsLoadErr?.message || '');
+    if (!msg.includes('no such table')) {
+      opsRefreshError = opsLoadErr;
+    }
+  }
+
+  // Bounded +3 subrequest lightweight ops refresh on full/nightly runs when snapshot is stale (>15m)
+  if (
+    opsTablesAvailable &&
+    mode === 'full' &&
+    options.skipOpsRefresh !== true &&
+    resolvedAccessToken &&
+    subrequestCount <= 38
+  ) {
+    const snapAgeMs = opsSnapshotSyncedAt
+      ? (nowMs - (parseUtcDate(opsSnapshotSyncedAt)?.getTime() || 0))
+      : Infinity;
+    if (snapAgeMs > 15 * 60 * 1000) {
+      try {
+        const { pullEbayOperations } = await import('./ebayOperations.js');
+        const pullRes = await pullEbayOperations(env, userId, {
+          actor,
+          accessToken: resolvedAccessToken,
+          sinceDays: 90,
+          probePostOrder: false,
+          maxTrackingFetches: 0,
+          skipAttentionRefresh: true
+        });
+        subrequestCount += Math.min(16, Number(pullRes?.subrequest_count || 0));
+        if (pullRes?.status === 'failed') {
+          opsRefreshError = new Error('Operations refresh failed during full detection run');
+        } else {
+          // Reload fresh D1 rows after ops refresh
+          const [o2, f2, c2, of2, r2] = await db.batch([
+            db.prepare('SELECT * FROM ebay_orders WHERE user_id = ?').bind(userId),
+            db.prepare('SELECT ebay_order_id, tracking_number FROM ebay_order_fulfillments WHERE user_id = ?').bind(userId),
+            db.prepare('SELECT * FROM ebay_post_order_cases WHERE user_id = ?').bind(userId),
+            db.prepare('SELECT * FROM ebay_offers WHERE user_id = ?').bind(userId),
+            db.prepare('SELECT sale_id, final_value_fee, regulatory_fee, shipping_label_cost FROM ebay_fee_reconciliations WHERE user_id = ?').bind(userId)
+          ]);
+          opsOrders = o2?.results || [];
+          opsFulfillments = f2?.results || [];
+          opsCases = c2?.results || [];
+          opsOffers = of2?.results || [];
+          opsRecons = r2?.results || [];
+        }
+      } catch (refreshErr) {
+        opsRefreshError = refreshErr;
+        errors.push({ stage: 'ops_refresh', message: refreshErr?.message || 'Operations refresh failed' });
+      }
     }
   }
 
@@ -1362,6 +1751,13 @@ export async function runAttentionDetection(env, userId, options = {}) {
     analyticsQuota,
     canonical,
     canonicalError,
+    opsOrders,
+    opsFulfillments,
+    opsCases,
+    opsOffers,
+    opsRecons,
+    opsTablesAvailable,
+    opsRefreshError,
     mode,
     nowMs
   });

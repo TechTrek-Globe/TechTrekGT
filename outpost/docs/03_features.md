@@ -1613,5 +1613,30 @@ Replaces ambiguous bare "Sync" operations across UI, API, and logs with four exp
 - Nightly Worker Cron Trigger (`0 10 * * *`, `0 11 * * *`) runs strictly at 6:00 AM `America/New_York` (`scheduled()` in `src/worker.js`). Scheduled Pull (`ebay_auto_sync`) remains browser-driven in v1.
 - UI (`src/components/AttentionView.jsx`, `DashboardView.jsx`, `AppLayout.jsx`, `InventoryCommandBar.jsx`, `InventoryGridRow.jsx`, `SettingsView.jsx`, `EbayConnectBanner.jsx`): top Dashboard summary with plain calm zero state, `/outpost/attention` view with status/severity/rule filters, expandable grouped rows with Bulk Edit deep link, side-by-side fuzzy candidate cards, portaled Dismiss modal (Escape close + focus return), Eastern timestamps with timezone named, live nav badge from shared `InventoryContext.attentionSummary`, and deep links from Inventory/Settings warnings.
 
+## eBay Operations: Offers, Shipping, Returns, Fees & Payouts (Rec #3, Phase 3A) [ACTION ID: OPS-001 / AUDIT-012]
+
+### Scope & Honest API Capabilities
+- Implemented **Phase 3A** using the existing 8 granted OAuth scopes (zero reconnect required; `landing/src/gateway/ebayOAuth.js` untouched). **Phase 3B** (`sell.negotiation.readonly`, `sell.payment.dispute`, `sell.fulfillment` write) remains deferred.
+- **Buyer Best Offers limitation**: eBay exposes no modern REST API for buyer Best Offers, and Outpost stays zero-Trading-XML (`tests/ebay-phase2d-zero-trading.test.js`). Phase 3A provides a local Offer Watchlist (`ebay_offers`) with instant net-profit and floor checks via `computeFeeBreakdown` and Seller Hub deep links.
+- **Post-Order API v2 (`Authorization: IAF`)**: Verified **HTTP 200 live** in production, discovering open returns alongside Fulfillment cancellations/refunds and Finances disputes. Fails loudly on 401/403 with honest capability badges.
+- **Zero automated eBay writes**: Outpost never accepts/counters/declines offers, buys shipping labels, or issues eBay refunds.
+
+### Backend Architecture & Safeguards
+- **Token-exact scopes**: Upgraded `functions/utils/ebayScopes.js` and `functions/api/ebay/oauth-status.js` to exact token matching across all scope flags (`has_sell_fulfillment_read`, `has_sell_fulfillment_write`, `has_sell_finances`, `has_sell_negotiation_read`, `has_sell_payment_dispute`).
+- **Additive Migration `0025`**: Added `ebay_orders`, `ebay_order_fulfillments`, `ebay_post_order_cases`, `ebay_payouts`, `ebay_funds_snapshots`, and `ebay_offers` (with partial unique index `idx_ebay_offers_user_source_ext`).
+- **Operations engine (`functions/utils/ebayOperations.js`, `functions/api/ebay/operations.js`, `117 -> 129` routes)**:
+  - Bounded `POST /api/ebay/operations/pull` (max 6 uncached tracking lookups per pull, 16-subrequest hard cap, observed **12 subrequests** live). Records status/timestamps strictly on `ebay_funds_snapshots` (never touches `outpost_sync_settings.last_ebay_sync_at`).
+  - Stages Finances 90d data into `ebay_fee_reconciliations` and idempotently replaces `ebay_reconciliation_fee_lines` inside `env.DB.batch()` without silently overwriting `auction_sales`.
+  - Fixed `fee_delta` in `tokenHelper.js` (`reconcileAndSaveEbaySale`) to exclude `shipping_label_cost` (matching `reconcile.js`).
+  - Preview-first `fee-reconcile-preview`/`-apply` and `return-reconcile-preview`/`-apply` enforce 15-minute HMAC `preview_token` (400 missing, 409 stale/mismatch), `idempotency_key` replay/conflict handling (`findIdempotentAudit`), `computeSaleMetrics` ROI fraction checks, compensating rollbacks, and `sync_audit` entries.
+- **Zero fan-out `GET /api/sales` & `FeeReconciliationPanel.jsx` fix**: Correlated `LIMIT 1` subqueries project the latest tracking/carrier from `ebay_order_fulfillments` (preventing multi-shipment row duplication) alongside full `fr.*` fee breakdown columns so `FeeReconciliationPanel.jsx` hydrates FVF, ad fee, shipping label, processing, and regulatory lines accurately after reload.
+- **Attention Queue integration (`30 -> 38` rules)**: Added `order_ship_by_overdue`, `order_ship_by_soon`, `order_shipped_missing_tracking`, `open_return_or_cancel_action`, `refund_not_reflected_in_outpost`, `offer_expiring_soon`, `sale_fee_discrepancy`, and `unmatched_ebay_order` in `attentionEngine.js`. Evaluates purely from D1 (`0` extra subrequests in `d1_only`/`post_pull`; bounded `maxTrackingFetches: 0` refresh in `full`/`nightly`). Guards against false auto-resolve when ops tables are absent or refresh fails.
+
+### UI Components (`/outpost/sales?tab=ledger|shipping|returns|fees|offers`)
+- Segmented sub-tab bar in `SalesLogView.jsx` with explicit **`Pull eBay Operations`** action button (zero bare "Sync" labels), Eastern timestamps, subrequest readout, and status banner.
+- Modular components in `src/components/operations/`: `ShippingQueueTab.jsx`, `ReturnsCasesTab.jsx`, `FeesPayoutsTab.jsx`, `OffersWatchlistTab.jsx`, `FeeReconcilePreviewModal.jsx`, and `ReturnReconcilePreviewModal.jsx`.
+- Compact **Operations Strip** in `DashboardView.jsx` and Rec #3 tab deep links in `AttentionView.jsx`.
+- Mobile responsive cards verified at `375px` (`scrollWidth: 375`, `overflow: false`, `0` console errors).
+
 
 

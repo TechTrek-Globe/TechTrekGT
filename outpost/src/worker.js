@@ -57,6 +57,20 @@ import { onRequestPost as ebayMigrateListingsHandler } from '../functions/api/eb
 import { onRequestPost as reviseItemHandler } from '../functions/api/ebay/revise-item.js';
 import { onRequestPost as ebayReconcileHandler } from '../functions/api/ebay/reconcile.js';
 import {
+  onRequestSummary as ebayOpsSummaryHandler,
+  onRequestPull as ebayOpsPullHandler,
+  onRequestOrders as ebayOpsOrdersHandler,
+  onRequestCases as ebayOpsCasesHandler,
+  onRequestPayouts as ebayOpsPayoutsHandler,
+  onRequestFeeReconcilePreview as ebayOpsFeePreviewHandler,
+  onRequestFeeReconcileApply as ebayOpsFeeApplyHandler,
+  onRequestReturnReconcilePreview as ebayOpsReturnPreviewHandler,
+  onRequestReturnReconcileApply as ebayOpsReturnApplyHandler,
+  onRequestOffersList as ebayOpsOffersListHandler,
+  onRequestOffersCreate as ebayOpsOffersCreateHandler,
+  onRequestOffersUpdate as ebayOpsOffersUpdateHandler
+} from '../functions/api/ebay/operations.js';
+import {
   onRequestPost as ebayReconcileInventoryHandler,
   onRequestGetLatest as ebayReconcileLatestHandler,
   onRequestUpdateItemStatus as ebayReconcileItemStatusHandler,
@@ -362,7 +376,21 @@ export const ROUTES = [
   { method: 'POST',   pattern: '/api/attention/run',          handler: attentionRunHandler,       auth: 'session' },
   { method: 'POST',   pattern: '/api/attention/:id/dismiss',  handler: attentionDismissHandler,   auth: 'session' },
   { method: 'POST',   pattern: '/api/attention/:id/snooze',   handler: attentionSnoozeHandler,    auth: 'session' },
-  { method: 'POST',   pattern: '/api/attention/:id/reopen',   handler: attentionReopenHandler,    auth: 'session' }
+  { method: 'POST',   pattern: '/api/attention/:id/reopen',   handler: attentionReopenHandler,    auth: 'session' },
+
+  // eBay Operations: Offers, Shipping, Returns, Fees & Payouts (12 routes, Rec #3)
+  { method: 'GET',    pattern: '/api/ebay/operations/summary',                  handler: ebayOpsSummaryHandler,       auth: 'session' },
+  { method: 'POST',   pattern: '/api/ebay/operations/pull',                     handler: ebayOpsPullHandler,          auth: 'session' },
+  { method: 'GET',    pattern: '/api/ebay/operations/orders',                   handler: ebayOpsOrdersHandler,        auth: 'session' },
+  { method: 'GET',    pattern: '/api/ebay/operations/cases',                    handler: ebayOpsCasesHandler,         auth: 'session' },
+  { method: 'GET',    pattern: '/api/ebay/operations/payouts',                  handler: ebayOpsPayoutsHandler,       auth: 'session' },
+  { method: 'POST',   pattern: '/api/ebay/operations/fee-reconcile-preview',    handler: ebayOpsFeePreviewHandler,    auth: 'session' },
+  { method: 'POST',   pattern: '/api/ebay/operations/fee-reconcile-apply',      handler: ebayOpsFeeApplyHandler,      auth: 'session' },
+  { method: 'POST',   pattern: '/api/ebay/operations/return-reconcile-preview', handler: ebayOpsReturnPreviewHandler, auth: 'session' },
+  { method: 'POST',   pattern: '/api/ebay/operations/return-reconcile-apply',   handler: ebayOpsReturnApplyHandler,   auth: 'session' },
+  { method: 'GET',    pattern: '/api/ebay/operations/offers',                   handler: ebayOpsOffersListHandler,    auth: 'session' },
+  { method: 'POST',   pattern: '/api/ebay/operations/offers',                   handler: ebayOpsOffersCreateHandler,  auth: 'session' },
+  { method: 'PUT',    pattern: '/api/ebay/operations/offers/:id',               handler: ebayOpsOffersUpdateHandler,  auth: 'session' }
 ];
 
 export function compileRoute(entry) {

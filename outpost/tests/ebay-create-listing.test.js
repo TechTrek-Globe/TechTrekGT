@@ -793,6 +793,7 @@ describe('1-Click eBay Listing Creation Engine (Sell Inventory API)', () => {
         assert.equal(updatedItem.ebay_inventory_sku, SKU);
         assert.ok(updatedItem.ebay_offer_synced_at, 'ebay_offer_synced_at must be stamped');
         assert.equal(updatedItem.status, 'Listed');
+        assert.equal(updatedItem.listing_status, 'Active');
         assert.equal(updatedItem.platform, 'eBay');
         assert.equal(updatedItem.current_list_price, 149.99);
 
@@ -886,6 +887,129 @@ describe('1-Click eBay Listing Creation Engine (Sell Inventory API)', () => {
         const offerPost = stub.calls.find(c => c.method === 'POST' && c.url.endsWith('/sell/inventory/v1/offer'));
         assert.ok(offerPost, 'Republish must create a fresh offer');
         assert.equal(offerPost.body.sku, SKU);
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it('merges persisted attributes.ebay_aspects into product.aspects and overrides heuristics', async () => {
+      const stub = stubEbayInventoryFetch();
+      try {
+        mockDb._raw.prepare('UPDATE auction_items SET attributes = ? WHERE id = ?').run(
+          JSON.stringify({
+            condition: 'Brand New / Mint',
+            brand: 'Panini',
+            ebay_aspects: { 'Player/Athlete': ['Ronald Acuna Jr.'], Team: ['Atlanta Braves'] }
+          }),
+          ITEM_ID
+        );
+        const res = await ebayCreateListingHandler({ request: postCreate({ item_id: ITEM_ID, price: 149.99, use_ai: false }), env: mockEnv });
+        assert.equal(res.status, 200);
+        const itemPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes(`/sell/inventory/v1/inventory_item/${SKU}`));
+        assert.ok(itemPut, 'Must PUT the inventory item by SKU');
+        assert.deepEqual(itemPut.body.product.aspects['Player/Athlete'], ['Ronald Acuna Jr.']);
+        assert.deepEqual(itemPut.body.product.aspects.Team, ['Atlanta Braves']);
+        assert.deepEqual(itemPut.body.product.aspects.Brand, ['Panini'], 'Non-overridden heuristics survive');
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it('accepts body.aspects over persisted ebay_aspects on a per-name basis', async () => {
+      const stub = stubEbayInventoryFetch();
+      try {
+        mockDb._raw.prepare('UPDATE auction_items SET attributes = ? WHERE id = ?').run(
+          JSON.stringify({
+            condition: 'Brand New / Mint',
+            ebay_aspects: { 'Player/Athlete': ['Ronald Acuna Jr.'], Team: ['Atlanta Braves'] }
+          }),
+          ITEM_ID
+        );
+        const res = await ebayCreateListingHandler({
+          request: postCreate({
+            item_id: ITEM_ID,
+            price: 149.99,
+            use_ai: false,
+            aspects: { Team: ['Boston Celtics'] }
+          }),
+          env: mockEnv
+        });
+        assert.equal(res.status, 200);
+        const itemPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes(`/sell/inventory/v1/inventory_item/${SKU}`));
+        assert.deepEqual(itemPut.body.product.aspects.Team, ['Boston Celtics']);
+        assert.deepEqual(itemPut.body.product.aspects['Player/Athlete'], ['Ronald Acuna Jr.']);
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it('returns 400 EBAY_ASPECTS_REQUIRED with missing names and makes no eBay call', async () => {
+      const stub = stubEbayInventoryFetch();
+      try {
+        mockDb._raw.prepare('UPDATE auction_items SET attributes = ? WHERE id = ?').run(
+          JSON.stringify({ condition: 'Brand New / Mint', ebay_aspects_required: ['Season', 'Team'] }),
+          ITEM_ID
+        );
+        const res = await ebayCreateListingHandler({ request: postCreate({ item_id: ITEM_ID, price: 149.99, use_ai: false }), env: mockEnv });
+        assert.equal(res.status, 400);
+        const body = await res.json();
+        assert.equal(body.code, 'EBAY_ASPECTS_REQUIRED');
+        assert.deepEqual(body.missing, ['Season', 'Team']);
+        assert.match(body.error, /Season, Team/);
+        assert.equal(stub.calls.length, 0, 'No eBay call may run when required aspects are missing');
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it('blocks a body that omits persisted condition_descriptor_required_ids', async () => {
+      const stub = stubEbayInventoryFetch();
+      try {
+        mockDb._raw.prepare('UPDATE auction_items SET attributes = ? WHERE id = ?').run(
+          JSON.stringify({
+            condition: 'Brand New / Mint',
+            card_grade: 'PSA 10',
+            condition_descriptor_required_ids: ['10001', '10002']
+          }),
+          ITEM_ID
+        );
+        const res = await ebayCreateListingHandler({ request: postCreate({ item_id: ITEM_ID, price: 149.99, use_ai: false }), env: mockEnv });
+        assert.equal(res.status, 400);
+        const body = await res.json();
+        assert.equal(body.code, 'EBAY_CONDITION_DESCRIPTORS_REQUIRED');
+        assert.deepEqual(body.missing_descriptor_ids, ['10001', '10002']);
+        assert.equal(stub.calls.length, 0, '1-Click publish must fail closed on persisted required descriptors');
+      } finally {
+        stub.restore();
+      }
+    });
+
+    it('surfaces verbatim eBay publish errors with errorId and failing aspect name', async () => {
+      const stub = stubEbayInventoryFetch({
+        extra: ({ method, url }) => {
+          if (method === 'POST' && url.endsWith('/publish')) {
+            return jsonResponse({
+              errors: [{
+                errorId: 25002,
+                domain: 'API_INVENTORY',
+                category: 'REQUEST',
+                message: 'Invalid value for aspect Team',
+                longMessage: 'Invalid value for aspect Team. See the documentation.',
+                parameters: [{ name: 'aspectName', value: 'Team' }]
+              }]
+            }, 400);
+          }
+          return null;
+        }
+      });
+      try {
+        const res = await ebayCreateListingHandler({ request: postCreate({ item_id: ITEM_ID, price: 149.99, use_ai: false }), env: mockEnv });
+        assert.equal(res.status, 400);
+        const body = await res.json();
+        assert.equal(body.code, 'EBAY_PUBLISH_FAILED');
+        assert.equal(body.details.ebayErrors[0].errorId, 25002);
+        assert.equal(body.details.ebayErrors[0].aspectName, 'Team');
+        assert.match(body.error, /Invalid value for aspect Team/);
       } finally {
         stub.restore();
       }

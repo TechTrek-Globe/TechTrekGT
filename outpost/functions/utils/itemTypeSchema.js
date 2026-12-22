@@ -381,11 +381,16 @@ export const CLIENT_SETTABLE_ATTR_KEYS = Object.freeze([
   'auto_grade',
   'category_id',
   'category_path',
+  // Phase 3c: category-driven eBay Item Specifics (aspects) persisted inside attributes JSON
+  'ebay_aspects',
+  'ebay_aspects_schema_v',
+  'ebay_aspects_required',
   'shipping_policy',
   'return_policy',
   'channel_meta',
   // Phase 3b: eBay conditionDescriptors selections (Graded 2750 / Ungraded 4000)
   'condition_descriptors',
+  'condition_descriptor_required_ids',
   // Phase 2: shipping logistics, UPC, and post-acquisition add-on cost keys
   ...PHASE2_ATTR_KEYS
 ]);

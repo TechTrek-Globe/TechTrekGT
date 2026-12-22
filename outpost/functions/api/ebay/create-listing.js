@@ -7,6 +7,11 @@ import { generateEbayListingHtml } from '../../../src/utils/ebayTemplate.js';
 import { generateEbayCopy } from '../../../src/utils/listingCopyGenerator.js';
 import { resolveDefaultItemCondition, resolveDefaultConditionNotes } from '../../../src/utils/itemCategories.js';
 import { INVENTORY_CONDITION_ENUMS } from '../../utils/ebayConditionPolicy.js';
+import {
+  normalizeExplicitAspects,
+  mergeAspectsWithDerived,
+  findMissingRequiredAspects
+} from '../../utils/ebayAspects.js';
 
 const DESCRIPTOR_ID_PATTERN = /^\d{1,14}$/;
 const MAX_DESCRIPTOR_ENTRIES = 12;
@@ -149,6 +154,25 @@ export async function onRequestPost(context) {
       attrs = item.attributes;
     }
 
+    // 5a. Phase 3c: category-driven eBay Item Specifics (aspects). Persisted values load first,
+    // body.aspects from the listing modal overrides per name, and required names are enforced
+    // before any eBay call so the 1-Click path cannot bypass the gate.
+    const persistedAspects = normalizeExplicitAspects(attrs.ebay_aspects);
+    const bodyAspects = normalizeExplicitAspects(body.aspects);
+    const effectiveAspects = mergeAspectsWithDerived(persistedAspects, bodyAspects);
+    const specAspectMap = {};
+    for (const line of String(attrs.specs || '').split('\n')) {
+      const idx = line.indexOf(':');
+      if (idx <= 0) continue;
+      const specName = line.slice(0, idx).trim();
+      const specValue = line.slice(idx + 1).trim();
+      if (specName && specValue) specAspectMap[specName] = [specValue];
+    }
+    const requiredAspectNames = Array.from(new Set([
+      ...(Array.isArray(attrs.ebay_aspects_required) ? attrs.ebay_aspects_required : []),
+      ...(Array.isArray(body.required_aspects) ? body.required_aspects : [])
+    ].map(v => String(v == null ? '' : v).trim()).filter(Boolean)));
+
     let bundleChildren = [];
     let dbImages = [];
     try {
@@ -217,10 +241,20 @@ export async function onRequestPost(context) {
       ? Array.from(new Set(body.condition_descriptor_required_ids
         .map(v => String(v == null ? '' : v).trim())
         .filter(v => DESCRIPTOR_ID_PATTERN.test(v)))).slice(0, MAX_DESCRIPTOR_ENTRIES)
-      : [];
+      : (Array.isArray(attrs.condition_descriptor_required_ids)
+        ? Array.from(new Set(attrs.condition_descriptor_required_ids
+          .map(v => String(v == null ? '' : v).trim())
+          .filter(v => DESCRIPTOR_ID_PATTERN.test(v)))).slice(0, MAX_DESCRIPTOR_ENTRIES)
+        : []);
+    const persistedBodyDescriptors = !hasBodyDescriptors
+      && attrs.condition_descriptors && typeof attrs.condition_descriptors === 'object'
+      && !Array.isArray(attrs.condition_descriptors)
+      ? sanitizeConditionDescriptors(attrs.condition_descriptors)
+      : null;
+    const effectiveDescriptors = hasBodyDescriptors ? sanitizedBodyDescriptors : persistedBodyDescriptors;
     if (requiredDescriptorIds.length > 0) {
-      const presentValues = sanitizedBodyDescriptors ? sanitizedBodyDescriptors.values : {};
-      const presentInfo = sanitizedBodyDescriptors ? sanitizedBodyDescriptors.additional_info : {};
+      const presentValues = effectiveDescriptors ? effectiveDescriptors.values : {};
+      const presentInfo = effectiveDescriptors ? effectiveDescriptors.additional_info : {};
       const missingDescriptorIds = requiredDescriptorIds.filter(id => {
         const rawValue = presentValues[id];
         const hasValue = Array.isArray(rawValue)
@@ -233,7 +267,8 @@ export async function onRequestPost(context) {
         return ok({
           success: false,
           error: `Missing required eBay condition details for descriptor ids: ${missingDescriptorIds.join(', ')}.`,
-          code: 'EBAY_CONDITION_DESCRIPTORS_REQUIRED'
+          code: 'EBAY_CONDITION_DESCRIPTORS_REQUIRED',
+          missing_descriptor_ids: missingDescriptorIds
         }, 400);
       }
     }
@@ -377,7 +412,8 @@ export async function onRequestPost(context) {
       cardGrade: attrs.card_grade || '',
       isFreeShipping,
       buyerShippingCost,
-      specs: attrs.specs
+      specs: attrs.specs,
+      aspects: effectiveAspects
     };
 
     const existingEbayId = item.ebay_listing_id ? String(item.ebay_listing_id).trim() : '';
@@ -385,6 +421,20 @@ export async function onRequestPost(context) {
 
     if ((!existingEbayId || forceNew) && pictureUrls.length === 0) {
       return err('At least one item photo is required before publishing to eBay. Add an image to this item and try again.', 400);
+    }
+
+    // 9a. Required category aspects gate: fail closed before any eBay call so the 1-Click
+    // publish path cannot bypass required Item Specifics captured by the listing modal.
+    if (requiredAspectNames.length > 0) {
+      const guardAspects = mergeAspectsWithDerived(specAspectMap, effectiveAspects);
+      const missingAspects = findMissingRequiredAspects(requiredAspectNames, guardAspects);
+      if (missingAspects.length > 0) {
+        return err(
+          `Missing required eBay item specifics: ${missingAspects.join(', ')}. Fill them in in the Multi-Channel Listing Creator before publishing.`,
+          400,
+          { code: 'EBAY_ASPECTS_REQUIRED', missing: missingAspects }
+        );
+      }
     }
 
     let listingResult = null;
@@ -412,7 +462,26 @@ export async function onRequestPost(context) {
       console.error('[create-listing] eBay API creation/revision failed:', ebayErr);
       const upstreamStatus = Number(ebayErr?.statusCode);
       const status = [400, 409, 422].includes(upstreamStatus) ? upstreamStatus : 502;
-      return err(ebayErr.message || 'Failed to publish listing on eBay.', status);
+      const rawEbayErrors = Array.isArray(ebayErr?.ebayErrors) ? ebayErr.ebayErrors : [];
+      const ebayErrors = rawEbayErrors.slice(0, 5).map(entry => {
+        const params = Array.isArray(entry?.parameters) ? entry.parameters : [];
+        const aspectParam = params.find(p => /^(aspectName|aspect)$/i.test(String(p?.name || '')));
+        return {
+          errorId: entry?.errorId ?? entry?.code ?? null,
+          domain: entry?.domain || null,
+          category: entry?.category || null,
+          message: entry?.message || '',
+          longMessage: entry?.longMessage || '',
+          aspectName: aspectParam ? String(aspectParam.value || '').trim() : ''
+        };
+      });
+      return err(
+        ebayErr.message || 'Failed to publish listing on eBay.',
+        status,
+        ebayErrors.length > 0
+          ? { code: 'EBAY_PUBLISH_FAILED', details: { ebayErrors } }
+          : { code: 'EBAY_PUBLISH_FAILED' }
+      );
     }
 
     const newEbayId = listingResult.listing_id;
@@ -470,6 +539,7 @@ export async function onRequestPost(context) {
             ebay_inventory_sku = COALESCE(?, ebay_inventory_sku),
             ebay_offer_synced_at = CASE WHEN ? IS NOT NULL THEN datetime('now') ELSE ebay_offer_synced_at END,
             status = 'Listed',
+            listing_status = 'Active',
             platform = 'eBay',
             current_list_price = ?,
             ebay_promoted_rate = COALESCE(ebay_promoted_rate, ?),

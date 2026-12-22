@@ -8,6 +8,7 @@ import {
 } from 'lucide-react';
 import { AUTHENTICATORS, getCertVerificationUrl, getAuthenticatorMeta } from '../../utils/certLookup';
 import { fmtCurrency } from '../../utils/formulaPreview';
+import { formatTargetNetInput } from '../../utils/ebayEnrichment';
 import { generateSku } from '../../utils/skuGenerator';
 import { pushSkuToEbay } from '../../utils/auctionApi';
 import {
@@ -705,11 +706,10 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-300 mb-1">Target Net Payout ($)</label>
                   <input
-                    type="number"
-                    step="0.01"
-                    min="0"
-                    value={form.target_net ?? ''}
-                    onChange={e => updateField('target_net', e.target.value)}
+                    type="text"
+                    inputMode="decimal"
+                    value={formatTargetNetInput(form.target_net)}
+                    onChange={e => updateField('target_net', e.target.value.replace(/[^\d.]/g, '').replace(/(\..*)\./g, '$1'))}
                     className="input-field text-xs font-mono"
                     placeholder="Optional net goal"
                   />

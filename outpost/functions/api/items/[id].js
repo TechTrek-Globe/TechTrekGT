@@ -347,7 +347,14 @@ export async function onRequestPut(context) {
       // Phase 4: Inventory & Pricing Rebuild fields
       sku:                        body.sku                        !== undefined ? (body.sku || null) : item.sku,
       listing_format:             body.listing_format             !== undefined ? (body.listing_format || null) : item.listing_format,
-      listing_status:             body.listing_status             !== undefined ? (body.listing_status || null) : item.listing_status,
+      listing_status:             (() => {
+        const requested = body.listing_status !== undefined ? (body.listing_status || null) : item.listing_status;
+        const nextEbayId = body.ebay_listing_id !== undefined ? (body.ebay_listing_id || '') : (item.ebay_listing_id || '');
+        const liveEvidence = Boolean(String(nextEbayId).trim())
+          || String(normalizedStatus || item.status || '').toLowerCase() === 'listed';
+        if (liveEvidence && (!requested || String(requested).toLowerCase() === 'draft')) return 'Active';
+        return requested;
+      })(),
       quantity:                   body.quantity                   != null ? parseInt(body.quantity, 10) : (item.quantity ?? 1),
       purchase_date:              body.purchase_date              !== undefined ? (body.purchase_date || null) : item.purchase_date,
       // T-11 item 1: these three are round2Nullable, not round2. round2 coerces null

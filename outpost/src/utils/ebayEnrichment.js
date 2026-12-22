@@ -32,6 +32,87 @@ export function resolveLiveEbayListingId(item, manualOrAsinInput = '') {
 }
 
 /**
+ * Resolves the listing status to display for an item. Live listing evidence (an eBay
+ * listing id/url or status 'Listed') wins over a stale stored 'Draft' so already-live
+ * rows show Active on load without a data repair.
+ */
+export function resolveDisplayedListingStatus(item) {
+  const stored = String(item?.listing_status || '').trim();
+  const lowerStored = stored.toLowerCase();
+  if (lowerStored === 'sold' || lowerStored === 'unsold') return stored;
+
+  const effective = String(item?.effective_listing_status || '').trim();
+  const lowerEffective = effective.toLowerCase();
+  if (lowerEffective === 'sold' || lowerEffective === 'unsold') return effective;
+  if (lowerEffective === 'active') return 'Active';
+
+  const hasLiveEvidence = Boolean(resolveLiveEbayListingId(item))
+    || String(item?.status || '').trim().toLowerCase() === 'listed';
+  if (hasLiveEvidence) return 'Active';
+  return stored || 'Draft';
+}
+
+/**
+ * Resolves an eBay category breadcrumb path for a leaf id from whichever source already holds
+ * it: an explicit path, the active path for the same id, category-conditions, taxonomy aspects,
+ * or a matching taxonomy suggestion. Returns '' when no source has a path for that id.
+ */
+export function resolveCategoryPathForId(categoryId, sources = {}) {
+  const cleanId = String(categoryId || '').trim();
+  if (!cleanId) return '';
+  const options = sources && typeof sources === 'object' ? sources : {};
+  const text = value => String(value == null ? '' : value).trim();
+  const sameAsCurrent = text(options.currentCategoryId) === cleanId;
+  const candidates = [
+    text(options.categoryPath),
+    sameAsCurrent ? text(options.currentCategoryPath) : '',
+    text(options.conditions?.category_path),
+    text(options.conditions?.categoryPath),
+    text(options.aspects?.category_path),
+    text(options.aspects?.categoryPath)
+  ];
+  const suggestions = Array.isArray(options.suggestions) ? options.suggestions : [];
+  for (const suggestion of suggestions) {
+    if (text(suggestion?.categoryId) !== cleanId) continue;
+    candidates.push(text(suggestion?.path) || text(suggestion?.categoryName));
+  }
+  for (const candidate of candidates) {
+    if (candidate) return candidate;
+  }
+  return '';
+}
+
+/**
+ * Rounds a Target Net amount to 2 decimals so floating point artifacts never reach the listing
+ * form input or the persisted payload. Returns '' for empty or non-numeric input.
+ */
+export function roundTargetNet(value) {
+  if (value === null || value === undefined || value === '') return '';
+  const num = Number(value);
+  if (!Number.isFinite(num)) return '';
+  return Math.round(num * 100) / 100;
+}
+
+/**
+ * Formats Target Net for a controlled numeric <input> value prop: rounds numbers and any
+ * string with 3+ decimal digits (floating-point artifacts) to 2 decimals while preserving
+ * short in-progress user entries such as "38.0" or "38.60".
+ */
+export function formatTargetNetInput(value) {
+  if (value === null || value === undefined || value === '') return '';
+  if (typeof value === 'number') {
+    const rounded = roundTargetNet(value);
+    return rounded === '' ? '' : String(rounded);
+  }
+  const text = String(value);
+  if (/^-?\d+\.\d{3,}$/.test(text.trim())) {
+    const rounded = roundTargetNet(text);
+    return rounded === '' ? '' : String(rounded);
+  }
+  return text;
+}
+
+/**
  * Parses `Key: Value` text lines into a normalized array while preserving order.
  */
 export function parseSpecsLines(specsText) {

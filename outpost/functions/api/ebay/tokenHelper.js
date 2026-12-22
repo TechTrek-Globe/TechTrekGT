@@ -30,6 +30,11 @@ import {
   resolveEbayConditionId,
   resolveInventoryConditionEnum
 } from '../../utils/ebayConditionPolicy.js';
+import {
+  normalizeExplicitAspects,
+  mergeAspectsWithDerived,
+  resolveAspectFieldForName
+} from '../../utils/ebayAspects.js';
 
 // --- Token Crypto (AES-GCM, re-exported from canonical outpost/functions/utils/tokenCrypto.js) ---
 import {
@@ -903,15 +908,42 @@ async function ensureSkuNotOwnedByOtherListing(env, accessToken, sku, allowedLis
 
 /** Builds the Sell Inventory product.aspects object from the shared item specifics list. */
 function buildInventoryAspects(listingData = {}, cleanSku = '') {
-  const aspects = {};
+  const derived = {};
   for (const spec of buildEbayItemSpecificsList(listingData, cleanSku)) {
     const name = String(spec?.name || '').trim();
     const value = String(spec?.value || '').trim();
     if (!name || !value) continue;
-    if (!aspects[name]) aspects[name] = [];
-    if (!aspects[name].includes(value)) aspects[name].push(value);
+    if (!derived[name]) derived[name] = [];
+    if (!derived[name].includes(value)) derived[name].push(value);
   }
-  return aspects;
+  // Phase 3c: explicit category-driven aspects always override heuristic-derived values.
+  const explicit = normalizeExplicitAspects(listingData.aspects || listingData.ebay_aspects || {});
+  return mergeAspectsWithDerived(derived, explicit);
+}
+
+/** Outpost-specific snapshot bag for live-pulled eBay aspect data. */
+function createEmptySpecifics() {
+  return {
+    athlete: null, cert_number: null, authenticator: null, sport: null,
+    team: null, color: null, size: null, brand: null, jersey_number: null,
+    card_set: null, card_year: null, card_number: null, parallel_serial: null,
+    inscription: null
+  };
+}
+
+/** Maps a live-pulled eBay aspect onto the snapshot specifics bag via the shared alias table. */
+function applyAspectToSpecifics(specifics, name, value) {
+  if (!specifics || !name || value == null) return;
+  const cleanValue = String(value).trim();
+  if (!cleanValue) return;
+  const key = String(name).toLowerCase();
+  const field = resolveAspectFieldForName(name);
+  if (field === 'athlete_person') specifics.athlete = cleanValue;
+  else if (field === 'cert_number') specifics.cert_number = cleanValue;
+  else if (field === 'authenticator') specifics.authenticator = cleanValue;
+  else if (field === 'team_or_band') specifics.team = cleanValue;
+  else if (field && Object.prototype.hasOwnProperty.call(specifics, field)) specifics[field] = cleanValue;
+  if (key === 'sport') specifics.sport = cleanValue;
 }
 
 /**
@@ -1118,9 +1150,10 @@ export { getActiveFeeSchedule };
 
 // --- Phase 2A: Sell Inventory, Browse, Marketing, Account and Taxonomy read helpers ---
 
-const EBAY_TAXONOMY_TREE_CACHE_KEY = 'ebay_taxonomy_tree:v1:0';
+const EBAY_TAXONOMY_TREE_CACHE_KEY = 'ebay_taxonomy_tree:v2:0';
 const EBAY_TAXONOMY_TREE_TTL_SECONDS = 604800;
 const taxonomyTreeMemCache = new Map();
+const taxonomyTreeInFlight = new Map();
 
 const INVENTORY_CONDITION_LABELS = {
   NEW: 'New',
@@ -1155,63 +1188,92 @@ async function loadEbayCategoryTree(env, accessToken) {
   const memCached = taxonomyTreeMemCache.get(envTag);
   if (memCached && memCached.length > 0) return memCached;
 
-  const kv = env?.RATE_LIMIT_KV;
-  if (kv) {
-    try {
-      const kvCached = await kv.get(EBAY_TAXONOMY_TREE_CACHE_KEY, { type: 'json' });
-      if (kvCached && Array.isArray(kvCached.categories) && kvCached.categories.length > 0) {
-        taxonomyTreeMemCache.set(envTag, kvCached.categories);
-        return kvCached.categories;
-      }
-    } catch (_) {
-      // Fail-open on KV read errors
-    }
-  }
+  const pending = taxonomyTreeInFlight.get(envTag);
+  if (pending) return pending;
 
-  try {
-    const res = await fetchWithTimeout(`${getEbayApiBase(env)}/commerce/taxonomy/v1/category_tree/0`, {
-      headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }
-    }, DEFAULT_EXTERNAL_TIMEOUT_MS);
-    if (!res.ok) return null;
-
-    const data = await res.json().catch(() => ({}));
-    const categories = [];
-    const walk = (node, parentNodeId) => {
-      if (!node) return;
-      const nodeId = node.categoryTreeNodeId != null ? String(node.categoryTreeNodeId) : null;
-      const resolvedParent = node.parentCategoryTreeNodeId != null ? String(node.parentCategoryTreeNodeId) : parentNodeId;
-      if (node.category) {
-        categories.push({
-          categoryId: String(node.category.categoryId || ''),
-          categoryName: String(node.category.categoryName || ''),
-          nodeId,
-          parentNodeId: resolvedParent || null
-        });
-      }
-      const children = Array.isArray(node.childCategoryTreeNodes) ? node.childCategoryTreeNodes : [];
-      for (const child of children) walk(child, nodeId);
-    };
-    walk(data?.rootCategoryNode, null);
-    if (categories.length === 0) return null;
-
-    taxonomyTreeMemCache.set(envTag, categories);
+  const loader = (async () => {
+    const kv = env?.RATE_LIMIT_KV;
     if (kv) {
       try {
-        await kv.put(EBAY_TAXONOMY_TREE_CACHE_KEY, JSON.stringify({ categories }), {
-          expirationTtl: EBAY_TAXONOMY_TREE_TTL_SECONDS
-        });
+        const kvCached = await kv.get(EBAY_TAXONOMY_TREE_CACHE_KEY, { type: 'json' });
+        if (
+          kvCached &&
+          Array.isArray(kvCached.categories) &&
+          kvCached.categories.length > 0 &&
+          (kvCached.categories.length === 1 || kvCached.categories.some(c => c?.parentNodeId))
+        ) {
+          taxonomyTreeMemCache.set(envTag, kvCached.categories);
+          return kvCached.categories;
+        }
       } catch (_) {
-        // Fail-open on KV write errors
+        // Fail-open on KV read errors
       }
     }
-    return categories;
-  } catch (_) {
-    return null;
+
+    try {
+      const res = await fetchWithTimeout(`${getEbayApiBase(env)}/commerce/taxonomy/v1/category_tree/0`, {
+        headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' }
+      }, DEFAULT_EXTERNAL_TIMEOUT_MS);
+      if (!res.ok) return null;
+
+      const data = await res.json().catch(() => ({}));
+      const parseParentIdFromHref = (href) => {
+        if (!href || typeof href !== 'string') return null;
+        const m = href.match(/[?&]category_id=([^&]+)/);
+        return m ? decodeURIComponent(m[1]) : null;
+      };
+      const categories = [];
+      const walk = (node, parentNodeId) => {
+        if (!node) return;
+        const catId = node.category?.categoryId != null ? String(node.category.categoryId) : '';
+        const nodeId = node.categoryTreeNodeId != null
+          ? String(node.categoryTreeNodeId)
+          : (catId || null);
+        const resolvedParent = node.parentCategoryTreeNodeId != null
+          ? String(node.parentCategoryTreeNodeId)
+          : (parentNodeId != null ? String(parentNodeId) : parseParentIdFromHref(node.parentCategoryTreeNodeHref));
+        if (node.category) {
+          categories.push({
+            categoryId: catId,
+            categoryName: String(node.category.categoryName || ''),
+            nodeId,
+            parentNodeId: resolvedParent || null
+          });
+        }
+        const children = Array.isArray(node.childCategoryTreeNodes) ? node.childCategoryTreeNodes : [];
+        for (const child of children) walk(child, nodeId);
+      };
+      walk(data?.rootCategoryNode, null);
+      if (categories.length === 0) return null;
+
+      taxonomyTreeMemCache.set(envTag, categories);
+      if (kv) {
+        try {
+          await kv.put(EBAY_TAXONOMY_TREE_CACHE_KEY, JSON.stringify({ categories }), {
+            expirationTtl: EBAY_TAXONOMY_TREE_TTL_SECONDS
+          });
+        } catch (_) {
+          // Fail-open on KV write errors
+        }
+      }
+      return categories;
+    } catch (_) {
+      return null;
+    }
+  })();
+
+  taxonomyTreeInFlight.set(envTag, loader);
+  try {
+    return await loader;
+  } finally {
+    if (taxonomyTreeInFlight.get(envTag) === loader) {
+      taxonomyTreeInFlight.delete(envTag);
+    }
   }
 }
 
 /** Resolves a category name and full ancestor path from the cached Taxonomy tree. */
-async function resolveEbayCategoryNameAndPath(env, accessToken, categoryId) {
+export async function resolveEbayCategoryNameAndPath(env, accessToken, categoryId) {
   const cleanId = String(categoryId || '').trim();
   if (!cleanId) return null;
   const categories = await loadEbayCategoryTree(env, accessToken);
@@ -1221,14 +1283,21 @@ async function resolveEbayCategoryNameAndPath(env, accessToken, categoryId) {
   if (!target) return null;
   const byNodeId = new Map();
   for (const c of categories) {
-    if (c.nodeId) byNodeId.set(c.nodeId, c);
+    const key = c.nodeId || c.categoryId;
+    if (key) byNodeId.set(key, c);
   }
 
   const names = [];
+  const visited = new Set();
   let cursor = target;
   let guard = 0;
   while (cursor && guard < 15) {
-    if (cursor.categoryName) names.unshift(cursor.categoryName);
+    const cursorKey = cursor.nodeId || cursor.categoryId;
+    if (cursorKey) {
+      if (visited.has(cursorKey)) break;
+      visited.add(cursorKey);
+    }
+    if (cursor.categoryName && cursor.categoryId !== '0') names.unshift(cursor.categoryName);
     cursor = cursor.parentNodeId ? byNodeId.get(cursor.parentNodeId) : null;
     guard++;
   }
@@ -1528,7 +1597,7 @@ async function fetchSingleListingFromInventory(env, accessToken, { listingId, sk
     if (normalized) pictureUrls.push(normalized);
   }
 
-  const specifics = { athlete: null, cert_number: null, authenticator: null, sport: null };
+  const specifics = createEmptySpecifics();
   const localizedAspects = [];
   const aspectSource = (invItem?.product?.aspects && typeof invItem.product.aspects === 'object')
     ? Object.entries(invItem.product.aspects)
@@ -1537,11 +1606,7 @@ async function fetchSingleListingFromInventory(env, accessToken, { listingId, sk
     const value = Array.isArray(values) ? values.filter(Boolean).join(', ') : String(values || '');
     if (!name || !value) continue;
     localizedAspects.push({ name, value });
-    const key = name.toLowerCase();
-    if (key === 'athlete' || key.includes('player')) specifics.athlete = value;
-    if (key.includes('cert') || key.includes('certification number')) specifics.cert_number = value;
-    if (key.includes('authenticator') || key.includes('professional grader')) specifics.authenticator = value;
-    if (key === 'sport') specifics.sport = value;
+    applyAspectToSpecifics(specifics, name, value);
   }
   if (localizedAspects.length === 0 && Array.isArray(browseData?.localizedAspects)) {
     for (const aspect of browseData.localizedAspects) {
@@ -1664,13 +1729,9 @@ async function buildSingleListingFromBrowse(env, accessToken, listingId, campaig
       .map(a => ({ name: String(a.name).trim(), value: String(a.value).trim() }))
     : [];
 
-  const specifics = { athlete: null, cert_number: null, authenticator: null, sport: null };
+  const specifics = createEmptySpecifics();
   for (const aspect of localizedAspects) {
-    const key = aspect.name.toLowerCase();
-    if (key === 'athlete' || key.includes('player')) specifics.athlete = aspect.value;
-    if (key.includes('cert') || key.includes('certification number')) specifics.cert_number = aspect.value;
-    if (key.includes('authenticator') || key.includes('professional grader')) specifics.authenticator = aspect.value;
-    if (key === 'sport') specifics.sport = aspect.value;
+    applyAspectToSpecifics(specifics, aspect.name, aspect.value);
   }
 
   const marketingRate = await discoverPromotedRateViaMarketing(env, accessToken, cleanId, campaignCache);

@@ -132,6 +132,10 @@ test('INV-005: Inventory Status Priority Sorting Logic', async (t) => {
     assert.ok(apiContent.includes("WHEN 'listed' THEN 1"), 'enriched.js must map listed to 1');
     assert.ok(apiContent.includes("WHEN 'available' THEN 2"), 'enriched.js must map available to 2');
     assert.ok(apiContent.includes("WHEN 'kept for self' THEN 3"), 'enriched.js must map kept for self to 3');
+    assert.ok(apiContent.includes('EFFECTIVE_LISTING_STATUS_SQL'), 'enriched.js must define EFFECTIVE_LISTING_STATUS_SQL');
+    assert.ok(apiContent.includes('AS effective_listing_status'), 'enriched.js must project effective_listing_status');
+    const effectiveFilterUses = apiContent.split('${EFFECTIVE_LISTING_STATUS_SQL} = ?').length - 1;
+    assert.equal(effectiveFilterUses, 2, 'both listing_status filters must use the effective status expression');
   });
 });
 

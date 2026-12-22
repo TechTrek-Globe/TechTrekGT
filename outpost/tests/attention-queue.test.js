@@ -45,7 +45,7 @@ function createMockDb(seed = {}) {
     if (/^SELECT \* FROM auction_items WHERE id = \? AND user_id = \?$/i.test(q)) {
       return { results: tables.auction_items.filter(r => r.id === binds[0] && r.user_id === binds[1]).map(r => ({ ...r })) };
     }
-    if (/^SELECT id, sku, item_name, ebay_listing_id, status, listing_status FROM auction_items WHERE user_id = \?$/i.test(q)) {
+    if (/^SELECT id, sku, item_name, ebay_listing_id, status, listing_status(?:, image_url, attributes)? FROM auction_items WHERE user_id = \?$/i.test(q)) {
       return { results: tables.auction_items.filter(r => r.user_id === binds[0]).map(r => ({ ...r })) };
     }
     if (/^SELECT \* FROM auction_sales WHERE user_id = \?$/i.test(q)) {
@@ -515,6 +515,184 @@ describe('Recommendation #2: Unified Attention Queue & Audit Fix', () => {
     const changes = JSON.parse(audit.changes_json);
     assert.ok(changes.some(c => c.field === 'ebay_title' && c.before === 'Old Title' && c.after === 'New Title'));
     assert.ok(changes.some(c => c.field === 'ebay_aspects'));
+  });
+
+  it('enriches sale_fee_discrepancy, unmatched_ebay_order, open_return_or_cancel_action, and omits raw UUIDs from titles', async () => {
+    const items = [
+      {
+        id: 'item-whisky',
+        user_id: 'u1',
+        sku: 'OP-260902-2BED',
+        item_name: 'TSUKIGLASS Premium Japanese Whisky Smoker Kit',
+        status: 'Sold',
+        listing_status: 'Ended',
+        ebay_listing_id: '336799999001',
+        image_url: 'https://i.ebayimg.com/images/g/whisky/s-l500.jpg',
+        attributes: '{}'
+      },
+      {
+        id: 'item-drift',
+        user_id: 'u1',
+        sku: 'OP-260820-DRFT',
+        item_name: 'Vintage Signed Baseball Card Display',
+        status: 'Sold',
+        listing_status: 'Ended',
+        ebay_listing_id: '336799999002',
+        attributes: JSON.stringify({ ebay_image_url: 'http://i.ebayimg.com/images/g/drift/s-l500.jpg' })
+      }
+    ];
+    const sales = [
+      {
+        id: 'sale-2de0ad57-b973-4351-a37f-71937c9b1fd5',
+        user_id: 'u1',
+        item_id: 'item-whisky',
+        platform: 'eBay',
+        gross_sale_price: 37.21,
+        buyer_handle: 'whisky_buyer_1',
+        sale_date: '2026-09-14',
+        ebay_order_id: null,
+        fee_reconciled_at: null,
+        platform_fees_amt: 5.10,
+        actual_shipping_cost: 6.50
+      },
+      {
+        id: 'sale-99999999-aaaa-bbbb-cccc-111111111111',
+        user_id: 'u1',
+        item_id: 'item-drift',
+        platform: 'eBay',
+        gross_sale_price: 50.00,
+        buyer_handle: 'card_collector',
+        sale_date: '2026-10-01',
+        ebay_order_id: '16-15575-99999',
+        fee_reconciled_at: '2026-10-02',
+        platform_fees_amt: 4.00,
+        actual_shipping_cost: 5.00
+      }
+    ];
+    const opsRecons = [
+      {
+        sale_id: 'sale-99999999-aaaa-bbbb-cccc-111111111111',
+        final_value_fee: 7.25,
+        regulatory_fee: 0.25,
+        shipping_label_cost: 6.50
+      }
+    ];
+    const opsOrders = [
+      {
+        ebay_order_id: '16-15575-24840',
+        item_id: null,
+        sale_id: null,
+        sku: null,
+        ebay_listing_id: '336788888123',
+        title_snapshot: 'Vintage Magic Holetite Pencil Buttonhole Trick',
+        buyer_handle: 'magic_fan',
+        order_created_at: '2026-12-15 12:00:00',
+        order_payment_status: 'PAID',
+        order_fulfillment_status: 'FULFILLED',
+        cancel_state: 'NONE_REQUESTED',
+        gross_item_amount: 8.00
+      }
+    ];
+    const opsCases = [
+      {
+        id: 'case-1',
+        case_source: 'post_order',
+        external_case_id: '555000111',
+        ebay_order_id: '16-15575-99999',
+        item_id: 'item-drift',
+        case_type: 'return',
+        case_status: 'OPEN',
+        requires_action: 1,
+        claim_amount: 50.00,
+        buyer_handle: 'card_collector',
+        response_due_at: '2026-12-25 18:00:00'
+      }
+    ];
+
+    const { findings } = evaluateAttentionRules({
+      items,
+      sales,
+      opsOrders,
+      opsCases,
+      opsRecons,
+      opsTablesAvailable: true,
+      mode: 'd1_only',
+      nowMs: NOW
+    });
+
+    const uuidRegex = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+
+    // 1. Unreconciled sale_fee_discrepancy
+    const unrec = findings.find(f => f.fingerprint === 'sale:sale_fee_discrepancy:sale-2de0ad57-b973-4351-a37f-71937c9b1fd5');
+    assert.ok(unrec, 'unreconciled sale finding must exist with stable fingerprint');
+    assert.equal(uuidRegex.test(unrec.title), false, 'unreconciled title must not contain raw UUID');
+    assert.ok(unrec.title.includes('OP-260902-2BED'));
+    assert.ok(unrec.title.includes('TSUKIGLASS'));
+    assert.ok(unrec.title.includes('2026-09-14'));
+    assert.equal(unrec.evidence.sku, 'OP-260902-2BED');
+    assert.equal(unrec.evidence.item_name, 'TSUKIGLASS Premium Japanese Whisky Smoker Kit');
+    assert.equal(unrec.evidence.ebay_listing_id, '336799999001');
+    assert.equal(unrec.evidence.gross_sale_price, 37.21);
+    assert.equal(unrec.evidence.platform, 'eBay');
+    assert.equal(unrec.evidence.buyer_handle, 'whisky_buyer_1');
+    assert.equal(unrec.evidence.image_url, 'https://i.ebayimg.com/images/g/whisky/s-l500.jpg');
+    assert.equal(unrec.evidence.sale_id, 'sale-2de0ad57-b973-4351-a37f-71937c9b1fd5');
+
+    // 2. Drift sale_fee_discrepancy
+    const drift = findings.find(f => f.fingerprint === 'sale:sale_fee_discrepancy:sale-99999999-aaaa-bbbb-cccc-111111111111');
+    assert.ok(drift, 'drift sale finding must exist with stable fingerprint');
+    assert.equal(uuidRegex.test(drift.title), false, 'drift title must not contain raw UUID');
+    assert.ok(drift.title.includes('OP-260820-DRFT'));
+    assert.ok(drift.title.includes('16-15575-99999'));
+    assert.equal(drift.evidence.sku, 'OP-260820-DRFT');
+    assert.equal(drift.evidence.item_name, 'Vintage Signed Baseball Card Display');
+    assert.equal(drift.evidence.gross_sale_price, 50);
+    assert.equal(drift.evidence.platform, 'eBay');
+    assert.equal(drift.evidence.buyer_handle, 'card_collector');
+    assert.equal(drift.evidence.image_url, 'https://i.ebayimg.com/images/g/drift/s-l500.jpg');
+
+    // 3. Unmatched eBay order
+    const unm = findings.find(f => f.fingerprint === 'order:unmatched_ebay_order:16-15575-24840');
+    assert.ok(unm, 'unmatched order finding must exist with stable fingerprint');
+    assert.ok(unm.title.includes('Vintage Magic Holetite Pencil'));
+    assert.ok(unm.title.includes('$8.00'));
+    assert.equal(unm.evidence.title_snapshot, 'Vintage Magic Holetite Pencil Buttonhole Trick');
+    assert.equal(unm.evidence.ebay_listing_id, '336788888123');
+    assert.equal(unm.evidence.buyer_handle, 'magic_fan');
+    assert.equal(unm.evidence.gross_item_amount, 8);
+    assert.ok(unm.evidence.order_created_at, 'order_created_at must be included');
+
+    // 4. Open return/cancel case
+    const openCase = findings.find(f => f.rule === ATTENTION_RULES.OPEN_RETURN_OR_CANCEL_ACTION);
+    assert.ok(openCase);
+    assert.ok(openCase.title.includes('OP-260820-DRFT'));
+    assert.equal(openCase.evidence.sku, 'OP-260820-DRFT');
+    assert.equal(openCase.evidence.item_name, 'Vintage Signed Baseball Card Display');
+    assert.equal(openCase.evidence.image_url, 'https://i.ebayimg.com/images/g/drift/s-l500.jpg');
+
+    // 5. getAttentionQueue hydrates top-level image_url
+    const db = createMockDb({
+      auction_items: items,
+      attention_items: [{
+        id: 'att-whisky',
+        user_id: 'u1',
+        rule: ATTENTION_RULES.SALE_FEE_DISCREPANCY,
+        severity: 'warning',
+        fingerprint: unrec.fingerprint,
+        item_id: 'item-whisky',
+        title: unrec.title,
+        evidence_json: JSON.stringify(unrec.evidence),
+        status: 'open',
+        first_seen_at: '2026-12-20 00:00:00',
+        last_seen_at: '2026-12-20 00:00:00',
+        occurrence_count: 3
+      }]
+    });
+    const queue = await getAttentionQueue(db, 'u1', { status: 'open' });
+    assert.equal(queue.items[0].image_url, 'https://i.ebayimg.com/images/g/whisky/s-l500.jpg');
+    assert.equal(queue.items[0].sku, 'OP-260902-2BED');
+    assert.equal(queue.items[0].item_name, 'TSUKIGLASS Premium Japanese Whisky Smoker Kit');
+    assert.equal(queue.items[0].occurrence_count, 3);
   });
 
   it('contains zero em dashes across all Recommendation #2 files', () => {

@@ -22,3 +22,7 @@
 **/.dev.vars
 **/*.webp
 **/*.mp4
+**/*.png
+**/*.jpg
+**/*.jpeg
+**/*.svg

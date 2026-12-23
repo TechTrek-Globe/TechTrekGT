@@ -1,0 +1,28 @@
+# Added 2026-12-23 to stop Cline loading generated/dependency trees into context.
+# Source, docs, and config remain visible. Explicit @ mentions still work.
+**/node_modules/
+**/dist/
+**/build/
+**/.wrangler/
+**/.vite/
+**/coverage/
+**/*.min.js
+**/*.min.css
+**/*.map
+**/package-lock.json
+**/yarn.lock
+**/pnpm-lock.yaml
+**/*.log
+**/.DS_Store
+# Merged 2026-12-23 from global Rules/.clineignore.md
+**/.next/
+**/out/
+**/*.sqlite
+**/.env*
+**/.dev.vars
+**/*.webp
+**/*.mp4
+**/*.png
+**/*.jpg
+**/*.jpeg
+**/*.svg

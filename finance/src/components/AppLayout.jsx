@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useBudget } from '../context/BudgetContext';
 import { useAuth } from '../context/AuthContext';
+import { fmtSignedMoney } from '../utils/formatters';
 import {
   LayoutDashboard,
   ReceiptText,
@@ -418,7 +419,7 @@ export function AppLayout({ children, onNavigateHome, onNavigateView, activeView
             <div className={`h-3 w-px ${isLight ? 'bg-slate-300' : 'bg-slate-700'}`} />
             <span className={isLight ? 'text-slate-500' : 'text-slate-400'}>Net Flow:</span>
             <span className={`font-semibold font-mono ${netFlow >= 0 ? (isLight ? 'text-blue-600' : 'text-blue-400') : (isLight ? 'text-rose-600' : 'text-rose-400')}`}>
-              {netFlow >= 0 ? '+' : ''}{netFlow.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              {fmtSignedMoney(netFlow, { showPlus: true, zeroText: '$0.00' })}
             </span>
           </div>
 

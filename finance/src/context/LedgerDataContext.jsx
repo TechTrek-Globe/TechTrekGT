@@ -11,7 +11,7 @@ import { processSpreadsheetImport } from '../utils/spreadsheet';
 import { isBillDueInMonth, effectiveDueDay } from '../utils/paydayUtils';
 import { allocateEarnerCredit, calculateRunningBalanceAsOf } from '../utils/ledgerEngine';
 import { round2, parseMoney } from '../utils/formatters';
-import { pruneInvalidMatrixDayKeys, runBudgetMigrations, CURRENT_BUDGET_SCHEMA_VERSION } from '../migrations/budgetMigrations';
+import { pruneInvalidMatrixDayKeys, runBudgetMigrations, migratePureInterestEntries, CURRENT_BUDGET_SCHEMA_VERSION } from '../migrations/budgetMigrations';
 import { logSync, logTransaction, logMatrix, logLedger, logState } from '../utils/logger';
 import { AlertTriangle } from 'lucide-react';
 import { ALLOWED_BUDGET_KEYS } from '../utils/budgetSchema.js';
@@ -454,7 +454,8 @@ export function LedgerDataProvider({ children }) {
       schemaVersion: parsedData.schemaVersion || CURRENT_BUDGET_SCHEMA_VERSION
     };
     const { budget: migratedData } = runBudgetMigrations(dataToRestore);
-    const effectiveData = migratedData || dataToRestore;
+    const { budget: interestMigrated } = migratePureInterestEntries(migratedData || dataToRestore);
+    const effectiveData = interestMigrated || migratedData || dataToRestore;
 
     // CRIT-003: Build merged metadata using ALLOWED_BUDGET_KEYS so every persisted key round-trips
     const mergedMetadata = {};

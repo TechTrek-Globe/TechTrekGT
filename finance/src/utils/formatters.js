@@ -98,10 +98,44 @@ export function safeDiv(amount, divisor, defaultVal = 0) {
 export function fmtMoney(val) {
   const num = round2(val, NaN);
   if (!Number.isFinite(num)) return '$0.00';
+  if (num === 0) return '$0.00';
   if (num < 0) {
     return `-$${Math.abs(num).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   }
   return `$${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/**
+ * Format a money value with explicit sign handling and zero -$0.00 artifacts.
+ */
+export function fmtSignedMoney(val, { showPlus = false, zeroText = '$0.00' } = {}) {
+  const num = round2(val, NaN);
+  if (!Number.isFinite(num) || num === 0) return zeroText;
+  if (num < 0) {
+    return `-$${Math.abs(num).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  }
+  const abs = `$${num.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+  return showPlus ? `+${abs}` : abs;
+}
+
+/**
+ * Display-only negative formatter for debits stored as positive numbers.
+ * Zero, -0, null, undefined, and NaN render as zeroText (default '$ -').
+ */
+export function fmtDebit(val, { zeroText = '$ -' } = {}) {
+  const num = round2(val, NaN);
+  if (!Number.isFinite(num) || num === 0) return zeroText;
+  return `-$${Math.abs(num).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
+/**
+ * Shared grid cell formatter: zero/-0/null/undefined/NaN -> '$ -'.
+ * When isDebit is true, positive stored amounts render with a leading minus sign.
+ */
+export function fmtGrid(val, { isDebit = false } = {}) {
+  const num = round2(val, NaN);
+  if (!Number.isFinite(num) || num === 0) return '$ -';
+  return isDebit ? fmtDebit(num, { zeroText: '$ -' }) : fmtMoney(num);
 }
 
 /**

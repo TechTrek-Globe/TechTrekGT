@@ -3,12 +3,12 @@
  * Ensures deterministic, schema-tracked transformations across client and cloud storage.
  */
 
-import { round2 } from '../utils/formatters.js';
+import { round2, parseMoney } from '../utils/formatters.js';
 import { processSpreadsheetImport, getLedgerRunningBalanceAsOfDate } from '../utils/spreadsheet.js';
 import { findMatchingBill } from '../utils/spreadsheetParser.js';
 import { computeEffectiveLockBoundary } from '../utils/ledgerEngine.js';
 
-export const CURRENT_BUDGET_SCHEMA_VERSION = 9;
+export const CURRENT_BUDGET_SCHEMA_VERSION = 11;
 
 /**
  * Returns proposed legacy bill corrections for owner approval without mutating real data.
@@ -318,7 +318,7 @@ export function healShiftedLedgerRowsAndAlignMatrix(budget) {
   };
 }
 
-const LEDGER_CELL_KEY_RE = /^(.+?)_(\d{4}-\d{2})_(\d+)_(bill_.+|credit_.+|extra_credit_.+|other_amount|other_credit_amount|other_desc|other_credit_desc)$/;
+const LEDGER_CELL_KEY_RE = /^(.+?)_(\d{4}-\d{2})_(\d+)_(bill_.+|credit_.+|extra_credit_.+|interest_amount|other_amount|other_credit_amount|other_desc|other_credit_desc)$/;
 
 /**
  * Migration V5: Rebuilds historical (locked) dailyMatrix cells for an account directly from its
@@ -575,6 +575,47 @@ export function runBudgetMigrations(budget, options = {}) {
     migrated.schemaVersion = 9;
     wasMigrated = true;
     currentVersion = 9;
+  }
+
+  // Migration V9 -> V10: Safely migrate pure single-entry Interest cells from other_amount to interest_amount
+  if (currentVersion < 10) {
+    const {
+      budget: interestMigrated,
+      modifiedCount: migratedInterestCount
+    } = migratePureInterestEntries(migrated);
+
+    if (migratedInterestCount > 0) {
+      migrated = interestMigrated;
+    }
+
+    migrationDetails.v10 = {
+      migratedInterestCount
+    };
+
+    migrated.schemaVersion = 10;
+    wasMigrated = true;
+    currentVersion = 10;
+  }
+
+  // Migration V10 -> V11: Re-run the pure Interest migration so profiles already saved at
+  // schemaVersion 10 pick up "Interest Earned" entries (idempotent when nothing matches).
+  if (currentVersion < 11) {
+    const {
+      budget: interestMigrated,
+      modifiedCount: migratedInterestCount
+    } = migratePureInterestEntries(migrated);
+
+    if (migratedInterestCount > 0) {
+      migrated = interestMigrated;
+    }
+
+    migrationDetails.v11 = {
+      migratedInterestCount
+    };
+
+    migrated.schemaVersion = 11;
+    wasMigrated = true;
+    currentVersion = 11;
   }
 
   return { budget: migrated, wasMigrated, details: migrationDetails };
@@ -1102,6 +1143,86 @@ export function purgeStaleProjectedStatementRows(budget, options = {}) {
     },
     modifiedCount,
     removedRowCount
+  };
+}
+
+/**
+ * Migration V10 / V11: Safely migrates pure single-entry historical Interest cells from
+ * `${prefix}_other_amount` (+ `${prefix}_other_desc`) to `${prefix}_interest_amount`
+ * so they display in the Interest column and route to Reg.
+ * Matches ONLY when trimmed, case-insensitive `other_desc` is strictly "interest",
+ * "interest credit", or "interest earned" (never merged multi-item descriptions containing "|"
+ * or extra text).
+ *
+ * @param {Object} budget
+ * @returns {{ budget: Object, modifiedCount: number }}
+ */
+export function migratePureInterestEntries(budget) {
+  if (!budget || typeof budget !== 'object' || !budget.dailyMatrix || typeof budget.dailyMatrix !== 'object') {
+    return { budget, modifiedCount: 0 };
+  }
+
+  const dailyMatrix = budget.dailyMatrix;
+  let nextMatrix = null;
+  let modifiedCount = 0;
+
+  for (const key of Object.keys(dailyMatrix)) {
+    const descMatch = key.match(/^(.+)_other_desc$/);
+    if (!descMatch) continue;
+
+    const rawDesc = dailyMatrix[key];
+    if (typeof rawDesc !== 'string') continue;
+
+    const normalizedDesc = rawDesc.trim().toLowerCase();
+    if (normalizedDesc !== 'interest' && normalizedDesc !== 'interest credit' && normalizedDesc !== 'interest earned') continue;
+
+    const prefix = descMatch[1];
+    const amountKey = `${prefix}_other_amount`;
+    if (!Object.prototype.hasOwnProperty.call(dailyMatrix, amountKey)) continue;
+
+    const rawAmt = dailyMatrix[amountKey];
+    if (rawAmt === undefined || rawAmt === null || rawAmt === '') continue;
+
+    const parsedAmt = parseMoney(rawAmt, NaN);
+    if (!Number.isFinite(parsedAmt)) continue;
+    const amt = round2(parsedAmt);
+
+    const interestKey = `${prefix}_interest_amount`;
+    const hasExistingInterest =
+      Object.prototype.hasOwnProperty.call(dailyMatrix, interestKey) &&
+      dailyMatrix[interestKey] !== undefined &&
+      dailyMatrix[interestKey] !== null &&
+      dailyMatrix[interestKey] !== '';
+
+    let existingInterest = 0;
+    if (hasExistingInterest) {
+      const parsedExisting = parseMoney(dailyMatrix[interestKey], NaN);
+      if (!Number.isFinite(parsedExisting)) continue;
+      existingInterest = round2(parsedExisting);
+    }
+
+    if (!nextMatrix) {
+      nextMatrix = { ...dailyMatrix };
+    }
+
+    if (amt !== 0 || hasExistingInterest) {
+      nextMatrix[interestKey] = round2(existingInterest + amt);
+    }
+    delete nextMatrix[amountKey];
+    delete nextMatrix[key];
+    modifiedCount++;
+  }
+
+  if (modifiedCount === 0) {
+    return { budget, modifiedCount: 0 };
+  }
+
+  return {
+    budget: {
+      ...budget,
+      dailyMatrix: nextMatrix
+    },
+    modifiedCount
   };
 }
 

@@ -478,7 +478,7 @@ export function detectTransactionConflicts(existing = [], incoming = []) {
                        (inc.category && /interest/i.test(inc.category));
     if (isInterest) {
       // Interest credits are periodic bank earnings with natural penny variance ($0.01, $0.02, etc.).
-      // They route directly into Other and should never trigger conflict prompts against past interest events.
+      // They route directly into the Interest column (Reg) and should never trigger conflict prompts.
       return;
     }
 

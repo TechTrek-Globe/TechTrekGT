@@ -28,7 +28,7 @@ import { InlineEdit } from './InlineEdit';
 import { SpreadsheetImporter } from './SpreadsheetImporter';
 import { ColumnHeaderHoverTooltip } from './ColumnHeaderHoverTooltip';
 
-import { fmtMoney, fmtNum, round2 } from '../utils/formatters';
+import { fmtMoney, fmtNum, fmtGrid, fmtDebit, fmtSignedMoney, round2, parseMoney } from '../utils/formatters';
 import { isBillDueInMonth, isPersonDepositDay, effectiveDueDay, getPersonDepositAmountForAccount, getPersonExtraSavingsDepositAmountForAccount } from '../utils/paydayUtils';
 import { allocateEarnerCredit, computeEffectiveLockBoundary } from '../utils/ledgerEngine';
 import { logTransaction, logMatrix, logLedger } from '../utils/logger';
@@ -54,14 +54,6 @@ const MONTHS = [
 
 const DAYS_OF_WEEK = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
-// Helper to format currency for grid display ($1,000.00 or $ -)
-function fmtGrid(val) {
-  if (val === undefined || val === null || isNaN(val) || val === 0) {
-    return '$ -';
-  }
-  return fmtMoney(val);
-}
-
 // Hardened PointerSensor that suppresses drag initiation on interactive inputs or action buttons
 class MatrixPointerSensor extends PointerSensor {
   static activators = [
@@ -86,6 +78,7 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
   day,
   field,
   isCredit = false,
+  isInterest = false,
   isBill = false,
   isOther = false,
   isTotal = false,
@@ -126,10 +119,10 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
         onCommit={commitHandler}
         displayFn={() => (
           <span
-            className={`font-mono text-[10px] ${
+            className={`font-mono tabular-nums text-[10px] ${
               isTotal
                 ? isNegative ? 'text-rose-400 font-bold' : 'text-slate-100 font-bold'
-                : isOther
+                : (isOther || isInterest)
                   ? isZero
                     ? 'text-slate-600'
                     : value > 0
@@ -142,7 +135,7 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
                       : isZero ? 'text-slate-600' : 'text-slate-300'
             }`}
           >
-            {fmtGrid(value)}
+            {fmtGrid(value, { isDebit: isBill })}
           </span>
         )}
         className="justify-end w-full"
@@ -159,6 +152,7 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
   day,
   field,
   isCredit = false,
+  isInterest = false,
   isBill = false,
   isOther = false,
   isTotal = false,
@@ -261,10 +255,10 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
         onCommit={commitHandler}
         displayFn={() => (
           <span
-            className={`font-mono text-[10px] ${
+            className={`font-mono tabular-nums text-[10px] ${
               isTotal
                 ? isNegative ? 'text-rose-400 font-bold' : 'text-slate-100 font-bold'
-                : isOther
+                : (isOther || isInterest)
                   ? isZero
                     ? 'text-slate-600'
                     : value > 0
@@ -277,7 +271,7 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
                       : isZero ? 'text-slate-600' : 'text-slate-300'
             }`}
           >
-            {fmtGrid(value)}
+            {fmtGrid(value, { isDebit: isBill })}
           </span>
         )}
         className="justify-end w-full"
@@ -299,6 +293,7 @@ const MatrixCell = React.memo(function MatrixCell(props) {
     prevProps.day === nextProps.day &&
     prevProps.field === nextProps.field &&
     prevProps.isCredit === nextProps.isCredit &&
+    prevProps.isInterest === nextProps.isInterest &&
     prevProps.isBill === nextProps.isBill &&
     prevProps.isOther === nextProps.isOther &&
     prevProps.isTotal === nextProps.isTotal &&
@@ -1099,7 +1094,24 @@ function DailySpreadsheetMatrix() {
           totalDayBills += amt;
         });
 
-        // 3. Other (consolidated credit and debit)
+        // 3. Interest (routes to Reg; signed by entry type)
+        let interestAmt = 0;
+        if (selectedAccountId === 'all') {
+          budget.accounts.forEach(a => {
+            const customInterest = getDailyMatrixCell(a.id, monthKey, day, 'interest_amount');
+            if (customInterest !== undefined && customInterest !== null && customInterest !== '') {
+              interestAmt += parseMoney(customInterest, 0);
+            }
+          });
+        } else {
+          const customInterest = getDailyMatrixCell(selectedAccountId, monthKey, day, 'interest_amount');
+          if (customInterest !== undefined && customInterest !== null && customInterest !== '') {
+            interestAmt += parseMoney(customInterest, 0);
+          }
+        }
+        interestAmt = round2(interestAmt);
+
+        // 4. Other (consolidated credit and debit; routes to Extra when enabled, Reg fallback otherwise)
         let otherAmt = 0;
         let rawOtherDesc = '';
 
@@ -1107,8 +1119,8 @@ function DailySpreadsheetMatrix() {
           budget.accounts.forEach(a => {
             const customOther = getDailyMatrixCell(a.id, monthKey, day, 'other_amount');
             const customOtherCredit = getDailyMatrixCell(a.id, monthKey, day, 'other_credit_amount');
-            if (customOther !== undefined) otherAmt += parseFloat(customOther) || 0;
-            if (customOtherCredit !== undefined) otherAmt += parseFloat(customOtherCredit) || 0;
+            if (customOther !== undefined) otherAmt += parseMoney(customOther, 0);
+            if (customOtherCredit !== undefined) otherAmt += parseMoney(customOtherCredit, 0);
 
             const d1 = getDailyMatrixCell(a.id, monthKey, day, 'other_desc') || '';
             const d2 = getDailyMatrixCell(a.id, monthKey, day, 'other_credit_desc') || '';
@@ -1120,21 +1132,21 @@ function DailySpreadsheetMatrix() {
         } else {
           const customOther = getDailyMatrixCell(selectedAccountId, monthKey, day, 'other_amount');
           const customOtherCredit = getDailyMatrixCell(selectedAccountId, monthKey, day, 'other_credit_amount');
-          if (customOther !== undefined) otherAmt += parseFloat(customOther) || 0;
-          if (customOtherCredit !== undefined) otherAmt += parseFloat(customOtherCredit) || 0;
+          if (customOther !== undefined) otherAmt += parseMoney(customOther, 0);
+          if (customOtherCredit !== undefined) otherAmt += parseMoney(customOtherCredit, 0);
 
           const d1 = getDailyMatrixCell(selectedAccountId, monthKey, day, 'other_desc') || '';
           const d2 = getDailyMatrixCell(selectedAccountId, monthKey, day, 'other_credit_desc') || '';
           rawOtherDesc = d1 && d2 ? `${d1} | ${d2}` : (d1 || d2);
         }
 
+        otherAmt = round2(otherAmt);
         const customOtherDesc = rawOtherDesc.replace(/^Other\s*\$?\s*\(?(.*?)\)?$/i, '$1').trim();
 
-        // FIX-08 / FIX-16: ending = round2(beginning + credits - bills + other) every day.
-        // Other $ belongs to regular operating deductions/credits.
+        // Ending formula: Interest routes to Reg; Other routes to Extra (falls back to Reg if Extra is disabled).
         // Never replace calculated ending with stored bank ending values.
-        let regEnding = round2(runningRegBeg + totalRegCredits - totalDayBills + otherAmt);
-        let extraEnding = showExtraColumns ? round2(runningExtraBeg + dayExtraAdd) : 0;
+        let regEnding = round2(runningRegBeg + totalRegCredits - totalDayBills + interestAmt + (showExtraColumns ? 0 : otherAmt));
+        let extraEnding = showExtraColumns ? round2(runningExtraBeg + dayExtraAdd + otherAmt) : 0;
         if (extraEnding < 0 && regEnding > 0) {
           const transfer = Math.min(regEnding, -extraEnding);
           extraEnding = round2(extraEnding + transfer);
@@ -1174,6 +1186,7 @@ function DailySpreadsheetMatrix() {
           extraBeg: round2(runningExtraBeg),
           personCredits,
           totalRegCredits,
+          interestAmt: round2(interestAmt),
           billValues,
           otherAmt: round2(otherAmt),
           otherDesc: customOtherDesc,
@@ -1234,6 +1247,7 @@ function DailySpreadsheetMatrix() {
       if (q) {
         const matchesDate = row.dateFormatted?.includes(q) || row.dayOfWeekName?.toLowerCase().includes(q);
         const matchesOther = row.otherDesc?.toLowerCase().includes(q);
+        const matchesInterestKeyword = q.includes('interest') && Boolean(row.interestAmt && row.interestAmt !== 0);
         const matchesBill = accountBills.some(b => {
           const val = row.billValues?.[b.id];
           if (val && val !== 0) {
@@ -1241,14 +1255,34 @@ function DailySpreadsheetMatrix() {
           }
           return false;
         });
-        const matchesPerson = (row.personCredits || []).some(pc => {
-          if (pc.amount && pc.amount !== 0) {
-            const person = people.find(p => p.id === pc.personId);
+        const matchesPerson = Object.entries(row.personCredits || {}).some(([personId, amt]) => {
+          if (amt && amt !== 0) {
+            const person = people.find(p => p.id === personId);
             return person?.name?.toLowerCase().includes(q);
           }
           return false;
         });
-        if (!matchesDate && !matchesOther && !matchesBill && !matchesPerson) {
+        // Numeric/currency search: matches both positive ("44.99") and negative ("-44.99") queries
+        const normalizedNumQ = q.replace(/[$,+\s]/g, '');
+        const isNumericQuery = /^-?\d+(\.\d+)?$/.test(normalizedNumQ);
+        let matchesAmount = false;
+        if (isNumericQuery) {
+          const queryAbs = Math.abs(parseMoney(normalizedNumQ, NaN));
+          const queryDigits = normalizedNumQ.replace(/^-/, '');
+          const cellMatches = (amt) => {
+            const clean = round2(amt, 0);
+            if (clean === 0) return false;
+            const absVal = Math.abs(clean);
+            if (Number.isFinite(queryAbs) && Math.abs(absVal - queryAbs) < 0.005) return true;
+            return absVal.toFixed(2).includes(queryDigits);
+          };
+          matchesAmount =
+            cellMatches(row.interestAmt) ||
+            cellMatches(row.otherAmt) ||
+            Object.values(row.billValues || {}).some(cellMatches) ||
+            Object.values(row.personCredits || {}).some(cellMatches);
+        }
+        if (!matchesDate && !matchesOther && !matchesInterestKeyword && !matchesBill && !matchesPerson && !matchesAmount) {
           return false;
         }
       }
@@ -1547,6 +1581,9 @@ function DailySpreadsheetMatrix() {
     const totals = {
       regCredits: {},
       bills: {},
+      interest: 0,
+      interestInflows: 0,
+      interestOutflows: 0,
       other: 0,
       totalRegCredits: 0,
       totalBills: 0
@@ -1571,10 +1608,18 @@ function DailySpreadsheetMatrix() {
         totals.bills[b.id] += r.billValues[b.id] || 0;
       });
 
+      const rowInt = round2(r.interestAmt || 0);
+      totals.interest += rowInt;
+      if (rowInt > 0) totals.interestInflows = round2(totals.interestInflows + rowInt);
+      if (rowInt < 0) totals.interestOutflows = round2(totals.interestOutflows + Math.abs(rowInt));
+
       totals.other += r.otherAmt || 0;
       totals.totalRegCredits += r.totalRegCredits;
     });
 
+    totals.interest = round2(totals.interest);
+    totals.interestInflows = round2(totals.interestInflows);
+    totals.interestOutflows = round2(totals.interestOutflows);
     totals.other = round2(totals.other);
     totals.totalRegCredits = round2(totals.totalRegCredits);
     totals.totalBills = round2(Object.values(totals.bills).reduce((s, v) => s + v, 0));
@@ -1860,20 +1905,20 @@ function DailySpreadsheetMatrix() {
           <thead>
             {/* Header Row 1: Category Banners & Spanning Headers */}
             <tr className="bg-slate-950 text-slate-300 uppercase font-extrabold text-[9px] tracking-wider h-6">
-              {/* Date, Day & Total Beg Sticky Frozen Left Headers (Pinned at top-0 z-40 to prevent bleed-through) */}
-              <th className="px-1 h-6 min-w-[80px] w-[80px] max-w-[80px] bg-slate-950 text-slate-200 font-bold text-center align-middle sticky left-0 top-0 z-40 border-b border-slate-800 shadow-[2px_0_5px_rgba(0,0,0,0.5)]">
+              {/* Date, Day & Total Beg Sticky Frozen Left Headers (Pinned at top-0 z-[40..42] to prevent bleed-through and overlap) */}
+              <th className="px-1 h-6 min-w-[88px] w-[88px] max-w-[88px] overflow-hidden bg-slate-950 text-slate-200 font-bold text-center align-middle sticky left-0 top-0 z-[42] border-b border-slate-800 shadow-[2px_0_5px_rgba(0,0,0,0.5)]">
                 Date
               </th>
-              <th className="px-1 h-6 min-w-[46px] w-[46px] max-w-[46px] bg-slate-950 text-slate-200 font-bold text-center align-middle sticky left-[80px] top-0 z-40 border-b border-slate-800">
+              <th className="px-1 h-6 min-w-[54px] w-[54px] max-w-[54px] bg-slate-950 text-slate-200 font-bold text-center align-middle sticky left-[88px] top-0 z-[41] border-b border-slate-800">
                 Day
               </th>
-              <th className="px-1.5 h-6 min-w-[76px] w-[76px] max-w-[76px] bg-slate-950 text-blue-300 font-black text-right align-middle sticky left-[126px] top-0 z-40 border-b border-slate-800 border-r border-slate-700 shadow-[4px_0_8px_rgba(0,0,0,0.5)]" title="Total Beginning Balance">
+              <th className="px-1.5 h-6 min-w-[84px] w-[84px] max-w-[84px] overflow-hidden bg-slate-950 text-blue-300 font-black text-right align-middle sticky left-[142px] top-0 z-[40] border-b border-slate-800 border-r border-slate-700 shadow-[4px_0_8px_rgba(0,0,0,0.5)]" title="Total Beginning Balance">
                 <span className="block text-[10px] leading-tight font-black">Total Beg</span>
               </th>
 
               {/* Beg Balances Banner */}
               <th colSpan={showExtraColumns ? 2 : 1} className="px-2 h-6 text-center border-r-2 border-blue-600 bg-blue-950 text-blue-200 font-black sticky top-0 z-20 align-middle">Beg Balances</th>
-              <th colSpan={accountPeople.length} className="px-2 h-6 text-center border-r border-slate-800 bg-emerald-950 text-emerald-300 font-black sticky top-0 z-20 align-middle">Credits (Deposits)</th>
+              <th colSpan={accountPeople.length + 1} className="px-2 h-6 text-center border-r border-slate-800 bg-emerald-950 text-emerald-300 font-black sticky top-0 z-20 align-middle">Credits (Deposits)</th>
               <th colSpan={accountBills.length + 2} className="px-2 h-6 text-center border-r border-slate-800 bg-rose-950 text-rose-300 font-black sticky top-0 z-20 align-middle">Bills &amp; Deductions</th>
               <th colSpan={showExtraColumns ? 2 : 1} className="px-2 h-6 text-center border-r border-slate-800 bg-purple-950 text-purple-300 font-black sticky top-0 z-20 align-middle">Ending Balances</th>
               
@@ -1885,14 +1930,14 @@ function DailySpreadsheetMatrix() {
 
             {/* Header Row 2: Individual Columns (2-Line Responsive Headers, Full Legibility) */}
             <tr className="bg-slate-900 text-slate-300 font-bold text-xs h-10">
-              {/* Date, Day & Total Beg in Row 2 (Pinned at top-[24px] z-40 to eliminate any gap) */}
-              <th className="px-1 h-10 min-w-[80px] w-[80px] max-w-[80px] bg-slate-900 text-slate-400 font-bold text-center align-middle sticky left-0 top-[24px] z-40 border-b border-slate-700 shadow-[2px_0_5px_rgba(0,0,0,0.5)]">
+              {/* Date, Day & Total Beg in Row 2 (Pinned at top-[24px] z-[40..42] to eliminate any gap or overlap) */}
+              <th className="px-1 h-10 min-w-[88px] w-[88px] max-w-[88px] overflow-hidden bg-slate-900 text-slate-400 font-bold text-center align-middle sticky left-0 top-[24px] z-[42] border-b border-slate-700 shadow-[2px_0_5px_rgba(0,0,0,0.5)]">
                 <span className="block text-[11px] leading-tight text-slate-400">Date</span>
               </th>
-              <th className="px-1 h-10 min-w-[46px] w-[46px] max-w-[46px] bg-slate-900 text-slate-400 font-bold text-center align-middle sticky left-[80px] top-[24px] z-40 border-b border-slate-700">
+              <th className="px-1 h-10 min-w-[54px] w-[54px] max-w-[54px] bg-slate-900 text-slate-400 font-bold text-center align-middle sticky left-[88px] top-[24px] z-[41] border-b border-slate-700">
                 <span className="block text-[11px] leading-tight text-slate-400">Day</span>
               </th>
-              <th className="px-1.5 h-10 min-w-[76px] w-[76px] max-w-[76px] bg-slate-900 text-blue-300 font-black text-right align-middle sticky left-[126px] top-[24px] z-40 border-b border-slate-700 border-r border-slate-700 shadow-[4px_0_8px_rgba(0,0,0,0.5)]" title="Total Beginning Balance. Click the first row (e.g. 12/31/2025) to edit starting balance.">
+              <th className="px-1.5 h-10 min-w-[84px] w-[84px] max-w-[84px] overflow-hidden bg-slate-900 text-blue-300 font-black text-right align-middle sticky left-[142px] top-[24px] z-[40] border-b border-slate-700 border-r border-slate-700 shadow-[4px_0_8px_rgba(0,0,0,0.5)]" title="Total Beginning Balance. Click the first row (e.g. 12/31/2025) to edit starting balance.">
                 <span className="block text-[11px] leading-tight">Total<br/>Beg</span>
               </th>
 
@@ -1932,6 +1977,14 @@ function DailySpreadsheetMatrix() {
                   <span className="block text-[11px] leading-tight break-words whitespace-normal text-right">{p.name}</span>
                 </th>
               ))}
+
+              {/* Interest Column (Fixed to Reg) */}
+              <th
+                className="px-1.5 h-10 text-right min-w-[68px] text-emerald-300 bg-slate-900 border-r border-slate-800 align-middle sticky top-[24px] z-20 border-b border-slate-700 font-bold"
+                title="Interest (routes to Reg). Positive = credit, negative = charge."
+              >
+                <span className="block text-[11px] leading-tight">Interest</span>
+              </th>
 
               {/* Bill Columns with Direct Inline Editing and 2nd Confirmation Archive */}
               {accountBills.map(b => (
@@ -2100,7 +2153,7 @@ function DailySpreadsheetMatrix() {
                           : isSelected
                             ? 'bg-blue-950/80 border-l-4 border-l-blue-400 border-r-2 border-r-blue-400 border-y-2 border-y-blue-500 ring-2 ring-blue-500/70 shadow-[0_0_18px_rgba(59,130,246,0.45)] font-bold text-blue-100 z-10'
                             : row.isHistoricalLock
-                              ? 'bg-indigo-950/20 border-l-2 border-l-indigo-500/60 opacity-70 hover:opacity-90 hover:bg-indigo-950/30'
+                              ? 'bg-indigo-950/20 border-l-2 border-l-indigo-500/60 hover:bg-indigo-950/30'
                               : row.isDeficit
                                 ? 'bg-rose-950/30 hover:bg-slate-800/40'
                                 : row.isPayday
@@ -2109,7 +2162,7 @@ function DailySpreadsheetMatrix() {
                     }`}
                   >
                       {/* Date (Frozen Left & Highlight) */}
-                      <td className={`p-1 font-black whitespace-nowrap min-w-[80px] w-[80px] max-w-[80px] sticky left-0 z-20 shadow-[2px_0_5px_rgba(0,0,0,0.4)] ${
+                      <td className={`p-1 font-black whitespace-nowrap min-w-[88px] w-[88px] max-w-[88px] overflow-hidden sticky left-0 z-[23] shadow-[2px_0_5px_rgba(0,0,0,0.4)] ${
                         row.isToday
                           ? 'bg-amber-950 text-amber-300 border-l-4 border-l-amber-400 border-y border-y-amber-400/80'
                           : isSelected
@@ -2122,7 +2175,7 @@ function DailySpreadsheetMatrix() {
                       </td>
 
                       {/* Day of Week / NOW Highlight (Frozen Left) */}
-                      <td className={`p-1 text-center whitespace-nowrap min-w-[46px] w-[46px] max-w-[46px] sticky left-[80px] z-20 ${
+                      <td className={`p-1 text-center whitespace-nowrap min-w-[54px] w-[54px] max-w-[54px] sticky left-[88px] z-[22] ${
                         row.isToday
                           ? 'bg-amber-950 text-amber-300 border-y border-y-amber-400/80'
                           : isSelected
@@ -2153,7 +2206,7 @@ function DailySpreadsheetMatrix() {
                       </td>
 
                       {/* Total Beg Balance (Frozen Left) */}
-                      <td className={`p-1 text-right font-black min-w-[76px] w-[76px] max-w-[76px] sticky left-[126px] z-20 border-r border-slate-700 shadow-[4px_0_8px_rgba(0,0,0,0.5)] ${
+                      <td className={`p-1 text-right font-black min-w-[84px] w-[84px] max-w-[84px] overflow-hidden sticky left-[142px] z-[21] border-r border-slate-700 shadow-[4px_0_8px_rgba(0,0,0,0.5)] ${
                         row.isToday
                           ? 'bg-amber-950 text-amber-200 border-y border-y-amber-400/80'
                           : isSelected
@@ -2276,6 +2329,28 @@ function DailySpreadsheetMatrix() {
                           />
                         </DroppableCellTd>
                       ))}
+
+                      {/* Interest Column Cell (Fixed to Reg / Main) */}
+                      <DroppableCellTd
+                        row={row}
+                        field="interest_amount"
+                        className={`p-1 text-right min-w-[68px] border-r border-slate-800/80 transition-colors relative ${
+                          isSelected && !row.isToday ? 'bg-blue-950/30' : ''
+                        }`}
+                        isBillField={row.interestAmt < 0}
+                      >
+                        <MatrixCell
+                          value={row.interestAmt}
+                          isInterest
+                          monthKey={row.monthKey}
+                          day={row.day}
+                          field="interest_amount"
+                          onCommit={handleCellCommit}
+                          draggable={Boolean(row.interestAmt && row.interestAmt !== 0)}
+                          dragLabel="Interest"
+                          selectedAccountId={selectedAccountId}
+                        />
+                      </DroppableCellTd>
 
                       {/* Individual Bill Columns */}
                       {accountBills.map(b => (
@@ -2400,9 +2475,9 @@ function DailySpreadsheetMatrix() {
           {/* Matrix Footers (Sticky Totals) */}
           <tfoot className="sticky bottom-0 z-30 bg-slate-900 font-extrabold text-[10px] text-slate-100 border-t-2 border-slate-700 shadow-lg">
             <tr>
-              <td className="p-1 text-slate-300 bg-slate-900 sticky left-0 z-40 min-w-[80px] w-[80px] max-w-[80px] shadow-[2px_0_5px_rgba(0,0,0,0.5)]">Monthly</td>
-              <td className="p-1 text-slate-300 bg-slate-900 sticky left-[80px] z-40 min-w-[46px] w-[46px] max-w-[46px]">Totals</td>
-              <td className="p-1 text-slate-300 bg-slate-900 border-r border-slate-700 sticky left-[126px] z-40 min-w-[76px] w-[76px] max-w-[76px] shadow-[4px_0_8px_rgba(0,0,0,0.5)] text-right">&mdash;</td>
+              <td className="p-1 text-slate-300 bg-slate-900 sticky left-0 z-[42] min-w-[88px] w-[88px] max-w-[88px] overflow-hidden shadow-[2px_0_5px_rgba(0,0,0,0.5)]">Monthly</td>
+              <td className="p-1 text-slate-300 bg-slate-900 sticky left-[88px] z-[41] min-w-[54px] w-[54px] max-w-[54px]">Totals</td>
+              <td className="p-1 text-slate-300 bg-slate-900 border-r border-slate-700 sticky left-[142px] z-[40] min-w-[84px] w-[84px] max-w-[84px] overflow-hidden shadow-[4px_0_8px_rgba(0,0,0,0.5)] text-right">&mdash;</td>
               <td className="p-1 text-right text-slate-400 bg-slate-900 min-w-[72px]">&mdash;</td>
               {showExtraColumns && (
                 <td className="p-1 text-right text-slate-400 bg-slate-900 border-r border-slate-800 min-w-[72px]">&mdash;</td>
@@ -2412,26 +2487,32 @@ function DailySpreadsheetMatrix() {
               {accountPeople.map(p => {
                 const tot = columnTotals.regCredits[p.id] || 0;
                 return (
-                  <td key={`tot-cred-${p.id}`} className={`p-1 text-right font-mono bg-slate-900 min-w-[85px] border-r border-slate-800 ${tot < 0 ? 'text-rose-400 font-bold' : 'text-emerald-400'}`}>
-                    {tot >= 0 ? `+${fmtMoney(tot)}` : fmtMoney(tot)}
+                  <td key={`tot-cred-${p.id}`} className={`p-1 text-right font-mono tabular-nums bg-slate-900 min-w-[85px] border-r border-slate-800 ${tot < 0 ? 'text-rose-400 font-bold' : tot > 0 ? 'text-emerald-400' : 'text-slate-400'}`}>
+                    {fmtSignedMoney(tot, { showPlus: true, zeroText: '$0.00' })}
                   </td>
                 );
               })}
 
+              {/* Interest Subtotal */}
+              <td className={`p-1 text-right font-mono tabular-nums bg-slate-900 min-w-[68px] border-r border-slate-800 ${
+                columnTotals.interest > 0 ? 'text-emerald-400' : columnTotals.interest < 0 ? 'text-rose-400 font-bold' : 'text-slate-400'
+              }`}>
+                {fmtSignedMoney(columnTotals.interest, { showPlus: true, zeroText: '$0.00' })}
+              </td>
+
               {/* Bill Subtotals */}
-              {accountBills.map(b => (
-                <td key={`tot-bill-${b.id}`} className="p-1 text-right text-rose-400 font-mono bg-slate-900 min-w-[115px]">
-                  -{fmtMoney(columnTotals.bills[b.id])}
-                </td>
-              ))}
-              <td className={`p-1 text-right font-mono bg-slate-900 min-w-[65px] ${
+              {accountBills.map(b => {
+                const billTot = round2(columnTotals.bills[b.id] || 0);
+                return (
+                  <td key={`tot-bill-${b.id}`} className={`p-1 text-right font-mono tabular-nums bg-slate-900 min-w-[115px] ${billTot !== 0 ? 'text-rose-400' : 'text-slate-400'}`}>
+                    {fmtDebit(billTot, { zeroText: '$0.00' })}
+                  </td>
+                );
+              })}
+              <td className={`p-1 text-right font-mono tabular-nums bg-slate-900 min-w-[65px] ${
                 columnTotals.other > 0 ? 'text-emerald-400' : columnTotals.other < 0 ? 'text-rose-300 font-semibold' : 'text-slate-400'
               }`}>
-                {columnTotals.other !== 0
-                  ? columnTotals.other > 0
-                    ? `+${fmtMoney(columnTotals.other)}`
-                    : fmtMoney(columnTotals.other)
-                  : '$ -'}
+                {fmtSignedMoney(columnTotals.other, { showPlus: true, zeroText: '$0.00' })}
               </td>
               <td className="p-1 bg-slate-900 border-r border-slate-800 min-w-[120px]">&mdash;</td>
 

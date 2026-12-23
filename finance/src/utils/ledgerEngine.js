@@ -433,14 +433,18 @@ export function calculateRunningBalanceAsOf({
       dayBills = round2(dayBills + amt);
     });
 
+    const iVal = dailyMatrix[`${targetAccountId}_${mKey}_${d}_interest_amount`];
+    const dayInterest = (iVal !== undefined && iVal !== null && iVal !== '') ? parseMoney(iVal, 0) : 0;
+
     const oVal = dailyMatrix[`${targetAccountId}_${mKey}_${d}_other_amount`];
     const dayOther = (oVal !== undefined && oVal !== null && oVal !== '') ? parseMoney(oVal, 0) : 0;
 
     const ocVal = dailyMatrix[`${targetAccountId}_${mKey}_${d}_other_credit_amount`];
     const dayOtherCredit = (ocVal !== undefined && ocVal !== null && ocVal !== '') ? parseMoney(ocVal, 0) : 0;
 
-    let regEnding = round2(runningReg + dayCredits - dayBills + dayOtherCredit + dayOther);
-    let extraEnding = showExtra ? round2(runningExtra + dayExtraCredits) : 0;
+    const netOther = round2(dayOther + dayOtherCredit);
+    let regEnding = round2(runningReg + dayCredits - dayBills + dayInterest + (showExtra ? 0 : netOther));
+    let extraEnding = showExtra ? round2(runningExtra + dayExtraCredits + netOther) : 0;
     if (extraEnding < 0 && regEnding > 0) {
       const transfer = Math.min(regEnding, -extraEnding);
       extraEnding = round2(extraEnding + transfer);

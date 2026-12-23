@@ -433,19 +433,15 @@ export function processSpreadsheetImport({
 
       if (isCredit) {
         if (isInterest) {
-          // Interest credit: periodic bank earning that routes directly into Other $ without requiring review
-          const otherKey = `${accountId}_${monthKey}_${actualDay}_other_amount`;
-          const otherDescKey = `${accountId}_${monthKey}_${actualDay}_other_desc`;
-          const existingOther = matrixUpdates[otherKey] ?? 0;
-          matrixUpdates[otherKey] = round2(parseMoney(existingOther, 0) + parseMoney(actualAmount, 0));
+          // Interest credit: periodic bank earning routed directly to Interest column (Reg)
+          const interestKey = `${accountId}_${monthKey}_${actualDay}_interest_amount`;
+          const existingInterest = matrixUpdates[interestKey] ?? 0;
+          matrixUpdates[interestKey] = round2(parseMoney(existingInterest, 0) + parseMoney(actualAmount, 0));
 
-          const priorUserDesc = (nextDailyMatrix[otherDescKey] ?? '').replace(/^Other\s*\$?\s*\(?(.*?)\)?$/i, '$1').trim();
-          matrixUpdates[otherDescKey] = priorUserDesc || matrixUpdates[otherDescKey] || 'Interest Credit';
-
-          logDebug('MATCH', `Credit transaction #${txnIdx + 1} recognized as Interest Credit; routed to Other $`, {
+          logDebug('MATCH', `Credit transaction #${txnIdx + 1} recognized as Interest Credit; routed to Interest (Reg)`, {
             date: normDate,
             amount: actualAmount,
-            otherKey
+            interestKey
           });
         } else {
           // Check earner deposit match
@@ -698,6 +694,17 @@ export function processSpreadsheetImport({
             const projKey = `${billTargetAccId}_${monthKey}_${bill.dueDay}_bill_${resolvedBillId}`;
             if (matrixUpdates[projKey] === undefined) matrixUpdates[projKey] = 0;
           }
+        } else if (isInterest) {
+          // Interest debit/charge: route signed negative amount directly to Interest column (Reg)
+          const interestKey = `${accountId}_${monthKey}_${actualDay}_interest_amount`;
+          const existingInterest = matrixUpdates[interestKey] ?? 0;
+          matrixUpdates[interestKey] = round2(parseMoney(existingInterest, 0) - Math.abs(parseMoney(actualAmount, 0)));
+
+          logDebug('MATCH', `Debit transaction #${txnIdx + 1} recognized as Interest Charge; routed to Interest (Reg)`, {
+            date: normDate,
+            amount: actualAmount,
+            interestKey
+          });
         } else {
           importWarnings.push({
             kind: 'unmatched',

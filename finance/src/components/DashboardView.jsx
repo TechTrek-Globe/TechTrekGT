@@ -22,7 +22,7 @@ import {
   HelpCircle
 } from 'lucide-react';
 import { PieChart, Pie, Cell, ResponsiveContainer, Tooltip, BarChart, Bar, XAxis, YAxis } from 'recharts';
-import { fmtMoney, fmtPct, round2 } from '../utils/formatters';
+import { fmtMoney, fmtSignedMoney, fmtPct, round2 } from '../utils/formatters';
 import {
   DndContext,
   closestCenter,
@@ -645,7 +645,7 @@ export function DashboardView() {
                 <div className="flex items-center gap-1.5 mt-1 text-[10px] truncate">
                   <span className="text-slate-500">Net Flow:</span>
                   <span className={`font-mono font-bold ${netCashFlow >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                    {netCashFlow >= 0 ? '+' : ''}{fmtMoney(netCashFlow)}
+                    {fmtSignedMoney(netCashFlow, { showPlus: true, zeroText: '$0.00' })}
                   </span>
                 </div>
               </div>
@@ -789,7 +789,7 @@ export function DashboardView() {
                     <Pie data={accountChartData} cx="50%" cy="50%" innerRadius={50} outerRadius={70} paddingAngle={4} dataKey="value">
                       {accountChartData.map((entry, i) => <Cell key={`cell-${i}`} fill={entry.color} />)}
                     </Pie>
-                    <Tooltip formatter={(v) => [`$${v.toFixed(2)}`, '']} contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '10px', fontSize: '11px' }} />
+                    <Tooltip formatter={(v) => [fmtMoney(v), '']} contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '10px', fontSize: '11px' }} />
                   </PieChart>
                 </ResponsiveContainer>
               ) : (
@@ -819,7 +819,7 @@ export function DashboardView() {
                 <BarChart data={projActualData} barGap={4} barCategoryGap="20%">
                   <XAxis dataKey="name" tick={{ fontSize: 9, fill: '#94a3b8' }} axisLine={false} tickLine={false} />
                   <YAxis tick={{ fontSize: 9, fill: '#94a3b8' }} axisLine={false} tickLine={false} width={45} tickFormatter={v => `$${v >= 1000 ? (v/1000).toFixed(1)+'k' : v}`} />
-                  <Tooltip formatter={(v) => [`$${v.toFixed(2)}`, '']} contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '10px', fontSize: '11px' }} />
+                  <Tooltip formatter={(v) => [fmtMoney(v), '']} contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: '10px', fontSize: '11px' }} />
                   <Bar dataKey="projected" fill="#334155" radius={[3, 3, 0, 0]} name="Projected" />
                   <Bar dataKey="actual" fill="#10b981" radius={[3, 3, 0, 0]} name="Actual" />
                 </BarChart>

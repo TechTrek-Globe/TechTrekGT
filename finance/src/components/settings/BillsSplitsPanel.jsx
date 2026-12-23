@@ -22,6 +22,7 @@ import {
   Users
 } from 'lucide-react';
 import { MONTH_SHORT_NAMES, getBillDueMonths, formatBillDueMonths } from '../../utils/paydayUtils';
+import { fmtMoney } from '../../utils/formatters';
 import { BillEditorModal } from './BillEditorModal';
 
 /**
@@ -148,11 +149,6 @@ export function BillsSplitsPanel() {
     const s = ['th', 'st', 'nd', 'rd'];
     const v = day % 100;
     return day + (s[(v - 20) % 10] || s[v] || s[0]);
-  };
-
-  // Helper: Format Money
-  const fmtMoney = (amount) => {
-    return `$${Number(amount || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
   };
 
   // Helper: Recurrence Badge Styling

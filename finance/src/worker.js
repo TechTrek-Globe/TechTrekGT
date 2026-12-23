@@ -37,6 +37,7 @@ import {
   emitMetric
 } from '../functions/utils/auth.js';
 import { enforceRateLimit } from '../functions/utils/rateLimit.js';
+import { handleMuseRequest, isMuseApiPath } from '../functions/api/muse/index.js';
 
 export { RateLimiter } from './RateLimiter.js';
 
@@ -133,8 +134,8 @@ function addSecurityHeaders(response, options = {}) {
   if (requestOrigin && effectiveAllowedOrigins.includes(requestOrigin)) {
     headers.set('Access-Control-Allow-Origin', requestOrigin);
     headers.set('Access-Control-Allow-Credentials', 'true');
-    headers.set('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-    headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CSRF-Token, X-Sync-Passcode');
+    headers.set('Access-Control-Allow-Methods', 'GET, POST, PATCH, OPTIONS');
+    headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-CSRF-Token, X-Sync-Passcode, X-Muse-Api-Key, Idempotency-Key, X-Idempotency-Key');
     headers.set('Access-Control-Max-Age', '86400');
   }
 
@@ -584,6 +585,14 @@ export function isAllowedSchemaMigrationShrink(storedBudget, incomingBudget) {
     && incomingBills >= storedBills
     && incomingPeople >= storedPeople
     && incomingTxns >= storedTxns;
+}
+
+async function handleHealth(context) {
+  return json({
+    version: 1,
+    schema_version: 'V11',
+    deployed_version: context.env?.DEPLOYED_VERSION || context.env?.CF_VERSION || null
+  });
 }
 
 async function handleSyncBackup(context) {
@@ -1136,6 +1145,7 @@ const ROUTES = {
   // session (auth_token cookie/bearer + CSRF token) before code comparison runs.
   // Pre-login invocation is no longer permitted. Per-account rate limiting is keyed on auth.user.id.
   'POST /api/verify-sync-code': handleVerifySyncCode,
+  'GET /api/health': handleHealth,
   'POST /api/sync/backup': handleSyncBackup,
   'POST /api/sync/delta': handleSyncDelta,
   'GET /api/sync/restore': handleSyncRestore,
@@ -1280,6 +1290,8 @@ const worker = {
         } else {
           response = await handler(handlerContext);
         }
+      } else if (isMuseApiPath(apiPath)) {
+        response = await handleMuseRequest(handlerContext);
       } else if (apiPath.startsWith('/api/')) {
         response = fail(ERROR_CODES.NOT_FOUND, 404, 'Endpoint not found', requestId);
       } else if (url.pathname.startsWith('/finance/assets/')) {

@@ -16,6 +16,16 @@ export const LEDGER_SOURCE = {
   MOVED: 'moved'
 };
 
+/**
+ * Excludes soft-voided transactions from balance math and lock-boundary detection.
+ * Voided transactions remain readable (via GET) but never contribute to totals.
+ * @param {any} tx
+ * @returns {boolean}
+ */
+export function isActiveTransaction(tx) {
+  return !tx || tx.status !== 'voided';
+}
+
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function formatLocalTodayIso() {
@@ -59,7 +69,7 @@ export function computeEffectiveLockBoundary({
   }
 
   const accTxns = (transactions || []).filter(
-    t => t && t.accountId === account.id && typeof t.date === 'string' && ISO_DATE_RE.test(t.date) && t.date <= resolvedTodayStr
+    t => t && t.status !== 'voided' && t.accountId === account.id && typeof t.date === 'string' && ISO_DATE_RE.test(t.date) && t.date <= resolvedTodayStr
   );
   const maxHistoricalTxnDate = accTxns.length > 0
     ? accTxns.reduce((max, t) => (t.date > max ? t.date : max), accTxns[0].date)
@@ -326,6 +336,7 @@ export function calculateRunningBalanceAsOf({
   const showExtra = targetAcc.enableExtraSavings !== false;
   const startReg = parseMoney(targetAcc.startingBalance, 0);
   const startExtra = showExtra ? parseMoney(targetAcc.extraStartingBalance, 0) : 0;
+  const activeTransactions = (transactions || []).filter(isActiveTransaction);
   const effectiveStartDateStr = targetAcc.balanceAsOfDate || targetAcc.startDate || '2024-01-01';
 
   if (!targetDate) {
@@ -339,7 +350,7 @@ export function calculateRunningBalanceAsOf({
 
   if (!targetDateObj || targetDateObj < startDateObj) {
     const targetIsoStr = targetDateObj ? `${targetDateObj.getFullYear()}-${String(targetDateObj.getMonth() + 1).padStart(2, '0')}-${String(targetDateObj.getDate()).padStart(2, '0')}` : '';
-    const accTxns = (transactions || []).filter(t => t.accountId === targetAccountId && t.date && t.date <= targetIsoStr);
+    const accTxns = activeTransactions.filter(t => t.accountId === targetAccountId && t.date && t.date <= targetIsoStr);
     const sum = accTxns.reduce((s, t) => s + parseMoney(t.amount, 0), 0);
     const reg = round2(startReg + sum);
     const total = round2(reg + startExtra);
@@ -347,7 +358,7 @@ export function calculateRunningBalanceAsOf({
     return detailed ? res : total;
   }
 
-  const allAccTxnDates = (transactions || [])
+  const allAccTxnDates = activeTransactions
     .filter(t => t.accountId === targetAccountId && t.date)
     .map(t => t.date)
     .sort();
@@ -366,7 +377,7 @@ export function calculateRunningBalanceAsOf({
 
   const { isImportMode, effectiveLockEnd } = computeEffectiveLockBoundary({
     account: targetAcc,
-    transactions,
+    transactions: activeTransactions,
     dailyMatrix,
     todayStr: customTodayStr
   });

@@ -92,6 +92,7 @@ const STRUCTURED_TABLES_DDL = [
     is_other INTEGER NOT NULL DEFAULT 0,
     notes TEXT DEFAULT '',
     sort_order INTEGER NOT NULL DEFAULT 0,
+    updated_at_ms INTEGER NOT NULL DEFAULT 0,
     extra_json TEXT DEFAULT '{}',
     PRIMARY KEY (ledger_id, id)
   )`,
@@ -213,7 +214,29 @@ const STRUCTURED_TABLES_DDL = [
     PRIMARY KEY (ledger_id, id)
   )`,
   `CREATE UNIQUE INDEX IF NOT EXISTS idx_finance_daily_matrix_ledger_field
-    ON finance_daily_matrix(ledger_id, field_key)`
+    ON finance_daily_matrix(ledger_id, field_key)`,
+  `CREATE TABLE IF NOT EXISTS finance_api_audit (
+    id              TEXT PRIMARY KEY,
+    ledger_id       TEXT NOT NULL,
+    user_id         TEXT NOT NULL,
+    api_key_id      TEXT,
+    actor           TEXT NOT NULL DEFAULT 'muse_api',
+    operation       TEXT NOT NULL,
+    endpoint        TEXT,
+    record_ids_json TEXT DEFAULT '[]',
+    before_json     TEXT,
+    after_json      TEXT,
+    reason          TEXT,
+    idempotency_key TEXT,
+    payload_hash    TEXT,
+    response_json   TEXT,
+    result          TEXT NOT NULL DEFAULT 'applied',
+    created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_finance_api_audit_ledger
+    ON finance_api_audit(ledger_id, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS idx_finance_api_audit_idem
+    ON finance_api_audit(ledger_id, operation, idempotency_key)`
 ];
 
 export async function ensureStructuredFinanceTables(db) {
@@ -283,7 +306,7 @@ const BILL_KNOWN_KEYS = new Set([
 
 const TX_KNOWN_KEYS = new Set([
   'id', 'accountId', 'date', 'description', 'amount', 'type', 'category',
-  'status', 'matchedBillId', 'billId', 'personId', 'isOther', 'notes', 'sortOrder'
+  'status', 'matchedBillId', 'billId', 'personId', 'isOther', 'notes', 'sortOrder', 'updatedAt', 'updated_at_ms'
 ]);
 
 const LINE_ITEM_KNOWN_KEYS = new Set([
@@ -570,6 +593,20 @@ export function buildStructuredWriteStatements(db, ledgerId, payload, dataByteLe
   }
 
   // 5. Replace transactions
+  // Read existing updated_at_ms values before DELETE so we can preserve them for
+  // transactions that don't have updatedAt in the incoming payload (avoids resetting
+  // optimistic concurrency tokens to 0 on full-snapshot writes).
+  const existingTxMap = new Map();
+  try {
+    const existingRows = db.prepare('SELECT id, updated_at_ms FROM finance_transactions WHERE ledger_id = ?').bind(ledgerId).all();
+    if (existingRows?.results) {
+      for (const r of existingRows.results) {
+        if (r.id && r.updated_at_ms !== null && r.updated_at_ms !== undefined) {
+          existingTxMap.set(String(r.id), Number(r.updated_at_ms));
+        }
+      }
+    }
+  } catch {}
   stmts.push(db.prepare('DELETE FROM finance_transactions WHERE ledger_id = ?').bind(ledgerId));
   if (Array.isArray(safePayload.transactions)) {
     for (let i = 0; i < safePayload.transactions.length; i++) {
@@ -587,16 +624,18 @@ export function buildStructuredWriteStatements(db, ledgerId, payload, dataByteLe
       const personId = tx.personId !== undefined && tx.personId !== null ? String(tx.personId) : null;
       const isOther = tx.isOther ? 1 : 0;
       const notes = typeof tx.notes === 'string' ? tx.notes : '';
+      // Preserve existing updated_at_ms if tx.updatedAt is not provided (token continuity)
+      const updatedAtMs = Number(tx.updatedAt) || (existingTxMap.get(id) || 0);
       const extraJson = extractUnknownFields(tx, TX_KNOWN_KEYS);
       stmts.push(
         db.prepare(
           `INSERT INTO finance_transactions (
             ledger_id, id, account_id, date, description, amount, type, category,
-            status, matched_bill_id, person_id, is_other, notes, sort_order, extra_json
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            status, matched_bill_id, person_id, is_other, notes, updated_at_ms, sort_order, extra_json
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         ).bind(
           ledgerId, id, accountId, date, description, amount, type, category,
-          status, matchedBillId, personId, isOther, notes, i, extraJson
+          status, matchedBillId, personId, isOther, notes, updatedAtMs, i, extraJson
         )
       );
     }
@@ -982,6 +1021,7 @@ export async function readStructuredBudget(db, ledgerId, fallbackJsonStr = null)
           setField('personId', r.person_id);
           setField('isOther', Boolean(r.is_other));
           setField('notes', r.notes || '');
+          setField('updatedAt', r.updated_at_ms ? Number(r.updated_at_ms) : 0);
 
           return out;
         });

@@ -325,6 +325,7 @@ CREATE TABLE IF NOT EXISTS finance_transactions (
   is_other                INTEGER NOT NULL DEFAULT 0,
   notes                   TEXT DEFAULT '',
   sort_order              INTEGER NOT NULL DEFAULT 0,
+  updated_at_ms           INTEGER NOT NULL DEFAULT 0,
   extra_json              TEXT DEFAULT '{}',
   PRIMARY KEY (ledger_id, id)
 );
@@ -474,4 +475,30 @@ CREATE TABLE IF NOT EXISTS finance_categories (
 );
 CREATE INDEX IF NOT EXISTS idx_finance_categories_ledger
   ON finance_categories(ledger_id, sort_order);
+
+CREATE TABLE IF NOT EXISTS finance_api_audit (
+  id              TEXT PRIMARY KEY,
+  ledger_id       TEXT NOT NULL,
+  user_id         TEXT NOT NULL,
+  api_key_id      TEXT,
+  actor           TEXT NOT NULL DEFAULT 'muse_api',
+  operation       TEXT NOT NULL,
+  endpoint        TEXT,
+  record_ids_json TEXT DEFAULT '[]',
+  before_json     TEXT,
+  after_json      TEXT,
+  reason          TEXT,
+  idempotency_key TEXT,
+  payload_hash    TEXT,
+  response_json   TEXT,
+  result          TEXT NOT NULL DEFAULT 'applied',
+  created_at      TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_finance_api_audit_ledger
+  ON finance_api_audit(ledger_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_finance_api_audit_idem
+  ON finance_api_audit(ledger_id, operation, idempotency_key);
+
 

@@ -1,11 +1,17 @@
 # TechTrekGT Workspace Rules
 
+## Context discipline (added 2026-12-23)
+* One goal per task. When the goal changes or context passes roughly 80k tokens, compact (/smol) or hand off with /newtask instead of riding a huge context for hundreds of requests.
+* Read targeted files and line ranges. Do not re-read a file already in context unless it changed on disk.
+* Prefer search/grep to locate code over reading whole directories. Never read node_modules, dist, build, .wrangler, lockfiles, or minified output.
+* Keep command output small: run targeted tests, tail long logs, and summarize results instead of dumping full output into context.
+
 ## 0. MANDATORY PRE-FLIGHT AND POST-FLIGHT DOCUMENTATION MANDATE
 FORBIDDEN: Do not search for, read, or generate ARCHITECTURE.md files. The architectural source of truth is strictly distributed across the docs/01_identity.md, docs/02_arch.md, docs/03_features.md, and docs/04_state.md files.
 
 Universal Pre-Flight Documentation Rule (All Apps):
 Before writing, editing, or generating any code, data, components, or migrations across any of the six applications (landing, finance, outpost, bourbon, wayfinder, bigworm) or root:
-1. Read State and Architecture First: You MUST read root docs/04_state.md AND the target app's docs/04_state.md, docs/01_identity.md, docs/02_arch.md, and docs/03_features.md to confirm active state, runtime parameters, technical constraints, and implemented feature contracts.
+1. Read State First, Rest On Demand (scoped 2026-12-23 for context cost): You MUST read the target app's docs/04_state.md. Read root docs/04_state.md only for cross-app work, and the target app's docs/01_identity.md, docs/02_arch.md, and docs/03_features.md only when the task touches identity, architecture, or feature contracts they govern, or when 04_state.md points to them. Do not re-read any doc already in context unless it changed on disk.
 2. Consult Domain Integration Matrices: For Outpost and Landing eBay work, you MUST review the Core eBay Sell APIs Reference in outpost/docs/03_features.md. For Wayfinder POIs, verify dual-verification protocols in wayfinder/docs/03_features.md.
 3. Inspect Asset Tree: You MUST inspect the workspace asset folder (public/ or src/assets/) to see which image files actually exist on disk before referencing any local file path.
 4. Locate Data Files: Determine whether application data lives in centralized data files or inside component files, and modify data at its source.

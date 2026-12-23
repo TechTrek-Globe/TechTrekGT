@@ -4,6 +4,7 @@
  */
 
 import { round2, parseMoney } from '../utils/formatters.js';
+import { isPureInterestDescription } from '../utils/interestClassifier.js';
 import { processSpreadsheetImport, getLedgerRunningBalanceAsOfDate } from '../utils/spreadsheet.js';
 import { findMatchingBill } from '../utils/spreadsheetParser.js';
 import { computeEffectiveLockBoundary } from '../utils/ledgerEngine.js';
@@ -1173,8 +1174,7 @@ export function migratePureInterestEntries(budget) {
     const rawDesc = dailyMatrix[key];
     if (typeof rawDesc !== 'string') continue;
 
-    const normalizedDesc = rawDesc.trim().toLowerCase();
-    if (normalizedDesc !== 'interest' && normalizedDesc !== 'interest credit' && normalizedDesc !== 'interest earned') continue;
+    if (!isPureInterestDescription(rawDesc)) continue;
 
     const prefix = descMatch[1];
     const amountKey = `${prefix}_other_amount`;

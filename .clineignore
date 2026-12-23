@@ -14,3 +14,11 @@
 **/pnpm-lock.yaml
 **/*.log
 **/.DS_Store
+# Merged 2026-12-23 from global Rules/.clineignore.md
+**/.next/
+**/out/
+**/*.sqlite
+**/.env*
+**/.dev.vars
+**/*.webp
+**/*.mp4

@@ -739,6 +739,13 @@ Governs the state invariants, atomic transaction guarantees, and edge lifecycle 
 - `WayfinderContext.jsx`, `PackingManager.jsx`, and `ExpenseLedger.jsx` use `apiFetch` (`src/utils/api.js`) for authenticated GETs so HTTP 401s dispatch `wayfinder:auth-expired`.
 - `PackingManager.jsx` flushes `pendingPutPayloadsRef` on `visibilitychange` (`hidden`), `beforeunload`, `pagehide`, and unmount using `keepalive: true`.
 
+### 16.28 Muse Programmatic API Key Bridge State (`MUSE_API_KEY` + `MUSE_OWNER_USER_ID`)
+
+- Provisioned dedicated 32-byte URL-safe base64 `MUSE_API_KEY` and `MUSE_OWNER_USER_ID` (`usr-1785511589441-3fvgv`) in gitignored `wayfinder/.dev.vars` and Cloudflare Worker `techtrek-wayfinder` secrets.
+- `functions/utils/auth.js` exports `setMuseAuthPayload`, `getMuseAuthPayload`, `isMuseAuthRequest`, and SHA-256 constant-time `timingSafeEqualString`.
+- `src/worker.js` dispatches `/api/admin/*` and `/api/wayfinder/admin/*` strictly before `validateMuseApiKey()` (plus an explicit `!apiPath.startsWith('/api/wayfinder/admin/')` guard), excludes `/api/auth/*` and `email()`, falls through to standard JWT auth on non-matching 3-segment Bearer JWTs, normalizes `String(user.status || 'active').toLowerCase()` in `resolveMuseUser()`, and rejects mixed cookie+key requests with HTTP `400`.
+- Verified by `node --test tests/itinerary-date-alignment.test.js tests/muse-api-key.test.js` (14/14 passing), deployed `techtrek-wayfinder` version `ae853eb0-9d7c-4489-b73a-c253c38fe71a`, and live smoke tests (`200` valid key/bearer, `401` invalid key, `400` mixed cookie+key, `401` on `/api/wayfinder/admin/users` and `/api/auth/me`).
+
 
 
 

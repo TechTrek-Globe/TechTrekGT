@@ -31,6 +31,8 @@ import {
   fail,
   base64UrlEncodeBytes,
   constantTimeStringEqual,
+  setMuseAuthPayload,
+  toCachedUser,
   MAX_BODY_AUTH,
   MAX_BODY_SYNC,
   ERROR_CODES,
@@ -1185,6 +1187,142 @@ async function fetchAsset(env, request, pathname) {
   return fetch(request);
 }
 
+const MUSE_ELIGIBLE_SYNC_PATHS = new Set([
+  '/api/sync/backup',
+  '/api/sync/delta',
+  '/api/sync/restore',
+  '/api/sync/versions',
+  '/api/sync/restore-version',
+  '/api/sync/delete-version',
+  '/api/verify-sync-code'
+]);
+
+function isJwtShape(token) {
+  return typeof token === 'string' && token.split('.').length === 3;
+}
+
+function isMuseEligibleFinanceRoute(method, apiPath) {
+  if (apiPath.startsWith('/api/admin/') || apiPath.startsWith('/api/auth/')) return false;
+  if (MUSE_ELIGIBLE_SYNC_PATHS.has(apiPath)) return true;
+  if (
+    apiPath === '/api/ledgers' ||
+    apiPath.startsWith('/api/ledgers/') ||
+    apiPath === '/api/finance/ledgers' ||
+    apiPath.startsWith('/api/finance/ledgers/')
+  ) {
+    return true;
+  }
+  if (
+    method === 'POST' &&
+    (apiPath === '/api/invites/claim' || apiPath === '/api/finance/invites/claim')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function resolveMuseUser(env) {
+  if (!env?.DB) {
+    return new Response(JSON.stringify({ error: 'Server misconfiguration: missing DB binding' }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+  const ownerId = (env.MUSE_OWNER_USER_ID || '').trim();
+  let dbUser = null;
+  try {
+    dbUser = await env.DB.prepare(
+      'SELECT id, email, name, role, token_version, status, email_verified, pending_email, security_question, (security_answer_hash IS NOT NULL) AS hasSecurityQuestion FROM users WHERE id = ?'
+    ).bind(ownerId).first();
+  } catch (dbErr) {
+    console.error('[worker][muse] D1 read error:', dbErr && dbErr.message);
+    return new Response(JSON.stringify({ error: 'Database service unavailable' }), {
+      status: 503,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+  if (!dbUser) {
+    return new Response(JSON.stringify({ error: 'Forbidden: Muse owner user not found' }), {
+      status: 403,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+  const normalizedStatus = String(dbUser.status || 'active').toLowerCase();
+  if (normalizedStatus === 'suspended' || normalizedStatus !== 'active') {
+    return new Response(JSON.stringify({ error: 'Forbidden: Muse owner account is suspended' }), {
+      status: 403,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+  const user = toCachedUser(dbUser);
+  const payload = {
+    userId: user.id,
+    email: user.email,
+    name: user.name,
+    role: user.role || 'user',
+    tv: Number(user.token_version || 0)
+  };
+  return { payload, user };
+}
+
+async function validateMuseApiKey(request, env) {
+  const apiKeyHeader = (request.headers.get('X-Muse-Api-Key') || '').trim();
+  const authHeader = (request.headers.get('Authorization') || '').trim();
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const hasMuseKeyHeader = apiKeyHeader.length > 0;
+  const hasBearerToken = bearerToken.length > 0;
+
+  if (!hasMuseKeyHeader && !hasBearerToken) return null;
+
+  const cookieHeader = request.headers.get('Cookie') || '';
+  const hasAuthTokenCookie = /(?:^|;\s*)auth_token=/.test(cookieHeader);
+  if (hasAuthTokenCookie && (hasMuseKeyHeader || hasBearerToken)) {
+    return new Response(JSON.stringify({
+      error: 'Multiple credentials provided. Provide either a session cookie or a Muse API key, not both.'
+    }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  }
+
+  const museApiKey = (env?.MUSE_API_KEY || '').trim();
+  const museConfigured = Boolean(museApiKey && (env?.MUSE_OWNER_USER_ID || '').trim());
+
+  if (hasMuseKeyHeader) {
+    if (!museConfigured) {
+      return new Response(JSON.stringify({ error: 'Server misconfiguration: missing MUSE_API_KEY or MUSE_OWNER_USER_ID' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    if (!(await constantTimeStringEqual(apiKeyHeader, museApiKey))) {
+      return new Response(JSON.stringify({ error: 'Unauthorized: invalid Muse API key' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    return await resolveMuseUser(env);
+  }
+
+  if (hasBearerToken && !hasMuseKeyHeader) {
+    if (museConfigured && (await constantTimeStringEqual(bearerToken, museApiKey))) {
+      return await resolveMuseUser(env);
+    }
+    if (isJwtShape(bearerToken)) {
+      return null;
+    }
+    if (museConfigured) {
+      return new Response(JSON.stringify({ error: 'Unauthorized: invalid Muse API key' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' }
+      });
+    }
+    return null;
+  }
+
+  return null;
+}
+
 const worker = {
   /**
    * @param {Request} request
@@ -1288,7 +1426,18 @@ const worker = {
         ) {
           response = fail(ERROR_CODES.FORBIDDEN, 403, 'Forbidden', requestId);
         } else {
-          response = await handler(handlerContext);
+          if (isMuseEligibleFinanceRoute(request.method, apiPath)) {
+            const museResult = await validateMuseApiKey(request, env);
+            if (museResult instanceof Response) {
+              response = museResult;
+            } else if (museResult) {
+              setMuseAuthPayload(request, museResult);
+              handlerContext = { ...handlerContext, userId: museResult.user.id };
+            }
+          }
+          if (!response) {
+            response = await handler(handlerContext);
+          }
         }
       } else if (isMuseApiPath(apiPath)) {
         response = await handleMuseRequest(handlerContext);

@@ -61,4 +61,6 @@
   //   TOKEN_ENCRYPTION_KEY   - AES-256-GCM key for encrypting Gmail OAuth tokens in D1
   //   GOOGLE_CLIENT_ID       - Google Cloud OAuth 2.0 client ID (gmail.readonly scope)
   //   GOOGLE_CLIENT_SECRET   - Google Cloud OAuth 2.0 client secret
+  //   MUSE_API_KEY           - Dedicated programmatic API key for Muse read/write access
+  //   MUSE_OWNER_USER_ID     - Owner user ID in wayfinder-db scoped to Muse API calls
 }

@@ -1,6 +1,6 @@
-import { requireAuth, withAuth, authenticate, verifyToken, getTokenFromRequest, getAllTokensFromRequest } from './auth.js';
+import { requireAuth, withAuth, authenticate, verifyToken, getTokenFromRequest, getAllTokensFromRequest, setMuseAuthPayload, isMuseAuthRequest } from './auth.js';
 
-export { requireAuth, withAuth, authenticate, verifyToken, getTokenFromRequest, getAllTokensFromRequest };
+export { requireAuth, withAuth, authenticate, verifyToken, getTokenFromRequest, getAllTokensFromRequest, setMuseAuthPayload, isMuseAuthRequest };
 
 /** Standard JSON success response. */
 export function ok(data, status = 200) {

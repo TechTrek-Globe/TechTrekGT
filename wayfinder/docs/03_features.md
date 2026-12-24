@@ -975,6 +975,12 @@ Wayfinder dynamically adapts lodging base guidance depending on whether traveler
   - **Prepaid vs. On-Trip Indicator (`getExpenseTiming`, `getCleanExpenseTitle`):** Classifies expenses prefixed with `Trip Expense -` or `Tip Expense -` as `On-Trip` (teal pill) vs. `Prepaid` (indigo pill) with zero D1 migration, strips the redundant prefix on card titles, adds `All / Prepaid / On-Trip` filter pills on Overview, adds a Prepaid vs. On-Trip split bar and on-trip avg/day metric to `LedgerInsightsStrip.jsx`, adds a 2-state timing toggle to the Add/Edit Expense modal, and includes a `Timing` column in CSV export.
   - **Colored Settle-Up Summary Email (`POST /api/wayfinder/expenses/email-summary`, `functions/utils/settleUpEmail.js`):** Sends a dark-mode styled HTML + plain-text email via Cloudflare `SEND_EMAIL` (`noreply@techtrekgt.com`) to any active journey member, triggered from **Email [FirstName]** on `PersonLedgerTab.jsx` and **Email** on `SettleUpTab.jsx`. Includes the 4-card colored KPI strip, Prepaid vs. On-Trip split bar, colored Category Share bars, itemized per-person expense breakdown with status pills, and a direct link back to their ledger tab. Logs `send_settle_email` in `wayfinder_audit_events`.
 
+## 49. Muse Programmatic Read/Write API Access (`MUSE_API_KEY` + `MUSE_OWNER_USER_ID`)
+
+- **WeakMap Bridge & Constant-Time Key Auth (`functions/utils/auth.js`, `src/worker.js`):**
+  - Mirrors Outpost Tracker's `WeakMap` bridge (`setMuseAuthPayload` / `getMuseAuthPayload` / `isMuseAuthRequest`) and SHA-256 constant-time comparison (`timingSafeEqualString`) for full read/write programmatic access across protected `/api/wayfinder/*` routes (journeys, itinerary, accommodations, documents, import jobs, budget, email inboxes, packing, expenses, calendar export/tokens, bookmarks, and agenda shares).
+  - Accepts `X-Muse-Api-Key` or `Authorization: Bearer <MUSE_API_KEY>` (with `X-Muse-Api-Key` added to CORS `Access-Control-Allow-Headers`), enforces the single-credential invariant (`400` if sent alongside an `auth_token` cookie), falls through to standard JWT auth for non-matching 3-segment Bearer JWTs, omits `Set-Cookie` purge headers on API key errors (`400`/`401`/`403`/`500`), performs case-insensitive `users.status` checks, and strictly excludes `/api/admin/*`, `/api/wayfinder/admin/*`, `/api/auth/*`, and the inbound `email()` handler.
+
 
 
 

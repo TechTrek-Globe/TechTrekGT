@@ -346,6 +346,11 @@ For every existing user, their personal ledger ID is identical to their user ID 
   - Migration V10 -> V11 re-runs `migratePureInterestEntries` and records `details.v11.migratedInterestCount`, so profiles already persisted at `schemaVersion: 10` migrate Dec 21 `"Interest Earned"` entries on load; a second run is a no-op (`wasMigrated: false`).
   - `LedgerView.jsx` `row.isHistoricalLock` rows no longer carry `opacity-70` / `hover:opacity-90`, keeping the sticky `Date`, `Day` (`NOW` / `START` badge), and `Total Beg` cells fully opaque so scrolled columns never show through them during mid-to-far-right horizontal scroll. Widths (`88px` / `54px` / `84px`), sticky offsets (`left-0` / `left-[88px]` / `left-[142px]`), and z-index layering (`thead` `z-[42..40]`, `tbody` `z-[23..21]`, `tfoot` `z-[42..40]`) are unchanged and confirmed in Chromium at every scroll position.
   - Verified by `node --test tests/finance-interest-other-formatter.test.js` (15/15 passing), `npm test` (545/545 passing), `npm run test:unit` (103/103 passing across 15 files), and `npm run build` (exit 0). Deploy not yet run.
+- **Muse Programmatic API Key Bridge State (`MUSE_API_KEY` + `MUSE_OWNER_USER_ID`):**
+  - Provisioned dedicated 32-byte URL-safe base64 `MUSE_API_KEY` and `MUSE_OWNER_USER_ID` (`usr-1785511589441-3fvgv`) in gitignored `finance/.dev.vars` and Cloudflare Worker `techtrek-budget` secrets.
+  - `functions/utils/auth.js` (`authenticate`) resolves `museAuthPayloads.get(request)` with `source: 'muse'` (exempting programmatic key calls from double-submit CSRF cookies while preserving browser cookie CSRF, CAS `baseVersion` concurrency, and `resolveLedgerAccess` tenant checks).
+  - `src/worker.js` scopes `validateMuseApiKey` strictly via `isMuseEligibleFinanceRoute` (sync + ledger routes only), excludes `/api/admin/*` and `/api/auth/*`, falls through to standard JWT auth for non-matching 3-segment Bearer JWTs, enforces case-insensitive `users.status` active/suspended checks, and rejects mixed cookie+key requests with HTTP `400`.
+  - Verified by `npm test` (545/545 passing), `node --test tests/muse-api-key.test.js` (10/10 passing), deployed `techtrek-budget` version `b1b291ca-4fd0-4e90-85e0-207559e944b9`, and live smoke tests (`200` valid key/bearer, `401` invalid key, `400` mixed cookie+key, `401` on `/api/admin/stats` and `/api/auth/me`).
 
 
 

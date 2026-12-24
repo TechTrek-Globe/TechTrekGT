@@ -3,7 +3,7 @@
 // - Routes /api/wayfinder/* to wayfinder API handlers (auth required)
 // - Serves SPA assets for all other paths
 
-import { authenticateRequest, buildClearCookieHeader } from '../functions/utils/auth.js';
+import { authenticateRequest, buildClearCookieHeader, setMuseAuthPayload, getMuseAuthPayload, timingSafeEqualString } from '../functions/utils/auth.js';
 import { onRequestPost as loginHandler }  from '../functions/api/auth/login.js';
 import { onRequestPost as logoutHandler } from '../functions/api/auth/logout.js';
 import { onRequestGet  as meHandler }     from '../functions/api/auth/me.js';
@@ -42,7 +42,7 @@ function corsHeaders(origin) {
   return {
     'Access-Control-Allow-Origin':      allowed,
     'Access-Control-Allow-Methods':     'GET, POST, PUT, DELETE, OPTIONS',
-    'Access-Control-Allow-Headers':     'Content-Type, Authorization, X-Idempotency-Key',
+    'Access-Control-Allow-Headers':     'Content-Type, Authorization, X-Idempotency-Key, X-Muse-Api-Key',
     'Access-Control-Allow-Credentials': 'true',
     'Access-Control-Max-Age':           '86400',
     'Vary':                             'Origin',
@@ -121,7 +121,117 @@ function applyResponseHeaders(response, origin, isLocal, includeCors = false) {
   });
 }
 
+function isJwtShape(token) {
+  return typeof token === 'string' && token.split('.').length === 3;
+}
+
+async function resolveMuseUser(env) {
+  if (!env?.DB) {
+    return new Response(JSON.stringify({ error: 'Server misconfiguration: missing DB binding' }), {
+      status: 500,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+  const ownerId = (env.MUSE_OWNER_USER_ID || '').trim();
+  let dbUser = null;
+  try {
+    dbUser = await env.DB.prepare(
+      'SELECT id, email, name, role, is_admin, api_key_enabled, status FROM users WHERE id = ?'
+    ).bind(ownerId).first();
+  } catch (dbErr) {
+    console.error('[worker][muse] D1 read error:', dbErr?.message || dbErr);
+    return new Response(JSON.stringify({ error: 'Database service unavailable' }), {
+      status: 503,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+  if (!dbUser) {
+    return new Response(JSON.stringify({ error: 'Forbidden: Muse owner user not found' }), {
+      status: 403,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+  const normalizedStatus = String(dbUser.status || 'active').toLowerCase();
+  if (normalizedStatus === 'suspended' || normalizedStatus !== 'active') {
+    return new Response(JSON.stringify({ error: 'Forbidden: Muse owner account is suspended' }), {
+      status: 403,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+  const isAdmin = Boolean(dbUser.is_admin === 1 || dbUser.role === 'admin');
+  return {
+    userId: dbUser.id,
+    email: dbUser.email,
+    name: dbUser.name,
+    role: dbUser.role || 'user',
+    isAdmin,
+    apiKeyEnabled: Boolean(dbUser.api_key_enabled === 1 || isAdmin),
+  };
+}
+
+async function validateMuseApiKey(request, env) {
+  const apiKeyHeader = (request.headers.get('X-Muse-Api-Key') || '').trim();
+  const authHeader = (request.headers.get('Authorization') || '').trim();
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const hasMuseKeyHeader = apiKeyHeader.length > 0;
+  const hasBearerToken = bearerToken.length > 0;
+
+  if (!hasMuseKeyHeader && !hasBearerToken) return null;
+
+  const cookieHeader = request.headers.get('Cookie') || '';
+  const hasAuthTokenCookie = /(?:^|;\s*)auth_token=/.test(cookieHeader);
+  if (hasAuthTokenCookie && (hasMuseKeyHeader || hasBearerToken)) {
+    return new Response(JSON.stringify({
+      error: 'Multiple credentials provided. Provide either a session cookie or a Muse API key, not both.',
+    }), {
+      status: 400,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }
+
+  const museApiKey = (env?.MUSE_API_KEY || '').trim();
+  const museConfigured = Boolean(museApiKey && (env?.MUSE_OWNER_USER_ID || '').trim());
+
+  if (hasMuseKeyHeader) {
+    if (!museConfigured) {
+      return new Response(JSON.stringify({ error: 'Server misconfiguration: missing MUSE_API_KEY or MUSE_OWNER_USER_ID' }), {
+        status: 500,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    if (!(await timingSafeEqualString(apiKeyHeader, museApiKey))) {
+      return new Response(JSON.stringify({ error: 'Unauthorized: invalid Muse API key' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return await resolveMuseUser(env);
+  }
+
+  if (hasBearerToken && !hasMuseKeyHeader) {
+    if (museConfigured && (await timingSafeEqualString(bearerToken, museApiKey))) {
+      return await resolveMuseUser(env);
+    }
+    if (isJwtShape(bearerToken)) {
+      return null;
+    }
+    if (museConfigured) {
+      return new Response(JSON.stringify({ error: 'Unauthorized: invalid Muse API key' }), {
+        status: 401,
+        headers: { 'Content-Type': 'application/json' },
+      });
+    }
+    return null;
+  }
+
+  return null;
+}
+
 async function requireAuth(request, env) {
+  const musePayload = getMuseAuthPayload(request);
+  if (musePayload) {
+    return { ok: true, payload: musePayload };
+  }
   const auth = await authenticateRequest(request, env);
   if (!auth.ok) {
     const headers = { 'Content-Type': 'application/json' };
@@ -211,6 +321,16 @@ export default {
       if (apiPath.startsWith('/api/wayfinder/calendar/feed/') && method === 'GET') {
         return handleCalendarFeed({ request, env, ctx }, url, method);
       }
+
+      // Guardrail: never allow Muse API keys on Wayfinder admin routes (already dispatched above).
+      if (!apiPath.startsWith('/api/wayfinder/admin/')) {
+        const museResult = await validateMuseApiKey(request, env);
+        if (museResult instanceof Response) return museResult;
+        if (museResult) {
+          setMuseAuthPayload(request, museResult);
+        }
+      }
+
       if (apiPath === '/api/wayfinder/calendar/export.ics' && method === 'GET') {
         const auth = await requireAuth(request, env);
         if (!auth.ok) return auth.error;

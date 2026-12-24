@@ -367,6 +367,39 @@ export async function hmacHex(secret, message) {
   return Array.from(new Uint8Array(sig)).map(b => b.toString(16).padStart(2, '0')).join('');
 }
 
+// WeakMap bridge: worker.js stores Muse API key auth payloads keyed by request so downstream requireAuth() calls resolve without a cookie.
+const museAuthPayloads = new WeakMap();
+
+export function setMuseAuthPayload(request, payload) {
+  museAuthPayloads.set(request, payload);
+}
+
+export function isMuseAuthRequest(request) {
+  return Boolean(request && museAuthPayloads.has(request));
+}
+
+export function getMuseAuthPayload(request) {
+  return request ? (museAuthPayloads.get(request) || null) : null;
+}
+
+// Constant-time string compare hashing both sides via SHA-256 so secret length is not leaked.
+export async function timingSafeEqualString(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string') return false;
+  const enc = new TextEncoder();
+  const [ah, bh] = await Promise.all([
+    crypto.subtle.digest('SHA-256', enc.encode(a)),
+    crypto.subtle.digest('SHA-256', enc.encode(b))
+  ]);
+  const ab = new Uint8Array(ah);
+  const bb = new Uint8Array(bh);
+  if (ab.length !== bb.length) return false;
+  let diff = 0;
+  for (let i = 0; i < ab.length; i++) {
+    diff |= ab[i] ^ bb[i];
+  }
+  return diff === 0;
+}
+
 export function constantTimeStringEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
   if (a.length !== b.length) return false;

@@ -664,12 +664,27 @@ export function clearMemoryUserCache() {
   memoryUserCache.clear();
 }
 
+// WeakMap bridge: worker.js stores Muse API key auth payloads keyed by request so downstream authenticate() / requireAuth() calls resolve without a cookie.
+const museAuthPayloads = new WeakMap();
+
+export function setMuseAuthPayload(request, payload) {
+  museAuthPayloads.set(request, payload);
+}
+
+export function isMuseAuthRequest(request) {
+  return Boolean(request && museAuthPayloads.has(request));
+}
+
 // Verifies the JWT, then confirms token_version against cache / D1.
 // Checks short-TTL cache first to avoid repetitive D1 read round trips on frequent requests.
 // Strictly excludes password_hash and security_answer_hash from the cache (REM-13/REM-17).
 // Purges invalid, expired, or revoked credentials via Set-Cookie headers on 401/403 responses.
 export async function authenticate(context, { requireCsrf = true, bypassCache = false } = {}) {
   const { request, env } = context;
+  const museAuth = request ? museAuthPayloads.get(request) : null;
+  if (museAuth) {
+    return { payload: museAuth.payload, user: museAuth.user, source: 'muse', token: null };
+  }
   let tokens = [];
   try {
     tokens = getAllTokensFromRequest(request);

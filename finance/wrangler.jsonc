@@ -20,6 +20,8 @@
     // - SYNC_UNLOCK_CODE: Cloud sync unlock passcode
     // - RESEND_API_KEY: Transactional email delivery key
     // - TURNSTILE_SECRET_KEY: Cloudflare Turnstile bot verification secret key
+    // - MUSE_API_KEY: Dedicated programmatic API key for Muse read/write access
+    // - MUSE_OWNER_USER_ID: Owner user ID in finance-os-db scoped to Muse API calls
   },
   "assets": {
     "directory": "./dist/client",

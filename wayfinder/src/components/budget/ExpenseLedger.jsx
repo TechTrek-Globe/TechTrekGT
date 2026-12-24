@@ -343,8 +343,15 @@ export function ExpenseLedger({ journeyId = 'poland-christmas-2026', agendaRole 
         loadExpenses();
       }
     };
+    const handleExpensesUpdated = () => {
+      loadExpenses();
+    };
     window.addEventListener('wayfinder:sync-complete', handleSyncComplete);
-    return () => window.removeEventListener('wayfinder:sync-complete', handleSyncComplete);
+    window.addEventListener('wayfinder:expenses-updated', handleExpensesUpdated);
+    return () => {
+      window.removeEventListener('wayfinder:sync-complete', handleSyncComplete);
+      window.removeEventListener('wayfinder:expenses-updated', handleExpensesUpdated);
+    };
   }, [loadExpenses]);
 
   // Live FX-reactive settle-up calculations (full precision inside calculateSettleUp)

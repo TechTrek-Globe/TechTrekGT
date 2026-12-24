@@ -171,8 +171,8 @@ export function PrivateBookingCard({ item, reorderControls }) {
   const { isAuthenticated } = useAuth();
   const { documents = [] } = useWayfinder() || {};
   const [isDocViewerOpen, setIsDocViewerOpen] = useState(false);
-  const rawType = item.docType || item.detected_doc_type || item.item_type || 'booking';
-  const docType = rawType === 'train' ? 'rail' : rawType;
+  const rawType = (item.docType || item.detected_doc_type || item.item_type || 'booking').toLowerCase();
+  const docType = rawType === 'train' ? 'rail' : (rawType === 'tour' ? 'excursion' : rawType);
   const theme = getBookingTheme(docType);
 
   // Robust structured metadata parsing

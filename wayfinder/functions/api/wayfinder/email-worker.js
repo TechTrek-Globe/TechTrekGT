@@ -9,9 +9,9 @@
 // Called from worker.js:  export default { fetch(...) {}, email(...) {} }
 
 import { generateId } from '../../utils/id.js';
-import { parseBookingWithGemini, extractPdfText } from './gemini-parser.js';
+import { parseBookingWithGemini, extractPdfText, classifyBookingCategory } from './gemini-parser.js';
 import { getAgendaMembers } from '../../utils/agendaAccess.js';
-import { computeUsdConversion, normalizeCurrency } from '../../utils/fx.js';
+import { parseCost, findExistingExpense, buildExpenseSyncStatements } from '../../utils/expenseSync.js';
 import {
   ensureDocumentBlobsTable,
   buildBlobStatements,
@@ -20,6 +20,8 @@ import {
   sha256HexBytes,
   MAX_D1_BLOB_SIZE,
 } from '../../utils/documentBlobs.js';
+
+const MAX_RAW_EMAIL_BYTES = 20 * 1024 * 1024; // 20 MB safety guard
 
 // ============================================================
 // Minimal MIME text & attachment extractor (pure Workers runtime)
@@ -110,21 +112,38 @@ export function extractMimeContent(headerBlock, bodyBlock) {
 
   // Nested multipart (e.g. multipart/mixed -> multipart/alternative)
   if (contentType.includes('multipart')) {
-    const boundaryMatch = contentTypeRaw.match(/boundary="?([^";\r\n]+)"?/i);
-    if (boundaryMatch) {
-      const boundary = '--' + boundaryMatch[1];
+    const boundaryMatch = contentTypeRaw.match(/boundary=(?:"([^"]+)"|'([^']+)'|([^;\s\r\n]+))/i);
+    const rawBoundary = boundaryMatch ? (boundaryMatch[1] || boundaryMatch[2] || boundaryMatch[3] || '').trim() : '';
+    if (rawBoundary) {
+      const boundary = '--' + rawBoundary;
       const parts = bodyBlock.split(boundary);
-      let combined = '';
+      const isAlternative = contentType.includes('multipart/alternative');
+      let plainText = '';
+      let htmlText = '';
+      let otherText = '';
       const attachments = [];
       for (const part of parts) {
         const trimmed = part.trim();
         if (!trimmed || trimmed === '--' || trimmed.startsWith('--\n') || trimmed.startsWith('--\r\n')) continue;
         const { headerBlock: pHeaders, bodyBlock: pBody } = splitHeaderAndBody(part.replace(/^\r?\n/, ''));
+        const pParsedHeaders = parseHeaders(pHeaders);
+        const pCt = (pParsedHeaders['content-type'] || '').toLowerCase();
         const res = extractMimeContent(pHeaders, pBody);
-        if (res.text) combined += ' ' + res.text;
+        if (res.text) {
+          if (isAlternative && pCt.includes('text/plain')) {
+            plainText = (plainText + ' ' + res.text).trim();
+          } else if (isAlternative && pCt.includes('text/html')) {
+            htmlText = (htmlText + ' ' + res.text).trim();
+          } else {
+            otherText = (otherText + ' ' + res.text).trim();
+          }
+        }
         if (res.attachments?.length) attachments.push(...res.attachments);
       }
-      return { text: combined.trim(), attachments };
+      const chosenText = isAlternative
+        ? (plainText.length >= 40 ? plainText : (htmlText || plainText || otherText))
+        : [plainText, htmlText, otherText].filter(Boolean).join(' ').trim();
+      return { text: chosenText.trim(), attachments };
     }
   }
 
@@ -200,14 +219,21 @@ function decodeURIComponentSafe(val) {
 export async function extractContentFromMime(message) {
   let rawText = '';
   try {
+    if (message.rawSize && message.rawSize > MAX_RAW_EMAIL_BYTES) {
+      throw new Error(`Email stream exceeds ${MAX_RAW_EMAIL_BYTES / (1024 * 1024)} MB limit`);
+    }
     if (typeof message.raw?.text === 'function') {
       rawText = await message.raw.text();
     } else if (message.raw) {
       const buf = await new Response(message.raw).arrayBuffer();
+      if (buf.byteLength > MAX_RAW_EMAIL_BYTES) {
+        throw new Error(`Email stream exceeds ${MAX_RAW_EMAIL_BYTES / (1024 * 1024)} MB limit`);
+      }
       rawText = decodeBytes(new Uint8Array(buf), 'utf-8');
     }
   } catch (streamErr) {
-    console.warn('[email-worker] failed to read raw stream:', streamErr);
+    if (String(streamErr?.message || '').includes('MB limit')) throw streamErr;
+    console.warn('[email-worker] failed to read raw stream:', streamErr?.message || 'stream_error');
   }
 
   if (!rawText) return { text: '', attachments: [] };
@@ -239,7 +265,20 @@ function parseHeaders(block) {
 }
 
 function stripHtmlTags(html) {
-  return String(html || '').replace(/<[^>]+>/g, ' ').replace(/\s{2,}/g, ' ').trim();
+  return String(html || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;|&#160;/gi, ' ')
+    .replace(/&zwnj;|&zwj;/gi, '')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 // ============================================================
@@ -247,45 +286,15 @@ function stripHtmlTags(html) {
 // ============================================================
 
 function extractBookingCost(text) {
-  const match = text.match(/(?:total(?:[\s_]+(?:cost|price|fare|amount|charges|paid))?|amount[\s_]+paid|grand[\s_]+total|fare|booking[\s_]+total|price|cena|kwota|zapłacono|razem|płatność|koszt)[\s:]*([$€£]?\s*[\d\s,.]+(?:\.\d{2}|,\d{2})?\s*(?:usd|pln|eur|gbp|zł)?)/i);
-  if (!match) return null;
-
-  const rawStr = match[1].trim();
-  let currency = 'USD';
-  if (rawStr.toUpperCase().includes('PLN') || rawStr.includes('zł')) {
-    currency = 'PLN';
-  } else if (rawStr.toUpperCase().includes('EUR') || rawStr.includes('€')) {
-    currency = 'EUR';
-  } else if (rawStr.toUpperCase().includes('USD') || rawStr.includes('$')) {
-    currency = 'USD';
+  const src = String(text || '');
+  const labelMatch = src.match(/(?<![\p{L}\p{N}])(?:total(?:[\s_]+(?:cost|price|fare|amount|charges|paid))?|order\s+total|amount[\s_]+paid|grand[\s_]+total|fare|booking[\s_]+total|price|cena|wartość|kwota|zapłacono|razem|suma|płatność|brutto|do\s+zapłaty|koszt)(?![\p{L}\p{N}])[\s:]*([$€£]?\s*\d[\d\s\u00A0,.]*\s*(?:usd|pln|eur|gbp|zł)?)/iu);
+  if (labelMatch) {
+    const parsed = parseCost(labelMatch[1], 'USD');
+    if (parsed) return parsed;
   }
-
-  let cleanStr = rawStr;
-  if (/,\d{2}(?!\d)/.test(cleanStr)) {
-    cleanStr = cleanStr.replace(/\./g, '').replace(',', '.');
-  } else {
-    cleanStr = cleanStr.replace(/,/g, '');
-  }
-
-  const numMatch = cleanStr.match(/\d+(?:\.\d+)?/);
-  const amount = numMatch ? parseFloat(numMatch[0]) : NaN;
-  if (isNaN(amount) || amount <= 0) return null;
-
-  return { amount, currency };
-}
-
-function mapDocTypeToExpenseCategory(docType) {
-  const map = {
-    flight: 'flight',
-    hotel: 'lodging',
-    rail: 'transit',
-    transfer: 'transit',
-    transport: 'transit',
-    tour: 'activity',
-    excursion: 'activity',
-    restaurant: 'dining',
-  };
-  return map[docType?.toLowerCase()] || 'other';
+  const currencyMatch = src.match(/(\d[\d\s\u00A0]*(?:[.,]\d{2})?\s*(?:zł|PLN|EUR|GBP|USD))/iu)
+    || src.match(/([$€£]\s*\d[\d,]*(?:\.\d{1,2})?)/i);
+  return currencyMatch ? parseCost(currencyMatch[1], 'PLN') : null;
 }
 
 export function parseGetYourGuideEmail(fullText, subject = '', from = '') {
@@ -452,7 +461,7 @@ function cleanTitleAndProvider(rawSubject, body, from) {
   let suggestedLocation = null;
 
   // 1. Delta Air Lines
-  if (combined.includes('delta air') || combined.includes('skymiles') || from.includes('delta')) {
+  if (combined.includes('delta air') || combined.includes('skymiles') || from.toLowerCase().includes('delta')) {
     provider = 'Delta Air Lines';
     item_type = 'flight';
     const matchReceipt = cleanedSubject.match(/your flight receipt\s*-\s*([A-Za-z\s]+)\s*(\d{2}[A-Za-z]{3}\d{2})/i);
@@ -462,11 +471,11 @@ function cleanTitleAndProvider(rawSubject, body, from) {
       title = `Delta Flight: ${cleanedSubject}`;
     }
   }
-  // 2. PKP Intercity
-  else if (combined.includes('pkp') || combined.includes('intercity') || from.includes('intercity.pl')) {
-    provider = 'PKP Intercity';
+  // 2. Explicit Polish rail operators
+  else if (/(?<![\p{L}\p{N}])(?:pkp|intercity|polregio|koleje\s+(?:dolnośląskie|wielkopolskie|małopolskie|mazowieckie|śląskie|łódzkie))(?![\p{L}\p{N}])/iu.test(combined) || from.toLowerCase().includes('intercity.pl')) {
+    provider = /koleje\s+śląskie/iu.test(combined) ? 'Koleje Śląskie' : /koleje\s+dolnośląskie/iu.test(combined) ? 'Koleje Dolnośląskie' : 'PKP Intercity';
     item_type = 'rail';
-    title = `PKP Train: ${cleanedSubject.replace(/^potwierdzenie.*?:/i, '').trim()}`;
+    title = `${provider}: ${cleanedSubject.replace(/^potwierdzenie.*?:/i, '').trim() || 'Train Ticket'}`;
   }
   // 3. Hotels
   else if (combined.includes('brovaria')) {
@@ -477,26 +486,28 @@ function cleanTitleAndProvider(rawSubject, body, from) {
     provider = 'Hotel Experior Boutique';
     item_type = 'hotel';
     title = `Hotel Experior Boutique: ${cleanedSubject.replace(/confirmation.*$/i, '').trim() || 'Reservation'}`;
-  } else if (combined.includes('hotel') || combined.includes('booking.com') || combined.includes('accor') || combined.includes('altus') || combined.includes('stary') || combined.includes('profitroom')) {
+  } else if (/(?<![\p{L}\p{N}])(?:booking\.com|accor|altus\s+palace|hotel\s+stary|profitroom)(?![\p{L}\p{N}])/iu.test(combined) || (/(?<![\p{L}\p{N}])hotel(?![\p{L}\p{N}])/iu.test(cleanedSubject))) {
     item_type = 'hotel';
     if (combined.includes('booking.com')) provider = 'Booking.com';
-    else if (combined.includes('accor') || combined.includes('bridge')) provider = 'Accor / The Bridge Wrocław';
+    else if (combined.includes('accor') || combined.includes('the bridge')) provider = 'Accor / The Bridge Wrocław';
     else if (combined.includes('altus') || combined.includes('profitroom')) provider = 'Hotel Altus Palace';
     else if (combined.includes('stary')) provider = 'Hotel Stary';
     else provider = 'Hotel Accommodation';
     title = `Hotel: ${cleanedSubject.replace(/confirmation.*$/i, '').trim() || provider}`;
   }
   // 4. Viator / Tripadvisor
-  else if (combined.includes('viator') || combined.includes('tripadvisor') || from.includes('viator') || from.includes('tripadvisor')) {
+  else if (combined.includes('viator') || combined.includes('tripadvisor') || from.toLowerCase().includes('viator') || from.toLowerCase().includes('tripadvisor')) {
     provider = combined.includes('viator') ? 'Viator' : 'Tripadvisor';
     item_type = 'excursion';
     title = `${provider}: ${cleanedSubject.replace(/confirmed.*$/i, '').trim()}`;
   } else {
-    if (/hotel|inn|hostel|accommodation|stay/.test(combined)) item_type = 'hotel';
-    else if (/flight|airline|boarding|air/.test(combined)) item_type = 'flight';
-    else if (/train|rail|intercity/.test(combined)) item_type = 'rail';
-    else if (/tour|activity|ticket|excursion/.test(combined)) item_type = 'excursion';
-    else if (/restaurant|dining|reservation/.test(combined)) item_type = 'restaurant';
+    item_type = classifyBookingCategory({
+      title: cleanedSubject,
+      provider: '',
+      text: body,
+      filename: '',
+      currentType: null,
+    });
   }
 
   return { title, provider, item_type, suggestedDate, suggestedTime, suggestedLocation };
@@ -603,17 +614,28 @@ export async function handleInboundEmail(message, env) {
       return;
     }
 
-    // Clean recipient string
+    // Clean recipient string across standard & forwarding headers
     let cleanTo = (message.to || '').toLowerCase().trim();
     const bracketMatch = cleanTo.match(/<([^>]+)>/);
     if (bracketMatch) cleanTo = bracketMatch[1].trim();
 
-    const headersTo = (message.headers?.get('to') || '').toLowerCase().trim();
-    const deliveredTo = (message.headers?.get('delivered-to') || '').toLowerCase().trim();
+    const candidateHeaders = [
+      cleanTo,
+      (message.headers?.get('to') || '').toLowerCase().trim(),
+      (message.headers?.get('delivered-to') || '').toLowerCase().trim(),
+      (message.headers?.get('x-original-to') || '').toLowerCase().trim(),
+      (message.headers?.get('resent-to') || '').toLowerCase().trim(),
+    ];
 
-    // Check for 6-digit token in recipient, header To, or delivered-to (e.g. TT351825 -> 351825)
-    const tokenMatch = cleanTo.match(/tt(\d{6})/i) || headersTo.match(/tt(\d{6})/i) || deliveredTo.match(/tt(\d{6})/i);
-    const token = tokenMatch ? tokenMatch[1] : null;
+    // Check for 6-digit token in any candidate recipient header (e.g. TT351825 -> 351825)
+    let token = null;
+    for (const hdr of candidateHeaders) {
+      const m = hdr.match(/tt(\d{6})/i);
+      if (m) {
+        token = m[1];
+        break;
+      }
+    }
 
     if (token) {
       inbox = await env.DB.prepare(
@@ -622,23 +644,33 @@ export async function handleInboundEmail(message, env) {
     }
 
     if (!inbox) {
-      inbox = await env.DB.prepare(
-        'SELECT * FROM wayfinder_email_inboxes WHERE email_address = ? COLLATE NOCASE AND is_active = 1'
-      ).bind(cleanTo).first();
+      const addressCandidates = new Set();
+      if (cleanTo) addressCandidates.add(cleanTo);
+      for (const hdr of candidateHeaders) {
+        const m = hdr.match(/([a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,})/i);
+        if (m) addressCandidates.add(m[1].toLowerCase());
+      }
+      for (const addr of addressCandidates) {
+        inbox = await env.DB.prepare(
+          'SELECT * FROM wayfinder_email_inboxes WHERE email_address = ? COLLATE NOCASE AND is_active = 1'
+        ).bind(addr).first();
+        if (inbox) break;
+      }
     }
 
     if (!inbox) {
-      console.warn('[email-worker] unrecognized inbox address:', cleanTo, 'token:', token, 'headersTo:', headersTo);
+      // Guardrail 2: do not insert D1 audit rows when no valid journey/inbox exists; emit redacted warning only
+      console.warn('[email-worker] dropped inbound email', { reason: 'unmatched_inbox', hasToken: Boolean(token) });
       return;
     }
 
     // Verify journey still exists and load owner for dynamic member splits
     const journey = await env.DB.prepare(
-      'SELECT id, created_by, start_date, end_date FROM wayfinder_journeys WHERE id = ?'
+      'SELECT id, slug, created_by, start_date, end_date FROM wayfinder_journeys WHERE id = ?'
     ).bind(inbox.journey_id).first();
 
     if (!journey) {
-      console.warn('[email-worker] journey not found for inbox:', inbox.id);
+      console.warn('[email-worker] dropped inbound email', { reason: 'journey_not_found', hasInbox: true });
       return;
     }
 
@@ -662,7 +694,7 @@ export async function handleInboundEmail(message, env) {
 
     // Stage 2: Intelligent Gemini structured fallback (including first PDF attachment when present)
     const primaryBinaryAttachment = attachments.find(a => a.base64 && (a.mimeType === 'application/pdf' || a.mimeType?.startsWith('image/')));
-    const isLowConfidence = !fields.confirmation_number || fields.item_type === 'other' || !fields.local_date;
+    const isLowConfidence = !fields.confirmation_number || fields.item_type === 'other' || !fields.local_date || !fields.cost;
     if (isLowConfidence && (bodyText.trim().length > 20 || primaryBinaryAttachment)) {
       try {
         const geminiExtraction = await parseBookingWithGemini(
@@ -713,6 +745,15 @@ export async function handleInboundEmail(message, env) {
       }
     }
 
+    // Deterministic post-classification guardrail (runs after heuristic and Gemini)
+    fields.item_type = classifyBookingCategory({
+      title: fields.title || '',
+      provider: fields.provider || '',
+      text: `${subject} ${bodyText}`,
+      filename: primaryBinaryAttachment?.filename || '',
+      currentType: fields.item_type || null,
+    });
+
     const notes = [
       fields.confirmation_number ? `Confirmation: ${fields.confirmation_number}` : null,
       fields.booking_reference ? `Booking Reference: ${fields.booking_reference}` : null,
@@ -735,14 +776,19 @@ export async function handleInboundEmail(message, env) {
 
     const resolvedDate = fields.local_date || journey.start_date || new Date().toISOString().slice(0, 10);
 
-    // Idempotency guard 1: exact email Message-ID deduplication (handles Cloudflare retries & forwards)
+    // Idempotency guard 1: exact email Message-ID deduplication (uses instr() to avoid SQLite/D1 LIKE pattern complexity limit)
     if (messageId) {
       const existingByMsgId = await env.DB.prepare(
         `SELECT id FROM wayfinder_itinerary_items
-         WHERE journey_id = ? AND user_id = ? AND notes LIKE ?`
-      ).bind(inbox.journey_id, inbox.user_id, `%Message-ID: ${messageId}%`).first();
+         WHERE journey_id = ? AND user_id = ? AND instr(COALESCE(notes, ''), ?) > 0`
+      ).bind(inbox.journey_id, inbox.user_id, `Message-ID: ${messageId}`).first();
       if (existingByMsgId) {
-        console.log(`[email-worker] duplicate Message-ID ${messageId} ignored (${existingByMsgId.id})`);
+        await env.DB.prepare(
+          `INSERT INTO wayfinder_audit_events
+           (id, user_id, journey_id, entity_type, entity_id, action, metadata_summary)
+           VALUES (?, ?, ?, 'email_inbound', ?, 'email_import_duplicate', ?)`
+        ).bind(generateId(), inbox.user_id, inbox.journey_id, existingByMsgId.id, 'reason=duplicate_message_id').run().catch(() => {});
+        console.log(`[email-worker] duplicate message ignored (${existingByMsgId.id})`);
         return;
       }
     }
@@ -754,7 +800,12 @@ export async function handleInboundEmail(message, env) {
          WHERE journey_id = ? AND user_id = ? AND confirmation_number = ? AND local_date = ? AND LOWER(title) = LOWER(?)`
       ).bind(inbox.journey_id, inbox.user_id, fields.confirmation_number, resolvedDate, fields.title).first();
       if (existingByLeg) {
-        console.log(`[email-worker] duplicate confirmation leg ${fields.confirmation_number} ignored (${existingByLeg.id})`);
+        await env.DB.prepare(
+          `INSERT INTO wayfinder_audit_events
+           (id, user_id, journey_id, entity_type, entity_id, action, metadata_summary)
+           VALUES (?, ?, ?, 'email_inbound', ?, 'email_import_duplicate', ?)`
+        ).bind(generateId(), inbox.user_id, inbox.journey_id, existingByLeg.id, 'reason=duplicate_confirmation_leg').run().catch(() => {});
+        console.log(`[email-worker] duplicate confirmation leg ignored (${existingByLeg.id})`);
         return;
       }
     } else {
@@ -763,7 +814,12 @@ export async function handleInboundEmail(message, env) {
          WHERE journey_id = ? AND user_id = ? AND title = ? AND local_date = ? AND (import_source = 'email-forward' OR notes LIKE '%Source: email-forward%')`
       ).bind(inbox.journey_id, inbox.user_id, fields.title, resolvedDate).first();
       if (existingByTitle) {
-        console.log(`[email-worker] duplicate email booking '${fields.title}' on ${resolvedDate} ignored (${existingByTitle.id})`);
+        await env.DB.prepare(
+          `INSERT INTO wayfinder_audit_events
+           (id, user_id, journey_id, entity_type, entity_id, action, metadata_summary)
+           VALUES (?, ?, ?, 'email_inbound', ?, 'email_import_duplicate', ?)`
+        ).bind(generateId(), inbox.user_id, inbox.journey_id, existingByTitle.id, 'reason=duplicate_title_date').run().catch(() => {});
+        console.log(`[email-worker] duplicate email booking ignored (${existingByTitle.id})`);
         return;
       }
     }
@@ -918,71 +974,38 @@ export async function handleInboundEmail(message, env) {
     );
 
     if (fields.cost && fields.cost.amount > 0) {
-      const expenseId = generateId();
-      const rawAmt = fields.cost.amount;
-      const cur = normalizeCurrency(fields.cost.currency || 'USD');
-      const fx = await computeUsdConversion(rawAmt, cur);
-      const expenseCat = mapDocTypeToExpenseCategory(fields.item_type);
-
       const payerRow = await env.DB.prepare(
         'SELECT id, name, email FROM users WHERE id = ?'
       ).bind(inbox.user_id).first().catch(() => null);
       const payerName = payerRow?.name || payerRow?.email || 'Traveler';
 
-      const rawMembers = await getAgendaMembers(env, journey);
-      const members = rawMembers.length > 0
-        ? rawMembers
-        : [{ id: inbox.user_id, name: payerName }];
-      const totalCents = Math.round(rawAmt * 100);
-      const count = members.length;
-      const baseCents = Math.floor(totalCents / count);
-      const remCents = totalCents - baseCents * count;
-      const basePct = Math.round((10000 / count)) / 100;
+      const [rawMembers, existingExpense] = await Promise.all([
+        getAgendaMembers(env, journey),
+        findExistingExpense(env.DB, {
+          documentId: primaryDocId,
+          itineraryItemId: itemId,
+          journeyId: inbox.journey_id,
+          journeySlug: journey.slug || inbox.journey_id,
+        }),
+      ]);
 
-      postDocStmts.push(
-        env.DB.prepare(
-          `INSERT INTO wayfinder_expenses
-           (id, journey_id, itinerary_item_id, document_id, user_id, paid_by_name, paid_by_user_id,
-            category, description, amount_original, currency_original, amount_usd,
-            exchange_rate, exchange_rate_date, exchange_rate_source, is_converted,
-            purchase_site, payment_method,
-            paid_status, verification_status, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', 'verified', ?)`
-        ).bind(
-          expenseId,
-          inbox.journey_id,
-          itemId,
-          primaryDocId,
-          inbox.user_id,
-          payerName,
-          inbox.user_id,
-          expenseCat,
-          fields.title,
-          rawAmt,
-          cur,
-          fx.amountUsd,
-          fx.exchangeRate,
-          fx.exchangeRateDate,
-          fx.exchangeRateSource,
-          fx.isConverted,
-          purchaseSite,
-          paymentMethod,
-          nowIso
-        )
-      );
-
-      for (let idx = 0; idx < count; idx++) {
-        const m = members[idx];
-        const owed = (baseCents + (idx < remCents ? 1 : 0)) / 100;
-        const pct = idx === count - 1 ? Math.round((100 - basePct * (count - 1)) * 100) / 100 : basePct;
-        postDocStmts.push(
-          env.DB.prepare(
-            `INSERT INTO wayfinder_expense_splits
-             (id, expense_id, user_id, user_name, amount_owed, percentage, created_at)
-             VALUES (?, ?, ?, ?, ?, ?, ?)`
-          ).bind(generateId(), expenseId, m.id, m.name || m.email || 'Collaborator', owed, pct, nowIso)
-        );
-      }
+      const syncResult = await buildExpenseSyncStatements(env.DB, {
+        existingExpense,
+        journeyId: inbox.journey_id,
+        journeySlug: journey.slug || inbox.journey_id,
+        itineraryItemId: itemId,
+        documentId: primaryDocId,
+        userId: inbox.user_id,
+        payerName,
+        docType: fields.item_type,
+        title: fields.title,
+        parsedCost: fields.cost,
+        purchaseSite,
+        paymentMethod,
+        members: rawMembers,
+        nowIso,
+      });
+      postDocStmts.push(...syncResult.statements);
     }
 
     // Commit document rows & blobs first (respecting D1 batch parameter/statement budgets), then item & expense rows
@@ -994,29 +1017,27 @@ export async function handleInboundEmail(message, env) {
     console.log(`[email-worker] imported ${fields.item_type} item ${itemId} (docs=${docIds.length}) for journey ${inbox.journey_id}`);
 
   } catch (err) {
-    console.error('[email-worker] fatal error:', err);
-    if (env?.DB) {
+    console.error('[email-worker] fatal error:', err?.message || 'unknown_error');
+    if (env?.DB && inbox?.journey_id) {
       try {
         await env.DB.prepare(
           `INSERT INTO wayfinder_audit_events
-           (id, user_id, journey_id, entity_type, entity_id, action, target_email, metadata_summary, details)
-           VALUES (?, ?, ?, 'email_inbound', ?, 'email_import_failed', ?, ?, ?)`
+           (id, user_id, journey_id, entity_type, entity_id, action, metadata_summary, details)
+           VALUES (?, ?, ?, 'email_inbound', ?, 'email_import_failed', ?, ?)`
         ).bind(
           generateId(),
           inbox?.user_id || null,
-          inbox?.journey_id || null,
+          inbox.journey_id,
           messageId || generateId(),
-          from || null,
-          `subject=${String(subject || '').slice(0, 120)}; error=${String(err?.message || 'Unknown').slice(0, 140)}`,
+          `subject=${String(subject || '').slice(0, 100)}; error=${String(err?.message || 'Unknown').slice(0, 120)}`,
           JSON.stringify({
-            from: from || null,
             subject: String(subject || '').slice(0, 200),
             message_id: messageId || null,
             error: String(err?.message || 'Processing failed').slice(0, 300),
           })
         ).run();
       } catch (auditErr) {
-        console.error('[email-worker] failed to persist audit failure event:', auditErr);
+        console.error('[email-worker] failed to persist audit failure event:', auditErr?.message || 'audit_error');
       }
     }
     // Do not re-throw - silently absorb after audit logging to prevent delivery bounce loops

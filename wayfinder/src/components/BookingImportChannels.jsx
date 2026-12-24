@@ -12,6 +12,7 @@ export function BookingImportChannels() {
 
   // Email Inbox state
   const [inbox, setInbox] = useState(null);
+  const [recentEvents, setRecentEvents] = useState([]);
   const [isLoadingInbox, setIsLoadingInbox] = useState(false);
   const [isProvisioning, setIsProvisioning] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -28,6 +29,7 @@ export function BookingImportChannels() {
       if (res.ok) {
         const data = await res.json();
         setInbox(data.inbox || null);
+        setRecentEvents(Array.isArray(data.recent_events) ? data.recent_events : []);
       } else {
         const err = await res.json();
         setInboxError(err.error || 'Failed to check email inbox');
@@ -177,6 +179,27 @@ export function BookingImportChannels() {
                     </span>
                   </div>
                 </div>
+
+                {recentEvents.length > 0 && recentEvents[0].action !== 'email_import' && (
+                  <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-start space-x-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+                    <div className="min-w-0">
+                      <span className="font-semibold">
+                        {recentEvents[0].action === 'email_import_failed'
+                          ? 'Latest forwarded email failed to import'
+                          : 'Latest forwarded email was skipped as a duplicate'}
+                      </span>
+                      {recentEvents[0].created_at && (
+                        <span className="text-amber-300/80 ml-1.5 font-mono text-[10px]">
+                          ({new Date(recentEvents[0].created_at).toLocaleString()})
+                        </span>
+                      )}
+                      {recentEvents[0].summary && (
+                        <p className="text-[11px] text-amber-200/80 mt-0.5 break-words">{recentEvents[0].summary}</p>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="text-center py-4">

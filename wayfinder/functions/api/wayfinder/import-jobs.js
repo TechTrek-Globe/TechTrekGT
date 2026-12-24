@@ -6,7 +6,7 @@
 import { generateId } from '../../utils/id.js';
 import { parseBookingDocument } from './gemini-parser.js';
 import { resolveAgendaAccess, canManage, canEdit, getAgendaMembers } from '../../utils/agendaAccess.js';
-import { computeUsdConversion, normalizeCurrency } from '../../utils/fx.js';
+import { parseCost, findExistingExpense, buildExpenseSyncStatements } from '../../utils/expenseSync.js';
 
 // Fields that always require user confirmation before approval
 const CRITICAL_FIELDS = new Set([
@@ -302,16 +302,13 @@ export async function handleImportJobs(context, url, method) {
 
       await env.DB.batch([...overrideStmts, verifyRemainingStmt]);
 
-      // Pre-flight reads in parallel: extracted fields, existing itinerary item, existing expense
-      const [allFields, existingItem, existingExpense] = await Promise.all([
+      // Pre-flight reads in parallel: extracted fields, existing itinerary item
+      const [allFields, existingItem] = await Promise.all([
         env.DB.prepare(
           'SELECT * FROM wayfinder_extracted_fields WHERE document_id = ?'
         ).bind(docId).all(),
         env.DB.prepare(
           'SELECT id FROM wayfinder_itinerary_items WHERE source_document_id = ?'
-        ).bind(docId).first(),
-        env.DB.prepare(
-          'SELECT id FROM wayfinder_expenses WHERE document_id = ?'
         ).bind(docId).first(),
       ]);
 
@@ -320,7 +317,7 @@ export async function handleImportJobs(context, url, method) {
         fieldMap[f.field_name] = f.user_value || f.extracted_value;
       }
 
-      const docType = doc.detected_doc_type || 'other';
+      const docType = fieldMap.item_type || doc.detected_doc_type || 'other';
       const itemType = mapDocTypeToItemType(docType);
       const title = buildTitle(docType, fieldMap, doc.safe_display_name);
 
@@ -331,10 +328,20 @@ export async function handleImportJobs(context, url, method) {
       const itemId = generateId();
       const targetItemId = existingItem ? existingItem.id : itemId;
 
+      const existingExpense = await findExistingExpense(env.DB, {
+        documentId: docId,
+        itineraryItemId: targetItemId,
+        journeyId: finalJourneyId,
+        journeySlug: jAccess.journey.slug,
+      });
+
       // Check for associated expense cost to sync with shared ledger
       const rawCost = fieldMap.total_cost || fieldMap.cost || fieldMap.price || fieldMap.amount;
-      const parsedCost = parseCost(rawCost);
-      let expenseId = null;
+      const parsedCost = parseCost(rawCost, fieldMap.currency || 'PLN');
+      let expenseId = existingExpense?.id || null;
+      let expenseSynced = false;
+      let expenseSkipReason = null;
+      let splitsPreserved = false;
 
       const purchaseSite = fieldMap.purchase_site || null;
       const paymentMethod = fieldMap.payment_method || null;
@@ -358,7 +365,7 @@ export async function handleImportJobs(context, url, method) {
         existingItem
           ? env.DB.prepare(
               `UPDATE wayfinder_itinerary_items
-               SET title = ?, provider = ?, supplier = COALESCE(?, supplier),
+               SET item_type = ?, title = ?, provider = ?, supplier = COALESCE(?, supplier),
                    confirmation_number = COALESCE(?, confirmation_number),
                    booking_reference = COALESCE(?, booking_reference),
                    local_date = COALESCE(?, local_date),
@@ -374,6 +381,7 @@ export async function handleImportJobs(context, url, method) {
                    status = 'imported', verification_status = 'user_verified'
                WHERE id = ?`
             ).bind(
+              itemType,
               title,
               fieldMap.airline || fieldMap.hotel_name || fieldMap.carrier || fieldMap.supplier || fieldMap.provider || doc.detected_provider || null,
               supplierVal,
@@ -442,8 +450,8 @@ export async function handleImportJobs(context, url, method) {
            WHERE document_id = ?`
         ).bind(nowIso, user.userId, docId),
         env.DB.prepare(
-          `UPDATE wayfinder_documents SET processing_status = 'imported' WHERE id = ?`
-        ).bind(docId),
+          `UPDATE wayfinder_documents SET processing_status = 'imported', detected_doc_type = ? WHERE id = ?`
+        ).bind(itemType, docId),
         env.DB.prepare(
           'INSERT INTO wayfinder_audit_events (id, user_id, journey_id, entity_type, entity_id, action) VALUES (?,?,?,?,?,?)'
         ).bind(auditId1, user.userId, finalJourneyId, 'document', docId, 'approve'),
@@ -453,135 +461,44 @@ export async function handleImportJobs(context, url, method) {
       ];
 
       if (parsedCost && parsedCost.amount > 0) {
-        const normalizedCur = normalizeCurrency(parsedCost.currency);
-        const fx = await computeUsdConversion(parsedCost.amount, normalizedCur);
-
         const rawMembers = await getAgendaMembers(env, jAccess.journey);
-        const members = rawMembers.length > 0
-          ? rawMembers
-          : [{ id: user.userId, name: user.name || user.email || 'Traveler' }];
-        const totalCents = Math.round(parsedCost.amount * 100);
-        const count = members.length;
-        const baseCents = Math.floor(totalCents / count);
-        const remCents = totalCents - baseCents * count;
-        const basePct = Math.round((10000 / count)) / 100;
-        const memberSplits = members.map((m, idx) => ({
-          userId: m.id,
-          userName: m.name || m.email || 'Collaborator',
-          amount: (baseCents + (idx < remCents ? 1 : 0)) / 100,
-          pct: idx === count - 1 ? Math.round((100 - basePct * (count - 1)) * 100) / 100 : basePct,
-        }));
         const payerName = user.name || user.email || 'Traveler';
-
-        if (!existingExpense) {
-          expenseId = generateId();
-          const expenseCat = mapDocTypeToExpenseCategory(docType);
-
-          batchStmts.push(
-            env.DB.prepare(
-              `INSERT INTO wayfinder_expenses
-               (id, journey_id, itinerary_item_id, document_id, user_id, paid_by_name, paid_by_user_id,
-                category, description, amount_original, currency_original, amount_usd,
-                exchange_rate, exchange_rate_date, exchange_rate_source, is_converted,
-                paid_status, purchase_site, payment_method, verification_status, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'paid', ?, ?, 'verified', ?)`
-            ).bind(
-              expenseId,
-              finalJourneyId,
-              targetItemId,
-              docId,
-              user.userId,
-              payerName,
-              user.userId,
-              expenseCat,
-              title,
-              parsedCost.amount,
-              normalizedCur,
-              fx.amountUsd,
-              fx.exchangeRate,
-              fx.exchangeRateDate,
-              fx.exchangeRateSource,
-              fx.isConverted,
-              purchaseSite,
-              paymentMethod,
-              nowIso
-            )
-          );
-
-          for (const split of memberSplits) {
-            batchStmts.push(
-              env.DB.prepare(
-                `INSERT INTO wayfinder_expense_splits
-                 (id, expense_id, user_id, user_name, amount_owed, percentage, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)`
-              ).bind(generateId(), expenseId, split.userId, split.userName, split.amount, split.pct, nowIso)
-            );
-          }
-        } else {
-          // Re-approval: propagate price changes across active members while preserving settled status
-          expenseId = existingExpense.id;
-          const prevSplits = await env.DB.prepare(
-            'SELECT user_id, is_settled, settled_at, settle_method FROM wayfinder_expense_splits WHERE expense_id = ?'
-          ).bind(existingExpense.id).all();
-          const settledByUser = new Map();
-          for (const row of prevSplits.results || []) {
-            if (row?.is_settled) settledByUser.set(row.user_id, row);
-          }
-
-          batchStmts.push(
-            env.DB.prepare(
-              `UPDATE wayfinder_expenses
-               SET amount_original = ?, currency_original = ?, amount_usd = ?,
-                   exchange_rate = ?, exchange_rate_date = ?, exchange_rate_source = ?, is_converted = ?,
-                   paid_by_name = ?, paid_by_user_id = ?,
-                   description = ?, purchase_site = ?, payment_method = ?
-               WHERE id = ? AND (journey_id = ? OR journey_id = ?)`
-            ).bind(
-              parsedCost.amount,
-              normalizedCur,
-              fx.amountUsd,
-              fx.exchangeRate,
-              fx.exchangeRateDate,
-              fx.exchangeRateSource,
-              fx.isConverted,
-              payerName,
-              user.userId,
-              title,
-              purchaseSite,
-              paymentMethod,
-              existingExpense.id,
-              jAccess.journey.id,
-              jAccess.journey.slug
-            ),
-            env.DB.prepare('DELETE FROM wayfinder_expense_splits WHERE expense_id = ?').bind(existingExpense.id)
-          );
-          for (const split of memberSplits) {
-            const prev = settledByUser.get(split.userId);
-            batchStmts.push(
-              env.DB.prepare(
-                `INSERT INTO wayfinder_expense_splits
-                 (id, expense_id, user_id, user_name, amount_owed, percentage, is_settled, settled_at, settle_method, created_at)
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-              ).bind(
-                generateId(),
-                existingExpense.id,
-                split.userId,
-                split.userName,
-                split.amount,
-                split.pct,
-                prev ? 1 : 0,
-                prev ? prev.settled_at : null,
-                prev ? prev.settle_method : null,
-                nowIso
-              )
-            );
-          }
-        }
+        const syncResult = await buildExpenseSyncStatements(env.DB, {
+          existingExpense,
+          journeyId: finalJourneyId,
+          journeySlug: jAccess.journey.slug,
+          itineraryItemId: targetItemId,
+          documentId: docId,
+          userId: user.userId,
+          payerName,
+          docType: itemType,
+          title,
+          parsedCost,
+          purchaseSite,
+          paymentMethod,
+          members: rawMembers,
+          nowIso,
+        });
+        expenseId = syncResult.expenseId;
+        expenseSynced = syncResult.expenseSynced;
+        expenseSkipReason = syncResult.skipReason;
+        splitsPreserved = syncResult.splitsPreserved;
+        batchStmts.push(...syncResult.statements);
+      } else {
+        expenseSkipReason = 'missing_price';
       }
 
       await env.DB.batch(batchStmts);
 
-      return json({ success: true, itinerary_item_id: targetItemId, expense_id: expenseId });
+      return json({
+        success: true,
+        itinerary_item_id: targetItemId,
+        item_type: itemType,
+        expense_id: expenseId,
+        expense_synced: expenseSynced,
+        expense_skip_reason: expenseSkipReason,
+        splits_preserved: splitsPreserved,
+      });
     }
 
     // --- POST reject ---
@@ -630,56 +547,15 @@ function isSensitiveField(fieldName) {
 
 function mapDocTypeToItemType(docType) {
   const map = {
-    flight: 'flight', hotel: 'hotel', rail: 'rail', rail_ticket: 'rail',
-    tour: 'tour', viator: 'tour', getyourguide: 'tour', excursion: 'tour',
+    flight: 'flight', hotel: 'hotel', lodging: 'hotel', accommodation: 'hotel',
+    rail: 'rail', rail_ticket: 'rail', train: 'rail',
+    tour: 'excursion', viator: 'excursion', getyourguide: 'excursion', excursion: 'excursion',
+    attraction: 'excursion', castle: 'excursion', museum: 'excursion', ticket: 'excursion',
     transfer: 'transfer', transport: 'transfer', rental_car: 'rental_car', restaurant: 'restaurant',
+    dining: 'restaurant',
     insurance: 'custom', cruise: 'custom',
   };
   return map[docType?.toLowerCase()] || 'custom';
-}
-
-function mapDocTypeToExpenseCategory(docType) {
-  const map = {
-    flight: 'flight',
-    hotel: 'lodging',
-    rail: 'transit',
-    rail_ticket: 'transit',
-    transfer: 'transit',
-    transport: 'transit',
-    rental_car: 'transit',
-    tour: 'activity',
-    excursion: 'activity',
-    restaurant: 'dining',
-  };
-  return map[docType?.toLowerCase()] || 'other';
-}
-
-function parseCost(rawCost) {
-  if (!rawCost) return null;
-  const str = String(rawCost).trim();
-  let currency = 'PLN';
-  if (str.toUpperCase().includes('USD') || str.includes('$')) {
-    currency = 'USD';
-  } else if (str.toUpperCase().includes('EUR') || str.includes('€')) {
-    currency = 'EUR';
-  } else if (str.toUpperCase().includes('PLN') || str.toUpperCase().includes('ZL') || str.includes('zł')) {
-    currency = 'PLN';
-  }
-
-  // Handle European comma decimal (e.g. 450,00 or 1.465,72) and Polish space thousands separators (e.g. 1 420.20)
-  let cleanStr = str;
-  cleanStr = cleanStr.replace(/(\d)\s+(\d)/g, '$1$2');
-  if (/,\d{2}(?!\d)/.test(cleanStr)) {
-    cleanStr = cleanStr.replace(/\./g, '').replace(',', '.');
-  } else {
-    cleanStr = cleanStr.replace(/,/g, '');
-  }
-
-  const numMatch = cleanStr.match(/\d+(?:\.\d+)?/);
-  const amount = numMatch ? parseFloat(numMatch[0]) : NaN;
-  if (isNaN(amount) || amount <= 0) return null;
-
-  return { amount, currency };
 }
 
 function generateInitialFields(doc, linkedItem) {

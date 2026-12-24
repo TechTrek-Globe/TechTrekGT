@@ -44,7 +44,26 @@ export async function handleEmailInboxes(context, url, method) {
         'SELECT * FROM wayfinder_email_inboxes WHERE user_id = ? AND journey_id = ?'
       ).bind(user.userId, journey.id).first();
 
-      return json({ inbox: inbox ? safeInbox(inbox) : null });
+      let recentEvents = [];
+      try {
+        const eventsRes = await env.DB.prepare(
+          `SELECT action, metadata_summary, created_at
+           FROM wayfinder_audit_events
+           WHERE journey_id = ?
+             AND action IN ('email_import', 'email_import_failed', 'email_import_duplicate')
+           ORDER BY created_at DESC
+           LIMIT 5`
+        ).bind(journey.id).all();
+        recentEvents = (eventsRes?.results || []).map((ev) => ({
+          action: ev.action,
+          summary: String(ev.metadata_summary || '').slice(0, 180),
+          created_at: ev.created_at,
+        }));
+      } catch {
+        recentEvents = [];
+      }
+
+      return json({ inbox: inbox ? safeInbox(inbox) : null, recent_events: recentEvents });
     }
 
     // --- POST: provision a new inbox (idempotent - returns existing if already provisioned) ---

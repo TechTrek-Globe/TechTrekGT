@@ -288,6 +288,11 @@ export function WayfinderProvider({ children }) {
     }
     const data = await res.json().catch(() => ({}));
     if (data?.queued) return data;
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('wayfinder:expenses-updated', {
+        detail: { journeyId, expenseId: data?.expense_id || null }
+      }));
+    }
     await fetchItinerary(journeyId);
     await fetchAccommodations(journeyId);
     await fetchDocuments(journeyId);

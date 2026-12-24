@@ -41,7 +41,8 @@ function buildManualEntryFields(file) {
         { field_name: 'destination_station', extracted_value: '', confidence: 'low' },
         { field_name: 'departure_date', extracted_value: '', confidence: 'low' },
         { field_name: 'departure_time', extracted_value: '', confidence: 'low' },
-        { field_name: 'confirmation_number', extracted_value: '', confidence: 'low' }
+        { field_name: 'confirmation_number', extracted_value: '', confidence: 'low' },
+        { field_name: 'total_cost', extracted_value: '', confidence: 'low' }
       ]
     };
   }
@@ -57,7 +58,8 @@ function buildManualEntryFields(file) {
         { field_name: 'destination_airport', extracted_value: '', confidence: 'low' },
         { field_name: 'departure_date', extracted_value: '', confidence: 'low' },
         { field_name: 'departure_time', extracted_value: '', confidence: 'low' },
-        { field_name: 'confirmation_number', extracted_value: '', confidence: 'low' }
+        { field_name: 'confirmation_number', extracted_value: '', confidence: 'low' },
+        { field_name: 'total_cost', extracted_value: '', confidence: 'low' }
       ]
     };
   }
@@ -71,7 +73,8 @@ function buildManualEntryFields(file) {
         { field_name: 'address', extracted_value: '', confidence: 'low' },
         { field_name: 'reservation_date', extracted_value: '', confidence: 'low' },
         { field_name: 'reservation_time', extracted_value: '', confidence: 'low' },
-        { field_name: 'confirmation_number', extracted_value: '', confidence: 'low' }
+        { field_name: 'confirmation_number', extracted_value: '', confidence: 'low' },
+        { field_name: 'total_cost', extracted_value: '', confidence: 'low' }
       ]
     };
   }
@@ -85,7 +88,8 @@ function buildManualEntryFields(file) {
       { field_name: 'local_date', extracted_value: '', confidence: 'low' },
       { field_name: 'local_time', extracted_value: '', confidence: 'low' },
       { field_name: 'location', extracted_value: '', confidence: 'low' },
-      { field_name: 'confirmation_number', extracted_value: '', confidence: 'low' }
+      { field_name: 'confirmation_number', extracted_value: '', confidence: 'low' },
+      { field_name: 'total_cost', extracted_value: '', confidence: 'low' }
     ]
   };
 }
@@ -447,8 +451,16 @@ export function DocumentCenter({ journeyId = 'poland-christmas-2026', agendaRole
     setUploadError(null);
     setModalError(null);
     try {
-      await approveImportJob(reviewingJob.docId, 'poland-christmas-2026', fieldOverrides);
-      setActionSuccessMessage('Document approved! Booking item has been attached to your itinerary timeline.');
+      const result = await approveImportJob(reviewingJob.docId, 'poland-christmas-2026', fieldOverrides);
+      if (result?.expense_skip_reason === 'settled_splits_preserved') {
+        setActionSuccessMessage('Booking updated on itinerary. Existing settled splits in Expense Ledger were preserved.');
+      } else if (result?.expense_synced) {
+        setActionSuccessMessage('Document approved! Booking attached to your itinerary and synced to the Expense Ledger.');
+      } else if (result?.expense_skip_reason === 'missing_price') {
+        setActionSuccessMessage('Booking added to itinerary. No price was found, so no Expense Ledger entry was created: edit Total Cost or add it manually in Expense Ledger.');
+      } else {
+        setActionSuccessMessage('Document approved! Booking item has been attached to your itinerary timeline.');
+      }
       setReviewingJob(null);
       setReviewFields([]);
     } catch (err) {
@@ -797,7 +809,8 @@ export function DocumentCenter({ journeyId = 'poland-christmas-2026', agendaRole
                       type="text"
                       value={fieldOverrides[field.field_name] ?? field.extracted_value ?? ''}
                       onChange={(e) => setFieldOverrides({ ...fieldOverrides, [field.field_name]: e.target.value })}
-                      className="w-full px-3 py-2 bg-wf-navy-mid border border-white/10 rounded-lg text-base sm:text-sm text-white focus:outline-none focus:border-wf-blue"
+                      placeholder={field.field_name === 'total_cost' ? 'e.g. 120 PLN or 45.00 USD (syncs to Expense Ledger)' : undefined}
+                      className="w-full px-3 py-2 bg-wf-navy-mid border border-white/10 rounded-lg text-base sm:text-sm text-white placeholder:text-slate-500 focus:outline-none focus:border-wf-blue"
                     />
                   </div>
                 ))

@@ -746,6 +746,17 @@ Governs the state invariants, atomic transaction guarantees, and edge lifecycle 
 - `src/worker.js` dispatches `/api/admin/*` and `/api/wayfinder/admin/*` strictly before `validateMuseApiKey()` (plus an explicit `!apiPath.startsWith('/api/wayfinder/admin/')` guard), excludes `/api/auth/*` and `email()`, falls through to standard JWT auth on non-matching 3-segment Bearer JWTs, normalizes `String(user.status || 'active').toLowerCase()` in `resolveMuseUser()`, and rejects mixed cookie+key requests with HTTP `400`.
 - Verified by `node --test tests/itinerary-date-alignment.test.js tests/muse-api-key.test.js` (14/14 passing), deployed `techtrek-wayfinder` version `ae853eb0-9d7c-4489-b73a-c253c38fe71a`, and live smoke tests (`200` valid key/bearer, `401` invalid key, `400` mixed cookie+key, `401` on `/api/wayfinder/admin/users` and `/api/auth/me`).
 
+### 16.29 Booking Import, Unicode Classification & Expense Sync State (Branch `fix/wayfinder-email-import-expense-sync`)
+
+- Zero D1 migrations required; uses existing `wayfinder_expenses`, `wayfinder_expense_splits`, `wayfinder_expense_settlements`, `wayfinder_itinerary_items`, `wayfinder_documents`, and `wayfinder_audit_events` schema.
+- `wayfinder/functions/utils/expenseSync.js` centralizes `parseCost`, `mapDocTypeToExpenseCategory`, `buildEqualMemberSplits`, `findExistingExpense`, and `buildExpenseSyncStatements` with settled/partial-settlement split preservation.
+- `wayfinder/functions/api/wayfinder/gemini-parser.js` exports Unicode-aware `classifyBookingCategory`, `hasStrongRailSignal`, and `hasAttractionSignal`, and defaults `GEMINI_MODEL` to `'gemini-2.5-flash'`.
+- `wayfinder/functions/api/wayfinder/email-worker.js` logs redacted `console.warn` for unmatched recipients (no D1 audit insert without a valid journey), audits duplicates/failures when `inbox.journey_id` exists, runs Stage 2 Gemini fallback when `fields.cost` is missing, and routes expense writes through `expenseSync.js`.
+- `wayfinder/package.json` `"test"` script explicitly lists `tests/itinerary-date-alignment.test.js`, `tests/muse-api-key.test.js`, and `tests/booking-import-and-expense-sync.test.js` (Windows PowerShell/cmd safe, no glob).
+- Verified locally with `npm test` (30/30 passing, including >80-char `Message-ID` with `%` and `_`), `node scripts/verify-import-parser.mjs` (32/32 passing), and `npm run build` (`vite build` succeeded).
+- Deployed `techtrek-wayfinder` Worker version `425b4375-3bb4-407c-bc08-302cadaaebc5` (superseding `07757a31-8a3c-477c-8a6c-0318bb45667d`) on `techtrekgt.com/wayfinder` and `techtrekgt.com/wayfinder/*`; smoke checks returned HTTP `200` on `GET /wayfinder/` and `GET /wayfinder/api/wayfinder/exchange-rate` (`src/worker.js` has no dedicated `/api/health` route).
+- Fixed Issue 1 runtime failure (`2026-12-21 13:15:29`, `Fwd: Your Malbork Castle Tickets`, `D1_ERROR: LIKE or GLOB pattern too complex: SQLITE_ERROR`): replaced `notes LIKE ?` in `email-worker.js` `Message-ID` dedupe with `instr(COALESCE(notes, ''), ?) > 0` bound to literal `Message-ID: ${messageId}`. The only other `LIKE` clause in `email-worker.js` is static `notes LIKE '%Source: email-forward%'` (safe literal, no bound variable).
+
 
 
 

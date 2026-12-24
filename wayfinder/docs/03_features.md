@@ -981,6 +981,21 @@ Wayfinder dynamically adapts lodging base guidance depending on whether traveler
   - Mirrors Outpost Tracker's `WeakMap` bridge (`setMuseAuthPayload` / `getMuseAuthPayload` / `isMuseAuthRequest`) and SHA-256 constant-time comparison (`timingSafeEqualString`) for full read/write programmatic access across protected `/api/wayfinder/*` routes (journeys, itinerary, accommodations, documents, import jobs, budget, email inboxes, packing, expenses, calendar export/tokens, bookmarks, and agenda shares).
   - Accepts `X-Muse-Api-Key` or `Authorization: Bearer <MUSE_API_KEY>` (with `X-Muse-Api-Key` added to CORS `Access-Control-Allow-Headers`), enforces the single-credential invariant (`400` if sent alongside an `auth_token` cookie), falls through to standard JWT auth for non-matching 3-segment Bearer JWTs, omits `Set-Cookie` purge headers on API key errors (`400`/`401`/`403`/`500`), performs case-insensitive `users.status` checks, and strictly excludes `/api/admin/*`, `/api/wayfinder/admin/*`, `/api/auth/*`, and the inbound `email()` handler.
 
+## 50. Booking Email Ingestion Hardening, Unicode Category Guardrails & Idempotent Expense Sync
+
+- **Inbound Email Hardening (`functions/api/wayfinder/email-worker.js`, `email-inboxes.js`, `BookingImportChannels.jsx`):**
+  - Expands recipient token/address lookup to include `X-Original-To` and `Resent-To` alongside `message.to`, `To`, and `Delivered-To`.
+  - Strips `<style>`/`<script>` blocks and common HTML entities before tag stripping, prefers `text/plain` in `multipart/alternative` payloads, and guards `message.raw` reads against > 20 MB streams.
+  - Emits redacted `console.warn` logs (zero personal email addresses or secrets) when an inbound recipient/journey is unmatched, records `email_import_duplicate` / `email_import_failed` audit rows when a valid journey exists, and surfaces the last 5 redacted `recent_events` in `BookingImportChannels.jsx` (subpath-safe via `getApiUrl`).
+- **Castle Tickets vs. Rail Classification Guardrail (`gemini-parser.js`, `email-worker.js`, `import-jobs.js`, `PrivateBookingCard.jsx`):**
+  - Replaces brittle ASCII `\b` and substring checks (`rail` matching `trail`, `kolej` matching `kolejka`/`kolejny`, `lot` matching `slot`) with Unicode-aware boundary regexes (`/u` flag, `(?<![\p{L}\p{N}])...(?![\p{L}\p{N}])`) in shared `classifyBookingCategory()`.
+  - Classifies castle, museum, palace, cathedral, exhibition, and admission tickets as `excursion` (Expense Ledger `activity`) while preserving real rail carriers (`PKP Intercity`, `Koleje Dolnośląskie`, `Koleje Śląskie`, `Polregio`, `SKA1`) as `rail` (`transit`).
+  - Fixes default Gemini model from `'gemini-3.5-flash'` to `'gemini-2.5-flash'`, honors user-edited `fieldMap.item_type` on document approval, updates `item_type` and `detected_doc_type` on re-approval, and normalizes legacy `'tour'` items to `'excursion'` in `PrivateBookingCard.jsx`.
+- **Shared Idempotent Expense Ledger Sync (`functions/utils/expenseSync.js`, `import-jobs.js`, `DocumentCenter.jsx`, `WayfinderContext.jsx`, `ExpenseLedger.jsx`):**
+  - Supports whole-number and decimal PLN/USD/EUR/GBP prices and Unicode-aware Polish receipt labels (`wartość`, `płatność`, `zapłacono`, `cena`, `kwota`, `razem`, `suma`, `brutto`, `do zapłaty`) via shared `parseCost(rawCost, fallbackCurrency)`.
+  - Always exposes an editable `total_cost` input in the Review modal (`mapExtractionToFields` and `buildManualEntryFields`) with an Expense Ledger sync hint.
+  - Matches existing expenses by `document_id` OR `itinerary_item_id`, preserves settled/partial-settlement splits (metadata-only update when `is_settled = 1` or settlement rows exist), returns `expense_synced` / `expense_skip_reason` (`missing_price` or `settled_splits_preserved`) on approval, and dispatches `wayfinder:expenses-updated` to refresh `ExpenseLedger.jsx` immediately.
+
 
 
 

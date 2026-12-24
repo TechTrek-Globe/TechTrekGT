@@ -576,10 +576,66 @@ Your task is to parse travel documents, confirmation vouchers, tickets (PDF or i
 Rules:
 1. Normalize dates to ISO YYYY-MM-DD (assume year 2026 if month is December or November).
 2. Normalize times to 24-hour HH:MM.
-3. Detect currency accurately: default to PLN for Polish domestic rail/hotels, USD for transatlantic bookings or GetYourGuide, EUR for European services.
-4. If a field cannot be determined, omit it or set to null.
-5. NEVER include credit card numbers, CVVs, or full passport numbers in any field.
-6. Return only a strictly valid JSON object matching the requested schema.`;
+3. Detect currency accurately: default to PLN for Polish domestic rail/hotels/attractions, USD for transatlantic bookings or GetYourGuide, EUR for European services, GBP for UK bookings.
+4. Classify castle, museum, palace, cathedral, exhibition, gallery, sightseeing, and attraction admission tickets (e.g. Wawel Royal Castle, Malbork Castle, Royal Castle Warsaw) as "excursion", NEVER "rail" (even if the text mentions "Royal Trail", Polish "kolejka"/"kolejny", or directions by train). Reserve "rail" strictly for actual train/rail travel (PKP Intercity, Koleje Dolnośląskie, Koleje Śląskie, Polregio, SKA1, etc.).
+5. If a field cannot be determined, omit it or set to null.
+6. NEVER include credit card numbers, CVVs, or full passport numbers in any field.
+7. Return only a strictly valid JSON object matching the requested schema.`;
+
+// Unicode-aware domain classifiers (avoids ASCII \b failures around Polish diacritics)
+const STRONG_RAIL_OPERATOR_RE = /(?<![\p{L}\p{N}])(?:pkp(?:\s+intercity)?|intercity\.pl|pendolino|tlk|eip|eic|ic\s*\d{2,5}|koleje\s+(?:dolnośląskie|wielkopolskie|małopolskie|mazowieckie|śląskie|łódzkie|zachodniopomorskie|pomorskie)|polregio|regiojet|leo\s+express|ska1|bilet\s+kolejowy|wagon\s*\d+|peron\s*\d+)(?![\p{L}\p{N}])/iu;
+const RAIL_TICKET_PHRASE_RE = /(?<![\p{L}\p{N}])(?:rail\s+(?:pass|ticket|journey|reservation|transfer)|train\s+(?:ticket|number|departure|reservation|journey)|dworzec\s+główny|bilet\s+na\s+pociąg)(?![\p{L}\p{N}])/iu;
+const ATTRACTION_TICKET_RE = /(?<![\p{L}\p{N}])(?:castle|zamek|zamku|wawel|malbork|royal\s+castle|museum|muzeum|palace|pałac|cathedral|katedra|basilica|bazylika|exhibition|wystawa|gallery|galeria|admission|entry\s+ticket|timed\s+entry|audio\s+guide|guided\s+tour|walking\s+tour|excursion|getyourguide|gyg|viator|tiqets|klook|auschwitz|wieliczka|salt\s+mine|bilet\s+(?:normalny|ulgowy|wstępu|rodzinny))(?!\p{L})/iu;
+const HOTEL_STRONG_RE = /(?<![\p{L}\p{N}])(?:hotel|hostel|apartament|accommodation|lodging|check[\s-]*in|booking\.com|profitroom|destigo|experior|altus\s+palace|brovaria|mgallery)(?![\p{L}\p{N}])/iu;
+const FLIGHT_STRONG_RE = /(?<![\p{L}\p{N}])(?:flight|airline|airways|air\s+lines|boarding\s+pass|delta\s+air|dl\s*9208|lot\s+polish|lo\s*\d{2,4}|lot\.com|ryanair|wizz\s*air|easyjet|lufthansa|skymiles)(?![\p{L}\p{N}])/iu;
+const RESTAURANT_STRONG_RE = /(?<![\p{L}\p{N}])(?:restaurant|restauracja|bistro|dining|table\s+reservation|rezerwacja\s+stolika)(?![\p{L}\p{N}])/iu;
+
+export function hasStrongRailSignal(text = '') {
+  return STRONG_RAIL_OPERATOR_RE.test(String(text || ''));
+}
+
+export function hasAttractionSignal(text = '') {
+  return ATTRACTION_TICKET_RE.test(String(text || ''));
+}
+
+/**
+ * Deterministic booking category classifier and post-classification guardrail.
+ * Uses Unicode-aware boundaries (/u) so Polish diacritics (zł, śląskie, wartość) match accurately.
+ */
+export function classifyBookingCategory({ title = '', provider = '', text = '', filename = '', currentType = null } = {}) {
+  const combined = `${filename} ${provider} ${title} ${text}`;
+  const headerText = `${filename} ${provider} ${title}`;
+  const isHotel = HOTEL_STRONG_RE.test(headerText) ||
+    (HOTEL_STRONG_RE.test(combined) && /(?<![\p{L}\p{N}])(?:check[\s-]*in|check[\s-]*out|room\s+type|junior\s+suite|arrival\s+date|departure\s+date|booking\.com|profitroom)(?![\p{L}\p{N}])/iu.test(combined));
+  const strongRail = hasStrongRailSignal(combined);
+  const railPhrase = RAIL_TICKET_PHRASE_RE.test(combined);
+  const attraction = hasAttractionSignal(combined);
+  const strongFlight = FLIGHT_STRONG_RE.test(combined);
+  const strongRestaurant = RESTAURANT_STRONG_RE.test(headerText);
+
+  // Guardrail for model/heuristic output already assigned
+  if (currentType && currentType !== 'other') {
+    if (currentType === 'rail' && attraction && !strongRail) {
+      return 'excursion';
+    }
+    if (currentType === 'flight' && attraction && !strongFlight) {
+      return 'excursion';
+    }
+    if (currentType === 'rail' && isHotel && !strongRail) {
+      return 'hotel';
+    }
+    return currentType;
+  }
+
+  if (isHotel && !strongRail && !strongFlight) return 'hotel';
+  if (strongRail) return 'rail';
+  if (strongFlight) return 'flight';
+  if (attraction) return 'excursion';
+  if (railPhrase) return 'rail';
+  if (strongRestaurant) return 'restaurant';
+  if (HOTEL_STRONG_RE.test(combined)) return 'hotel';
+  return currentType || 'other';
+}
 
 /**
  * Intelligent Rule-Based Fallback Parser (Offline / Zero-API-Key Resilient)
@@ -640,16 +696,14 @@ export function heuristicParseDocument({ text = '', filename = '', mimeType = ''
                   condensed.includes('yourbookingconfirmation') ||
                   condensed.includes('profitroom');
 
-  // Pre-classify item_type so dynamic extractors have category context
-  if (isHotel) {
-    item_type = 'hotel';
-  } else if (combined.includes('rail') || combined.includes('pkp') || combined.includes('intercity') || combined.includes('train') || combined.includes('pociag') || combined.includes('kolej')) {
-    item_type = 'rail';
-  } else if (combined.includes('flight') || combined.includes('delta') || combined.includes('lot') || combined.includes('airline') || combined.includes('airport') || combined.includes('boarding')) {
-    item_type = 'flight';
-  } else if (combined.includes('getyourguide') || combined.includes('gyg') || combined.includes('tour') || combined.includes('excursion') || combined.includes('auschwitz') || combined.includes('wieliczka') || combined.includes('salt mine')) {
-    item_type = 'excursion';
-  }
+  // Pre-classify item_type using Unicode-aware deterministic rules (prevents "trail"/"kolejka" -> rail)
+  item_type = classifyBookingCategory({
+    title,
+    provider: provider || '',
+    text: cleanText,
+    filename,
+    currentType: isHotel ? 'hotel' : null,
+  });
 
   // --- Dynamic Confirmation Code Extraction ---
   const confMatch1 = cleanText.match(/(?:reservation\s+|details\s+|\/guest\/)([A-Z0-9]{6,8})(?:\s+has been confirmed|\/|\s|$)/i);
@@ -829,13 +883,12 @@ export function heuristicParseDocument({ text = '', filename = '', mimeType = ''
     currency = 'USD';
   }
 
-  // PLN amount patterns: "1 420,50 zł" or "1420.50 PLN" or "PLN 1,420.50"
+  // PLN amount patterns: "1 420,50 zł", "120 zł", "1420.50 PLN", "PLN 1,420.50", "85 PLN"
   if (price === null) {
-    const plnMatch = cleanText.match(/([\d\s]+[.,]\d{2})\s*(?:zł|z[łl]|PLN)/i)
-      || cleanText.match(/PLN\s*([\d\s.,]+\d)/i);
+    const plnMatch = cleanText.match(/(\d[\d\s\u00A0]*(?:[.,]\d{2})?)\s*(?:zł|PLN)(?![\p{L}\p{N}])/iu)
+      || cleanText.match(/(?<![\p{L}\p{N}])PLN\s*(\d[\d\s\u00A0.,]*)/iu);
     if (plnMatch) {
-      const raw = plnMatch[1].replace(/\s+/g, '');
-      // Handle European comma decimal vs period decimal
+      const raw = plnMatch[1].replace(/[\s\u00A0]+/g, '');
       let parsed;
       if (/,\d{2}$/.test(raw)) {
         parsed = parseFloat(raw.replace(/\./g, '').replace(',', '.'));
@@ -846,33 +899,47 @@ export function heuristicParseDocument({ text = '', filename = '', mimeType = ''
     }
   }
 
-  // USD amount patterns: "$1,980.00" or "USD 1980.00" or "1980.00 USD"
+  // USD amount patterns: "$1,980.00", "$45", "USD 1980.00", "1980.00 USD"
   if (price === null) {
-    const usdMatch = cleanText.match(/\$\s*([\d,]+\.?\d*)/i)
-      || cleanText.match(/USD\s*([\d,]+\.?\d*)/i)
-      || cleanText.match(/([\d,]+\.\d{2})\s*USD/i);
+    const usdMatch = cleanText.match(/\$\s*(\d[\d,]*(?:\.\d{1,2})?)/i)
+      || cleanText.match(/(?<![\p{L}\p{N}])USD\s*(\d[\d,]*(?:\.\d{1,2})?)/iu)
+      || cleanText.match(/(\d[\d,]*(?:\.\d{1,2})?)\s*USD(?![\p{L}\p{N}])/iu);
     if (usdMatch) {
       const parsed = parseFloat(usdMatch[1].replace(/,/g, ''));
       if (!isNaN(parsed) && parsed > 0) { price = parsed; currency = 'USD'; }
     }
   }
 
-  // EUR amount patterns: "€450.00" or "EUR 450" or "450.00 EUR"
+  // EUR amount patterns: "€450.00", "€35", "35,00 EUR", "EUR 450"
   if (price === null) {
-    const eurMatch = cleanText.match(/€\s*([\d,]+\.?\d*)/i)
-      || cleanText.match(/EUR\s*([\d,]+\.?\d*)/i)
-      || cleanText.match(/([\d,]+\.\d{2})\s*EUR/i);
+    const eurMatch = cleanText.match(/€\s*(\d[\d\s\u00A0.,]*)/i)
+      || cleanText.match(/(?<![\p{L}\p{N}])EUR\s*(\d[\d\s\u00A0.,]*)/iu)
+      || cleanText.match(/(\d[\d\s\u00A0]*(?:[.,]\d{2})?)\s*EUR(?![\p{L}\p{N}])/iu);
     if (eurMatch) {
-      const parsed = parseFloat(eurMatch[1].replace(/,/g, ''));
+      const raw = eurMatch[1].replace(/[\s\u00A0]+/g, '');
+      const parsed = /,\d{2}$/.test(raw)
+        ? parseFloat(raw.replace(/\./g, '').replace(',', '.'))
+        : parseFloat(raw.replace(/,/g, ''));
       if (!isNaN(parsed) && parsed > 0) { price = parsed; currency = 'EUR'; }
     }
   }
 
-  // Fallback: labeled price (total/cost/price/amount/suma/razem)
+  // GBP amount patterns: "£25", "£25.50", "25.00 GBP", "GBP 25"
   if (price === null) {
-    const priceMatch = cleanText.match(/(?:total|cost|price|amount|suma|razem|do zapłaty|charge|fee)[:\s]*([$€£]|PLN|USD|EUR|GBP)?\s*([\d\s,]+(?:[.,]\d{2})?)\s*(PLN|USD|EUR|GBP|zł)?/i);
+    const gbpMatch = cleanText.match(/£\s*(\d[\d,]*(?:\.\d{1,2})?)/i)
+      || cleanText.match(/(?<![\p{L}\p{N}])GBP\s*(\d[\d,]*(?:\.\d{1,2})?)/iu)
+      || cleanText.match(/(\d[\d,]*(?:\.\d{1,2})?)\s*GBP(?![\p{L}\p{N}])/iu);
+    if (gbpMatch) {
+      const parsed = parseFloat(gbpMatch[1].replace(/,/g, ''));
+      if (!isNaN(parsed) && parsed > 0) { price = parsed; currency = 'GBP'; }
+    }
+  }
+
+  // Fallback: labeled price using Unicode-aware Polish & English labels
+  if (price === null) {
+    const priceMatch = cleanText.match(/(?<![\p{L}\p{N}])(?:total(?:\s+paid)?|order\s+total|grand\s+total|cost|price|amount|suma|razem|cena|wartość|kwota|zapłacono|płatność|brutto|do\s+zapłaty|charge|fee)(?![\p{L}\p{N}])[\s:]*([$€£]|PLN|USD|EUR|GBP)?\s*(\d[\d\s\u00A0,]*(?:[.,]\d{2})?)\s*(PLN|USD|EUR|GBP|zł)?/iu);
     if (priceMatch) {
-      let raw = priceMatch[2].replace(/\s+/g, '');
+      let raw = priceMatch[2].replace(/[\s\u00A0]+/g, '');
       if (/,\d{2}$/.test(raw)) {
         raw = raw.replace(/\./g, '').replace(',', '.');
       } else {
@@ -970,7 +1037,7 @@ export function heuristicParseDocument({ text = '', filename = '', mimeType = ''
     if (combined.includes('delta') || /\bdl\s*9208\b/i.test(combined)) {
       provider = provider || 'Delta Air Lines';
       title = isGenericTitle ? 'Delta Air Lines Flight' : title;
-    } else if (combined.includes('lot')) {
+    } else if (/(?<![\p{L}\p{N}])(?:lot\s+polish|lo\s*\d{2,4}|lot\.com)(?![\p{L}\p{N}])/iu.test(combined)) {
       provider = provider || 'LOT Polish Airlines';
       title = isGenericTitle ? 'LOT Polish Airlines Flight' : title;
     } else {
@@ -1047,7 +1114,16 @@ export function mapExtractionToFields(extraction) {
   add('destination', extraction.destination, conf);
   add('purchase_site', extraction.purchase_site, conf);
   add('payment_method', extraction.payment_method, conf);
-  if (extraction.price !== null) add('total_cost', `${extraction.price} ${extraction.currency || 'PLN'}`, conf);
+  if (extraction.price !== null && extraction.price !== undefined && extraction.price !== '') {
+    add('total_cost', `${extraction.price} ${extraction.currency || 'PLN'}`, conf);
+  } else {
+    fields.push({
+      field_name: 'total_cost',
+      extracted_value: '',
+      display_value: '',
+      confidence: 'low',
+    });
+  }
   add('currency', extraction.currency, conf);
   add('seat', extraction.seat, conf);
   add('notes', extraction.notes, conf);
@@ -1102,7 +1178,7 @@ export function isApiKeyConnected(env) {
 /**
  * Serverless Gemini REST API Caller
  */
-export async function callGeminiRestApi({ apiKey, model = 'gemini-3.5-flash', contents }) {
+export async function callGeminiRestApi({ apiKey, model = 'gemini-2.5-flash', contents }) {
   if (!apiKey || typeof apiKey !== 'string' || !apiKey.trim()) {
     throw new Error('Gemini API key is missing or empty');
   }
@@ -1151,7 +1227,7 @@ export async function callGeminiRestApi({ apiKey, model = 'gemini-3.5-flash', co
 export async function parseBookingDocument({ env = {}, text = '', base64 = null, mimeType = 'application/pdf', filename = '', user = null }) {
   const isConnected = isApiKeyConnected(env);
   const apiKey = isConnected ? (env.GEMINI_API_KEY || env.GOOGLE_AI_API_KEY || env.GOOGLE_API_KEY) : null;
-  const model = env.GEMINI_MODEL || 'gemini-3.5-flash';
+  const model = env.GEMINI_MODEL || 'gemini-2.5-flash';
 
   // If text is not provided or empty, attempt extraction from PDF binary base64
   let docText = text || '';
@@ -1223,6 +1299,15 @@ export async function parseBookingDocument({ env = {}, text = '', base64 = null,
     extraction = heuristicParseDocument({ text: docText, filename, mimeType });
     usedMethod = 'heuristic';
   }
+
+  // Deterministic post-classification guardrail (runs after BOTH Gemini and heuristic)
+  extraction.item_type = classifyBookingCategory({
+    title: extraction.title || '',
+    provider: extraction.provider || '',
+    text: docText || '',
+    filename: filename || '',
+    currentType: extraction.item_type || null,
+  });
 
   // Security scrub of output
   if (extraction.title) extraction.title = scrubSensitiveData(extraction.title);

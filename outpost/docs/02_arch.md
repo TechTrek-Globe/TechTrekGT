@@ -141,7 +141,7 @@ Outpost manages over 50 serverless endpoints organized into modular handler file
 - POST /api/ebay/create-listing: Publish to eBay ONLY (new listing when no `ebay_listing_id` exists; returns 409 `LISTING_ALREADY_EXISTS` if linked; `force_new` requires `confirm_duplicate_listing_id`).
 - POST /api/ebay/revise-item: Push to eBay for live listings (title, description, aspects); requires `preview_token` from `dry_run: true` (400 if missing, 409 if stale/mismatched); idempotency replay runs before token check.
 - POST /api/ebay/sync-item: Deprecated pull alias (`Pull from eBay`, eBay -> Outpost; eBay-authoritative fields only by default, never overwrites Outpost-only or unselected shared fields, never auto-creates/deletes sales).
-- POST /api/ebay/sync-all: Deprecated batch pull alias (`Pull from eBay`, eBay-authoritative fields only, parks `PENDING_SALE_MATCH` conflicts).
+- POST /api/ebay/sync-all: Deprecated batch pull alias (`Pull from eBay`, eBay-authoritative fields only; auto-records sales strictly for exact-match, `PAID`, non-canceled eBay orders with positive `lineItemCost` and sufficient sold quantity, capped at `MAX_AUTO_SALE_RECORDS_PER_PULL = 5`; parks fuzzy, unpaid, canceled, partial multi-quantity, duplicate, and `Unsold`-without-order conflicts as `PENDING_SALE_MATCH`).
 - GET /api/ebay/match-sold-vinescout: Discovers recent sold eBay orders and suggests Vine Scout matches.
 - POST /api/ebay/match-sold-vinescout: Records confirmed match using real `sale_price` (> 0) and `sale_date` (YYYY-MM-DD); never invents price or date.
 - POST /api/ebay/push-sku: Push to eBay custom label SKU (two-phase intent/outcome `sync_audit`).

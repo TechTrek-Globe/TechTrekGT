@@ -1713,7 +1713,15 @@ Replaces ambiguous bare "Sync" operations across UI, API, and logs with four exp
 - **`SalesLogView.jsx`**: Quick channel group filter chips (`All`, `eBay`, `Facebook`) alongside exact per-sale platform dropdown.
 - **`AttentionView.jsx`**: External `Open FB Post` and `Review eBay Listing` deep links on Facebook double-sell rules.
 
+## Auto-Record Exact Paid eBay Orders (Option A) [ACTION ID: SYNC-006 / PULL-001]
+
+- **Scope (`outpost/functions/api/ebay/sync-all.js`, `executeEbayPull`)**: Restores automatic sale recording strictly for unambiguous, exact-match (`ebay_listing_id`, `sku`, or `ebay_inventory_sku`, `isExactMatch !== false`), `PAID`, non-canceled (`cancelState === 'NONE_REQUESTED'`), positive-price (`lineItemCost > 0`), full-quantity (`matchedLine.quantity >= item.quantity`) eBay orders with no existing `auction_sales` row and no duplicate item conflict.
+- **Subrequest cap & fallback**: Caps auto-recorded sales at `MAX_AUTO_SALE_RECORDS_PER_PULL = 5` per pull invocation (excess deferred with `auto_record_deferred_budget`). Fetches order Finances via `fetchEbayOrderFinances()` (`AbortSignal.timeout(15000)`); if Finances is unavailable (403/429/timeout), falls back cleanly to Fulfillment gross/shipping with `fee_reconciled = false` for later Rec #3 reconciliation.
+- **Post-sale updates & safety**: Calls `reconcileAndSaveEbaySale()`, then runs an atomic `env.DB.batch()` to set `listing_status = 'Sold'`, `quantity = 0`, and `is_read = 1` on unread `PENDING_SALE_MATCH` alerts. Backfills `ebay_orders.sale_id` in an isolated `try/catch` (ignoring `no such table` for legacy schemas without Migration `0025`). Appends a `sync_audit` record (`SYNC_OPERATIONS.SALE_CREATE`). Post-pull Attention detection runs afterward to auto-resolve `"Listed in Outpost, Absent on eBay"` and trigger Rec #6 double-sell alerts if active on Facebook.
+- **Parked cases preserved**: Fuzzy matches, unpaid/pending/canceled orders, zero/negative prices, partial multi-quantity orders, duplicate conflicts, and `Unsold`-without-order listings (`ebay_ended_conflict`) remain parked as `PENDING_SALE_MATCH`. Never auto-marks `Listed` items `Unsold`.
+
 ## Attention Card Item Identity Enrichment [ACTION ID: ATT-002 / UI-013]
+
 
 ### Backend Detection & Queue Hydration (`functions/utils/attentionEngine.js`)
 - Added `normalizeImageUrl`, `resolvePrimaryImageUrl`, `shortItemName`, and `formatItemTitlePrefix` helpers to attach human-readable item identity and HTTPS primary thumbnail URLs without extra D1 queries or subrequests.

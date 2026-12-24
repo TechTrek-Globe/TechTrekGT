@@ -270,10 +270,10 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
     assert.strictEqual(res.status, 200);
     const body = await res.json();
     assert.strictEqual(body.success, true);
-    assert.strictEqual(body.sold_recorded_count, 0, 'TUBR safeguard: must not auto-record sale');
+    assert.strictEqual(body.sold_recorded_count, 0, 'Empty recent orders page means no matched order to auto-record');
     assert.strictEqual(body.conflict_count, 1);
 
-    // Verify row remains Listed with attributes preserved and no auto-created sale
+    // Verify row remains Listed with attributes preserved and no auto-created sale (ended/sold conflict only)
     const row = mockDb._raw.prepare("SELECT * FROM auction_items WHERE id = 'item_med14_sold'").get();
     assert.strictEqual(row.status, 'Listed');
 
@@ -284,7 +284,7 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
     assert.strictEqual(parsedAttrs.outpost_liquidated, undefined);
 
     const saleRow = mockDb._raw.prepare("SELECT * FROM auction_sales WHERE item_id = 'item_med14_sold'").get();
-    assert.strictEqual(saleRow, undefined, 'auction_sales record must not be auto-created');
+    assert.strictEqual(saleRow, undefined, 'auction_sales record must not be auto-created without a matched order');
   });
 
   test('Recent orders match (Branch 1) performs single parse and write-back', async () => {
@@ -357,13 +357,16 @@ describe('[MED-14] sync-all Consolidated attributes JSON parse & stringify', () 
     const row = mockDb._raw.prepare("SELECT * FROM auction_items WHERE id = 'item_med14_recent_order'").get();
     const parsedAttrs = JSON.parse(row.attributes);
 
-    assert.strictEqual(row.status, 'Listed');
+    assert.strictEqual(row.status, 'Sold');
+    assert.strictEqual(row.listing_status, 'Sold');
+    assert.strictEqual(row.quantity, 0);
     assert.strictEqual(parsedAttrs.asin, 'B0TESTASIN3');
     assert.strictEqual(parsedAttrs.order_id, '777-888-999');
     assert.strictEqual(parsedAttrs.cert_verified, true);
-    assert.strictEqual(parsedAttrs.outpost_liquidated, undefined);
-    const alert = mockDb._raw.prepare("SELECT * FROM auction_market_alerts WHERE item_id = 'item_med14_recent_order' AND alert_type = 'PENDING_SALE_MATCH'").get();
-    assert.ok(alert);
+    const sale = mockDb._raw.prepare("SELECT * FROM auction_sales WHERE item_id = 'item_med14_recent_order'").get();
+    assert.ok(sale, 'Exact paid non-canceled order should auto-record sale');
+    assert.strictEqual(sale.ebay_order_id, 'EBAY-ORDER-RECENT-100');
+    assert.strictEqual(sale.gross_sale_price, 45.00);
   });
 
   test('Fallback single listing (Branch 3) correctly combines image and sold write-back in attrs', async () => {

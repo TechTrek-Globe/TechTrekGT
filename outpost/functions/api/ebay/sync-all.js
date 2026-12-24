@@ -2,7 +2,9 @@ import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import {
   getEbayUserToken,
   fetchCanonicalInventorySnapshots,
-  fetchEbayRecentOrders
+  fetchEbayRecentOrders,
+  fetchEbayOrderFinances,
+  reconcileAndSaveEbaySale
 } from './tokenHelper.js';
 import { ANALYTICS_CACHE_TTL_HOURS, CHUNK_SIZE } from '../../utils/constants.js';
 import { setCachedEbayListings } from './listingsCache.js';
@@ -14,6 +16,53 @@ import { buildEbayComparableState } from '../../utils/syncPreview.js';
 import { advanceBaselineSafe } from '../../utils/syncSnapshot.js';
 import { runAttentionDetection } from '../../utils/attentionEngine.js';
 
+export const MAX_AUTO_SALE_RECORDS_PER_PULL = 5;
+
+function findMatchedOrderLine(matchedOrder, cleanListingId, cleanSku, cleanInvSku) {
+  const lineItems = Array.isArray(matchedOrder?.lineItems) ? matchedOrder.lineItems : [];
+  return lineItems.find((li) => {
+    const lid = String(li?.legacyItemId || li?.itemId || '').trim();
+    const lsku = String(li?.sku || '').trim().toLowerCase();
+    return Boolean(
+      (cleanListingId && lid && lid === cleanListingId) ||
+      (cleanSku && lsku && lsku === cleanSku) ||
+      (cleanInvSku && lsku && lsku === cleanInvSku)
+    );
+  }) || null;
+}
+
+function canAutoRecordEbayOrder(item, matchedOrder, matchedLine) {
+  if (!matchedOrder || !matchedLine) {
+    return { ok: false, reason: 'order_match_incomplete' };
+  }
+  if (matchedOrder.isExactMatch === false) {
+    return { ok: false, reason: 'order_fuzzy_match' };
+  }
+  const paymentStatus = String(matchedOrder.orderPaymentStatus || '').trim().toUpperCase();
+  if (paymentStatus !== 'PAID') {
+    return { ok: false, reason: 'order_not_paid' };
+  }
+  const cancelState = String(matchedOrder.cancelStatus?.cancelState || 'NONE_REQUESTED').trim().toUpperCase();
+  if (cancelState !== 'NONE_REQUESTED') {
+    return { ok: false, reason: 'order_canceled_or_pending_cancel' };
+  }
+  const lineItemCost = parseFloat(matchedLine?.lineItemCost?.value || '0');
+  if (!Number.isFinite(lineItemCost) || lineItemCost <= 0) {
+    return { ok: false, reason: 'order_invalid_price' };
+  }
+  const lineQty = Number(matchedLine?.quantity || 1);
+  const itemQty = Number(item?.quantity || 1);
+  if (Number.isFinite(itemQty) && itemQty > 1 && (!Number.isFinite(lineQty) || lineQty < itemQty)) {
+    return { ok: false, reason: 'order_partial_multi_quantity' };
+  }
+  return { ok: true, lineItemCost };
+}
+
+function isNoSuchTableError(errObj) {
+  const msg = String(errObj?.message || errObj || '').toLowerCase();
+  return msg.includes('no such table');
+}
+
 /**
  * POST /api/ebay/sync-all (deprecated batch pull alias)
  *
@@ -22,9 +71,11 @@ import { runAttentionDetection } from '../../utils/attentionEngine.js';
  *   - NEVER overwrites Outpost-only fields (min_sell_price, suggested_list_price, est_shipping_cost,
  *     platform_fee_pct, platform_flat_fee, cost, floor, target_net, notes, storage).
  *   - NEVER overwrites shared fields (cert_number, authenticator, title, current_list_price, aspects).
- *   - NEVER auto-marks items Sold, NEVER creates/deletes sales, NEVER invents price/date, and
- *     NEVER silently marks Listed items Unsold. Ended/sold discrepancies create PENDING_SALE_MATCH
- *     review conflicts for explicit user confirmation.
+ *   - Auto-records sales ONLY for unambiguous exact-match, PAID, non-canceled eBay orders with
+ *     positive lineItemCost and sufficient sold quantity (capped at MAX_AUTO_SALE_RECORDS_PER_PULL).
+ *   - NEVER silently marks Listed items Unsold, NEVER invents price/date, and keeps fuzzy, unpaid,
+ *     canceled, partial multi-quantity, duplicate, and Unsold-without-order conflicts parked as
+ *     PENDING_SALE_MATCH for explicit user confirmation.
  *   - Records append-only sync_audit entries alongside run-level outpost_sync_history.
  */
 export async function executeEbayPull(env, userId, options = {}) {
@@ -170,6 +221,7 @@ export async function executeEbayPull(env, userId, options = {}) {
 
   let updatedCount = 0;
   let conflictCount = 0;
+  let soldRecordedCount = 0;
   let failedCount = 0;
   const failedItems = [];
   const conflicts = [];
@@ -193,6 +245,7 @@ export async function executeEbayPull(env, userId, options = {}) {
     try {
       const cleanListingId = item.ebay_listing_id ? String(item.ebay_listing_id).trim() : null;
       const cleanSku = item.sku ? String(item.sku).trim().toLowerCase() : null;
+      const cleanInvSku = item.ebay_inventory_sku ? String(item.ebay_inventory_sku).trim().toLowerCase() : null;
 
       // Duplicate record guard: block writes and park conflict
       const dupCheck = await checkDuplicateItemConflicts(env.DB, userId, item);
@@ -202,22 +255,183 @@ export async function executeEbayPull(env, userId, options = {}) {
         continue;
       }
 
-      // Order found while Outpost is not Sold => conflict ONLY (never auto-create sale)
+      // Order found while Outpost is not Sold
       const matchedOrder = (cleanListingId && ordersByListingId.get(cleanListingId)) ||
-                           (cleanSku && ordersBySku.get(cleanSku)) || null;
+                           (cleanSku && ordersBySku.get(cleanSku)) ||
+                           (cleanInvSku && ordersBySku.get(cleanInvSku)) || null;
       if (matchedOrder && item.status !== 'Sold') {
-        const line = (matchedOrder.lineItems || []).find(li =>
-          String(li.legacyItemId || '') === cleanListingId || String(li.sku || '').toLowerCase() === cleanSku
-        );
+        const line = findMatchedOrderLine(matchedOrder, cleanListingId, cleanSku, cleanInvSku);
         const realPrice = parseFloat(line?.lineItemCost?.value || '0') || 0;
-        await parkConflictAlert(item, realPrice);
-        conflictCount++;
-        conflicts.push({
-          item_id: item.id,
-          ebay_listing_id: cleanListingId,
-          reason: 'order_found_awaiting_confirmation',
-          order_id: matchedOrder.orderId || null
-        });
+        const orderId = matchedOrder.orderId ? String(matchedOrder.orderId).trim() : null;
+        const legacyOrderId = matchedOrder.legacyOrderId ? String(matchedOrder.legacyOrderId).trim() : null;
+
+        // Idempotency check: skip creating a duplicate sale if one already exists
+        let existingSale = null;
+        if (orderId) {
+          existingSale = await env.DB.prepare(
+            'SELECT id FROM auction_sales WHERE user_id = ? AND (item_id = ? OR ebay_order_id = ?) LIMIT 1'
+          ).bind(userId, item.id, orderId).first().catch(() => null);
+        } else {
+          existingSale = await env.DB.prepare(
+            'SELECT id FROM auction_sales WHERE user_id = ? AND item_id = ? LIMIT 1'
+          ).bind(userId, item.id).first().catch(() => null);
+        }
+
+        if (existingSale?.id) {
+          // Backfill ebay_orders.sale_id and clear stale PENDING_SALE_MATCH alert if present
+          try {
+            await env.DB.prepare(
+              `UPDATE auction_market_alerts SET is_read = 1 WHERE user_id = ? AND item_id = ? AND alert_type = 'PENDING_SALE_MATCH' AND is_read = 0`
+            ).bind(userId, item.id).run();
+          } catch (_) {}
+          if (orderId) {
+            try {
+              await env.DB.prepare(
+                `UPDATE ebay_orders SET sale_id = ?, item_id = COALESCE(item_id, ?), updated_at = datetime('now') WHERE user_id = ? AND (ebay_order_id = ? OR legacy_order_id = ?)`
+              ).bind(existingSale.id, item.id, userId, orderId, legacyOrderId || orderId).run();
+            } catch (backfillErr) {
+              if (!isNoSuchTableError(backfillErr)) {
+                console.warn('[sync-all] ebay_orders backfill skipped:', backfillErr?.message || backfillErr);
+              }
+            }
+          }
+          continue;
+        }
+
+        const eligibility = canAutoRecordEbayOrder(item, matchedOrder, line);
+        if (!eligibility.ok) {
+          await parkConflictAlert(item, realPrice);
+          conflictCount++;
+          conflicts.push({
+            item_id: item.id,
+            ebay_listing_id: cleanListingId,
+            reason: eligibility.reason,
+            order_id: orderId
+          });
+          continue;
+        }
+
+        if (soldRecordedCount >= MAX_AUTO_SALE_RECORDS_PER_PULL) {
+          await parkConflictAlert(item, realPrice);
+          conflictCount++;
+          conflicts.push({
+            item_id: item.id,
+            ebay_listing_id: cleanListingId,
+            reason: 'auto_record_deferred_budget',
+            order_id: orderId
+          });
+          continue;
+        }
+
+        const deliveryCost = parseFloat(
+          line?.deliveryCost?.shippingCost?.value ?? matchedOrder?.pricingSummary?.deliveryCost?.value ?? '0'
+        ) || 0;
+        const orderData = {
+          orderId,
+          legacyOrderId,
+          creationDate: matchedOrder.creationDate || null,
+          saleDate: matchedOrder.creationDate
+            ? String(matchedOrder.creationDate).split('T')[0]
+            : new Date().toISOString().split('T')[0],
+          buyerHandle: matchedOrder.buyer?.username || '',
+          orderStatus: 'PAID',
+          salePrice: eligibility.lineItemCost,
+          lineItemCost: eligibility.lineItemCost,
+          deliveryCost,
+          matchedLine: line,
+          rawOrder: matchedOrder,
+          source: 'fulfillment_api',
+          isExactMatch: true
+        };
+
+        let financeData = null;
+        if (orderId) {
+          try {
+            const fRes = await fetchEbayOrderFinances(env, accessToken, orderId);
+            financeData = fRes?.finances_available ? fRes : null;
+          } catch (finErr) {
+            console.warn(`[sync-all] Finances fetch fallback for order ${orderId}:`, finErr?.message || finErr);
+            financeData = null;
+          }
+        }
+
+        const saved = await reconcileAndSaveEbaySale(env, userId, item, orderData, financeData);
+        const newSaleId = saved?.sale?.id || null;
+        const invSkuToKeep = line?.sku ? String(line.sku).trim() : (item.ebay_inventory_sku || null);
+
+        // Main atomic batch: update auction_items listing_status/quantity and resolve PENDING_SALE_MATCH alerts
+        try {
+          const postSaleStmts = [
+            env.DB.prepare(`
+              UPDATE auction_items SET
+                listing_status = 'Sold',
+                quantity = 0,
+                ebay_inventory_sku = COALESCE(?, ebay_inventory_sku),
+                updated_at = datetime('now')
+              WHERE id = ? AND user_id = ?
+            `).bind(invSkuToKeep, item.id, userId),
+            env.DB.prepare(`
+              UPDATE auction_market_alerts SET
+                is_read = 1
+              WHERE user_id = ? AND item_id = ? AND alert_type = 'PENDING_SALE_MATCH' AND is_read = 0
+            `).bind(userId, item.id)
+          ];
+          if (typeof env.DB.batch === 'function') {
+            await env.DB.batch(postSaleStmts);
+          } else {
+            for (const stmt of postSaleStmts) await stmt.run();
+          }
+        } catch (postBatchErr) {
+          console.warn(`[sync-all] Post-sale batch note for item ${item.id}:`, postBatchErr?.message || postBatchErr);
+          failedItems.push({
+            id: item.id,
+            sku: item.sku,
+            listing_id: item.ebay_listing_id,
+            error: postBatchErr?.message || 'Post-sale item/alert update failed'
+          });
+        }
+
+        // Isolated ebay_orders backfill so legacy test schemas without Migration 0025 never abort auction_items updates
+        if (orderId && newSaleId) {
+          try {
+            await env.DB.prepare(`
+              UPDATE ebay_orders SET
+                sale_id = ?,
+                item_id = COALESCE(item_id, ?),
+                updated_at = datetime('now')
+              WHERE user_id = ? AND (ebay_order_id = ? OR legacy_order_id = ?)
+            `).bind(newSaleId, item.id, userId, orderId, legacyOrderId || orderId).run();
+          } catch (orderBackfillErr) {
+            if (!isNoSuchTableError(orderBackfillErr)) {
+              console.warn(`[sync-all] ebay_orders backfill note for order ${orderId}:`, orderBackfillErr?.message || orderBackfillErr);
+            }
+          }
+        }
+
+        await writeSyncAudit(env, {
+          operation_id: createOperationId('sale'),
+          phase: 'single',
+          user_id: userId,
+          item,
+          actor,
+          operation: SYNC_OPERATIONS.SALE_CREATE,
+          direction: 'ebay_to_outpost',
+          route: '/api/ebay/sync-all',
+          changes: [
+            { field: 'status', before: item.status, after: 'Sold' },
+            { field: 'listing_status', before: item.listing_status, after: 'Sold' },
+            { field: 'quantity', before: item.quantity ?? 1, after: 0 },
+            { field: 'ebay_order_id', before: null, after: orderId },
+            { field: 'sale_id', before: null, after: newSaleId },
+            { field: 'gross_sale_price', before: null, after: eligibility.lineItemCost },
+            { field: 'fee_reconciled', before: false, after: Boolean(financeData?.finances_available) }
+          ],
+          result: 'applied',
+          reversible: false
+        }).catch(() => {});
+
+        soldRecordedCount++;
+        updatedCount++;
         continue;
       }
 
@@ -403,14 +617,14 @@ export async function executeEbayPull(env, userId, options = {}) {
       operation: SYNC_OPERATIONS.PULL_FROM_EBAY,
       direction: 'pull',
       status: syncStatus,
-      message: conflictCount > 0
-        ? `Pull from eBay complete: ${updatedCount} updated, ${conflictCount} conflict(s) parked for review (no sales created or deleted).`
+      message: (conflictCount > 0 || soldRecordedCount > 0)
+        ? `Pull from eBay complete: ${updatedCount} updated, ${soldRecordedCount} sale(s) recorded, ${conflictCount} conflict(s) parked for review.`
         : `Pull from eBay complete: ${updatedCount} of ${totalItems} linked items updated.`,
       total_linked: totalItems,
       updated_count: updatedCount,
       conflict_count: conflictCount,
       failed_count: failedCount,
-      sold_recorded_count: 0,
+      sold_recorded_count: soldRecordedCount,
       conflicts: conflicts.length > 0 ? conflicts : undefined,
       errors: failedItems.length > 0 ? failedItems : undefined
     }

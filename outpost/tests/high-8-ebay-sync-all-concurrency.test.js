@@ -447,23 +447,27 @@ describe('[HIGH-8] eBay sync-all Bounded Concurrency & Campaign Cache Reuse', ()
     const data = await response.json();
     assert.strictEqual(data.success, true);
     assert.strictEqual(data.total_linked, 10);
-    assert.strictEqual(data.sold_recorded_count, 0, 'TUBR safeguard: sync-all must never auto-create sales');
-    assert.strictEqual(data.conflict_count, 2, 'Two matched orders must park as conflicts awaiting confirmation');
+    assert.strictEqual(data.sold_recorded_count, 2, 'Two exact paid non-canceled orders should auto-record sales');
+    assert.strictEqual(data.conflict_count, 0, 'Exact paid non-canceled orders must not park conflicts');
 
-    // Verify item 01 and 02 remain Listed with PENDING_SALE_MATCH alerts (no invented sale)
-    const item1 = mockDb._raw.prepare('SELECT status, actual_sell_price FROM auction_items WHERE id = ?').get('item_sold_01');
-    const item2 = mockDb._raw.prepare('SELECT status, actual_sell_price FROM auction_items WHERE id = ?').get('item_sold_02');
+    // Verify item 01 and 02 transitioned to Sold with real order prices and item 03 remains Listed
+    const item1 = mockDb._raw.prepare('SELECT status, listing_status, quantity, actual_sell_price FROM auction_items WHERE id = ?').get('item_sold_01');
+    const item2 = mockDb._raw.prepare('SELECT status, listing_status, quantity, actual_sell_price FROM auction_items WHERE id = ?').get('item_sold_02');
     const item3 = mockDb._raw.prepare('SELECT status, actual_sell_price FROM auction_items WHERE id = ?').get('item_sold_03');
 
-    assert.strictEqual(item1.status, 'Listed');
-    assert.strictEqual(item1.actual_sell_price, null);
-    assert.strictEqual(item2.status, 'Listed');
-    assert.strictEqual(item2.actual_sell_price, null);
+    assert.strictEqual(item1.status, 'Sold');
+    assert.strictEqual(item1.listing_status, 'Sold');
+    assert.strictEqual(item1.quantity, 0);
+    assert.strictEqual(item1.actual_sell_price, 35.00);
+    assert.strictEqual(item2.status, 'Sold');
+    assert.strictEqual(item2.listing_status, 'Sold');
+    assert.strictEqual(item2.quantity, 0);
+    assert.strictEqual(item2.actual_sell_price, 42.00);
     assert.strictEqual(item3.status, 'Listed');
-    const alert1 = mockDb._raw.prepare("SELECT * FROM auction_market_alerts WHERE item_id = 'item_sold_01' AND alert_type = 'PENDING_SALE_MATCH'").get();
-    const alert2 = mockDb._raw.prepare("SELECT * FROM auction_market_alerts WHERE item_id = 'item_sold_02' AND alert_type = 'PENDING_SALE_MATCH'").get();
-    assert.ok(alert1 && alert1.new_value === 35.00);
-    assert.ok(alert2 && alert2.new_value === 42.00);
+    const sale1 = mockDb._raw.prepare("SELECT gross_sale_price FROM auction_sales WHERE item_id = 'item_sold_01'").get();
+    const sale2 = mockDb._raw.prepare("SELECT gross_sale_price FROM auction_sales WHERE item_id = 'item_sold_02'").get();
+    assert.ok(sale1 && sale1.gross_sale_price === 35.00);
+    assert.ok(sale2 && sale2.gross_sale_price === 42.00);
   });
 
   test('User with zero linked items returns success with zero counts immediately', async () => {

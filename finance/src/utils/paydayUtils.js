@@ -204,26 +204,66 @@ export function getAmountPerPaycheck(goalAmount, goalFrequency, contributorPayFr
   let payPeriods = FREQUENCY_ANNUAL_PERIODS[normPayFreq] ?? 24;
   if (normPayFreq === 'bi-weekly' || normPayFreq === 'biweekly') {
     payPeriods = 24;
+  } else if (normPayFreq === 'weekly') {
+    payPeriods = 48;
   }
   return round2(annual / payPeriods);
 }
 
-// Baseline monthly display periods - bi-weekly treated as 2 paychecks/mo for budgeting
+// Baseline monthly display periods - bi-weekly treated as 2 paychecks/mo, weekly as 4 weeks/mo for budgeting
 export const MONTHLY_DISPLAY_PERIODS = {
-  'weekly':       4,   // 4 weeks/mo (baseline)
+  'weekly':       4,   // 4 weeks/mo (baseline - any 5th week is overflow)
   'bi-weekly':    2,   // 2 paychecks/mo (baseline - any 3rd paycheck is overflow)
+  'biweekly':     2,
   'semi-monthly': 2,   // exactly 2/mo
+  'semimonthly':  2,
   'monthly':      1,   // exactly 1/mo
   'annual':       1/12 // amortized
 };
+
+/**
+ * Returns the canonical baseline budgeting periods per month for a pay frequency.
+ * Bi-weekly = 2, semi-monthly = 2, weekly = 4, monthly = 1.
+ * @param {string} frequency
+ * @returns {number}
+ */
+export function getBaselinePeriodsPerMonth(frequency) {
+  const norm = String(frequency || 'monthly').toLowerCase().replace(/_/g, '-');
+  return MONTHLY_DISPLAY_PERIODS[norm] ?? 1;
+}
+
+/**
+ * Converts a per-paycheck budget amount to its baseline monthly amount using MONTHLY_DISPLAY_PERIODS.
+ * @param {number|string} perPayAmount
+ * @param {string} frequency
+ * @returns {number}
+ */
+export function toMonthlyBudgetAmount(perPayAmount, frequency) {
+  const clean = parseMoney(perPayAmount, 0);
+  const periods = getBaselinePeriodsPerMonth(frequency);
+  return round2(clean * periods);
+}
+
+/**
+ * Converts a monthly budget amount to its baseline per-paycheck amount using MONTHLY_DISPLAY_PERIODS.
+ * Symmetric inverse of toMonthlyBudgetAmount.
+ * @param {number|string} monthlyAmount
+ * @param {string} frequency
+ * @returns {number}
+ */
+export function toPerPaycheckBudgetAmount(monthlyAmount, frequency) {
+  const clean = parseMoney(monthlyAmount, 0);
+  const periods = getBaselinePeriodsPerMonth(frequency);
+  return periods > 0 ? round2(clean / periods) : round2(clean);
+}
 
 // Exact deposit per paycheck - the canonical value, read directly from goal
 export function goalPerPay(goal) {
   return round2(goal?.amountPerPay, 0);
 }
 
-// Monthly BASELINE display: bi-weekly = amountPerPay * 2 (not * 26/12)
-// This reflects the household budget reality: plan for 2 paychecks/month.
+// Monthly BASELINE display: bi-weekly = amountPerPay * 2 (not * 26/12), weekly = amountPerPay * 4 (not * 52/12)
+// This reflects the household budget reality: plan for 2 bi-weekly paychecks or 4 weekly paychecks per month.
 export function goalMonthlyDisplay(goal, contributorPayFrequency) {
   const freq = String(contributorPayFrequency || 'semi-monthly').toLowerCase();
   const multiplier = MONTHLY_DISPLAY_PERIODS[freq] ?? 2;
@@ -384,16 +424,8 @@ export function getPersonBillPerPaycheckPortionForAccount(person, accountId, bud
   const monthlyBills = getPersonBillMonthlyPortionForAccount(person, accountId, budget);
   if (monthlyBills <= 0) return 0;
 
-  const freq = (person.payFrequency || 'bi-weekly').toLowerCase();
-  if (freq === 'semi-monthly') {
-    return round2(monthlyBills / 2);
-  } else if (freq === 'bi-weekly' || freq === 'biweekly') {
-    // Treat bi-weekly as exactly 2 paychecks per month for baseline budgeting
-    return round2(monthlyBills / 2);
-  } else if (freq === 'weekly') {
-    return round2((monthlyBills * 12) / 52);
-  }
-  return round2(monthlyBills);
+  // Baseline budgeting convention (MONTHLY_DISPLAY_PERIODS): bi-weekly = /2, semi-monthly = /2, weekly = /4, monthly = /1
+  return toPerPaycheckBudgetAmount(monthlyBills, person.payFrequency || 'bi-weekly');
 }
 
 /**
@@ -408,9 +440,8 @@ export function getPersonBillPerPaycheckPortionForAccount(person, accountId, bud
 export function getAccountSaveExtraPersonPortion(account, person, budget) {
   if (!account || !person) return 0;
   const freq = String(person.payFrequency || 'semi-monthly').toLowerCase();
-  const multiplier = MONTHLY_DISPLAY_PERIODS[freq] ?? 2;
   const deposit = getPersonDepositAmountForAccount(person, account.id, budget);
-  const monthlyDeposit = round2(deposit * multiplier);
+  const monthlyDeposit = toMonthlyBudgetAmount(deposit, freq);
   const monthlyBills = getPersonBillMonthlyPortionForAccount(person, account.id, budget);
   return Math.max(0, round2(monthlyDeposit - monthlyBills));
 }

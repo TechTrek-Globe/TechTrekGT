@@ -1229,7 +1229,7 @@ async function resolveMuseUser(env) {
     });
   }
   const ownerId = (env.MUSE_OWNER_USER_ID || '').trim();
-  let dbUser = null;
+  let dbUser;
   try {
     dbUser = await env.DB.prepare(
       'SELECT id, email, name, role, token_version, status, email_verified, pending_email, security_question, (security_answer_hash IS NOT NULL) AS hasSecurityQuestion FROM users WHERE id = ?'

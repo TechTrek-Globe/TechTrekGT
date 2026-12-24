@@ -26,6 +26,136 @@ export function isActiveTransaction(tx) {
   return !tx || tx.status !== 'voided';
 }
 
+/**
+ * Shared daily bucket routing and bidirectional deficit spillover (Decision 3 Option A).
+ * - Interest routes strictly to Reg (signed).
+ * - Other routes to Extra when showExtra is true (falls back to Reg when Extra is disabled).
+ * - Bidirectional spillover:
+ *   1. Extra -> Reg (`spilloverToReg`): Extra covers Reg bill deficit when regEnding < 0 && extraEnding > 0.
+ *   2. Reg -> Extra (`spilloverToExtra`): Reg covers Extra/Other deficit when extraEnding < 0 && regEnding > 0.
+ * Guarantee: regEnding + (showExtra ? extraEnding : 0) === totalEnd to the exact cent with zero -0.
+ *
+ * @param {Object} params
+ * @param {number} params.runningReg
+ * @param {number} params.runningExtra
+ * @param {number} params.regCredits
+ * @param {number} params.dayBills
+ * @param {number} params.interestAmt
+ * @param {number} params.extraAdd
+ * @param {number} params.otherAmt
+ * @param {boolean} params.showExtra
+ * @returns {{ regEnding: number, extraEnding: number, totalEnd: number, spilloverToReg: number, spilloverToExtra: number }}
+ */
+export function applyBucketRoutingAndSpillover({
+  runningReg = 0,
+  runningExtra = 0,
+  regCredits = 0,
+  dayBills = 0,
+  interestAmt = 0,
+  extraAdd = 0,
+  otherAmt = 0,
+  showExtra = true
+}) {
+  let regEnding = round2(runningReg + regCredits - dayBills + interestAmt + (showExtra ? 0 : otherAmt));
+  let extraEnding = showExtra ? round2(runningExtra + extraAdd + otherAmt) : 0;
+  let spilloverToReg = 0;
+  let spilloverToExtra = 0;
+
+  if (showExtra) {
+    if (extraEnding < 0 && regEnding > 0) {
+      const transfer = round2(Math.min(regEnding, -extraEnding));
+      extraEnding = round2(extraEnding + transfer);
+      regEnding = round2(regEnding - transfer);
+      spilloverToExtra = transfer;
+    } else if (regEnding < 0 && extraEnding > 0) {
+      const transfer = round2(Math.min(extraEnding, -regEnding));
+      regEnding = round2(regEnding + transfer);
+      extraEnding = round2(extraEnding - transfer);
+      spilloverToReg = transfer;
+    }
+  }
+
+  const totalEnd = round2(regEnding + (showExtra ? extraEnding : 0));
+  return { regEnding, extraEnding, totalEnd, spilloverToReg, spilloverToExtra };
+}
+
+/**
+ * Shared account starting balance and importedLedgerRows delta patch builder (P2-B).
+ * Ensures AccountsPeoplePanel and LedgerView compute identical round2() balance updates.
+ *
+ * @param {Object} targetAcc
+ * @param {{ startingBalance: number|string, extraStartingBalance?: number|string, startDate?: string }} nextVals
+ * @returns {Object} Account update patch
+ */
+export function buildAccountStartingBalancePatch(targetAcc, { startingBalance, extraStartingBalance, startDate }) {
+  const showExtra = targetAcc?.enableExtraSavings !== false;
+  const currentReg = parseMoney(targetAcc?.startingBalance, 0);
+  const currentExtra = parseMoney(targetAcc?.extraStartingBalance, 0);
+  const nextReg = round2(parseMoney(startingBalance, currentReg));
+  const nextExtra = extraStartingBalance !== undefined
+    ? round2(parseMoney(extraStartingBalance, currentExtra))
+    : currentExtra;
+
+  const patches = {
+    startingBalance: nextReg,
+    extraStartingBalance: nextExtra
+  };
+  if (startDate) {
+    patches.startDate = startDate;
+    patches.balanceAsOfDate = startDate;
+  }
+
+  if (targetAcc?.importedLedgerRows && typeof targetAcc.importedLedgerRows === 'object') {
+    const deltaReg = round2(nextReg - currentReg);
+    const deltaExtra = round2(nextExtra - currentExtra);
+    if (deltaReg !== 0 || deltaExtra !== 0) {
+      const dates = Object.keys(targetAcc.importedLedgerRows).sort();
+      const firstDate = dates[0];
+      const updatedImportRows = {};
+      for (const [dKey, rData] of Object.entries(targetAcc.importedLedgerRows)) {
+        if (!rData || typeof rData !== 'object') {
+          updatedImportRows[dKey] = rData;
+          continue;
+        }
+        if (dKey === firstDate) {
+          const nextRegEnd = round2(parseMoney(rData.regEnding ?? nextReg, nextReg) + deltaReg);
+          const nextExtraEnd = round2(parseMoney(rData.extraEnding ?? nextExtra, nextExtra) + deltaExtra);
+          updatedImportRows[dKey] = {
+            ...rData,
+            regBeg: nextReg,
+            extraBeg: nextExtra,
+            totalBeg: round2(nextReg + (showExtra ? nextExtra : 0)),
+            regEnding: nextRegEnd,
+            extraEnding: nextExtraEnd,
+            totalEnding: round2(nextRegEnd + (showExtra ? nextExtraEnd : 0))
+          };
+        } else {
+          const nextRegBeg = rData.regBeg !== undefined ? round2(parseMoney(rData.regBeg, 0) + deltaReg) : rData.regBeg;
+          const nextExtraBeg = rData.extraBeg !== undefined ? round2(parseMoney(rData.extraBeg, 0) + deltaExtra) : rData.extraBeg;
+          const nextRegEnd = rData.regEnding !== undefined ? round2(parseMoney(rData.regEnding, 0) + deltaReg) : rData.regEnding;
+          const nextExtraEnd = rData.extraEnding !== undefined ? round2(parseMoney(rData.extraEnding, 0) + deltaExtra) : rData.extraEnding;
+          updatedImportRows[dKey] = {
+            ...rData,
+            regBeg: nextRegBeg,
+            extraBeg: nextExtraBeg,
+            totalBeg: (nextRegBeg !== undefined && nextExtraBeg !== undefined)
+              ? round2(nextRegBeg + (showExtra ? nextExtraBeg : 0))
+              : rData.totalBeg,
+            regEnding: nextRegEnd,
+            extraEnding: nextExtraEnd,
+            totalEnding: (nextRegEnd !== undefined && nextExtraEnd !== undefined)
+              ? round2(nextRegEnd + (showExtra ? nextExtraEnd : 0))
+              : rData.totalEnding
+          };
+        }
+      }
+      patches.importedLedgerRows = updatedImportRows;
+    }
+  }
+
+  return patches;
+}
+
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function formatLocalTodayIso() {
@@ -454,17 +584,16 @@ export function calculateRunningBalanceAsOf({
     const dayOtherCredit = (ocVal !== undefined && ocVal !== null && ocVal !== '') ? parseMoney(ocVal, 0) : 0;
 
     const netOther = round2(dayOther + dayOtherCredit);
-    let regEnding = round2(runningReg + dayCredits - dayBills + dayInterest + (showExtra ? 0 : netOther));
-    let extraEnding = showExtra ? round2(runningExtra + dayExtraCredits + netOther) : 0;
-    if (extraEnding < 0 && regEnding > 0) {
-      const transfer = Math.min(regEnding, -extraEnding);
-      extraEnding = round2(extraEnding + transfer);
-      regEnding = round2(regEnding - transfer);
-    } else if (regEnding < 0 && extraEnding > 0) {
-      const transfer = Math.min(extraEnding, -regEnding);
-      regEnding = round2(regEnding + transfer);
-      extraEnding = round2(extraEnding - transfer);
-    }
+    const { regEnding, extraEnding } = applyBucketRoutingAndSpillover({
+      runningReg,
+      runningExtra,
+      regCredits: dayCredits,
+      dayBills,
+      interestAmt: dayInterest,
+      extraAdd: dayExtraCredits,
+      otherAmt: netOther,
+      showExtra
+    });
 
     runningReg = regEnding;
     runningExtra = extraEnding;

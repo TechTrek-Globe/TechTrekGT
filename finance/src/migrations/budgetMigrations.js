@@ -616,7 +616,6 @@ export function runBudgetMigrations(budget, options = {}) {
 
     migrated.schemaVersion = 11;
     wasMigrated = true;
-    currentVersion = 11;
   }
 
   return { budget: migrated, wasMigrated, details: migrationDetails };

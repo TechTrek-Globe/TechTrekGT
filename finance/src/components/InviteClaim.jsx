@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, Lock, Mail, User, UserPlus, AlertTriangle, ShieldCheck, Wallet } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { getApiUrl, apiFetch } from '../utils/api';
+import { TurnstileWidget } from './TurnstileWidget';
 
 const PENDING_KEY = 'finance_pending_invite';
 const DASHBOARD_PATH = '/finance/dashboard';
@@ -49,7 +50,7 @@ function readToken() {
 }
 
 export function InviteClaim() {
-  const { user, isAuthenticated, isLoading, login, register, logout } = useAuth();
+  const { user, isAuthenticated, isLoading, login, register, logout, turnstileConfig } = useAuth();
   const [token] = useState(readToken);
   const [info, setInfo] = useState(null);
   const [failure, setFailure] = useState('');
@@ -64,6 +65,8 @@ export function InviteClaim() {
   const [securityAnswer, setSecurityAnswer] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState('');
+  const [turnstileToken, setTurnstileToken] = useState('');
+  const [turnstileError, setTurnstileError] = useState('');
   const autoClaim = useRef(false);
 
   useEffect(() => {
@@ -149,9 +152,9 @@ export function InviteClaim() {
         if (!name.trim() || !securityAnswer.trim()) {
           throw new Error('Name and security answer are required.');
         }
-        await register(name.trim(), info.invitedEmail, password, securityQuestion, securityAnswer, false, null, token);
+        await register(name.trim(), info.invitedEmail, password, securityQuestion, securityAnswer, false, turnstileToken || null, token);
       } else {
-        await login(info.invitedEmail, password, false);
+        await login(info.invitedEmail, password, false, turnstileToken || null);
       }
     } catch (err) {
       autoClaim.current = false;
@@ -370,6 +373,26 @@ export function InviteClaim() {
               )}
             </div>
 
+            {turnstileConfig?.enabled && turnstileConfig?.siteKey && (
+              <div className="space-y-1">
+                <TurnstileWidget
+                  siteKey={turnstileConfig.siteKey}
+                  onVerify={(t) => {
+                    setTurnstileToken(t);
+                    setTurnstileError('');
+                  }}
+                  onExpire={() => setTurnstileToken('')}
+                  onError={() => {
+                    setTurnstileToken('');
+                    setTurnstileError('Verification challenge failed to load. Please refresh or disable blockers and try again.');
+                  }}
+                />
+                {turnstileError && (
+                  <p role="alert" className="text-[11px] text-amber-400 text-center">{turnstileError}</p>
+                )}
+              </div>
+            )}
+
             <button
               type="submit"
               disabled={submitting}
@@ -392,7 +415,11 @@ export function InviteClaim() {
             <div className="pt-2 text-center">
               <button
                 type="button"
-                onClick={() => setAuthMode(m => m === 'signin' ? 'register' : 'signin')}
+                onClick={() => {
+                  setTurnstileToken('');
+                  setTurnstileError('');
+                  setAuthMode(m => m === 'signin' ? 'register' : 'signin');
+                }}
                 className="text-xs text-blue-400 hover:underline cursor-pointer"
               >
                 {authMode === 'signin'

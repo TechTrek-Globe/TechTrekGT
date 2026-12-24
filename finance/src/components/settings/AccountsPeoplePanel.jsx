@@ -20,7 +20,8 @@ import {
 } from 'lucide-react';
 import { parseSpreadsheetAsync, parseGenericFlatAsync, inspectWorkbookAsync } from '../../utils/spreadsheetWorkerClient';
 import { detectFileType, autoMatchColumns, applyTransactionMapping, MAX_SPREADSHEET_FILE_SIZE } from '../../utils/importer';
-import { fmtMoney } from '../../utils/formatters';
+import { fmtMoney, parseMoney, round2 } from '../../utils/formatters';
+import { buildAccountStartingBalancePatch } from '../../utils/ledgerEngine';
 import { 
   getPersonBillMonthlyPortionForAccount, 
   getPersonBillPerPaycheckPortionForAccount, 
@@ -99,54 +100,10 @@ export function AccountsPeoplePanel() {
   const handleAccountTotalBalanceChange = useCallback((accId, newTotalVal) => {
     const targetAcc = budget.accounts.find(a => a.id === accId);
     if (!targetAcc) return;
-    const newTotal = parseFloat(newTotalVal) || 0;
-    const extraBal = targetAcc.enableExtraSavings !== false ? (parseFloat(targetAcc.extraStartingBalance) || 0) : 0;
-    let newStartingBalance = newTotal;
-    if (extraBal > 0) {
-      newStartingBalance = Math.round((newTotal - extraBal) * 100) / 100;
-    }
-
-    const patches = {
-      startingBalance: newStartingBalance
-    };
-
-    // If account has importedLedgerRows, synchronize all entries with the new baseline
-    if (targetAcc.importedLedgerRows && typeof targetAcc.importedLedgerRows === 'object') {
-      const dates = Object.keys(targetAcc.importedLedgerRows).sort();
-      const firstDate = dates[0];
-      const currentReg = parseFloat(targetAcc.startingBalance) || 0;
-      const deltaReg = Math.round((newStartingBalance - currentReg) * 100) / 100;
-
-      if (deltaReg !== 0) {
-        const updatedImportRows = {};
-        for (const [dKey, rData] of Object.entries(targetAcc.importedLedgerRows)) {
-          if (!rData || typeof rData !== 'object') {
-            updatedImportRows[dKey] = rData;
-            continue;
-          }
-          if (dKey === firstDate) {
-            updatedImportRows[dKey] = {
-              ...rData,
-              regBeg: newStartingBalance,
-              totalBeg: Math.round((newStartingBalance + extraBal) * 100) / 100,
-              regEnding: Math.round(((rData.regEnding ?? newStartingBalance) + deltaReg) * 100) / 100,
-              totalEnding: Math.round((((rData.regEnding ?? newStartingBalance) + deltaReg) + (rData.extraEnding ?? extraBal)) * 100) / 100
-            };
-          } else {
-            const nextRegBeg = rData.regBeg !== undefined ? Math.round((rData.regBeg + deltaReg) * 100) / 100 : rData.regBeg;
-            const nextRegEnd = rData.regEnding !== undefined ? Math.round((rData.regEnding + deltaReg) * 100) / 100 : rData.regEnding;
-            updatedImportRows[dKey] = {
-              ...rData,
-              regBeg: nextRegBeg,
-              totalBeg: (nextRegBeg !== undefined && rData.extraBeg !== undefined) ? Math.round((nextRegBeg + rData.extraBeg) * 100) / 100 : rData.totalBeg,
-              regEnding: nextRegEnd,
-              totalEnding: (nextRegEnd !== undefined && rData.extraEnding !== undefined) ? Math.round((nextRegEnd + rData.extraEnding) * 100) / 100 : rData.totalEnding
-            };
-          }
-        }
-        patches.importedLedgerRows = updatedImportRows;
-      }
-    }
+    const newTotal = parseMoney(newTotalVal, 0);
+    const extraBal = targetAcc.enableExtraSavings !== false ? parseMoney(targetAcc.extraStartingBalance, 0) : 0;
+    const newStartingBalance = extraBal > 0 ? round2(newTotal - extraBal) : round2(newTotal);
+    const patches = buildAccountStartingBalancePatch(targetAcc, { startingBalance: newStartingBalance });
 
     updateAccount(accId, patches);
   }, [budget.accounts, updateAccount]);

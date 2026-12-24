@@ -30,7 +30,7 @@ import { ColumnHeaderHoverTooltip } from './ColumnHeaderHoverTooltip';
 
 import { fmtMoney, fmtNum, fmtGrid, fmtDebit, fmtSignedMoney, round2, parseMoney, formatSafeLabel } from '../utils/formatters';
 import { isBillDueInMonth, isPersonDepositDay, effectiveDueDay, getPersonDepositAmountForAccount, getPersonExtraSavingsDepositAmountForAccount } from '../utils/paydayUtils';
-import { allocateEarnerCredit, computeEffectiveLockBoundary } from '../utils/ledgerEngine';
+import { allocateEarnerCredit, computeEffectiveLockBoundary, applyBucketRoutingAndSpillover, buildAccountStartingBalancePatch } from '../utils/ledgerEngine';
 import { logTransaction, logMatrix, logLedger } from '../utils/logger';
 
 import {
@@ -703,71 +703,24 @@ function DailySpreadsheetMatrix() {
     });
 
     const isoDate = `${row.year}-${String(row.month + 1).padStart(2, '0')}-${String(row.day).padStart(2, '0')}`;
-    const patches = {
+    const currentReg = parseMoney(targetAcc.startingBalance, 0);
+    const currentExtra = parseMoney(targetAcc.extraStartingBalance, 0);
+    const deltaReg = round2(newStartingBalance - currentReg);
+    const deltaExtra = round2(newExtraStartingBalance - currentExtra);
+    const patches = buildAccountStartingBalancePatch(targetAcc, {
       startingBalance: newStartingBalance,
       extraStartingBalance: newExtraStartingBalance,
-      startDate: isoDate,
-      balanceAsOfDate: isoDate
-    };
-
-    // If account has importedLedgerRows, synchronize all entries with the new baseline
-    if (targetAcc.importedLedgerRows && typeof targetAcc.importedLedgerRows === 'object') {
-      const dates = Object.keys(targetAcc.importedLedgerRows).sort();
-      const firstDate = dates[0];
-      const firstRow = firstDate ? targetAcc.importedLedgerRows[firstDate] : null;
-      // Calculate delta relative to what was originally in the imported sheet (or previous starting balance)
-      const currentReg = parseFloat(targetAcc.startingBalance) || 0;
-      const currentExtra = parseFloat(targetAcc.extraStartingBalance) || 0;
-      const deltaReg = round2(newStartingBalance - currentReg);
-      const deltaExtra = round2(newExtraStartingBalance - currentExtra);
-
-      const updatedImportRows = {};
-      for (const [dKey, rData] of Object.entries(targetAcc.importedLedgerRows)) {
-        if (!rData || typeof rData !== 'object') {
-          updatedImportRows[dKey] = rData;
-          continue;
-        }
-        if (dKey === firstDate) {
-          const updatedFirstRow = {
-            ...rData,
-            regBeg: newStartingBalance,
-            extraBeg: newExtraStartingBalance,
-            totalBeg: round2(newStartingBalance + newExtraStartingBalance),
-            regEnding: round2((rData.regEnding ?? newStartingBalance) + deltaReg),
-            extraEnding: round2((rData.extraEnding ?? newExtraStartingBalance) + deltaExtra),
-            totalEnding: round2(((rData.regEnding ?? newStartingBalance) + deltaReg) + (targetAcc.enableExtraSavings !== false ? ((rData.extraEnding ?? newExtraStartingBalance) + deltaExtra) : 0))
-          };
-          updatedImportRows[dKey] = updatedFirstRow;
-        } else {
-          // For all subsequent dates, shift by deltaReg and deltaExtra
-          const nextRegBeg = rData.regBeg !== undefined ? round2(rData.regBeg + deltaReg) : rData.regBeg;
-          const nextExtraBeg = rData.extraBeg !== undefined ? round2(rData.extraBeg + deltaExtra) : rData.extraBeg;
-          const nextRegEnd = rData.regEnding !== undefined ? round2(rData.regEnding + deltaReg) : rData.regEnding;
-          const nextExtraEnd = rData.extraEnding !== undefined ? round2(rData.extraEnding + deltaExtra) : rData.extraEnding;
-          updatedImportRows[dKey] = {
-            ...rData,
-            regBeg: nextRegBeg,
-            extraBeg: nextExtraBeg,
-            totalBeg: (nextRegBeg !== undefined && nextExtraBeg !== undefined) ? round2(nextRegBeg + nextExtraBeg) : rData.totalBeg,
-            regEnding: nextRegEnd,
-            extraEnding: nextExtraEnd,
-            totalEnding: (nextRegEnd !== undefined && nextExtraEnd !== undefined) ? round2(nextRegEnd + nextExtraEnd) : rData.totalEnding
-          };
-        }
-      }
-      patches.importedLedgerRows = updatedImportRows;
-    }
+      startDate: isoDate
+    });
 
     // Also synchronize reg_ending in dailyMatrix if custom ending exists on that start row
     const existingCustomReg = getDailyMatrixCell(selectedAccountId, row.monthKey, row.day, 'reg_ending');
     if (existingCustomReg !== undefined && existingCustomReg !== null && existingCustomReg !== '') {
-      const deltaReg = newStartingBalance - (parseFloat(targetAcc.startingBalance) || 0);
-      updateDailyMatrixCell(selectedAccountId, row.monthKey, row.day, 'reg_ending', round2(parseFloat(existingCustomReg) + deltaReg));
+      updateDailyMatrixCell(selectedAccountId, row.monthKey, row.day, 'reg_ending', round2(parseMoney(existingCustomReg, 0) + deltaReg));
     }
     const existingCustomExtra = getDailyMatrixCell(selectedAccountId, row.monthKey, row.day, 'extra_ending');
     if (existingCustomExtra !== undefined && existingCustomExtra !== null && existingCustomExtra !== '') {
-      const deltaExtra = newExtraStartingBalance - (parseFloat(targetAcc.extraStartingBalance) || 0);
-      updateDailyMatrixCell(selectedAccountId, row.monthKey, row.day, 'extra_ending', round2(parseFloat(existingCustomExtra) + deltaExtra));
+      updateDailyMatrixCell(selectedAccountId, row.monthKey, row.day, 'extra_ending', round2(parseMoney(existingCustomExtra, 0) + deltaExtra));
     }
 
     updateAccount(selectedAccountId, patches);
@@ -1144,19 +1097,23 @@ function DailySpreadsheetMatrix() {
         const customOtherDesc = rawOtherDesc.replace(/^Other\s*\$?\s*\(?(.*?)\)?$/i, '$1').trim();
 
         // Ending formula: Interest routes to Reg; Other routes to Extra (falls back to Reg if Extra is disabled).
-        // Never replace calculated ending with stored bank ending values.
-        let regEnding = round2(runningRegBeg + totalRegCredits - totalDayBills + interestAmt + (showExtraColumns ? 0 : otherAmt));
-        let extraEnding = showExtraColumns ? round2(runningExtraBeg + dayExtraAdd + otherAmt) : 0;
-        if (extraEnding < 0 && regEnding > 0) {
-          const transfer = Math.min(regEnding, -extraEnding);
-          extraEnding = round2(extraEnding + transfer);
-          regEnding = round2(regEnding - transfer);
-        } else if (regEnding < 0 && extraEnding > 0) {
-          const transfer = Math.min(extraEnding, -regEnding);
-          regEnding = round2(regEnding + transfer);
-          extraEnding = round2(extraEnding - transfer);
-        }
-        const totalEnd = round2(regEnding + (showExtraColumns ? extraEnding : 0));
+        // Bidirectional spillover keeps Extra >= 0 when Reg > 0 and covers Reg shortfalls from Extra.
+        const {
+          regEnding,
+          extraEnding,
+          totalEnd,
+          spilloverToReg,
+          spilloverToExtra
+        } = applyBucketRoutingAndSpillover({
+          runningReg: runningRegBeg,
+          runningExtra: runningExtraBeg,
+          regCredits: totalRegCredits,
+          dayBills: totalDayBills,
+          interestAmt,
+          extraAdd: dayExtraAdd,
+          otherAmt,
+          showExtra: showExtraColumns
+        });
         const isHistoricalLock = isLockedDay;
         const totalBeg = round2(runningRegBeg + (showExtraColumns ? runningExtraBeg : 0));
 
@@ -1193,6 +1150,8 @@ function DailySpreadsheetMatrix() {
           regEnding,
           extraEnding,
           totalEnd,
+          spilloverToReg,
+          spilloverToExtra,
           reg: regEnding,
           extra: extraEnding,
           total: totalEnd,
@@ -2190,7 +2149,7 @@ function DailySpreadsheetMatrix() {
                   )}
                 </th>
               ))}
-              <th className="px-1.5 h-10 text-right min-w-[65px] text-amber-300 bg-slate-900 align-middle sticky top-[24px] z-20 border-b border-slate-700 border-r border-slate-800 font-bold">
+              <th className="px-1.5 h-10 text-right min-w-[65px] text-amber-300 bg-slate-900 align-middle sticky top-[24px] z-20 border-b border-slate-700 border-r border-slate-800 font-bold" title="Other credits/debits (routes to Extra; excess debits spill into Reg when Reg > 0).">
                 <span className="block text-[11px] leading-tight">Other<br/>$</span>
               </th>
               <th className="px-2 h-10 text-left min-w-[120px] text-amber-300/80 bg-slate-900 border-r border-slate-800 align-middle sticky top-[24px] z-20 border-b border-slate-700 font-semibold">
@@ -2551,9 +2510,18 @@ function DailySpreadsheetMatrix() {
                       </td>
 
                       {/* Regular Ending Balance (Pure calculated value) */}
-                      <td className={`p-1 text-right border-r border-slate-700 min-w-[76px] ${
-                        isSelected && !row.isToday ? 'bg-blue-950/40 text-blue-100' : (row.regEnding < 0 ? 'text-rose-400' : 'text-slate-200')
-                      }`}>
+                      <td
+                        className={`p-1 text-right border-r border-slate-700 min-w-[76px] ${
+                          isSelected && !row.isToday ? 'bg-blue-950/40 text-blue-100' : (row.regEnding < 0 ? 'text-rose-400' : 'text-slate-200')
+                        }`}
+                        title={
+                          row.spilloverToReg > 0
+                            ? `Includes ${fmtMoney(row.spilloverToReg)} spillover from Extra`
+                            : row.spilloverToExtra > 0
+                              ? `${fmtMoney(row.spilloverToExtra)} spilled to Extra`
+                              : undefined
+                        }
+                      >
                         <span
                           className={`font-mono text-[10px] font-bold block ${
                             isSelected && !row.isToday
@@ -2569,9 +2537,18 @@ function DailySpreadsheetMatrix() {
 
                       {/* Extra Ending Balance (Pure calculated value) */}
                       {showExtraColumns && (
-                        <td className={`p-1 text-right border-r border-slate-800/80 min-w-[72px] ${
-                          isSelected && !row.isToday ? 'bg-blue-950/40 text-blue-100' : (row.extraEnding < 0 ? 'text-rose-400' : 'text-slate-300')
-                        }`}>
+                        <td
+                          className={`p-1 text-right border-r border-slate-800/80 min-w-[72px] ${
+                            isSelected && !row.isToday ? 'bg-blue-950/40 text-blue-100' : (row.extraEnding < 0 ? 'text-rose-400' : 'text-slate-300')
+                          }`}
+                          title={
+                            row.spilloverToExtra > 0
+                              ? `Includes ${fmtMoney(row.spilloverToExtra)} spillover from Reg`
+                              : row.spilloverToReg > 0
+                                ? `${fmtMoney(row.spilloverToReg)} spilled to Reg`
+                                : undefined
+                          }
+                        >
                           <span
                             className={`font-mono text-[10px] block ${
                               isSelected && !row.isToday

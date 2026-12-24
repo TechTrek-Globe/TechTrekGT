@@ -8,8 +8,8 @@ import {
   CheckCircle2,
   AlertTriangle
 } from 'lucide-react';
-import { fmtMoney } from '../utils/formatters';
-import { getAccountSaveExtraPersonPortion } from '../utils/paydayUtils';
+import { fmtMoney, round2, parseMoney } from '../utils/formatters';
+import { getAccountSaveExtraPersonPortion, toMonthlyBudgetAmount, toPerPaycheckBudgetAmount } from '../utils/paydayUtils';
 
 // Account Funding & Transfer Breakdown Component
 export function AccountTransferSummary() {
@@ -81,32 +81,18 @@ export function AccountTransferSummary() {
         let rawPortion;
         if (basisMode === 'direct_deposit' || (basisMode === 'auto' && isExplicit)) {
           const perPaycheckDeposit = getPersonDepositAmountForAccount(p, acc.id, budget);
-          if (mode === 'paycheck') {
-            rawPortion = perPaycheckDeposit;
-          } else {
-            if (p.payFrequency === 'bi-weekly') {
-              rawPortion = (perPaycheckDeposit * 26) / 12;
-            } else if (p.payFrequency === 'weekly') {
-              rawPortion = (perPaycheckDeposit * 52) / 12;
-            } else if (p.payFrequency === 'semi-monthly') {
-              rawPortion = perPaycheckDeposit * 2;
-            } else {
-              rawPortion = perPaycheckDeposit;
-            }
-          }
+          rawPortion = mode === 'paycheck'
+            ? perPaycheckDeposit
+            : toMonthlyBudgetAmount(perPaycheckDeposit, p.payFrequency);
         } else {
           const extraPortion = getAccountSaveExtraPersonPortion(acc, p, budget);
-          const monthlyPortion = accountBills.reduce((sum, b) => sum + getBillPersonMonthlyPortion(b, p.id), 0) + extraPortion;
+          const monthlyPortion = round2(accountBills.reduce((sum, b) => round2(sum + getBillPersonMonthlyPortion(b, p.id)), 0) + extraPortion);
           rawPortion = mode === 'paycheck'
-            ? (p.payFrequency === 'weekly'
-                ? (monthlyPortion * 12) / 52
-                : p.payFrequency === 'bi-weekly'
-                  ? monthlyPortion / 2
-                  : monthlyPortion / 2)
+            ? toPerPaycheckBudgetAmount(monthlyPortion, p.payFrequency)
             : monthlyPortion;
         }
   
-        earnerPortions[p.id] = Math.round(rawPortion * 100) / 100;
+        earnerPortions[p.id] = round2(parseMoney(rawPortion, 0));
       });
   
       const currentBalObj = getCalculatedBalanceAsOf(acc.id, new Date());

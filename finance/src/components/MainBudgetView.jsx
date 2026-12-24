@@ -2,7 +2,8 @@ import React, { useState } from 'react';
 import { useBudgetMetadata } from '../context/BudgetContext';
 import { ReceiptText, Plus, Filter } from 'lucide-react';
 import { InlineEdit } from './InlineEdit';
-import { formatBillDueMonths } from '../utils/paydayUtils';
+import { formatBillDueMonths, toPerPaycheckBudgetAmount } from '../utils/paydayUtils';
+import { round2 } from '../utils/formatters';
 
 export function MainBudgetView({ onNavigateView }) {
   const {
@@ -75,7 +76,7 @@ export function MainBudgetView({ onNavigateView }) {
       {displayedAccounts.map((/** @type {any} */ account) => {
         const accountBills = budget.bills.filter((/** @type {any} */ b) => b.accountId === account.id && !b.isArchived);
         if (accountBills.length === 0 && selectedAccountId === 'all') return null;
-        const accountTotal = accountBills.reduce((/** @type {number} */ sum, /** @type {any} */ b) => sum + getBillMonthlyCost(b), 0);
+        const accountTotal = round2(accountBills.reduce((/** @type {number} */ sum, /** @type {any} */ b) => round2(sum + getBillMonthlyCost(b)), 0));
 
         const accountPeople = (account.enabledEarners && Array.isArray(account.enabledEarners) && account.enabledEarners.length > 0)
           ? budget.people.filter((/** @type {any} */ p) => account.enabledEarners.includes(p.id))
@@ -101,7 +102,7 @@ export function MainBudgetView({ onNavigateView }) {
                   <tr>
                     <th className="p-3.5 sticky top-0 z-30 bg-slate-950 border-t-2 border-b-2 border-l-2 border-r border-amber-400 border-r-slate-800/80 rounded-l-lg text-left text-slate-200">Bill Name</th>
                     <th className="p-3.5 sticky top-0 z-30 bg-slate-950 border-t-2 border-b-2 border-r border-amber-400 border-r-slate-800/80 text-right text-slate-200">Monthly Amount</th>
-                    <th className="p-3.5 sticky top-0 z-30 bg-slate-950 border-t-2 border-b-2 border-r border-amber-400 border-r-slate-800/80 text-right text-slate-200">Bi-Weekly (Per Pay)</th>
+                    <th className="p-3.5 sticky top-0 z-30 bg-slate-950 border-t-2 border-b-2 border-r border-amber-400 border-r-slate-800/80 text-right text-slate-200" title="Baseline 2 paychecks/month (Monthly / 2)">Bi-Weekly (Per Pay)</th>
                     {accountPeople.map((/** @type {any} */ p) => (
                       <th key={p.id} className="p-3.5 sticky top-0 z-30 bg-slate-950 border-t-2 border-b-2 border-r border-amber-400 border-r-slate-800/80 text-right text-emerald-300">{p.name.split(' ')[0]} Portion</th>
                     ))}
@@ -120,8 +121,8 @@ export function MainBudgetView({ onNavigateView }) {
                     </tr>
                   ) : (
                     accountBills.map((/** @type {any} */ bill) => {
-                      const monthlyCost  = getBillMonthlyCost(bill);
-                      const biWeeklyCost = monthlyCost / 2;
+                      const monthlyCost  = round2(getBillMonthlyCost(bill));
+                      const biWeeklyCost = toPerPaycheckBudgetAmount(monthlyCost, 'bi-weekly');
 
                       return (
                         <tr key={bill.id} className="hover:bg-slate-900/40 transition-colors group/row">
@@ -195,7 +196,7 @@ export function MainBudgetView({ onNavigateView }) {
                               type="text"
                               onCommit={(/** @type {string} */ v) => updateBill(bill.id, { paymentNotes: v, paymentSource: v })}
                               className="text-slate-300 text-xs justify-start text-left pr-4"
-                              displayFn={(/** @type {string} */ v) => v || '—'}
+                              displayFn={(/** @type {string} */ v) => v || '-'}
                             />
                           </td>
 
@@ -218,7 +219,7 @@ export function MainBudgetView({ onNavigateView }) {
                               type="text"
                               onCommit={(/** @type {string} */ v) => updateBill(bill.id, { notes: v })}
                               className="text-slate-500 italic max-w-xs truncate text-xs justify-start text-left pr-4"
-                              displayFn={(/** @type {string} */ v) => v || '—'}
+                              displayFn={(/** @type {string} */ v) => v || '-'}
                             />
                           </td>
                         </tr>
@@ -230,9 +231,9 @@ export function MainBudgetView({ onNavigateView }) {
                   <tr>
                     <td className="p-3.5 text-left text-slate-400 border-t-2 border-slate-700 border-r border-r-slate-800/80">Account Subtotal</td>
                     <td className="p-3.5 text-right font-mono text-rose-400 border-t-2 border-slate-700 border-r border-r-slate-800/80">${accountTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
-                    <td className="p-3.5 text-right font-mono text-blue-400 border-t-2 border-slate-700 border-r border-r-slate-800/80">${(accountTotal / 2).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+                    <td className="p-3.5 text-right font-mono text-blue-400 border-t-2 border-slate-700 border-r border-r-slate-800/80">${toPerPaycheckBudgetAmount(accountTotal, 'bi-weekly').toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                     {accountPeople.map((/** @type {any} */ p) => {
-                      const pTotal = accountBills.reduce((/** @type {number} */ s, /** @type {any} */ b) => s + getBillPersonMonthlyPortion(b, p.id), 0);
+                      const pTotal = round2(accountBills.reduce((/** @type {number} */ s, /** @type {any} */ b) => round2(s + getBillPersonMonthlyPortion(b, p.id)), 0));
                       return (
                         <td key={p.id} className="p-3.5 text-right font-mono text-purple-300 border-t-2 border-slate-700 border-r border-r-slate-800/80">${pTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
                       );

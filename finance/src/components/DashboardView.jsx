@@ -2,7 +2,7 @@ import React, { useState, useMemo, useEffect } from 'react';
 import { useBudget } from '../context/BudgetContext';
 import { InlineEdit } from './InlineEdit';
 import { AccountTransferSummary } from './AccountTransferSummary';
-import { getPersonDepositAmountForAccount } from '../utils/paydayUtils';
+import { getPersonDepositAmountForAccount, toMonthlyBudgetAmount, toPerPaycheckBudgetAmount } from '../utils/paydayUtils';
 import {
   DollarSign,
   TrendingUp,
@@ -862,17 +862,14 @@ export function DashboardView() {
           const hasAllocations = hasLegacyAllocations || hasFundingGoals;
 
           if (hasAllocations) {
-            const perPaycheck = (budget?.accounts || []).reduce(
-              (s, acc) => s + getPersonDepositAmountForAccount(p, acc.id, budget), 0
-            );
-            if (p.payFrequency === 'semi-monthly') return sum + perPaycheck * 2;
-            if (p.payFrequency === 'bi-weekly') return sum + (perPaycheck * 26) / 12;
-            if (p.payFrequency === 'weekly') return sum + (perPaycheck * 52) / 12;
-            return sum + perPaycheck;
+            const perPaycheck = round2((budget?.accounts || []).reduce(
+              (s, acc) => round2(s + getPersonDepositAmountForAccount(p, acc.id, budget)), 0
+            ));
+            return round2(sum + toMonthlyBudgetAmount(perPaycheck, p.payFrequency));
           }
-          return sum + getPersonMonthlyTotal(p.id);
+          return round2(sum + getPersonMonthlyTotal(p.id));
         }, 0);
-        const totalSurplusMonthly = totalNetMonthly - totalTargetMonthly;
+        const totalSurplusMonthly = round2(totalNetMonthly - totalTargetMonthly);
 
         return (
           <div className="space-y-3">
@@ -989,13 +986,10 @@ export function DashboardView() {
                 const perPaycheckBill = getPersonPerPaycheckTotal(p.id);
                 const pctOfNet = monthlyInc > 0 ? (billPortionSum / monthlyInc) * 100 : 0;
 
-                const totalPerPaycheckDeposit = (budget?.accounts || []).reduce((sum, acc) => {
-                  return sum + getPersonDepositAmountForAccount(p, acc.id, budget);
-                }, 0);
-                let totalMonthlyDeposit = totalPerPaycheckDeposit;
-                if (p.payFrequency === 'semi-monthly') totalMonthlyDeposit = totalPerPaycheckDeposit * 2;
-                else if (p.payFrequency === 'bi-weekly') totalMonthlyDeposit = (totalPerPaycheckDeposit * 26) / 12;
-                else if (p.payFrequency === 'weekly') totalMonthlyDeposit = (totalPerPaycheckDeposit * 52) / 12;
+                const totalPerPaycheckDeposit = round2((budget?.accounts || []).reduce((sum, acc) => {
+                  return round2(sum + getPersonDepositAmountForAccount(p, acc.id, budget));
+                }, 0));
+                const totalMonthlyDeposit = toMonthlyBudgetAmount(totalPerPaycheckDeposit, p.payFrequency);
 
                 return (
                   <div key={p.id} className="p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2.5 text-xs">
@@ -1012,7 +1006,18 @@ export function DashboardView() {
                         <span className="text-slate-200 font-bold">{fmtMoney(p.netPerPay || 0)}</span>
                       </div>
                       <div>
-                        <span className="text-slate-500 block font-sans">Monthly Net:</span>
+                        <span
+                          className="text-slate-500 block font-sans"
+                          title={
+                            p.payFrequency === 'bi-weekly'
+                              ? 'Annualized average (Net / Pay × 26 ÷ 12)'
+                              : p.payFrequency === 'weekly'
+                                ? 'Annualized average (Net / Pay × 52 ÷ 12)'
+                                : undefined
+                          }
+                        >
+                          Monthly Net{(p.payFrequency === 'bi-weekly' || p.payFrequency === 'weekly') ? ' (avg)' : ''}:
+                        </span>
                         <span className="text-emerald-400 font-bold">{fmtMoney(monthlyInc)}</span>
                       </div>
                     </div>
@@ -1037,10 +1042,7 @@ export function DashboardView() {
                             const extraBufferAmt = getPersonExtraSavingsDepositAmountForAccount(p, acc.id, budget);
                             const isRemaining = rawVal === 'remaining';
 
-                            let monthlyAccDeposit = depositAmt;
-                            if (p.payFrequency === 'semi-monthly') monthlyAccDeposit = depositAmt * 2;
-                            else if (p.payFrequency === 'bi-weekly') monthlyAccDeposit = (depositAmt * 26) / 12;
-                            else if (p.payFrequency === 'weekly') monthlyAccDeposit = (depositAmt * 52) / 12;
+                            const monthlyAccDeposit = toMonthlyBudgetAmount(depositAmt, p.payFrequency);
 
                             return (
                               <div key={acc.id} className="flex items-center justify-between text-slate-300">
@@ -1195,14 +1197,7 @@ export function DashboardView() {
                       const tooltipKey = `${group.label}___${pName}`;
                       const isPinned = pinnedSplitTooltip === tooltipKey;
                       
-                      let perPaycheckAmt = portionAmt;
-                      if (person?.payFrequency === 'semi-monthly') {
-                        perPaycheckAmt = portionAmt / 2;
-                      } else if (person?.payFrequency === 'bi-weekly') {
-                        perPaycheckAmt = (portionAmt * 12) / 26;
-                      } else if (person?.payFrequency === 'weekly') {
-                        perPaycheckAmt = (portionAmt * 12) / 52;
-                      }
+                      const perPaycheckAmt = toPerPaycheckBudgetAmount(portionAmt, person?.payFrequency || 'monthly');
 
                       return (
                         <div

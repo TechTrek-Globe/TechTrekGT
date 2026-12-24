@@ -49,30 +49,70 @@ export function TurnstileWidget({ siteKey, onVerify, onExpire, onError, classNam
     } else {
       const scriptId = 'cf-turnstile-script';
       let script = document.getElementById(scriptId);
+      let checkInterval = null;
+      let loadTimeout = null;
+      let errorReported = false;
+
+      const clearLoadTimers = () => {
+        if (checkInterval) {
+          clearInterval(checkInterval);
+          checkInterval = null;
+        }
+        if (loadTimeout) {
+          clearTimeout(loadTimeout);
+          loadTimeout = null;
+        }
+      };
+
+      const reportLoadError = () => {
+        if (!isMounted || errorReported) return;
+        errorReported = true;
+        clearLoadTimers();
+        if (onError) onError();
+      };
+
+      const handleScriptLoad = () => {
+        if (!isMounted) return;
+        if (window.turnstile) {
+          clearLoadTimers();
+          renderWidget();
+        }
+      };
+
       if (!script) {
         script = document.createElement('script');
         script.id = scriptId;
         script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit';
         script.async = true;
         script.defer = true;
+        script.addEventListener('load', handleScriptLoad);
+        script.addEventListener('error', reportLoadError);
         document.head.appendChild(script);
+      } else {
+        script.addEventListener('load', handleScriptLoad);
+        script.addEventListener('error', reportLoadError);
       }
 
-      const checkInterval = setInterval(() => {
+      checkInterval = setInterval(() => {
         if (window.turnstile) {
-          clearInterval(checkInterval);
+          clearLoadTimers();
           renderWidget();
         }
       }, 100);
 
-      const timeout = setTimeout(() => {
-        clearInterval(checkInterval);
+      loadTimeout = setTimeout(() => {
+        if (!window.turnstile) {
+          reportLoadError();
+        } else {
+          clearLoadTimers();
+        }
       }, 5000);
 
       return () => {
         isMounted = false;
-        clearInterval(checkInterval);
-        clearTimeout(timeout);
+        clearLoadTimers();
+        script.removeEventListener('load', handleScriptLoad);
+        script.removeEventListener('error', reportLoadError);
         if (widgetIdRef.current && window.turnstile) {
           try {
             window.turnstile.remove(widgetIdRef.current);

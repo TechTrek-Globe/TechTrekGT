@@ -6,7 +6,19 @@
  *
  * This is dependency-free of xlsx/DOM: imports only ledgerEngine.js + formatters.js + interestClassifier.js.
  */
-import { calculateRunningBalanceAsOf, computeEffectiveLockBoundary } from './ledgerEngine.js';
+import {
+  calculateRunningBalanceAsOf,
+  computeEffectiveLockBoundary,
+  allocateEarnerCredit,
+  applyBucketRoutingAndSpillover,
+  isActiveTransaction
+} from './ledgerEngine.js';
+import {
+  getPersonDepositAmountForAccount,
+  getPersonExtraSavingsDepositAmountForAccount,
+  effectiveDueDay,
+  isBillDueInMonth
+} from './paydayUtils.js';
 import { round2, parseMoney } from './formatters.js';
 import { dollarsToCents } from './interestClassifier.js';
 
@@ -94,7 +106,7 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
 
   const today = (typeof todayStr === 'string' && ISO_RE.test(todayStr)) ? todayStr : localTodayIso();
   const showExtra = targetAcc.enableExtraSavings !== false;
-  const transactions = budget.transactions || [];
+  const transactions = (budget.transactions || []).filter(isActiveTransaction);
   const lineItems = budget.lineItems || [];
 
   const lockBoundary = computeEffectiveLockBoundary({
@@ -103,6 +115,38 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
     dailyMatrix,
     todayStr: today
   });
+
+  const effectiveStartDateStr = targetAcc.balanceAsOfDate || targetAcc.startDate || '2024-01-01';
+  const startDateObj = parseIso(effectiveStartDateStr) || new Date(2024, 0, 1);
+  const allAccTxnDates = transactions
+    .filter(t => t.accountId === accountId && t.date)
+    .map(t => t.date)
+    .sort();
+  const earliestTxnDate = allAccTxnDates.length > 0 ? parseIso(allAccTxnDates[0]) : null;
+  let simulationStartDate = startDateObj;
+  if (earliestTxnDate && earliestTxnDate < simulationStartDate) {
+    simulationStartDate = earliestTxnDate;
+  }
+
+  const allPeople = budget.people || [];
+  const people = (targetAcc.enabledEarners && Array.isArray(targetAcc.enabledEarners) && targetAcc.enabledEarners.length > 0)
+    ? allPeople.filter(p => targetAcc.enabledEarners.includes(p.id))
+    : allPeople;
+  const bills = (budget.bills || []).filter(b => b.accountId === accountId);
+
+  const earnerPlanCache = new Map();
+  people.forEach(p => {
+    const planDep = round2(getPersonDepositAmountForAccount(p, accountId, budget));
+    const planExtra = planDep > 0 ? round2(getPersonExtraSavingsDepositAmountForAccount(p, accountId, budget)) : 0;
+    earnerPlanCache.set(p.id, { planDeposit: planDep, planExtra });
+  });
+
+  const lineItemsMap = new Map();
+  for (const li of lineItems) {
+    if (li && li.billId && li.monthKey) {
+      lineItemsMap.set(`${li.billId}_${li.monthKey}`, li.actualAmount);
+    }
+  }
 
   const initial = calculateRunningBalanceAsOf({
     targetAccountId: accountId,
@@ -132,17 +176,6 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
     const iso = fmtIso(cur);
     const mKey = `${y}-${pad(m + 1)}`;
 
-    const endBal = calculateRunningBalanceAsOf({
-      targetAccountId: accountId,
-      targetDate: iso,
-      metadataState: budget,
-      dailyMatrix,
-      transactions,
-      lineItems,
-      detailed: true,
-      todayStr: today
-    });
-
     const isLocked = Boolean(lockBoundary.isImportMode && lockBoundary.effectiveLockEnd && iso <= lockBoundary.effectiveLockEnd);
 
     const interestVal = dailyMatrix[buildEntryId(accountId, mKey, d, 'interest_amount')];
@@ -151,12 +184,90 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
     const otherDesc = dailyMatrix[buildEntryId(accountId, mKey, d, 'other_desc')] || '';
     const otherCreditDesc = dailyMatrix[buildEntryId(accountId, mKey, d, 'other_credit_desc')] || '';
 
-    const interestCents = dollarsToCents(interestVal);
-    const otherCents = dollarsToCents(round2(parseMoney(otherVal, 0) + parseMoney(otherCreditVal, 0)));
+    const dayInterest = (interestVal !== undefined && interestVal !== null && interestVal !== '') ? parseMoney(interestVal, 0) : 0;
+    const dayOther = (otherVal !== undefined && otherVal !== null && otherVal !== '') ? parseMoney(otherVal, 0) : 0;
+    const dayOtherCredit = (otherCreditVal !== undefined && otherCreditVal !== null && otherCreditVal !== '') ? parseMoney(otherCreditVal, 0) : 0;
+    const netOther = round2(dayOther + dayOtherCredit);
 
-    const regEnd = round2(endBal.reg || 0);
-    const extraEnd = showExtra ? round2(endBal.extra || 0) : 0;
-    const totalEnd = round2(endBal.total || 0);
+    let regEnd;
+    let extraEnd;
+    let totalEnd;
+    let spilloverToReg = 0;
+    let spilloverToExtra = 0;
+
+    if (cur < simulationStartDate) {
+      const preBal = calculateRunningBalanceAsOf({
+        targetAccountId: accountId,
+        targetDate: iso,
+        metadataState: budget,
+        dailyMatrix,
+        transactions,
+        lineItems,
+        detailed: true,
+        todayStr: today
+      });
+      regEnd = round2(preBal.reg || 0);
+      extraEnd = showExtra ? round2(preBal.extra || 0) : 0;
+      totalEnd = round2(preBal.total || 0);
+    } else {
+      if (cur.getTime() === simulationStartDate.getTime()) {
+        prevReg = parseMoney(targetAcc.startingBalance, 0);
+        prevExtra = showExtra ? parseMoney(targetAcc.extraStartingBalance, 0) : 0;
+        prevTotal = round2(prevReg + (showExtra ? prevExtra : 0));
+      }
+
+      let dayCredits = 0;
+      let dayExtraCredits = 0;
+      people.forEach(p => {
+        const plan = earnerPlanCache.get(p.id);
+        const alloc = allocateEarnerCredit(p, accountId, y, m, d, budget, dailyMatrix, {
+          isLockedDay: isLocked,
+          planDeposit: plan?.planDeposit,
+          planExtra: plan?.planExtra
+        });
+        dayCredits = round2(dayCredits + alloc.earnerReg);
+        dayExtraCredits = round2(dayExtraCredits + alloc.earnerExtra);
+      });
+
+      let dayBills = 0;
+      bills.forEach(b => {
+        const bVal = dailyMatrix[`${accountId}_${mKey}_${d}_bill_${b.id}`];
+        let amt = 0;
+        const expectedBillAmt = round2(b.amount, 0);
+        if (bVal !== undefined && bVal !== null && bVal !== '') {
+          amt = parseMoney(bVal, 0);
+        } else if (!isLocked) {
+          const actualAmt = lineItemsMap.has(`${b.id}_${mKey}`) ? lineItemsMap.get(`${b.id}_${mKey}`) : null;
+          if (actualAmt !== null && effectiveDueDay(b, y, m) === d && isBillDueInMonth(b, m, true)) {
+            amt = parseMoney(actualAmt, 0);
+          } else if (actualAmt !== null) {
+            amt = 0;
+          } else if (!b.isArchived && effectiveDueDay(b, y, m) === d && isBillDueInMonth(b, m, true)) {
+            amt = expectedBillAmt;
+          }
+        }
+        dayBills = round2(dayBills + amt);
+      });
+
+      const routed = applyBucketRoutingAndSpillover({
+        runningReg: prevReg,
+        runningExtra: prevExtra,
+        regCredits: dayCredits,
+        dayBills,
+        interestAmt: dayInterest,
+        extraAdd: dayExtraCredits,
+        otherAmt: netOther,
+        showExtra
+      });
+      regEnd = round2(routed.regEnding || 0);
+      extraEnd = showExtra ? round2(routed.extraEnding || 0) : 0;
+      totalEnd = round2(routed.totalEnd || 0);
+      spilloverToReg = routed.spilloverToReg || 0;
+      spilloverToExtra = routed.spilloverToExtra || 0;
+    }
+
+    const interestCents = dollarsToCents(interestVal);
+    const otherCents = dollarsToCents(netOther);
     const sumEnd = round2(regEnd + extraEnd);
     const centDiff = Math.round((totalEnd - sumEnd) * 100);
 
@@ -184,6 +295,8 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
       extra_beg_cents: showExtra ? dollarsToCents(prevExtra) : 0,
       interest_cents: interestCents,
       other_cents: otherCents,
+      spillover_to_reg_cents: dollarsToCents(spilloverToReg),
+      spillover_to_extra_cents: dollarsToCents(spilloverToExtra),
       total_end_cents: dollarsToCents(totalEnd),
       reg_end_cents: dollarsToCents(regEnd),
       extra_end_cents: showExtra ? dollarsToCents(extraEnd) : 0,
@@ -218,6 +331,8 @@ export function sumMonthlyTotals(rows) {
     extra_beg_cents: 0,
     interest_cents: 0,
     other_cents: 0,
+    spillover_to_reg_cents: 0,
+    spillover_to_extra_cents: 0,
     total_end_cents: 0,
     reg_end_cents: 0,
     extra_end_cents: 0

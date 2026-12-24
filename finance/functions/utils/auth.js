@@ -675,6 +675,10 @@ export function isMuseAuthRequest(request) {
   return Boolean(request && museAuthPayloads.has(request));
 }
 
+export function getMuseAuthPayload(request) {
+  return (request && museAuthPayloads.get(request)) || null;
+}
+
 // Verifies the JWT, then confirms token_version against cache / D1.
 // Checks short-TTL cache first to avoid repetitive D1 read round trips on frequent requests.
 // Strictly excludes password_hash and security_answer_hash from the cache (REM-13/REM-17).

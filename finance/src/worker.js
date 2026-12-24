@@ -21,6 +21,7 @@ import { handleLedgerShares } from '../functions/api/finance/ledger-shares.js';
 import {
   ensureStructuredFinanceTables,
   buildStructuredWriteStatements,
+  readExistingTransactionVersions,
   readStructuredBudget,
   parseMatrixCompositeKey
 } from '../functions/utils/structuredBudgetStore.js';
@@ -816,7 +817,8 @@ async function handleSyncBackup(context) {
     }
 
     // CAS verified and persisted. Atomically write structured relational tables
-    const structuredStatements = buildStructuredWriteStatements(env.DB, targetLedgerId, payload, dataByteLength, now);
+    const existingTxMap = await readExistingTransactionVersions(env.DB, targetLedgerId);
+    const structuredStatements = buildStructuredWriteStatements(env.DB, targetLedgerId, payload, dataByteLength, now, { existingTxMap });
     if (structuredStatements && structuredStatements.length > 0) {
       const BATCH_CHUNK_SIZE = 100;
       for (let i = 0; i < structuredStatements.length; i += BATCH_CHUNK_SIZE) {
@@ -1075,6 +1077,7 @@ async function handleSyncRestoreVersion(context) {
     const restoredBudget = parsed && parsed.budget !== undefined ? parsed.budget : parsed;
 
     await ensureStructuredFinanceTables(env.DB);
+    const existingTxMap = await readExistingTransactionVersions(env.DB, targetLedgerId);
     const restoreQueries = [
       env.DB.prepare(
         `INSERT INTO user_backups (id, data, data_byte_length, updated_at, updated_at_ms)
@@ -1085,7 +1088,7 @@ async function handleSyncRestoreVersion(context) {
            updated_at = excluded.updated_at,
            updated_at_ms = excluded.updated_at_ms`
       ).bind(targetLedgerId, versionRow.data, versionByteLength, now),
-      ...buildStructuredWriteStatements(env.DB, targetLedgerId, restoredBudget, versionByteLength, now)
+      ...buildStructuredWriteStatements(env.DB, targetLedgerId, restoredBudget, versionByteLength, now, { existingTxMap })
     ];
     await env.DB.batch(restoreQueries);
 

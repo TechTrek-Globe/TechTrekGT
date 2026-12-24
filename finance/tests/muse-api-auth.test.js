@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMockD1 } from './helpers/mockD1.js';
-import { validateMuseApiKey, resolveMuseUser } from '../functions/api/muse/auth.js';
+import { validateMuseApiKey, resolveMuseUser, setMuseAuthPayload, isMuseAuthRequest } from '../functions/api/muse/auth.js';
+import { isMuseAuthRequest as isCanonicalMuseAuthRequest, getMuseAuthPayload } from '../functions/utils/auth.js';
 
 const OWNER_ID = 'usr-muse-owner';
 const KEY = 'test-muse-secret-key';
@@ -90,4 +91,27 @@ test('MUSE auth: unconfigured (missing key secret) returns HTTP 500', async () =
   const res = await validateMuseApiKey(makeRequest({ key: KEY }), env);
   assert.equal(res.status, 'error');
   assert.equal(res.response.status, 500);
+});
+
+test('MUSE auth: case-insensitive status checks reject suspended/inactive and allow active', async () => {
+  for (const status of ['suspended', 'SUSPENDED', 'Inactive']) {
+    const db = createMockD1();
+    seedUser(db, OWNER_ID, status);
+    const res = await validateMuseApiKey(makeRequest({ key: KEY }), makeEnv(db));
+    assert.equal(res.status, 'error', `status ${status} should be rejected`);
+    assert.equal(res.response.status, 403, `status ${status} should return 403`);
+  }
+  const db = createMockD1();
+  seedUser(db, OWNER_ID, 'active');
+  const res = await validateMuseApiKey(makeRequest({ key: KEY }), makeEnv(db));
+  assert.equal(res.status, 'ok');
+});
+
+test('MUSE auth: WeakMap bridge is shared with functions/utils/auth.js', () => {
+  const req = makeRequest({ key: KEY });
+  const entry = { payload: { userId: OWNER_ID }, user: { id: OWNER_ID } };
+  setMuseAuthPayload(req, entry);
+  assert.equal(isMuseAuthRequest(req), true);
+  assert.equal(isCanonicalMuseAuthRequest(req), true);
+  assert.deepEqual(getMuseAuthPayload(req), entry);
 });

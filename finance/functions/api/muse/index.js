@@ -5,7 +5,7 @@
  */
 import { validateMuseApiKey, setMuseAuthPayload } from './auth.js';
 import { enforceRateLimit } from '../../utils/rateLimit.js';
-import { fail } from '../../utils/auth.js';
+import { fail, toPublicUser } from '../../utils/auth.js';
 import * as handlers from './handlers.js';
 
 const ROUTES = [
@@ -65,18 +65,21 @@ export async function handleMuseRequest(context) {
   if (auth.status === 'error') return auth.response;
   const user = auth.user;
   const fingerprint = auth.fingerprint;
-  setMuseAuthPayload(request, user);
+  setMuseAuthPayload(request, {
+    payload: user,
+    user: toPublicUser(user, { id: user.userId })
+  });
 
   const isWrite = method === 'POST' || method === 'PATCH';
   const limited = await enforceRateLimit(context, isWrite ? 'muse-write' : 'muse-read', isWrite ? 60 : 300, 60, fingerprint);
   if (limited) return limited;
 
   const ledgerId = user.userId;
-  const { budget, notFound } = await handlers.loadBudget(env, ledgerId);
+  const { budget, version, notFound } = await handlers.loadBudget(env, ledgerId);
   if (notFound || !budget) return fail('NOT_FOUND', 404, 'No budget found for this ledger', requestId);
 
   const ctx = {
-    request, env, url, ledgerId, budget, version: 0, user, fingerprint,
+    request, env, url, ledgerId, budget, version: Number(version || 0), user, fingerprint,
     params: route.params || {}, query: url.searchParams
   };
 

@@ -2,15 +2,15 @@
  * Finance OS MUSE API handlers (read + write).
  * All handlers receive a context: { request, env, ledgerId, budget, version, user, fingerprint, params, query, url }.
  */
-import { json, fail } from '../../utils/auth.js';
-import { resolveLedgerAccess, canEdit, canRead } from '../../utils/ledgerAccess.js';
+import { json } from '../../utils/auth.js';
 import {
   ensureStructuredFinanceTables,
   buildStructuredWriteStatements,
+  readExistingTransactionVersions,
   readStructuredBudget
 } from '../../utils/structuredBudgetStore.js';
 import { buildAccountLedgerRows, sumMonthlyTotals, parseEntryId, buildEntryId } from '../../../src/utils/ledgerRows.js';
-import { classifyInterestVsOther, centsToDollars, dollarsToCents, isPureInterestDescription } from '../../../src/utils/interestClassifier.js';
+import { classifyInterestVsOther, centsToDollars, dollarsToCents } from '../../../src/utils/interestClassifier.js';
 import { round2 } from '../../../src/utils/formatters.js';
 import { calculateRunningBalanceAsOf, computeEffectiveLockBoundary } from '../../../src/utils/ledgerEngine.js';
 import { buildAuditStatement, findIdempotentAudit, hashPayload, extractIdempotencyKey } from './audit.js';
@@ -102,11 +102,28 @@ function reconcileRows(rows) {
   return { pass, diffs };
 }
 
+function parseReplayPayload(row) {
+  if (!row || row.response_json == null) return null;
+  try {
+    return JSON.parse(row.response_json);
+  } catch {
+    return null;
+  }
+}
+
+function isStrictInteger(val) {
+  const num = Number(val);
+  return val !== null && val !== undefined && val !== '' && typeof val !== 'boolean' && Number.isFinite(num) && Number.isInteger(num);
+}
+
 export async function handleDashboard(ctx) {
   const { budget, query } = ctx;
   const monthKey = (query.get('month') || '').trim() || currentMonthKey();
+  const rawToday = (query.get('today') || '').trim();
   const today = new Date();
-  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const todayStr = ISO_RE.test(rawToday)
+    ? rawToday
+    : `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   const accounts = (budget.accounts || []).map(acc => {
     const bal = calculateRunningBalanceAsOf({
       targetAccountId: acc.id,
@@ -217,16 +234,34 @@ export async function handleTransactionGet(ctx) {
 export async function handleBills(ctx) {
   const { budget, query } = ctx;
   const monthKey = (query.get('month') || '').trim();
-  const bills = (budget.bills || []).map(b => ({
-    id: b.id,
-    account_id: b.accountId,
-    name: b.name,
-    amount_cents: dollarsToCents(b.amount),
-    period: b.period,
-    due_day: b.dueDay,
-    is_archived: Boolean(b.isArchived),
-    ...(monthKey ? { month: monthKey } : {})
-  }));
+  if (monthKey && !monthBounds(monthKey)) return errJson('month must be yyyy-mm', 400);
+  const lineItemByBill = new Map();
+  if (monthKey) {
+    for (const li of (budget.lineItems || [])) {
+      if (li && li.billId && li.monthKey === monthKey) {
+        lineItemByBill.set(li.billId, li);
+      }
+    }
+  }
+  const bills = (budget.bills || []).map(b => {
+    const base = {
+      id: b.id,
+      account_id: b.accountId,
+      name: b.name,
+      amount_cents: dollarsToCents(b.amount),
+      period: b.period,
+      due_day: b.dueDay,
+      is_archived: Boolean(b.isArchived)
+    };
+    if (monthKey) {
+      const li = lineItemByBill.get(b.id);
+      base.month = monthKey;
+      base.actual_amount_cents = (li && li.actualAmount != null) ? dollarsToCents(li.actualAmount) : null;
+      base.is_paid = Boolean(li && li.isPaid);
+      base.paid_date = (li && li.paidDate) ? li.paidDate : null;
+    }
+    return base;
+  });
   return json({ schema_version: SCHEMA_VERSION, bills });
 }
 
@@ -244,11 +279,16 @@ export async function handleReconcile(ctx) {
   const monthKey = (query.get('month') || '').trim();
   const redact = query.get('redact_balances') === 'true';
   if (!accountId || !monthBounds(monthKey)) return errJson('account_id and month=yyyy-mm are required', 400);
+  const acc = (budget.accounts || []).find(a => a.id === accountId);
+  if (!acc) return errJson('Account not found', 404);
   const bounds = monthBounds(monthKey);
+  const rawToday = (query.get('today') || '').trim();
+  const todayStr = ISO_RE.test(rawToday) ? rawToday : undefined;
   const rows = buildAccountLedgerRows({
     accountId,
     fromIso: bounds.fromIso,
     toIso: bounds.toIso,
+    todayStr,
     budget,
     dailyMatrix: budget.dailyMatrix || {}
   });
@@ -264,15 +304,26 @@ export async function handleReconcile(ctx) {
 export async function handleAuditList(ctx) {
   const { env, ledgerId, query } = ctx;
   const limit = Math.min(200, Math.max(1, parseInt(query.get('limit') || '50', 10) || 50));
-  const cursor = (query.get('cursor') || '').trim();
+  const rawCursor = (query.get('cursor') || '').trim();
+  let cursorRowId = null;
+  if (rawCursor) {
+    if (!/^\d+$/.test(rawCursor)) return errJson('Invalid cursor', 400);
+    cursorRowId = parseInt(rawCursor, 10);
+  }
+  const fetchLimit = limit + 1;
   const res = await env.DB.prepare(
-    `SELECT id, operation, endpoint, record_ids_json, reason, idempotency_key, result, created_at
+    `SELECT rowid AS _rowid, id, operation, endpoint, record_ids_json, reason, idempotency_key, result, created_at
      FROM finance_api_audit
-     WHERE ledger_id = ? ${cursor ? 'AND id < ?' : ''}
-     ORDER BY created_at DESC, rowid DESC
+     WHERE ledger_id = ? ${cursorRowId !== null ? 'AND rowid < ?' : ''}
+     ORDER BY rowid DESC
      LIMIT ?`
-  ).bind(ledgerId, ...(cursor ? [cursor] : []), limit).all().catch(() => ({ results: [] }));
-  return json({ schema_version: SCHEMA_VERSION, audit: res?.results || [], next_cursor: null });
+  ).bind(ledgerId, ...(cursorRowId !== null ? [cursorRowId] : []), fetchLimit).all().catch(() => ({ results: [] }));
+  const rows = res?.results || [];
+  const hasMore = rows.length > limit;
+  const page = hasMore ? rows.slice(0, limit) : rows;
+  const nextCursor = hasMore ? String(page[page.length - 1]._rowid) : null;
+  const audit = page.map(({ _rowid, ...rest }) => rest);
+  return json({ schema_version: SCHEMA_VERSION, audit, next_cursor: nextCursor });
 }
 
 function currentMonthKey() {
@@ -341,27 +392,57 @@ async function reconcileAfterMutation(ctx, accountId, date, budget) {
 }
 
 /**
- * Atomic commit: structured tables + user_backups (advancing updated_at_ms, JSON in sync) + audit.
+ * Atomic CAS commit:
+ *   1. Claim `user_backups` via CAS BEFORE mutating relational tables so a stale write
+ *      returns 409 SYNC_CONFLICT with zero writes to structured tables or `finance_api_audit`.
+ *      - When `expectedVersion > 0`: `UPDATE ... WHERE id = ? AND updated_at_ms = ?`
+ *      - When `expectedVersion === 0` (brand-new budget or legacy NULL/0 row):
+ *        `INSERT ... ON CONFLICT(id) DO UPDATE ... WHERE updated_at_ms IS NULL OR updated_at_ms = 0`
+ *   2. Only after CAS succeeds (`changes > 0`), persist structured tables + append-only audit.
  * Reconciliation is verified IN MEMORY before this is ever called (422 gate upstream).
  */
-async function commitBudgetWrite(env, ledgerId, budget, meta = {}) {
+async function commitBudgetWrite(env, ledgerId, budget, meta = {}, expectedVersion = 0) {
   const now = Date.now();
   const dataStr = JSON.stringify(budget);
   const dataByteLength = new TextEncoder().encode(dataStr).length;
+  const expected = Number(expectedVersion || 0);
+
+  const casStmt = expected > 0
+    ? env.DB.prepare(
+        `UPDATE user_backups
+         SET data = ?, data_byte_length = ?, updated_at = datetime('now'), updated_at_ms = ?
+         WHERE id = ? AND updated_at_ms = ?`
+      ).bind(dataStr, dataByteLength, now, ledgerId, expected)
+    : env.DB.prepare(
+        `INSERT INTO user_backups (id, data, data_byte_length, updated_at, updated_at_ms)
+         VALUES (?, ?, ?, datetime('now'), ?)
+         ON CONFLICT(id) DO UPDATE SET
+           data = excluded.data,
+           data_byte_length = excluded.data_byte_length,
+           updated_at = excluded.updated_at,
+           updated_at_ms = excluded.updated_at_ms
+         WHERE user_backups.updated_at_ms IS NULL OR user_backups.updated_at_ms = 0`
+      ).bind(ledgerId, dataStr, dataByteLength, now);
+
+  const casRes = await casStmt.run();
+  const casChanges = casRes?.meta?.changes ?? casRes?.changes ?? 0;
+  if (casChanges === 0) {
+    return { conflict: true, version: null };
+  }
+
   await ensureStructuredFinanceTables(env.DB);
-  const stmts = buildStructuredWriteStatements(env.DB, ledgerId, budget, dataByteLength, now);
-  stmts.push(env.DB.prepare(
-    `INSERT INTO user_backups (id, data, data_byte_length, updated_at, updated_at_ms)
-     VALUES (?, ?, ?, datetime('now'), ?)
-     ON CONFLICT(id) DO UPDATE SET
-       data = excluded.data,
-       data_byte_length = excluded.data_byte_length,
-       updated_at = excluded.updated_at,
-       updated_at_ms = excluded.updated_at_ms`
-  ).bind(ledgerId, dataStr, dataByteLength, now));
+  const existingTxMap = await readExistingTransactionVersions(env.DB, ledgerId);
+  const stmts = buildStructuredWriteStatements(env.DB, ledgerId, budget, dataByteLength, now, { existingTxMap });
   stmts.push(buildAuditStatement(env.DB, meta));
-  await env.DB.batch(stmts);
-  return now;
+  const BATCH_CHUNK_SIZE = 100;
+  for (let i = 0; i < stmts.length; i += BATCH_CHUNK_SIZE) {
+    await env.DB.batch(stmts.slice(i, i + BATCH_CHUNK_SIZE));
+  }
+  return { conflict: false, version: now };
+}
+
+function conflictResponse() {
+  return errJson('Cloud data has changed since your last sync.', 409, { code: 'SYNC_CONFLICT', conflict: true });
 }
 
 export async function handleTransactionCreate(ctx) {
@@ -375,8 +456,8 @@ export async function handleTransactionCreate(ctx) {
   if (!accountId || !date || !ISO_RE.test(date)) return errJson('account_id and valid date are required', 400);
   const acc = (budget.accounts || []).find(a => a.id === accountId);
   if (!acc) return errJson('Account not found', 404);
-  const amountCents = Math.round(Number(body.amount_cents));
-  if (!Number.isFinite(Number(body.amount_cents)) || !Number.isInteger(amountCents)) return errJson('amount_cents must be an integer', 400);
+  if (!isStrictInteger(body.amount_cents)) return errJson('amount_cents must be an integer', 400);
+  const amountCents = Number(body.amount_cents);
 
   const idempotencyKey = extractIdempotencyKey(request, body);
   const payloadHash = await hashPayload(body);
@@ -385,9 +466,7 @@ export async function handleTransactionCreate(ctx) {
   if (!dryRun && idempotencyKey) {
     const replay = await findIdempotentAudit(env, ledgerId, 'transaction_create', idempotencyKey, payloadHash);
     if (replay.status === 'replay') {
-      let tx = null;
-      try { tx = JSON.parse(replay.row.response_json || '{}'); } catch {}
-      return json({ schema_version: SCHEMA_VERSION, replayed: true, transaction: tx });
+      return json({ schema_version: SCHEMA_VERSION, replayed: true, transaction: parseReplayPayload(replay.row) });
     }
     if (replay.status === 'mismatch') return errJson('Idempotency-Key reuse with different payload', 409);
   }
@@ -418,13 +497,14 @@ export async function handleTransactionCreate(ctx) {
   const responseTx = publicTransaction(tx);
   if (dryRun) return json({ schema_version: SCHEMA_VERSION, dry_run: true, transaction: responseTx, reconciliation: { pass: true } });
 
-  const now = await commitBudgetWrite(env, ledgerId, next, {
+  const commit = await commitBudgetWrite(env, ledgerId, next, {
     ledger_id: ledgerId, user_id: user.userId, api_key_id: fingerprint, operation: 'transaction_create',
     endpoint: 'POST /api/transactions', record_ids: [txId], idempotency_key: idempotencyKey,
     payload_hash: payloadHash, before_json: null, after_json: responseTx, response_json: responseTx, result: 'applied'
-  });
+  }, ctx.version);
+  if (commit.conflict) return conflictResponse();
 
-  return json({ schema_version: SCHEMA_VERSION, transaction: responseTx, version: now });
+  return json({ schema_version: SCHEMA_VERSION, transaction: responseTx, version: commit.version });
 }
 
 const TX_PATCHABLE = ['account_id', 'date', 'description', 'amount_cents', 'type', 'category', 'status', 'person_id', 'bill_id', 'is_other', 'notes'];
@@ -441,6 +521,7 @@ export async function handleTransactionPatch(ctx) {
 
   if (body.expected_updated_at != null) {
     const expected = Number(body.expected_updated_at);
+    if (!Number.isFinite(expected)) return errJson('expected_updated_at must be a finite number', 400);
     if (Number(tx.updatedAt || 0) !== expected) return errJson('Transaction was modified; expected_updated_at is stale', 409);
   }
 
@@ -449,7 +530,7 @@ export async function handleTransactionPatch(ctx) {
   if (!dryRun && !idempotencyKey) return errJson('Idempotency-Key is required', 400);
   if (!dryRun && idempotencyKey) {
     const replay = await findIdempotentAudit(env, ledgerId, 'transaction_patch', idempotencyKey, payloadHash);
-    if (replay.status === 'replay') return json({ schema_version: SCHEMA_VERSION, replayed: true });
+    if (replay.status === 'replay') return json({ schema_version: SCHEMA_VERSION, replayed: true, after: parseReplayPayload(replay.row) });
     if (replay.status === 'mismatch') return errJson('Idempotency-Key reuse with different payload', 409);
   }
 
@@ -459,10 +540,19 @@ export async function handleTransactionPatch(ctx) {
 
   for (const key of TX_PATCHABLE) {
     if (body[key] === undefined) continue;
-    if (key === 'account_id') target.accountId = String(body.account_id);
+    if (key === 'account_id') {
+      if (typeof body.account_id !== 'string' || !body.account_id.trim()) return errJson('account_id must be a non-empty string', 400);
+      const nextAccId = body.account_id.trim();
+      const targetAcc = (budget.accounts || []).find(a => a.id === nextAccId);
+      if (!targetAcc) return errJson('Account not found', 404);
+      target.accountId = nextAccId;
+    }
     else if (key === 'date') { if (!ISO_RE.test(String(body.date))) return errJson('date must be yyyy-mm-dd', 400); target.date = String(body.date); }
     else if (key === 'description') target.description = String(body.description);
-    else if (key === 'amount_cents') target.amount = centsToDollars(Math.round(Number(body.amount_cents)));
+    else if (key === 'amount_cents') {
+      if (!isStrictInteger(body.amount_cents)) return errJson('amount_cents must be an integer', 400);
+      target.amount = centsToDollars(Number(body.amount_cents));
+    }
     else if (key === 'type') target.type = String(body.type);
     else if (key === 'category') target.category = String(body.category);
     else if (key === 'status') target.status = String(body.status);
@@ -479,13 +569,14 @@ export async function handleTransactionPatch(ctx) {
   const afterJson = publicTransaction(target);
   if (dryRun) return json({ schema_version: SCHEMA_VERSION, dry_run: true, before: beforeJson, after: afterJson, reconciliation: { pass: true } });
 
-  const now = await commitBudgetWrite(env, ledgerId, next, {
+  const commit = await commitBudgetWrite(env, ledgerId, next, {
     ledger_id: ledgerId, user_id: user.userId, api_key_id: fingerprint, operation: 'transaction_patch',
     endpoint: 'PATCH /api/transactions/:id', record_ids: [id], idempotency_key: idempotencyKey,
     payload_hash: payloadHash, before_json: beforeJson, after_json: afterJson, response_json: afterJson, result: 'applied'
-  });
+  }, ctx.version);
+  if (commit.conflict) return conflictResponse();
 
-  return json({ schema_version: SCHEMA_VERSION, before: beforeJson, after: afterJson, version: now });
+  return json({ schema_version: SCHEMA_VERSION, before: beforeJson, after: afterJson, version: commit.version });
 }
 
 export async function handleTransactionVoid(ctx) {
@@ -502,6 +593,7 @@ export async function handleTransactionVoid(ctx) {
 
   if (body.expected_updated_at != null) {
     const expected = Number(body.expected_updated_at);
+    if (!Number.isFinite(expected)) return errJson('expected_updated_at must be a finite number', 400);
     if (Number(tx.updatedAt || 0) !== expected) return errJson('Transaction was modified; expected_updated_at is stale', 409);
   }
 
@@ -509,7 +601,7 @@ export async function handleTransactionVoid(ctx) {
   const payloadHash = await hashPayload(body);
   if (!idempotencyKey) return errJson('Idempotency-Key is required', 400);
   const replay = await findIdempotentAudit(env, ledgerId, 'transaction_void', idempotencyKey, payloadHash);
-  if (replay.status === 'replay') return json({ schema_version: SCHEMA_VERSION, replayed: true });
+  if (replay.status === 'replay') return json({ schema_version: SCHEMA_VERSION, replayed: true, after: parseReplayPayload(replay.row) });
   if (replay.status === 'mismatch') return errJson('Idempotency-Key reuse with different payload', 409);
 
   const beforeJson = publicTransaction(tx);
@@ -523,13 +615,14 @@ export async function handleTransactionVoid(ctx) {
   if (!rec.pass) return errJson('Reconciliation failed', 422, { cent_diffs: rec.diffs });
 
   const afterJson = publicTransaction(target);
-  const now = await commitBudgetWrite(env, ledgerId, next, {
+  const commit = await commitBudgetWrite(env, ledgerId, next, {
     ledger_id: ledgerId, user_id: user.userId, api_key_id: fingerprint, operation: 'transaction_void',
     endpoint: 'POST /api/transactions/:id/void', record_ids: [id], reason, idempotency_key: idempotencyKey,
     payload_hash: payloadHash, before_json: beforeJson, after_json: afterJson, response_json: afterJson, result: 'applied'
-  });
+  }, ctx.version);
+  if (commit.conflict) return conflictResponse();
 
-  return json({ schema_version: SCHEMA_VERSION, before: beforeJson, after: afterJson, version: now });
+  return json({ schema_version: SCHEMA_VERSION, before: beforeJson, after: afterJson, version: commit.version });
 }
 
 function isLockedHistorical(budget, accountId, isoDate) {
@@ -587,8 +680,14 @@ export async function handleEntryCreate(ctx) {
 
   const date = typeof body.date === 'string' ? body.date : null;
   if (!date || !ISO_RE.test(date)) return errJson('date must be yyyy-mm-dd', 400);
-  const amountCents = Math.round(Number(body.amount_cents));
-  if (!Number.isFinite(Number(body.amount_cents)) || !Number.isInteger(amountCents)) return errJson('amount_cents must be an integer', 400);
+  if (!isStrictInteger(body.amount_cents)) return errJson('amount_cents must be an integer', 400);
+  const amountCents = Number(body.amount_cents);
+
+  const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : null;
+  if (isLockedHistorical(budget, accountId, date)) {
+    const unlock = Boolean(body.unlock);
+    if (!unlock || !reason) return errJson('Entry is on a locked historical row', 403);
+  }
 
   const description = typeof body.description === 'string' ? body.description.trim() : '';
   const cls = classifyInterestVsOther({ description, amountCents });
@@ -599,7 +698,7 @@ export async function handleEntryCreate(ctx) {
   if (!dryRun && !idempotencyKey) return errJson('Idempotency-Key is required', 400);
   if (!dryRun && idempotencyKey) {
     const replay = await findIdempotentAudit(env, ledgerId, 'entry_create', idempotencyKey, payloadHash);
-    if (replay.status === 'replay') return json({ schema_version: SCHEMA_VERSION, replayed: true });
+    if (replay.status === 'replay') return json({ schema_version: SCHEMA_VERSION, replayed: true, entry: parseReplayPayload(replay.row) });
     if (replay.status === 'mismatch') return errJson('Idempotency-Key reuse with different payload', 409);
   }
 
@@ -612,7 +711,10 @@ export async function handleEntryCreate(ctx) {
   const existing = next.dailyMatrix[entryId];
   const existingCents = existing != null ? dollarsToCents(existing) : 0;
   next.dailyMatrix[entryId] = centsToDollars(cls.isInterest ? (cls.interestCents + existingCents) : (cls.otherCents + existingCents));
-  if (description) next.dailyMatrix[buildEntryId(accountId, monthKey, d, field === 'interest_amount' ? 'other_desc' : (field === 'other_credit_amount' ? 'other_credit_desc' : 'other_desc'))] = description;
+  if (description && field !== 'interest_amount') {
+    const descField = field === 'other_credit_amount' ? 'other_credit_desc' : 'other_desc';
+    next.dailyMatrix[buildEntryId(accountId, monthKey, d, descField)] = description;
+  }
 
   const rec = await reconcileAfterMutation(ctx, accountId, date, next);
   if (!rec.pass) return errJson('Reconciliation failed', 422, { cent_diffs: rec.diffs });
@@ -630,13 +732,14 @@ export async function handleEntryCreate(ctx) {
 
   if (dryRun) return json({ schema_version: SCHEMA_VERSION, dry_run: true, entry: responseEntry, ...impact, reconciliation: { pass: true } });
 
-  const now = await commitBudgetWrite(env, ledgerId, next, {
+  const commit = await commitBudgetWrite(env, ledgerId, next, {
     ledger_id: ledgerId, user_id: user.userId, api_key_id: fingerprint, operation: 'entry_create',
-    endpoint: 'POST /api/accounts/:id/ledger/entries', record_ids: [entryId], idempotency_key: idempotencyKey,
+    endpoint: 'POST /api/accounts/:id/ledger/entries', record_ids: [entryId], reason, idempotency_key: idempotencyKey,
     payload_hash: payloadHash, before_json: null, after_json: responseEntry, response_json: responseEntry, result: 'applied'
-  });
+  }, ctx.version);
+  if (commit.conflict) return conflictResponse();
 
-  return json({ schema_version: SCHEMA_VERSION, entry: responseEntry, version: now });
+  return json({ schema_version: SCHEMA_VERSION, entry: responseEntry, version: commit.version });
 }
 
 export async function handleEntryPatch(ctx) {
@@ -664,7 +767,7 @@ export async function handleEntryPatch(ctx) {
   if (!dryRun && !idempotencyKey) return errJson('Idempotency-Key is required', 400);
   if (!dryRun && idempotencyKey) {
     const replay = await findIdempotentAudit(env, ledgerId, 'entry_patch', idempotencyKey, payloadHash);
-    if (replay.status === 'replay') return json({ schema_version: SCHEMA_VERSION, replayed: true });
+    if (replay.status === 'replay') return json({ schema_version: SCHEMA_VERSION, replayed: true, after: parseReplayPayload(replay.row) });
     if (replay.status === 'mismatch') return errJson('Idempotency-Key reuse with different payload', 409);
   }
 
@@ -674,7 +777,10 @@ export async function handleEntryPatch(ctx) {
   const beforeCents = next.dailyMatrix[srcKey] != null ? dollarsToCents(next.dailyMatrix[srcKey]) : 0;
 
   const reclassify = typeof body.reclassify === 'string' ? body.reclassify : null;
-  const amountCents = body.amount_cents != null ? Math.round(Number(body.amount_cents)) : beforeCents;
+  if (body.amount_cents != null && !isStrictInteger(body.amount_cents)) {
+    return errJson('amount_cents must be an integer', 400);
+  }
+  const amountCents = body.amount_cents != null ? Number(body.amount_cents) : beforeCents;
   const reason = typeof body.reason === 'string' && body.reason.trim() ? body.reason.trim() : null;
 
   let responseEntry;
@@ -695,7 +801,7 @@ export async function handleEntryPatch(ctx) {
     };
   } else {
     next.dailyMatrix[srcKey] = centsToDollars(amountCents);
-    if (body.description != null) {
+    if (body.description != null && field !== 'interest_amount') {
       const descKey = field === 'other_credit_amount'
         ? buildEntryId(accountId, monthKey, day, 'other_credit_desc')
         : buildEntryId(accountId, monthKey, day, 'other_desc');
@@ -718,13 +824,14 @@ export async function handleEntryPatch(ctx) {
   if (dryRun) return json({ schema_version: SCHEMA_VERSION, dry_run: true, entry: responseEntry, ...impact, reconciliation: { pass: true } });
 
   const beforeJson = { entry_id: entryId, account_id: accountId, date: isoDate, field, amount_cents: beforeCents };
-  const now = await commitBudgetWrite(env, ledgerId, next, {
+  const commit = await commitBudgetWrite(env, ledgerId, next, {
     ledger_id: ledgerId, user_id: user.userId, api_key_id: fingerprint, operation: 'entry_patch',
     endpoint: 'PATCH /api/ledger/entries/:id', record_ids: [entryId], reason, idempotency_key: idempotencyKey,
     payload_hash: payloadHash, before_json: beforeJson, after_json: responseEntry, response_json: responseEntry, result: 'applied'
-  });
+  }, ctx.version);
+  if (commit.conflict) return conflictResponse();
 
-  return json({ schema_version: SCHEMA_VERSION, before: beforeJson, after: responseEntry, version: now });
+  return json({ schema_version: SCHEMA_VERSION, before: beforeJson, after: responseEntry, version: commit.version });
 }
 
 

@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createMockD1 } from './helpers/mockD1.js';
-import { buildAccountLedgerRows, buildEntryId, parseEntryId } from '../src/utils/ledgerRows.js';
-import { classifyInterestVsOther, isPureInterestDescription } from '../src/utils/interestClassifier.js';
-import { handleReconcile, handleAccounts, handleEntryPatch } from '../functions/api/muse/handlers.js';
+import { buildAccountLedgerRows, sumMonthlyTotals, buildEntryId, parseEntryId } from '../src/utils/ledgerRows.js';
+import { calculateRunningBalanceAsOf } from '../src/utils/ledgerEngine.js';
+import { classifyInterestVsOther, isPureInterestDescription, dollarsToCents } from '../src/utils/interestClassifier.js';
+import { handleReconcile, handleAccounts, handleBills, handleEntryPatch } from '../functions/api/muse/handlers.js';
 
 function mortgageBudget() {
   return {
@@ -115,4 +116,94 @@ test('PATCH /ledger/entries reclassifies Other -> Interest (moves amount, routes
   assert.equal(Number(row.num_value), 0.5);
   const other = db._raw.prepare('SELECT num_value FROM finance_daily_matrix WHERE ledger_id = ? AND field_key = ?').get(ledgerId, 'acc-1_2026-12_10_other_amount');
   assert.equal(other, undefined);
+});
+
+test('buildAccountLedgerRows matches calculateRunningBalanceAsOf with bidirectional spillover', () => {
+  const budget = {
+    accounts: [{
+      id: 'acc-combo',
+      name: 'Checking',
+      type: 'checking',
+      startingBalance: 100,
+      extraStartingBalance: 50,
+      startDate: '2026-12-01',
+      enableExtraSavings: true
+    }],
+    people: [],
+    bills: [{ id: 'bill-1', accountId: 'acc-combo', name: 'Rent', amount: 120, period: 'Monthly', dueDay: 3 }],
+    transactions: [],
+    lineItems: [],
+    dailyMatrix: {
+      'acc-combo_2026-12_2_other_amount': -80,
+      'acc-combo_2026-12_2_other_desc': 'Unexpected repair',
+      'acc-combo_2026-12_5_interest_amount': 0.05
+    }
+  };
+  const rows = buildAccountLedgerRows({
+    accountId: 'acc-combo',
+    fromIso: '2026-12-01',
+    toIso: '2026-12-10',
+    todayStr: '2026-12-01',
+    budget,
+    dailyMatrix: budget.dailyMatrix
+  });
+  assert.equal(rows.length, 10);
+
+  for (const r of rows) {
+    const expected = calculateRunningBalanceAsOf({
+      targetAccountId: 'acc-combo',
+      targetDate: r.date,
+      metadataState: budget,
+      dailyMatrix: budget.dailyMatrix,
+      transactions: budget.transactions,
+      lineItems: budget.lineItems,
+      detailed: true,
+      todayStr: '2026-12-01'
+    });
+    assert.equal(r.reg_end_cents, dollarsToCents(expected.reg), `reg parity on ${r.date}`);
+    assert.equal(r.extra_end_cents, dollarsToCents(expected.extra), `extra parity on ${r.date}`);
+    assert.equal(r.total_end_cents, dollarsToCents(expected.total), `total parity on ${r.date}`);
+    assert.equal(r.reg_plus_extra_equals_total_end, true);
+  }
+
+  // Day 2: extra = 50 - 80 = -30, reg = 100 -> spilloverToExtra = 30 (3000 cents)
+  const dec2 = rows.find(r => r.date === '2026-12-02');
+  assert.equal(dec2.spillover_to_extra_cents, 3000);
+  assert.equal(dec2.spillover_to_reg_cents, 0);
+
+  const totals = sumMonthlyTotals(rows);
+  assert.equal(totals.spillover_to_extra_cents, 3000);
+  assert.equal(totals.interest_cents, 5);
+});
+
+test('GET /reconcile returns 404 for unknown account', async () => {
+  const res = await handleReconcile({
+    budget: mortgageBudget(),
+    query: new URLSearchParams('account_id=missing&month=2026-12')
+  });
+  assert.equal(res.status, 404);
+});
+
+test('GET /bills?month= attaches monthly actuals from lineItems', async () => {
+  const budget = {
+    accounts: [{ id: 'acc-1', name: 'Checking', type: 'checking' }],
+    bills: [
+      { id: 'b-1', accountId: 'acc-1', name: 'Electric', amount: 100, period: 'Monthly', dueDay: 15 },
+      { id: 'b-2', accountId: 'acc-1', name: 'Water', amount: 40, period: 'Monthly', dueDay: 20 }
+    ],
+    lineItems: [
+      { billId: 'b-1', monthKey: '2026-12', actualAmount: 112.34, isPaid: true, paidDate: '2026-12-14' }
+    ]
+  };
+  const res = await handleBills({ budget, query: new URLSearchParams('month=2026-12') });
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  const b1 = body.bills.find(b => b.id === 'b-1');
+  const b2 = body.bills.find(b => b.id === 'b-2');
+  assert.equal(b1.actual_amount_cents, 11234);
+  assert.equal(b1.is_paid, true);
+  assert.equal(b1.paid_date, '2026-12-14');
+  assert.equal(b2.actual_amount_cents, null);
+  assert.equal(b2.is_paid, false);
+  assert.equal(b2.paid_date, null);
 });

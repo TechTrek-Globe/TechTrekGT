@@ -7,22 +7,15 @@
  *   - single-credential invariant: cookie + key -> HTTP 400
  *   - no Set-Cookie purge on key-auth errors
  */
-import { constantTimeStringEqual } from '../../utils/auth.js';
+import {
+  constantTimeStringEqual,
+  setMuseAuthPayload,
+  isMuseAuthRequest,
+  getMuseAuthPayload
+} from '../../utils/auth.js';
 
-// WeakMap bridge so downstream audit code resolves the actor strictly from auth (never body).
-const museAuthPayloads = new WeakMap();
-
-export function setMuseAuthPayload(request, payload) {
-  museAuthPayloads.set(request, payload);
-}
-
-export function isMuseAuthRequest(request) {
-  return Boolean(request && museAuthPayloads.has(request));
-}
-
-export function getMuseAuthPayload(request) {
-  return museAuthPayloads.get(request) || null;
-}
+// Re-export the canonical WeakMap bridge from functions/utils/auth.js so auth + audit share one map.
+export { setMuseAuthPayload, isMuseAuthRequest, getMuseAuthPayload };
 
 /** Stable, truncated SHA-256 fingerprint of a key for audit only (never the raw key). */
 export async function apiKeyFingerprint(key) {
@@ -56,7 +49,8 @@ export async function resolveMuseUser(env) {
   if (!user) {
     return { response: jsonError('Forbidden: Muse owner user not found', 403) };
   }
-  if (user.status === 'Suspended') {
+  const normalizedStatus = String(user.status || 'active').toLowerCase();
+  if (normalizedStatus === 'suspended' || normalizedStatus !== 'active') {
     return { response: jsonError('Forbidden: Muse owner account is suspended', 403) };
   }
   return { userId: user.id, email: user.email, name: null };

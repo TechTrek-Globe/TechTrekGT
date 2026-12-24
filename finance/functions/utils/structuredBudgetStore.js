@@ -346,10 +346,42 @@ function extractUnknownFields(item, knownKeys) {
 }
 
 /**
+ * Reads existing transaction optimistic-concurrency tokens (`updated_at_ms`) for a ledger
+ * prior to full-snapshot replacement so tokens survive writes lacking `tx.updatedAt`.
+ * Always call and `await` before passing `existingTxMap` to `buildStructuredWriteStatements`.
+ */
+export async function readExistingTransactionVersions(db, ledgerId) {
+  const existingTxMap = new Map();
+  if (!db || typeof db.prepare !== 'function' || !ledgerId) return existingTxMap;
+  try {
+    const existingRows = await db
+      .prepare('SELECT id, updated_at_ms FROM finance_transactions WHERE ledger_id = ?')
+      .bind(ledgerId)
+      .all();
+    if (existingRows?.results) {
+      for (const r of existingRows.results) {
+        if (r.id && r.updated_at_ms !== null && r.updated_at_ms !== undefined) {
+          existingTxMap.set(String(r.id), Number(r.updated_at_ms));
+        }
+      }
+    }
+  } catch {
+    // Table or column may not exist on pre-0014 databases; fall back to empty map.
+  }
+  return existingTxMap;
+}
+
+/**
  * Builds an array of D1 prepared statements using strict positional '?' bindings (FIN-AUDIT-001)
  * to atomically persist the Finance OS budget state across structured relational tables.
+ * @param {object} db
+ * @param {string} ledgerId
+ * @param {object} payload
+ * @param {number} dataByteLength
+ * @param {number} nowMs
+ * @param {{ existingTxMap?: Map<string, number> }} [options]
  */
-export function buildStructuredWriteStatements(db, ledgerId, payload, dataByteLength, nowMs) {
+export function buildStructuredWriteStatements(db, ledgerId, payload, dataByteLength, nowMs, options = {}) {
   const stmts = [];
   const safePayload = payload && typeof payload === 'object' ? payload : {};
 
@@ -593,20 +625,9 @@ export function buildStructuredWriteStatements(db, ledgerId, payload, dataByteLe
   }
 
   // 5. Replace transactions
-  // Read existing updated_at_ms values before DELETE so we can preserve them for
-  // transactions that don't have updatedAt in the incoming payload (avoids resetting
-  // optimistic concurrency tokens to 0 on full-snapshot writes).
-  const existingTxMap = new Map();
-  try {
-    const existingRows = db.prepare('SELECT id, updated_at_ms FROM finance_transactions WHERE ledger_id = ?').bind(ledgerId).all();
-    if (existingRows?.results) {
-      for (const r of existingRows.results) {
-        if (r.id && r.updated_at_ms !== null && r.updated_at_ms !== undefined) {
-          existingTxMap.set(String(r.id), Number(r.updated_at_ms));
-        }
-      }
-    }
-  } catch {}
+  // Callers should pre-load existing `updated_at_ms` tokens via `await readExistingTransactionVersions(db, ledgerId)`
+  // and pass `{ existingTxMap }` so transactions lacking `updatedAt` keep their concurrency tokens.
+  const existingTxMap = options?.existingTxMap instanceof Map ? options.existingTxMap : new Map();
   stmts.push(db.prepare('DELETE FROM finance_transactions WHERE ledger_id = ?').bind(ledgerId));
   if (Array.isArray(safePayload.transactions)) {
     for (let i = 0; i < safePayload.transactions.length; i++) {

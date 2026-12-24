@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useState, useRef } from 'react';
 import { X, Copy, Check, Loader2, Send, Trash2, Users, Shield, ShieldAlert, Mail } from 'lucide-react';
 import { apiFetch } from '../utils/api';
+import { formatErrorMessage } from '../utils/formatters';
 import { useAuth } from '../context/AuthContext';
+import { ConfirmDialog } from './ConfirmDialog';
 
 async function callLedgerApi(path, options = {}) {
   const res = await apiFetch(path, {
@@ -26,6 +28,7 @@ export function ShareLedgerModal({ isOpen, onClose, ledgerId, ledgerTitle }) {
   const [copied, setCopied] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [confirmAction, setConfirmAction] = useState(null);
 
   const previousActiveElementRef = useRef(null);
 
@@ -39,7 +42,7 @@ export function ShareLedgerModal({ isOpen, onClose, ledgerId, ledgerTitle }) {
       setShares(data.shares || []);
       setMyRole(data.myRole || null);
     } catch (err) {
-      setError(err.message);
+      setError(formatErrorMessage(err, 'Action failed.'));
     }
   }, [basePath]);
 
@@ -85,7 +88,7 @@ export function ShareLedgerModal({ isOpen, onClose, ledgerId, ledgerTitle }) {
       setEmail('');
       refresh();
     } catch (err) {
-      setError(err.message);
+      setError(formatErrorMessage(err, 'Action failed.'));
     } finally {
       setBusy(false);
     }
@@ -107,7 +110,7 @@ export function ShareLedgerModal({ isOpen, onClose, ledgerId, ledgerTitle }) {
       await fn();
       await refresh();
     } catch (err) {
-      setError(err.message);
+      setError(formatErrorMessage(err, 'Action failed.'));
     }
   };
 
@@ -229,7 +232,15 @@ export function ShareLedgerModal({ isOpen, onClose, ledgerId, ledgerTitle }) {
                       ))}
                     </select>
                     <button
-                      onClick={() => removeShare(s.user_id)}
+                      type="button"
+                      onClick={() => setConfirmAction({
+                        kind: 'share',
+                        id: s.user_id,
+                        name: s.name ? `${s.name} (${s.email})` : s.email,
+                        title: 'Remove Collaborator?',
+                        message: 'Remove this collaborator from the budget ledger? They will lose access immediately.',
+                        confirmLabel: 'Remove'
+                      })}
                       disabled={s.role === 'admin' && myRole !== 'owner'}
                       className="text-rose-400 hover:text-rose-300 disabled:opacity-30 p-1 cursor-pointer transition-colors"
                       title="Remove collaborator"
@@ -260,7 +271,15 @@ export function ShareLedgerModal({ isOpen, onClose, ledgerId, ledgerTitle }) {
                     <p className="text-[10px] text-slate-500 capitalize">Role: {i.role} • Expires: {new Date(i.expires_at).toLocaleDateString()}</p>
                   </div>
                   <button
-                    onClick={() => revoke(i.id)}
+                    type="button"
+                    onClick={() => setConfirmAction({
+                      kind: 'invite',
+                      id: i.id,
+                      name: i.invited_email,
+                      title: 'Revoke Invitation?',
+                      message: 'Revoke this pending invitation? The invite link will stop working immediately.',
+                      confirmLabel: 'Revoke'
+                    })}
                     className="text-xs text-rose-400 hover:text-rose-300 font-medium px-2 py-1 rounded bg-rose-500/10 border border-rose-500/20 cursor-pointer transition-colors"
                   >
                     Revoke
@@ -271,6 +290,22 @@ export function ShareLedgerModal({ isOpen, onClose, ledgerId, ledgerTitle }) {
           )}
         </div>
       </div>
+
+      <ConfirmDialog
+        isOpen={Boolean(confirmAction)}
+        title={confirmAction?.title || 'Confirm Action'}
+        itemName={confirmAction?.name || ''}
+        message={confirmAction?.message || ''}
+        confirmLabel={confirmAction?.confirmLabel || 'Confirm'}
+        onCancel={() => setConfirmAction(null)}
+        onConfirm={async () => {
+          if (!confirmAction) return;
+          const target = confirmAction;
+          setConfirmAction(null);
+          if (target.kind === 'share') await removeShare(target.id);
+          else if (target.kind === 'invite') await revoke(target.id);
+        }}
+      />
     </div>
   );
 }

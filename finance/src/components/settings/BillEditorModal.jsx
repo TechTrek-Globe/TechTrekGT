@@ -374,7 +374,7 @@ export function BillEditorModal({
           <div className="p-3 rounded-xl bg-rose-950/60 border border-rose-800/80 space-y-2 text-rose-200 animate-fade-in">
             <div className="flex items-center gap-2 text-[11px] font-bold text-rose-300">
               <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
-              <span>Permanently delete this bill?</span>
+              <span>Permanently delete bill &quot;{bill?.name || 'this bill'}&quot;?</span>
             </div>
             <p className="text-[11px] text-rose-200/90 font-mono">
               Bill: "{name || bill?.name}" &bull; ${(parseFloat(amount) || 0).toFixed(2)}

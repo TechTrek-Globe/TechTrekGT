@@ -1,6 +1,5 @@
 // @ts-nocheck
 import React, { useState, useMemo } from 'react';
-import { createPortal } from 'react-dom';
 import { useBudgetMetadata } from '../../context/BudgetContext';
 import { 
   Plus, 
@@ -24,6 +23,7 @@ import {
 import { MONTH_SHORT_NAMES, getBillDueMonths, formatBillDueMonths } from '../../utils/paydayUtils';
 import { fmtMoney } from '../../utils/formatters';
 import { BillEditorModal } from './BillEditorModal';
+import { ConfirmDialog } from '../ConfirmDialog';
 
 /**
  * Clean, scannable Bills & Splits management panel.
@@ -570,52 +570,19 @@ export function BillsSplitsPanel() {
       </div>
 
       {/* 4. Delete Confirmation Dialog */}
-      {deleteConfirmBill && typeof document !== 'undefined' && createPortal(
-        <div 
-          className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-md animate-fade-in"
-          onClick={(e) => {
-            if (e.target === e.currentTarget) setDeleteConfirmBill(null);
-          }}
-        >
-          <div 
-            className="bg-slate-900 border border-slate-800 rounded-2xl w-full max-w-sm p-4 sm:p-5 shadow-2xl space-y-3 text-slate-100"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center gap-2.5 text-rose-400">
-              <div className="w-8 h-8 rounded-xl bg-rose-950/60 border border-rose-800 flex items-center justify-center shrink-0">
-                <AlertTriangle className="w-4 h-4" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-100">Delete Scheduled Bill?</h3>
-                <p className="text-[11px] text-slate-400">Permanently remove this bill record.</p>
-              </div>
-            </div>
-
-            <div className="p-2.5 rounded-xl bg-slate-950/60 border border-slate-800 font-mono text-xs space-y-0.5">
-              <p className="text-slate-200 font-bold">{deleteConfirmBill.name}</p>
-              <p className="text-slate-400 text-[11px]">Scheduled Amount: {fmtMoney(deleteConfirmBill.amount)}</p>
-            </div>
-
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setDeleteConfirmBill(null)}
-                className="px-3 py-1.5 text-xs font-medium text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => handleDeleteBill(deleteConfirmBill.id)}
-                className="px-3 py-1.5 text-xs font-bold bg-rose-600 hover:bg-rose-500 text-white rounded-lg shadow-md shadow-rose-600/20 transition-all cursor-pointer"
-              >
-                Delete Bill
-              </button>
-            </div>
-          </div>
-        </div>,
-        document.body
-      )}
+      <ConfirmDialog
+        isOpen={Boolean(deleteConfirmBill)}
+        title="Delete Scheduled Bill?"
+        itemName={deleteConfirmBill ? `${deleteConfirmBill.name} (${fmtMoney(deleteConfirmBill.amount)})` : ''}
+        message="Permanently remove this scheduled bill record? This action cannot be undone."
+        confirmLabel="Delete Bill"
+        cancelLabel="Cancel"
+        variant="danger"
+        onConfirm={() => {
+          if (deleteConfirmBill) handleDeleteBill(deleteConfirmBill.id);
+        }}
+        onCancel={() => setDeleteConfirmBill(null)}
+      />
 
       {/* 5. Unified Bill Editor Modal (Add & Edit) */}
       <BillEditorModal

@@ -1,3 +1,4 @@
+import { formatSafeLabel } from './formatters.js';
 import { logSync } from './logger.js';
 import { ERROR_CODES } from './errorCodes.js';
 import { getCurrentUserId } from './indexedDB.js';
@@ -386,7 +387,9 @@ export async function pushCloudBackupOptimistic(passcode, budgetData, options = 
 
     clearPendingSync(targetLid);
     if (targetLid !== userId) clearPendingSync(userId);
-    const failureMsg = data?.details ? `${data.error} (${data.details})` : (data?.error || `HTTP ${res.status}: Failed to backup data.`);
+    const errText = formatSafeLabel(data?.error, `HTTP ${res.status}: Failed to backup data.`);
+    const detailsText = data?.details ? formatSafeLabel(data.details, '') : '';
+    const failureMsg = detailsText ? `${errText} (${detailsText})` : errText;
     logSync('PUSH_FAILED', `Cloud backup rejected: ${failureMsg}`, { status: res.status, data }, 'error');
     return { success: false, status: 'failed', error: failureMsg };
   } catch (err) {

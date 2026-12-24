@@ -16,6 +16,8 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useBudget } from '../context/BudgetContext';
 import { apiFetch } from '../utils/api';
+import { formatErrorMessage } from '../utils/formatters';
+import { ConfirmDialog } from './ConfirmDialog';
 
 function StatusBadge({ status }) {
   const isSuspended = status === 'Suspended' || status === 'Locked';
@@ -83,13 +85,11 @@ export function AdminView() {
     }
   };
 
-  const handleToggleStatus = async (targetUser) => {
+  const [confirmState, setConfirmState] = useState(null);
+
+  const executeToggleStatus = async (targetUser) => {
     const currentStatus = targetUser.status || 'Active';
     const nextStatus = currentStatus === 'Active' ? 'Suspended' : 'Active';
-    const promptMsg = nextStatus === 'Suspended'
-      ? `Suspend user account "${targetUser.email}"? This will invalidate their active sessions.`
-      : `Reactivate user account "${targetUser.email}"?`;
-    if (!window.confirm(promptMsg)) return;
 
     setUpdatingUserId(targetUser.id);
     setActionError(null);
@@ -102,19 +102,34 @@ export function AdminView() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || `Failed to update status (HTTP ${res.status})`);
+        throw new Error(formatErrorMessage(data, `Failed to update status (HTTP ${res.status})`));
       }
       setActionSuccess(`Account status updated to ${nextStatus} for ${targetUser.email}.`);
       await fetchStats();
     } catch (err) {
-      setActionError(err.message || 'Failed to update user status.');
+      setActionError(formatErrorMessage(err, 'Failed to update user status.'));
     } finally {
       setUpdatingUserId(null);
     }
   };
 
-  const handleVerifyUser = async (targetUser) => {
-    if (!window.confirm(`Manually verify email address for "${targetUser.email}"?`)) return;
+  const handleToggleStatus = (targetUser) => {
+    const currentStatus = targetUser.status || 'Active';
+    const nextStatus = currentStatus === 'Active' ? 'Suspended' : 'Active';
+    const isSuspending = nextStatus === 'Suspended';
+    setConfirmState({
+      title: isSuspending ? 'Suspend User Account?' : 'Reactivate User Account?',
+      itemName: targetUser.email,
+      message: isSuspending
+        ? 'Suspending this account will immediately invalidate all of their active sessions.'
+        : 'Reactivating this account will allow the user to sign in again.',
+      confirmLabel: isSuspending ? 'Suspend' : 'Reactivate',
+      variant: isSuspending ? 'danger' : 'warning',
+      onConfirm: () => executeToggleStatus(targetUser)
+    });
+  };
+
+  const executeVerifyUser = async (targetUser) => {
     setVerifyingUserId(targetUser.id);
     setActionError(null);
     setActionSuccess(null);
@@ -126,25 +141,30 @@ export function AdminView() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || `Failed to verify user (HTTP ${res.status})`);
+        throw new Error(formatErrorMessage(data, `Failed to verify user (HTTP ${res.status})`));
       }
       setActionSuccess(`Email verified successfully for ${targetUser.email}.`);
       await fetchStats();
     } catch (err) {
-      setActionError(err.message || 'Failed to verify user email.');
+      setActionError(formatErrorMessage(err, 'Failed to verify user email.'));
     } finally {
       setVerifyingUserId(null);
     }
   };
 
-  const handleDeleteUser = async (targetUser) => {
+  const handleVerifyUser = (targetUser) => {
+    setConfirmState({
+      title: 'Manually Verify Email?',
+      itemName: targetUser.email,
+      message: 'Mark this account email address as verified immediately?',
+      confirmLabel: 'Verify Email',
+      variant: 'warning',
+      onConfirm: () => executeVerifyUser(targetUser)
+    });
+  };
+
+  const executeDeleteUser = async (targetUser) => {
     const isSelf = targetUser.id === user?.id;
-    const confirmPrompt = isSelf
-      ? `CRITICAL WARNING: You are about to permanently delete your OWN administrator account (${targetUser.email}).\n\nAll your budgets, backups, shares, and sessions will be deleted immediately, and you will be signed out.\n\nAre you sure you want to proceed?`
-      : `Permanently delete user account "${targetUser.email}" (${targetUser.name})?\n\nThis cannot be undone and will permanently remove all their budgets, backups, shares, and invitations across the platform.`;
-
-    if (!window.confirm(confirmPrompt)) return;
-
     setDeletingUserId(targetUser.id);
     setActionError(null);
     setActionSuccess(null);
@@ -156,7 +176,7 @@ export function AdminView() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || `Failed to delete user account (HTTP ${res.status})`);
+        throw new Error(formatErrorMessage(data, `Failed to delete user account (HTTP ${res.status})`));
       }
 
       if (data.isSelf || isSelf) {
@@ -167,15 +187,27 @@ export function AdminView() {
       setActionSuccess(data.message || `Account for ${targetUser.email} has been permanently deleted.`);
       await fetchStats();
     } catch (err) {
-      setActionError(err.message || 'Failed to delete user account.');
+      setActionError(formatErrorMessage(err, 'Failed to delete user account.'));
     } finally {
       setDeletingUserId(null);
     }
   };
 
-  const handleDisconnectUser = async (targetUserId, ledgerId, targetEmail) => {
-    if (!window.confirm(`Disconnect "${targetEmail || targetUserId}" from this ledger? They will lose access immediately.`)) return;
+  const handleDeleteUser = (targetUser) => {
+    const isSelf = targetUser.id === user?.id;
+    setConfirmState({
+      title: isSelf ? 'CRITICAL: Delete Your Own Admin Account?' : 'Permanently Delete User Account?',
+      itemName: targetUser.name ? `${targetUser.email} (${targetUser.name})` : targetUser.email,
+      message: isSelf
+        ? 'You are about to permanently delete your OWN administrator account. All your budgets, backups, shares, and sessions will be deleted immediately and you will be signed out.'
+        : 'This cannot be undone and will permanently remove all of this user\'s budgets, backups, shares, and invitations across the platform.',
+      confirmLabel: 'Permanently Delete',
+      variant: 'danger',
+      onConfirm: () => executeDeleteUser(targetUser)
+    });
+  };
 
+  const executeDisconnectUser = async (targetUserId, ledgerId) => {
     setDisconnectingUserId(targetUserId);
     setActionError(null);
     setActionSuccess(null);
@@ -190,15 +222,26 @@ export function AdminView() {
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || `Failed to disconnect user (HTTP ${res.status})`);
+        throw new Error(formatErrorMessage(data, `Failed to disconnect user (HTTP ${res.status})`));
       }
       setActionSuccess(data.message || 'User disconnected from ledger.');
       await fetchStats();
     } catch (err) {
-      setActionError(err.message || 'Failed to disconnect user.');
+      setActionError(formatErrorMessage(err, 'Failed to disconnect user.'));
     } finally {
       setDisconnectingUserId(null);
     }
+  };
+
+  const handleDisconnectUser = (targetUserId, ledgerId, targetEmail) => {
+    setConfirmState({
+      title: 'Disconnect Collaborator?',
+      itemName: targetEmail || targetUserId,
+      message: 'Disconnect this user from the ledger? They will lose access immediately.',
+      confirmLabel: 'Disconnect',
+      variant: 'danger',
+      onConfirm: () => executeDisconnectUser(targetUserId, ledgerId)
+    });
   };
 
   useEffect(() => {
@@ -510,6 +553,22 @@ export function AdminView() {
           </table>
         </div>
       </div>
+
+      <ConfirmDialog
+        isOpen={Boolean(confirmState)}
+        title={confirmState?.title || 'Confirm Action'}
+        itemName={confirmState?.itemName || ''}
+        message={confirmState?.message || ''}
+        confirmLabel={confirmState?.confirmLabel || 'Confirm'}
+        variant={confirmState?.variant || 'danger'}
+        onCancel={() => setConfirmState(null)}
+        onConfirm={async () => {
+          if (!confirmState) return;
+          const fn = confirmState.onConfirm;
+          setConfirmState(null);
+          if (fn) await fn();
+        }}
+      />
     </div>
   );
 }

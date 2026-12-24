@@ -13,6 +13,8 @@ import {
 } from 'lucide-react';
 import { ALLOWED_BUDGET_KEYS } from '../../../utils/budgetSchema.js';
 import { SpreadsheetImporter } from '../../SpreadsheetImporter';
+import { ConfirmDialog } from '../../ConfirmDialog';
+import { formatErrorMessage } from '../../../utils/formatters';
 
 export function ImportExportSubPanel() {
   const { budget } = useBudgetMetadata();
@@ -24,6 +26,7 @@ export function ImportExportSubPanel() {
   const fileInputRef = useRef(null);
   const [backupStatus, setBackupStatus] = useState(null);
   const [jsonStatus, setJsonStatus] = useState(null);
+  const [pendingRestore, setPendingRestore] = useState(null);
 
   const handleExportDataClick = () => {
     setBackupStatus(null);
@@ -55,17 +58,23 @@ export function ImportExportSubPanel() {
       const confirmMsg = invalidKeys.length > 0
         ? `This backup file contains unrecognized properties (${invalidKeys.slice(0, 3).join(', ')}${invalidKeys.length > 3 ? '...' : ''}). Are you sure you want to restore it and overwrite current budget data?`
         : 'Are you sure you want to restore this backup? This will replace your active local budget data with the backup contents.';
-      if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
-        if (!window.confirm(confirmMsg)) {
-          return;
-        }
-      }
-      await restoreFromBackup(parsed);
-      setBackupStatus({ type: 'success', message: `Successfully restored backup from ${file.name}! UI state updated.` });
+      setPendingRestore({ parsed, fileName: file.name, message: confirmMsg });
     } catch (err) {
-      setBackupStatus({ type: 'error', message: `Restore failed: ${err.message}` });
+      setBackupStatus({ type: 'error', message: `Restore failed: ${formatErrorMessage(err, 'Invalid backup file.')}` });
     } finally {
       e.target.value = '';
+    }
+  };
+
+  const confirmRestoreBackup = async () => {
+    if (!pendingRestore) return;
+    const target = pendingRestore;
+    setPendingRestore(null);
+    try {
+      await restoreFromBackup(target.parsed);
+      setBackupStatus({ type: 'success', message: `Successfully restored backup from ${target.fileName}! UI state updated.` });
+    } catch (err) {
+      setBackupStatus({ type: 'error', message: `Restore failed: ${formatErrorMessage(err, 'Restore failed.')}` });
     }
   };
 
@@ -261,6 +270,17 @@ export function ImportExportSubPanel() {
         {/* Embedded Full-Width Importer */}
         <SpreadsheetImporter />
       </div>
+
+      <ConfirmDialog
+        isOpen={Boolean(pendingRestore)}
+        title="Restore Backup File?"
+        itemName={pendingRestore?.fileName || ''}
+        message={pendingRestore?.message || ''}
+        confirmLabel="Restore Backup"
+        variant="warning"
+        onCancel={() => setPendingRestore(null)}
+        onConfirm={confirmRestoreBackup}
+      />
     </div>
   );
 }

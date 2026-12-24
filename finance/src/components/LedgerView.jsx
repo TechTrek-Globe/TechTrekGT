@@ -28,7 +28,7 @@ import { InlineEdit } from './InlineEdit';
 import { SpreadsheetImporter } from './SpreadsheetImporter';
 import { ColumnHeaderHoverTooltip } from './ColumnHeaderHoverTooltip';
 
-import { fmtMoney, fmtNum, fmtGrid, fmtDebit, fmtSignedMoney, round2, parseMoney } from '../utils/formatters';
+import { fmtMoney, fmtNum, fmtGrid, fmtDebit, fmtSignedMoney, round2, parseMoney, formatSafeLabel } from '../utils/formatters';
 import { isBillDueInMonth, isPersonDepositDay, effectiveDueDay, getPersonDepositAmountForAccount, getPersonExtraSavingsDepositAmountForAccount } from '../utils/paydayUtils';
 import { allocateEarnerCredit, computeEffectiveLockBoundary } from '../utils/ledgerEngine';
 import { logTransaction, logMatrix, logLedger } from '../utils/logger';
@@ -1122,8 +1122,8 @@ function DailySpreadsheetMatrix() {
             if (customOther !== undefined) otherAmt += parseMoney(customOther, 0);
             if (customOtherCredit !== undefined) otherAmt += parseMoney(customOtherCredit, 0);
 
-            const d1 = getDailyMatrixCell(a.id, monthKey, day, 'other_desc') || '';
-            const d2 = getDailyMatrixCell(a.id, monthKey, day, 'other_credit_desc') || '';
+            const d1 = formatSafeLabel(getDailyMatrixCell(a.id, monthKey, day, 'other_desc'), '');
+            const d2 = formatSafeLabel(getDailyMatrixCell(a.id, monthKey, day, 'other_credit_desc'), '');
             const desc = d1 && d2 ? `${d1} | ${d2}` : (d1 || d2);
             if (desc) {
               rawOtherDesc = rawOtherDesc ? `${rawOtherDesc} | ${desc}` : desc;
@@ -1135,8 +1135,8 @@ function DailySpreadsheetMatrix() {
           if (customOther !== undefined) otherAmt += parseMoney(customOther, 0);
           if (customOtherCredit !== undefined) otherAmt += parseMoney(customOtherCredit, 0);
 
-          const d1 = getDailyMatrixCell(selectedAccountId, monthKey, day, 'other_desc') || '';
-          const d2 = getDailyMatrixCell(selectedAccountId, monthKey, day, 'other_credit_desc') || '';
+          const d1 = formatSafeLabel(getDailyMatrixCell(selectedAccountId, monthKey, day, 'other_desc'), '');
+          const d2 = formatSafeLabel(getDailyMatrixCell(selectedAccountId, monthKey, day, 'other_credit_desc'), '');
           rawOtherDesc = d1 && d2 ? `${d1} | ${d2}` : (d1 || d2);
         }
 
@@ -1234,6 +1234,13 @@ function DailySpreadsheetMatrix() {
   // Filter state (Status & Search query)
   const [filterStatus, setFilterStatus] = useState('all'); // 'all' | 'deficit' | 'locked' | 'payday'
   const [searchQuery, setSearchQuery] = useState('');
+  const isFiltered = Boolean((searchQuery || '').trim()) || filterStatus !== 'all';
+  const isFilteredRef = useRef(isFiltered);
+  isFilteredRef.current = isFiltered;
+  const wasFilteredRef = useRef(false);
+  const preFilterAnchorRef = useRef(null);
+  const programmaticScrollTimerRef = useRef(null);
+  const filterRestoreRafRef = useRef(null);
 
   const filteredMatrixData = useMemo(() => {
     const q = (searchQuery || '').trim().toLowerCase();
@@ -1311,6 +1318,71 @@ function DailySpreadsheetMatrix() {
   }, [filteredMatrixData]);
 
   const containerRef = useRef(null);
+  const scrollRafIdRef = useRef(null);
+
+  const startProgrammaticScrollLock = useCallback((durationMs = 400) => {
+    isProgrammaticScrollRef.current = true;
+    if (scrollRafIdRef.current) {
+      cancelAnimationFrame(scrollRafIdRef.current);
+      scrollRafIdRef.current = null;
+    }
+    if (programmaticScrollTimerRef.current) {
+      clearTimeout(programmaticScrollTimerRef.current);
+    }
+    programmaticScrollTimerRef.current = setTimeout(() => {
+      programmaticScrollTimerRef.current = null;
+      isProgrammaticScrollRef.current = false;
+    }, durationMs);
+  }, []);
+
+  const alignContainerToAnchor = useCallback((anchor) => {
+    const c = containerRef.current;
+    if (!c || !anchor) return false;
+    const targetEl =
+      (anchor.rowKey && c.querySelector(`tr[data-rowkey="${anchor.rowKey}"]`)) ||
+      c.querySelector(`tr[data-month-header="${anchor.year}-${anchor.month}"]`) ||
+      c.querySelector(`tr[data-rowkey="${anchor.year}-${String(anchor.month + 1).padStart(2, '0')}-1"]`);
+    if (!targetEl) return false;
+    const theadHeight = c.querySelector('thead')?.getBoundingClientRect().height || 64;
+    const targetRect = targetEl.getBoundingClientRect();
+    const containerRect = c.getBoundingClientRect();
+    const delta = targetRect.top - containerRect.top - theadHeight;
+    if (Math.abs(delta) > 1) {
+      c.scrollTop = Math.max(0, c.scrollTop + delta);
+    }
+    return true;
+  }, []);
+
+  const capturePreFilterAnchor = useCallback(() => {
+    if (isFilteredRef.current) return;
+    const c = containerRef.current;
+    let rowKey = null;
+    if (c) {
+      const rect = c.getBoundingClientRect();
+      const theadHeight = c.querySelector('thead')?.getBoundingClientRect().height || 64;
+      const el = document.elementFromPoint(rect.left + 50, rect.top + theadHeight + 8);
+      const row = el?.closest('tr[data-rowkey]');
+      if (row) {
+        const rowYear = parseInt(row.getAttribute('data-year'), 10);
+        const rowMonth = parseInt(row.getAttribute('data-month'), 10);
+        if (rowYear === selectedYear && rowMonth === selectedMonth) {
+          rowKey = row.getAttribute('data-rowkey');
+        }
+      }
+    }
+    preFilterAnchorRef.current = {
+      year: selectedYear,
+      month: selectedMonth,
+      rowKey
+    };
+  }, [selectedYear, selectedMonth]);
+
+  useEffect(() => {
+    return () => {
+      if (programmaticScrollTimerRef.current) clearTimeout(programmaticScrollTimerRef.current);
+      if (filterRestoreRafRef.current) cancelAnimationFrame(filterRestoreRafRef.current);
+    };
+  }, []);
 
   // Jump to Today action (called by button click or keyboard shortcut Ctrl/Cmd+J or T)
   const jumpToToday = useCallback(() => {
@@ -1319,6 +1391,9 @@ function DailySpreadsheetMatrix() {
     const curMonth = now.getMonth();
     setSelectedMonth(curMonth);
     setSelectedYear(curYear);
+    if (isFilteredRef.current) {
+      preFilterAnchorRef.current = { year: curYear, month: curMonth, rowKey: null };
+    }
 
     if (curYear < yearRange.startYear || curYear > yearRange.endYear) {
       pendingScrollTargetRef.current = 'today';
@@ -1327,13 +1402,12 @@ function DailySpreadsheetMatrix() {
         endYear: curYear + 1
       });
     } else {
-      isProgrammaticScrollRef.current = true;
+      startProgrammaticScrollLock(400);
       if (todayRowRef.current) {
         todayRowRef.current.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
-      setTimeout(() => { isProgrammaticScrollRef.current = false; }, 400);
     }
-  }, [yearRange, startDateObj]);
+  }, [yearRange, startDateObj, startProgrammaticScrollLock]);
 
   // Keyboard shortcut listener: Ctrl+J / Cmd+J or T (when outside inputs) to jump to today
   useEffect(() => {
@@ -1396,8 +1470,52 @@ function DailySpreadsheetMatrix() {
     }
   }, []);
 
+  // P1-6: Synchronously restore scroll position before paint and before IntersectionObserver re-attaches
+  // when clearing a search or status filter (isFiltered: true -> false).
+  useLayoutEffect(() => {
+    const wasFiltered = wasFilteredRef.current;
+    wasFilteredRef.current = isFiltered;
+
+    if (!wasFiltered && isFiltered) {
+      if (!preFilterAnchorRef.current) {
+        preFilterAnchorRef.current = {
+          year: selectedYear,
+          month: selectedMonth,
+          rowKey: null
+        };
+      }
+      return;
+    }
+
+    if (wasFiltered && !isFiltered) {
+      const anchor = preFilterAnchorRef.current || {
+        year: selectedYear,
+        month: selectedMonth,
+        rowKey: null
+      };
+      preFilterAnchorRef.current = null;
+
+      startProgrammaticScrollLock(400);
+      if (anchor.year !== selectedYear) setSelectedYear(anchor.year);
+      if (anchor.month !== selectedMonth) setSelectedMonth(anchor.month);
+
+      alignContainerToAnchor(anchor);
+
+      if (filterRestoreRafRef.current) {
+        cancelAnimationFrame(filterRestoreRafRef.current);
+      }
+      filterRestoreRafRef.current = requestAnimationFrame(() => {
+        filterRestoreRafRef.current = null;
+        alignContainerToAnchor(anchor);
+        startProgrammaticScrollLock(250);
+      });
+    }
+  }, [isFiltered, selectedYear, selectedMonth, alignContainerToAnchor, startProgrammaticScrollLock]);
+
   // Sync toolbar Month & Year selector using IntersectionObserver on month headers (zero forced reflows)
+  // P1-6: Never mutate selectedMonth/selectedYear while a search or status filter is active.
   useEffect(() => {
+    if (isFiltered) return;
     const container = containerRef.current;
     if (!container) return;
 
@@ -1406,7 +1524,7 @@ function DailySpreadsheetMatrix() {
 
     const observer = new IntersectionObserver(
       (entries) => {
-        if (isProgrammaticScrollRef.current) return;
+        if (isProgrammaticScrollRef.current || isFilteredRef.current) return;
         for (const entry of entries) {
           if (entry.isIntersecting) {
             const raw = entry.target.getAttribute('data-month-header');
@@ -1433,33 +1551,34 @@ function DailySpreadsheetMatrix() {
 
     headers.forEach(h => observer.observe(h));
     return () => observer.disconnect();
-  }, [monthGroups]);
+  }, [monthGroups, isFiltered]);
 
   // Handle programmatic scroll target when year/month changes outside the loaded window
   useEffect(() => {
     if (pendingScrollTargetRef.current) {
       const target = pendingScrollTargetRef.current;
       pendingScrollTargetRef.current = null;
-      isProgrammaticScrollRef.current = true;
+      startProgrammaticScrollLock(400);
       if (target === 'today') {
         todayRowRef.current?.scrollIntoView({ behavior: 'auto', block: 'center' });
       } else {
         const targetEl = containerRef.current?.querySelector(`tr[data-rowkey="${target}"]`);
         targetEl?.scrollIntoView({ behavior: 'auto', block: 'start' });
       }
-      setTimeout(() => { isProgrammaticScrollRef.current = false; }, 400);
     }
-  }, [monthGroups]);
+  }, [monthGroups, startProgrammaticScrollLock]);
 
   // Scroll to selected month when user picks a new month from the dropdown
   const handleMonthSelect = (m) => {
     setSelectedMonth(m);
+    if (isFilteredRef.current) {
+      preFilterAnchorRef.current = { year: selectedYear, month: m, rowKey: null };
+    }
     const targetKey = `${selectedYear}-${String(m + 1).padStart(2, '0')}-1`;
     const targetEl = containerRef.current?.querySelector(`tr[data-rowkey="${targetKey}"]`);
     if (targetEl) {
-      isProgrammaticScrollRef.current = true;
+      startProgrammaticScrollLock(400);
       targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      setTimeout(() => { isProgrammaticScrollRef.current = false; }, 400);
     }
   };
 
@@ -1467,6 +1586,9 @@ function DailySpreadsheetMatrix() {
   const handleYearSelect = (y) => {
     if (isNaN(y) || y < 2000 || y > 2100) return;
     setSelectedYear(y);
+    if (isFilteredRef.current) {
+      preFilterAnchorRef.current = { year: y, month: selectedMonth, rowKey: null };
+    }
     const targetKey = `${y}-${String(selectedMonth + 1).padStart(2, '0')}-1`;
     if (y < yearRange.startYear || y > yearRange.endYear) {
       pendingScrollTargetRef.current = targetKey;
@@ -1477,9 +1599,8 @@ function DailySpreadsheetMatrix() {
     } else {
       const targetEl = containerRef.current?.querySelector(`tr[data-rowkey="${targetKey}"]`);
       if (targetEl) {
-        isProgrammaticScrollRef.current = true;
+        startProgrammaticScrollLock(400);
         targetEl.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        setTimeout(() => { isProgrammaticScrollRef.current = false; }, 400);
       }
     }
   };
@@ -1490,8 +1611,6 @@ function DailySpreadsheetMatrix() {
       todayRowRef.current.scrollIntoView({ behavior: 'auto', block: 'center' });
     }
   }, []);
-
-  const scrollRafIdRef = useRef(null);
 
   // Synchronize active month & year on scroll, auto-expand years at boundaries, and dismiss tooltip
   useEffect(() => {
@@ -1510,6 +1629,9 @@ function DailySpreadsheetMatrix() {
         scrollRafIdRef.current = null;
         const c = containerRef.current;
         if (!c) return;
+
+        // P1-6: Do not auto-expand years or mutate active month while filtered or during programmatic scroll restore
+        if (isFilteredRef.current || isProgrammaticScrollRef.current) return;
 
         // Auto-expand next year when scrolling near the end of loaded months
         const distanceToBottom = c.scrollHeight - c.scrollTop - c.clientHeight;
@@ -1789,7 +1911,10 @@ function DailySpreadsheetMatrix() {
             </button>
             <button
               type="button"
-              onClick={() => setFilterStatus('deficit')}
+              onClick={() => {
+                capturePreFilterAnchor();
+                setFilterStatus('deficit');
+              }}
               className={`px-2 py-0.5 rounded font-semibold transition-colors ${filterStatus === 'deficit' ? 'bg-rose-950 text-rose-300' : 'text-slate-400 hover:text-rose-300'}`}
               title="Show only days with negative total balance"
             >
@@ -1797,7 +1922,10 @@ function DailySpreadsheetMatrix() {
             </button>
             <button
               type="button"
-              onClick={() => setFilterStatus('locked')}
+              onClick={() => {
+                capturePreFilterAnchor();
+                setFilterStatus('locked');
+              }}
               className={`px-2 py-0.5 rounded font-semibold transition-colors ${filterStatus === 'locked' ? 'bg-indigo-950 text-indigo-300' : 'text-slate-400 hover:text-indigo-300'}`}
               title="Show historical locked dates"
             >
@@ -1805,7 +1933,10 @@ function DailySpreadsheetMatrix() {
             </button>
             <button
               type="button"
-              onClick={() => setFilterStatus('payday')}
+              onClick={() => {
+                capturePreFilterAnchor();
+                setFilterStatus('payday');
+              }}
               className={`px-2 py-0.5 rounded font-semibold transition-colors ${filterStatus === 'payday' ? 'bg-emerald-950 text-emerald-300' : 'text-slate-400 hover:text-emerald-300'}`}
               title="Show payday deposit dates"
             >
@@ -1819,7 +1950,11 @@ function DailySpreadsheetMatrix() {
             <input
               type="text"
               value={searchQuery}
-              onChange={e => setSearchQuery(e.target.value)}
+              onChange={e => {
+                const nextVal = e.target.value;
+                if (nextVal.trim()) capturePreFilterAnchor();
+                setSearchQuery(nextVal);
+              }}
               placeholder="Search payee / bill / note..."
               className="bg-slate-900 border border-slate-700/80 rounded-lg pl-7 pr-6 py-1 text-slate-100 placeholder-slate-500 text-[11px] focus:outline-none focus:border-blue-500 w-36 sm:w-44 transition-all"
             />

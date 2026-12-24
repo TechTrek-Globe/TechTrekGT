@@ -1,9 +1,10 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useBudget } from '../context/BudgetContext';
 import { useAuth } from '../context/AuthContext';
-import { fmtSignedMoney } from '../utils/formatters';
+import { fmtSignedMoney, formatErrorMessage } from '../utils/formatters';
 import { getPendingSync } from '../utils/api';
 import { deriveSyncStatus } from '../utils/syncStatus';
+import { ConfirmDialog } from './ConfirmDialog';
 import {
   LayoutDashboard,
   ReceiptText,
@@ -216,6 +217,7 @@ export function AppLayout({ children, onNavigateHome, onNavigateView, activeView
   };
 
   const [showVerifyModal, setShowVerifyModal] = useState(false);
+  const [showResetDbConfirm, setShowResetDbConfirm] = useState(false);
   const [verifyCode, setVerifyCode] = useState('');
   const [verifyError, setVerifyError] = useState('');
   const [verifySuccess, setVerifySuccess] = useState('');
@@ -602,7 +604,7 @@ export function AppLayout({ children, onNavigateHome, onNavigateView, activeView
                 </div>
                 <button
                   type="button"
-                  onClick={() => clearAllData && clearAllData()}
+                  onClick={() => setShowResetDbConfirm(true)}
                   className="text-[11px] text-rose-400 hover:text-rose-300 underline cursor-pointer pt-1"
                 >
                   Reset Local Database
@@ -716,6 +718,19 @@ export function AppLayout({ children, onNavigateHome, onNavigateView, activeView
             </div>
           </div>
         )}
+
+        <ConfirmDialog
+          isOpen={showResetDbConfirm}
+          title="Reset Local Database?"
+          itemName="Local IndexedDB Cache"
+          message="This will wipe your local browser budget data and start from a clean workspace. Your cloud backups in Cloudflare D1 are not deleted."
+          confirmLabel="Reset Local Database"
+          onCancel={() => setShowResetDbConfirm(false)}
+          onConfirm={() => {
+            setShowResetDbConfirm(false);
+            if (clearAllData) clearAllData();
+          }}
+        />
       </div>
     </div>
   );

@@ -48,6 +48,7 @@ export function AuthProvider({ children }) {
       console.warn('[auth] Session expired event received:', e.detail);
       sessionStorage.removeItem('personal_budget_last_activity');
       try { window.sessionStorage.removeItem('tt_signed_in_user_id'); } catch {}
+      try { localStorage.removeItem('techtrek_saved_email'); } catch {}
       setIsAuthenticated(false);
       setUser(null);
       setCsrfTokenState(null);
@@ -248,9 +249,14 @@ export function AuthProvider({ children }) {
         const error = new Error(data.error || `Registration failed (HTTP ${res.status})`);
         error.status = res.status;
         error.code = data.code;
-        if (res.status >= 500) {
+        if (res.status >= 500 || res.status === 409) {
           error.accountMayExist = true;
-          logState('SIGNUP_API_ERROR', 'Registration failed with server error', { status: res.status }, 'error');
+          logState(
+            res.status >= 500 ? 'SIGNUP_API_ERROR' : 'SIGNUP_CONFLICT',
+            res.status >= 500 ? 'Registration failed with server error' : 'Registration rejected with conflict',
+            { status: res.status },
+            res.status >= 500 ? 'error' : 'warn'
+          );
         } else {
           logState('SIGNUP_VALIDATION_ERROR', 'Registration rejected by validation or conflict', { status: res.status }, 'warn');
         }
@@ -434,6 +440,7 @@ export function AuthProvider({ children }) {
       window.dispatchEvent(new CustomEvent('techtrek:user-logout', { detail: { userId: signedInUserId, reason: 'logout' } }));
       sessionStorage.removeItem('personal_budget_last_activity');
       try { window.sessionStorage.removeItem('tt_signed_in_user_id'); } catch {}
+      try { localStorage.removeItem('techtrek_saved_email'); } catch {}
       setIsAuthenticated(false);
       setUser(null);
       setCsrfTokenState(null);

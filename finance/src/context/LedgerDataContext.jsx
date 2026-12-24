@@ -20,6 +20,52 @@ export const LedgerDataContext = createContext(null);
 export const LedgerDataStateContext = createContext(null);
 export const LedgerDataDispatchContext = createContext(null);
 
+const MIN_EPOCH_MS = 1e12;
+
+function toValidEpochMs(val) {
+  if (typeof val === 'number' && Number.isFinite(val) && val > MIN_EPOCH_MS) {
+    return val;
+  }
+  if (typeof val === 'string') {
+    const trimmed = val.trim();
+    if (!trimmed) return null;
+    const asNum = Number(trimmed);
+    if (Number.isFinite(asNum) && asNum > MIN_EPOCH_MS) return asNum;
+    const parsed = Date.parse(trimmed);
+    if (Number.isFinite(parsed) && parsed > MIN_EPOCH_MS) return parsed;
+  }
+  if (val instanceof Date) {
+    const ms = val.getTime();
+    if (Number.isFinite(ms) && ms > MIN_EPOCH_MS) return ms;
+  }
+  return null;
+}
+
+function readStoredLastSyncedAt(uid) {
+  try {
+    if (typeof localStorage === 'undefined') return null;
+    const lsKey = uid ? `tt_budget_last_synced_at:${uid}` : 'tt_budget_last_synced_at';
+    const direct = toValidEpochMs(localStorage.getItem(lsKey));
+    if (direct) return direct;
+    const vKey = uid ? `tt_budget_cloud_version:${uid}` : 'tt_budget_cloud_version';
+    return toValidEpochMs(localStorage.getItem(vKey));
+  } catch {
+    return null;
+  }
+}
+
+function persistLastSyncedAt(uid, ts) {
+  const epoch = toValidEpochMs(ts);
+  if (!epoch) return null;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      const lsKey = uid ? `tt_budget_last_synced_at:${uid}` : 'tt_budget_last_synced_at';
+      localStorage.setItem(lsKey, String(epoch));
+    }
+  } catch {}
+  return epoch;
+}
+
 export function LedgerDataProvider({ children }) {
   const { isAuthenticated, currentUserId, user } = useAuth();
   const isVerifiedSession = isAuthenticated && Boolean(user) && user.emailVerified !== false;
@@ -28,6 +74,9 @@ export function LedgerDataProvider({ children }) {
     metadataState,
     setMetadataState,
     isDbLoaded,
+    needsCloudInit,
+    loadedForUserId,
+    dbLoadAttempt,
     dbLoadError,
     loadedRecordKeyRef,
     setSaveError,
@@ -41,6 +90,7 @@ export function LedgerDataProvider({ children }) {
     setLedgerPermissions: setMetadataLedgerPermissions,
     setDbLoadError: setMetadataDbLoadError,
     setIsDbLoaded: setMetadataIsDbLoaded,
+    setNeedsCloudInit: setMetadataNeedsCloudInit,
     isPersonDepositDay,
     getPersonDepositAmountForAccount,
     getPersonExtraSavingsDepositAmountForAccount
@@ -209,9 +259,11 @@ export function LedgerDataProvider({ children }) {
         if (uid) {
           localStorage.removeItem(`tt_budget_cloud_version:${uid}`);
           localStorage.removeItem(`tt_budget_last_modified:${uid}`);
+          localStorage.removeItem(`tt_budget_last_synced_at:${uid}`);
         }
         localStorage.removeItem('tt_budget_cloud_version');
         localStorage.removeItem('tt_budget_last_modified');
+        localStorage.removeItem('tt_budget_last_synced_at');
       } catch {}
       try { window.sessionStorage.removeItem('tt_signed_in_user_id'); } catch {}
 
@@ -386,11 +438,40 @@ export function LedgerDataProvider({ children }) {
   const [syncConflict, setSyncConflict] = useState(null);
   const [isCloudSyncing, setIsCloudSyncing] = useState(false);
   const [cloudSyncError, setCloudSyncError] = useState(null);
-  const [lastSyncedAt, setLastSyncedAt] = useState(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState(() => readStoredLastSyncedAt(getCurrentUserId()));
   const [isAutoPushPending, setIsAutoPushPending] = useState(false);
   const [isReconciling, setIsReconciling] = useState(false);
   const firstBackupTimerRef = useRef(null);
   const lastSyncedPayloadHashRef = useRef(null);
+
+  const hydrateLastSyncedAt = useCallback((ts, targetUid = null) => {
+    const epoch = toValidEpochMs(ts);
+    if (!epoch) return;
+    const uid = targetUid || activeLedgerId || currentUserId || getCurrentUserId();
+    persistLastSyncedAt(uid, epoch);
+    setLastSyncedAt(prev => (prev && prev >= epoch ? prev : epoch));
+    setLastCloudSyncTime(new Date(epoch).toLocaleTimeString());
+  }, [activeLedgerId, currentUserId, setLastCloudSyncTime]);
+
+  // Hydrate persisted sync timestamp on reload or ledger/user switch so header chip matches Backup panel immediately
+  useEffect(() => {
+    if (!isVerifiedSession) return;
+    const targetLid = activeLedgerId || currentUserId;
+    if (!targetLid) return;
+    const storedTs = readStoredLastSyncedAt(targetLid);
+    if (storedTs) {
+      setLastSyncedAt(prev => (prev && prev >= storedTs ? prev : storedTs));
+      setLastCloudSyncTime(prev => prev || new Date(storedTs).toLocaleTimeString());
+    }
+  }, [isVerifiedSession, activeLedgerId, currentUserId, setLastCloudSyncTime]);
+
+  // Reset reconcile single-flight guards when the user clicks Retry on a DB load error
+  useEffect(() => {
+    if (dbLoadAttempt > 0) {
+      hasAutoPulledRef.current = false;
+      reconcileUserIdRef.current = null;
+    }
+  }, [dbLoadAttempt]);
 
   const hasSubstantiveBudgetData = useCallback((b) => {
     if (!b || typeof b !== 'object') return false;
@@ -468,17 +549,18 @@ export function LedgerDataProvider({ children }) {
       if (payloadHash) {
         lastSyncedPayloadHashRef.current = `${targetLid}:${payloadHash}`;
       }
-      const syncTs = result.version || Date.now();
+      const syncTs = toValidEpochMs(result.version) || Date.now();
+      const uid = targetLid || currentUserId || getCurrentUserId();
       if (result.version) {
         cloudVersionRef.current = result.version;
         setCloudVersion(result.version);
         // P3: scope to target ledger / userId
-        const uid = targetLid || currentUserId || getCurrentUserId();
         const vKey = uid ? `tt_budget_cloud_version:${uid}` : 'tt_budget_cloud_version';
         const mKey = uid ? `tt_budget_last_modified:${uid}` : 'tt_budget_last_modified';
         try { localStorage.setItem(vKey, String(result.version)); } catch {}
         try { localStorage.setItem(mKey, String(result.version)); } catch {}
       }
+      persistLastSyncedAt(uid, syncTs);
       autoPushPendingRef.current = false;
       setIsAutoPushPending(false);
       if (firstBackupTimerRef.current) {
@@ -661,19 +743,29 @@ export function LedgerDataProvider({ children }) {
       headers
     });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 404) {
+      logSync('PULL_NOT_FOUND', 'No cloud backup exists yet; initializing fresh local workspace', { targetLid });
+      if (loadedRecordKeyRef) loadedRecordKeyRef.current = currentUserId;
+      if (setMetadataDbLoadError) setMetadataDbLoadError(null);
+      if (setMetadataNeedsCloudInit) setMetadataNeedsCloudInit(false);
+      if (setMetadataIsDbLoaded) setMetadataIsDbLoaded(true);
+      return { success: true, empty: true };
+    }
     if (!res.ok || !data.success || !data.budget) {
       logSync('PULL_FAILED', `Cloud restore failed: ${data.error || res.statusText}`, { status: res.status }, 'error');
       throw new Error(data.error || 'Failed to restore data from Cloud Vault.');
     }
     logSync('PULL_SUCCESS', 'Cloud restore payload received successfully', { updatedAt: data.updatedAt });
     await restoreFromBackup(data.budget, true);
-    if (dbLoadError) {
-      if (setMetadataDbLoadError) setMetadataDbLoadError(null);
-      if (setMetadataIsDbLoaded) setMetadataIsDbLoaded(true);
-    }
-    setLastCloudSyncTime(new Date().toLocaleTimeString());
+    if (setMetadataDbLoadError) setMetadataDbLoadError(null);
+    if (setMetadataNeedsCloudInit) setMetadataNeedsCloudInit(false);
+    if (setMetadataIsDbLoaded) setMetadataIsDbLoaded(true);
+    const syncedMs = toValidEpochMs(data.version) || toValidEpochMs(data.updatedAt) || Date.now();
+    persistLastSyncedAt(targetLid, syncedMs);
+    setLastSyncedAt(syncedMs);
+    setLastCloudSyncTime(new Date(syncedMs).toLocaleTimeString());
     return data;
-  }, [syncPasscode, restoreFromBackup, setLastCloudSyncTime, activeLedgerId, currentUserId, dbLoadError, setMetadataDbLoadError, setMetadataIsDbLoaded]);
+  }, [syncPasscode, restoreFromBackup, setLastCloudSyncTime, activeLedgerId, currentUserId, loadedRecordKeyRef, setMetadataDbLoadError, setMetadataNeedsCloudInit, setMetadataIsDbLoaded]);
 
   const fetchLedgerAccess = useCallback(async (targetId) => {
     const lid = targetId || activeLedgerId || currentUserId;
@@ -848,8 +940,10 @@ export function LedgerDataProvider({ children }) {
         try {
           const fv = parseInt(localStorage.getItem(currentUserId ? `tt_budget_cloud_version:${currentUserId}` : 'tt_budget_cloud_version') || '0', 10) || 0;
           if (fv > 0) { cloudVersionRef.current = fv; setCloudVersion(fv); }
+          const syncTs = toValidEpochMs(fv) || Date.now();
+          persistLastSyncedAt(currentUserId, syncTs);
           setCloudSyncError(null);
-          setLastSyncedAt(fv || Date.now());
+          setLastSyncedAt(syncTs);
           autoPushPendingRef.current = false;
           setIsAutoPushPending(false);
         } catch {}
@@ -920,12 +1014,12 @@ export function LedgerDataProvider({ children }) {
   }, [isAuthenticated, currentUserId]);
 
   useEffect(() => {
-    if (!isVerifiedSession || (!isDbLoaded && !dbLoadError) || hasAutoPulledRef.current) return;
-    if (!currentUserId || reconcileUserIdRef.current === currentUserId || reconcileInFlightRef.current) return;
+    if (!isVerifiedSession || (!isDbLoaded && !needsCloudInit && !dbLoadError) || hasAutoPulledRef.current) return;
+    if (!currentUserId || loadedForUserId !== currentUserId || reconcileUserIdRef.current === currentUserId || reconcileInFlightRef.current) return;
     if (isSyncOnLoadEnabled === false) {
       const localData = budgetRef.current;
       const isLocalEmpty = !localData || (!localData.accounts?.length && !localData.bills?.length && !localData.fundingGoals?.length);
-      if (!isLocalEmpty && !dbLoadError) return;
+      if (!isLocalEmpty && !needsCloudInit && !dbLoadError) return;
     }
 
     reconcileUserIdRef.current = currentUserId;
@@ -952,10 +1046,10 @@ export function LedgerDataProvider({ children }) {
         const cloudData = await res.json().catch(() => null);
 
         if (res.ok && cloudData && cloudData.success && cloudData.budget) {
-          if (dbLoadError) {
-            if (setMetadataDbLoadError) setMetadataDbLoadError(null);
-            if (setMetadataIsDbLoaded) setMetadataIsDbLoaded(true);
-          }
+          if (loadedRecordKeyRef) loadedRecordKeyRef.current = currentUserId;
+          if (setMetadataDbLoadError) setMetadataDbLoadError(null);
+          if (setMetadataNeedsCloudInit) setMetadataNeedsCloudInit(false);
+          if (setMetadataIsDbLoaded) setMetadataIsDbLoaded(true);
           // P3: scope version markers to userId
           const uid = currentUserId || getCurrentUserId();
           const vKey = uid ? `tt_budget_cloud_version:${uid}` : 'tt_budget_cloud_version';
@@ -963,6 +1057,7 @@ export function LedgerDataProvider({ children }) {
           const localTimeStr = localStorage.getItem(mKey);
           const localTime = localTimeStr ? parseInt(localTimeStr, 10) : 0;
           const cloudTime = cloudData.version || (cloudData.updatedAt ? new Date(cloudData.updatedAt).getTime() : 0);
+          const cloudSyncTs = toValidEpochMs(cloudData.version) || toValidEpochMs(cloudData.updatedAt) || Date.now();
           const localData = budgetRef.current;
           // P3: include fundingGoals in empty check - local with goals is never empty
           const isLocalEmpty = !localData || (!localData.accounts?.length && !localData.bills?.length && !localData.fundingGoals?.length);
@@ -984,8 +1079,9 @@ export function LedgerDataProvider({ children }) {
             cloudVersionRef.current = cloudTime;
             setCloudVersion(cloudTime);
             setCloudSyncError(null);
-            setLastSyncedAt(cloudTime || Date.now());
-            setLastCloudSyncTime(new Date(cloudTime || Date.now()).toLocaleTimeString());
+            persistLastSyncedAt(uid, cloudSyncTs);
+            setLastSyncedAt(cloudSyncTs);
+            setLastCloudSyncTime(new Date(cloudSyncTs).toLocaleTimeString());
             if (cloudTime > 0) {
               try {
                 localStorage.setItem(vKey, String(cloudTime));
@@ -999,6 +1095,7 @@ export function LedgerDataProvider({ children }) {
             autoPushPendingRef.current = false;
             setIsAutoPushPending(false);
             const adopted = Math.max(cloudTime, savedCloudVersion);
+            const adoptedTs = toValidEpochMs(adopted) || cloudSyncTs;
             const syncedHash = computePayloadFingerprint(localData);
             if (syncedHash && uid) {
               lastSyncedPayloadHashRef.current = `${uid}:${syncedHash}`;
@@ -1006,8 +1103,9 @@ export function LedgerDataProvider({ children }) {
             cloudVersionRef.current = adopted;
             setCloudVersion(adopted);
             setCloudSyncError(null);
-            setLastSyncedAt(adopted || Date.now());
-            setLastCloudSyncTime(new Date(adopted || Date.now()).toLocaleTimeString());
+            persistLastSyncedAt(uid, adoptedTs);
+            setLastSyncedAt(adoptedTs);
+            setLastCloudSyncTime(new Date(adoptedTs).toLocaleTimeString());
             if (adopted > 0) {
               try {
                 localStorage.setItem(vKey, String(adopted));
@@ -1024,8 +1122,9 @@ export function LedgerDataProvider({ children }) {
             cloudVersionRef.current = cloudTime;
             setCloudVersion(cloudTime);
             setCloudSyncError(null);
-            setLastSyncedAt(cloudTime || Date.now());
-            setLastCloudSyncTime(new Date(cloudTime || Date.now()).toLocaleTimeString());
+            persistLastSyncedAt(uid, cloudSyncTs);
+            setLastSyncedAt(cloudSyncTs);
+            setLastCloudSyncTime(new Date(cloudSyncTs).toLocaleTimeString());
             if (cloudTime > 0) {
               try {
                 localStorage.setItem(vKey, String(cloudTime));
@@ -1036,25 +1135,48 @@ export function LedgerDataProvider({ children }) {
             // Local changed since last sync and cloud has nothing newer: push local
             shouldFlushPending = false;
             await pushCloudBackup(syncPasscode, { baseVersion: Math.max(savedCloudVersion, cloudTime), auto: true });
+          } else {
+            // P1-Entry 2: Cloud backup confirmed up-to-date on reload; hydrate sync timestamp so header chip matches Backup panel.
+            const hydratedTs = toValidEpochMs(cloudTime) || toValidEpochMs(savedCloudVersion) || cloudSyncTs;
+            persistLastSyncedAt(uid, hydratedTs);
+            setCloudSyncError(null);
+            setLastSyncedAt(hydratedTs);
+            setLastCloudSyncTime(new Date(hydratedTs).toLocaleTimeString());
           }
         } else if (res.status === 404) {
           // Brand-new authenticated user with no cloud backup yet: unblock starter workspace
           // and bind loadedRecordKeyRef so subsequent IndexedDB saves target this user slot.
           if (loadedRecordKeyRef) loadedRecordKeyRef.current = currentUserId;
-          if (dbLoadError) {
-            if (setMetadataDbLoadError) setMetadataDbLoadError(null);
-            if (setMetadataIsDbLoaded) setMetadataIsDbLoaded(true);
-          }
+          if (setMetadataDbLoadError) setMetadataDbLoadError(null);
+          if (setMetadataNeedsCloudInit) setMetadataNeedsCloudInit(false);
+          if (setMetadataIsDbLoaded) setMetadataIsDbLoaded(true);
           // P0: Automatically trigger first cloud sync if verified user already has local data.
           const canAutoSync = isAutoCloudBackupEnabled !== false && (!user || user.emailVerified !== false);
           if (canAutoSync && hasSubstantiveBudgetData(budgetRef.current)) {
             shouldFlushPending = false;
             await pushCloudBackup(syncPasscode, { baseVersion: 0, auto: true });
           }
+        } else if (needsCloudInit) {
+          if (setMetadataNeedsCloudInit) setMetadataNeedsCloudInit(false);
+          if (setMetadataDbLoadError) {
+            setMetadataDbLoadError(
+              'Your account data could not be loaded from local storage or Cloud Vault. ' +
+              'Please retry or check your connection to recover your data.'
+            );
+          }
         }
       } catch (err) {
         logSync('AUTO_SYNC_CHECK_ERROR', `Initial auto cloud sync check failed: ${err?.message || err}`, { error: String(err) }, 'warn');
         console.info('Initial auto cloud sync check:', err?.message || err);
+        if (needsCloudInit) {
+          if (setMetadataNeedsCloudInit) setMetadataNeedsCloudInit(false);
+          if (setMetadataDbLoadError) {
+            setMetadataDbLoadError(
+              'Your account data could not be loaded from local storage and Cloud Vault could not be reached. ' +
+              'Please retry once your connection is restored.'
+            );
+          }
+        }
       } finally {
         reconcileInFlightRef.current = false;
         setIsReconciling(false);
@@ -1063,17 +1185,19 @@ export function LedgerDataProvider({ children }) {
             if (await flushPendingCloudSync(syncPasscode, currentUserId)) {
               const fv = parseInt(localStorage.getItem(currentUserId ? `tt_budget_cloud_version:${currentUserId}` : 'tt_budget_cloud_version') || '0', 10) || 0;
               if (fv > 0) { cloudVersionRef.current = fv; setCloudVersion(fv); }
+              const flushTs = toValidEpochMs(fv) || Date.now();
+              persistLastSyncedAt(currentUserId, flushTs);
               autoPushPendingRef.current = false;
               setIsAutoPushPending(false);
               setCloudSyncError(null);
-              setLastSyncedAt(fv || Date.now());
-              setLastCloudSyncTime(new Date(fv || Date.now()).toLocaleTimeString());
+              setLastSyncedAt(flushTs);
+              setLastCloudSyncTime(new Date(flushTs).toLocaleTimeString());
             }
           } catch {}
         }
       }
     })();
-  }, [isVerifiedSession, isDbLoaded, dbLoadError, isSyncOnLoadEnabled, isAutoCloudBackupEnabled, restoreFromBackup, pushCloudBackup, syncPasscode, setLastCloudSyncTime, currentUserId, computePayloadFingerprint, activeLedgerId, setMetadataDbLoadError, setMetadataIsDbLoaded, loadedRecordKeyRef, user, hasSubstantiveBudgetData]);
+  }, [isVerifiedSession, isDbLoaded, needsCloudInit, loadedForUserId, dbLoadError, isSyncOnLoadEnabled, isAutoCloudBackupEnabled, restoreFromBackup, pushCloudBackup, syncPasscode, setLastCloudSyncTime, currentUserId, computePayloadFingerprint, activeLedgerId, setMetadataDbLoadError, setMetadataNeedsCloudInit, setMetadataIsDbLoaded, loadedRecordKeyRef, user, hasSubstantiveBudgetData]);
 
   // P0/P0.1: Reset reconcile guards and trigger first automatic cloud sync when email verification completes.
   const prevEmailVerifiedRef = useRef(user?.emailVerified);
@@ -1849,6 +1973,7 @@ export function LedgerDataProvider({ children }) {
     restoreFromBackup,
     pushCloudBackup,
     retryCloudSync,
+    hydrateLastSyncedAt,
     pullCloudRestore,
     setSyncPasscode,
     setIsSyncUnlocked,
@@ -1891,6 +2016,7 @@ export function LedgerDataProvider({ children }) {
     restoreFromBackup,
     pushCloudBackup,
     retryCloudSync,
+    hydrateLastSyncedAt,
     pullCloudRestore,
     setSyncPasscode,
     setIsSyncUnlocked,

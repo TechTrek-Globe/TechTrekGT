@@ -37,7 +37,7 @@ describe('P0.1 Defect A: signup transition and failure handling', () => {
     assert.match(src, /setPassword\(''\)/);
     assert.match(src, /errorBannerRef\.current\.focus\(\)/);
     assert.match(src, /role="alert"/);
-    assert.match(src, /Try signing in/);
+    assert.match(src, /Sign in instead/);
     assert.match(src, /Creating account\.\.\./);
   });
 
@@ -72,10 +72,10 @@ describe('P0.1 Section 4: VerifyEmailGate controls and reload persistence', () =
 
   it('BudgetMetadataContext and LedgerDataContext gate background fetches on verified session to prevent unverified reload 401 logouts', () => {
     const metaSrc = readSrc('src/context/BudgetMetadataContext.jsx');
-    assert.match(metaSrc, /if \(isAuthenticated && user && user\.emailVerified === false\) return;/);
+    assert.match(metaSrc, /if \(isAuthenticated && user && user\.emailVerified === false\)/);
     const ledgerSrc = readSrc('src/context/LedgerDataContext.jsx');
     assert.match(ledgerSrc, /const isVerifiedSession = isAuthenticated && Boolean\(user\) && user\.emailVerified !== false;/);
-    assert.match(ledgerSrc, /if \(!isVerifiedSession \|\| \(!isDbLoaded && !dbLoadError\) \|\| hasAutoPulledRef\.current\) return;/);
+    assert.match(ledgerSrc, /if \(!isVerifiedSession \|\| \(!isDbLoaded && !needsCloudInit && !dbLoadError\) \|\| hasAutoPulledRef\.current\) return;/);
     assert.match(ledgerSrc, /if \(prev === false && curr === true && isAuthenticated\)/);
   });
 });
@@ -87,7 +87,7 @@ describe('P0.1 Defect B: first mutation triggers automatic first backup and reac
     assert.match(src, /if \(hasSeedData\)\s*\{\s*suppressDirtyUntilRef\.current = Date\.now\(\) \+ 2000;/);
     assert.match(src, /savePendingSync\(budgetRef\.current, '', targetLid\);/);
     assert.ok(!src.includes('savePendingSync(budgetRef.current, targetLid);'), 'Old savePendingSync arg order must be removed');
-    assert.match(src, /setCloudSyncError\(null\);\s*setLastSyncedAt\(fv \|\| Date\.now\(\)\);/);
+    assert.match(src, /setCloudSyncError\(null\);\s*setLastSyncedAt\(syncTs\);/);
   });
 
   it('Guardrail 1: first ledger matrix edit explicitly schedules 5s auto-push debounce when no cloud backup exists', () => {
@@ -171,7 +171,7 @@ describe('P0.1 Defect B: first mutation triggers automatic first backup and reac
 
     // 4. Logout and sign-in hydration reset mount baseline and isDbLoaded so re-login never false-dirties
     assert.match(ledgerSrc, /isInitialMountRef\.current = true;\s*lastSeenDataRef\.current = \{ ui: null \};/);
-    assert.match(metaSrc, /setLastCloudSyncTime\(null\);\s*setDbLoadError\(null\);\s*setIsDbLoaded\(false\);/);
+    assert.match(metaSrc, /setLastCloudSyncTime\(null\);\s*setDbLoadError\(null\);\s*setNeedsCloudInit\(false\);\s*setLoadedForUserId\(null\);\s*setIsDbLoaded\(false\);/);
     assert.match(metaSrc, /async function initLocalStorageOrIndexedDB\(\) \{\s*setIsDbLoaded\(false\);/);
 
     // 5. Queue badge and subpanel refresh immediately when sync state settles

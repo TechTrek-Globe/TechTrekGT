@@ -31,13 +31,20 @@ export function SettingsModal() {
     saveError
   } = useBudgetMetadata();
   const { isCloudSyncing, cloudSyncError, isAutoPushPending } = useLedgerDataState();
-  const { isAuthenticated, currentUserId } = useAuth();
+  const { isAuthenticated, currentUserId, user } = useAuth();
+  const isAdmin = user?.role === 'admin' || Boolean(user?.isAdmin);
   const saveLabelInfo = deriveLocalSaveLabel({
     saveError,
     isSyncing: isCloudSyncing,
     hasPendingQueue: Boolean(isAuthenticated && (isAutoPushPending || getPendingSync(currentUserId))),
     syncError: cloudSyncError
   });
+
+  useEffect(() => {
+    if (!isAdmin && settingsTab === 'debug') {
+      setSettingsTab('accounts');
+    }
+  }, [isAdmin, settingsTab, setSettingsTab]);
 
   const settingsModalRef = useRef(null);
   const previousActiveElementRef = useRef(null);
@@ -63,37 +70,39 @@ export function SettingsModal() {
   if (!isSettingsOpen) return null;
 
   const SETUP_TABS = ['accounts', 'people', 'splits', 'bills'];
-  const activeSection = SETUP_TABS.includes(settingsTab) ? 'setup' : settingsTab;
+  const activeSection = SETUP_TABS.includes(settingsTab)
+    ? 'setup'
+    : (!isAdmin && settingsTab === 'debug' ? 'setup' : settingsTab);
 
   const sidebarNav = [
-    { 
-      id: 'setup', 
-      label: 'Setup', 
-      icon: Users, 
-      desc: 'Accounts, Earners & Bills', 
-      badge: (budget.accounts?.length || 0) + (budget.people?.length || 0) + (budget.bills?.filter(b => !b.isArchived).length || 0) 
+    {
+      id: 'setup',
+      label: 'Setup',
+      icon: Users,
+      desc: 'Accounts, Earners & Bills',
+      badge: (budget.accounts?.length || 0) + (budget.people?.length || 0) + (budget.bills?.filter(b => !b.isArchived).length || 0)
     },
-    { 
-      id: 'dashboard', 
-      label: 'Dashboard', 
-      icon: LayoutDashboard, 
-      desc: 'Widgets & Theme', 
-      badge: null 
+    {
+      id: 'dashboard',
+      label: 'Dashboard',
+      icon: LayoutDashboard,
+      desc: 'Widgets & Theme',
+      badge: null
     },
-    { 
-      id: 'security', 
-      label: 'Security', 
-      icon: ShieldCheck, 
-      desc: 'Profile & Password', 
-      badge: null 
+    {
+      id: 'security',
+      label: 'Security',
+      icon: ShieldCheck,
+      desc: 'Profile & Password',
+      badge: null
     },
-    { 
-      id: 'debug', 
-      label: 'Debugging', 
-      icon: Bug, 
-      desc: 'Real-time Logs & Tracing', 
-      badge: isDebugMode ? 'ACTIVE' : null 
-    },
+    ...(isAdmin ? [{
+      id: 'debug',
+      label: 'Debugging',
+      icon: Bug,
+      desc: 'Real-time Logs & Tracing',
+      badge: isDebugMode ? 'ACTIVE' : null
+    }] : []),
   ];
 
   const setupSubNavItems = [
@@ -287,7 +296,7 @@ export function SettingsModal() {
               <SecuritySettingsPanel />
             )}
 
-            {activeSection === 'debug' && (
+            {isAdmin && activeSection === 'debug' && (
               <DebugConsolePanel />
             )}
           </main>

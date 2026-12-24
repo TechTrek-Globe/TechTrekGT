@@ -32,6 +32,7 @@ import {
   generatePaycheckTransactions
 } from '../../utils/paydayUtils';
 import { logTransaction } from '../../utils/logger';
+import { ConfirmDialog } from '../ConfirmDialog';
 
 export function AccountsPeoplePanel() {
   const {
@@ -61,6 +62,7 @@ export function AccountsPeoplePanel() {
   const [clearAccId, setClearAccId] = useState('');
   const [isClearAccConfirmOpen, setIsClearAccConfirmOpen] = useState(false);
   const [clearAccStatus, setClearAccStatus] = useState(null);
+  const [deleteConfirm, setDeleteConfirm] = useState(null);
 
   const [newAccForm, setNewAccForm] = useState({
     name: '',
@@ -786,7 +788,13 @@ export function AccountsPeoplePanel() {
                         </button>
                         <button
                           type="button"
-                          onClick={() => deleteAccount(acc.id)}
+                          onClick={() => setDeleteConfirm({
+                            kind: 'account',
+                            id: acc.id,
+                            name: acc.name || 'Unnamed Account',
+                            title: 'Delete Account?',
+                            message: 'Permanently delete this account and remove its linked funding goals, loans, and split allocations? This cannot be undone.'
+                          })}
                           className="p-1 text-slate-500 hover:text-rose-400 hover:bg-rose-950/40 rounded transition-colors cursor-pointer"
                           title="Delete Account"
                         >
@@ -1030,7 +1038,13 @@ export function AccountsPeoplePanel() {
                       <td className="px-3 py-1.5 text-right">
                         <button
                           type="button"
-                          onClick={() => deletePerson(person.id)}
+                          onClick={() => setDeleteConfirm({
+                            kind: 'person',
+                            id: person.id,
+                            name: person.name || 'Unnamed Member',
+                            title: 'Delete Household Earner?',
+                            message: 'Permanently delete this household earner and remove their funding goals and bill split allocations? This cannot be undone.'
+                          })}
                           className="p-1 text-slate-500 hover:text-rose-400 rounded transition-colors cursor-pointer"
                           title="Delete Member"
                         >
@@ -1214,7 +1228,13 @@ export function AccountsPeoplePanel() {
                                   </div>
                                   <button
                                     type="button"
-                                    onClick={() => deleteFundingGoal(goal.id)}
+                                    onClick={() => setDeleteConfirm({
+                                      kind: 'goal',
+                                      id: goal.id,
+                                      name: goal.name || 'Unnamed Goal',
+                                      title: 'Delete Funding Goal?',
+                                      message: 'Permanently delete this funding goal? This cannot be undone.'
+                                    })}
                                     className="p-1 text-slate-500 hover:text-rose-400 transition-colors cursor-pointer"
                                     title="Delete Goal"
                                   >
@@ -1294,6 +1314,22 @@ export function AccountsPeoplePanel() {
           );
         })()}
       </div>
+
+      <ConfirmDialog
+        isOpen={Boolean(deleteConfirm)}
+        title={deleteConfirm?.title || 'Confirm Delete'}
+        itemName={deleteConfirm?.name || ''}
+        message={deleteConfirm?.message || ''}
+        confirmLabel="Delete"
+        onCancel={() => setDeleteConfirm(null)}
+        onConfirm={() => {
+          if (!deleteConfirm) return;
+          if (deleteConfirm.kind === 'account') deleteAccount(deleteConfirm.id);
+          else if (deleteConfirm.kind === 'person') deletePerson(deleteConfirm.id);
+          else if (deleteConfirm.kind === 'goal') deleteFundingGoal(deleteConfirm.id);
+          setDeleteConfirm(null);
+        }}
+      />
     </div>
   );
 }

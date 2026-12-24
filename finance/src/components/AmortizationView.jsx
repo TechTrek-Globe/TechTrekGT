@@ -2,9 +2,11 @@ import React, { useState, useMemo, useCallback } from 'react';
 import { fmtMoney, round2, parseMoney } from '../utils/formatters';
 import { useBudgetMetadata } from '../context/BudgetContext';
 import { Calculator, DollarSign, TrendingDown, Clock, ShieldCheck, Sparkles, Plus, Trash2, Edit2, Check, CreditCard, Building, RefreshCw, Layers, Archive, RotateCcw } from 'lucide-react';
+import { ConfirmDialog } from './ConfirmDialog';
 
 export function AmortizationView() {
   const { budget, isReadOnly, addLoan, updateLoan, archiveLoan, unarchiveLoan, deleteLoan, addBill, updateBill } = useBudgetMetadata();
+  const [loanToDelete, setLoanToDelete] = useState(null);
 
   // Normalize loans array
   const loans = useMemo(() => {
@@ -290,12 +292,10 @@ export function AmortizationView() {
 
                 {loans.length > 1 && isActive && !isEditing && !isReadOnly && (
                   <button
+                    type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (window.confirm(`Delete loan amortization schedule "${l.name}"?`)) {
-                        deleteLoan(l.id);
-                        setActiveLoanId(loans.find(other => other.id !== l.id)?.id || 'loan-1');
-                      }
+                      setLoanToDelete(l);
                     }}
                     className="p-0.5 text-rose-400/70 hover:text-rose-300 transition-colors ml-0.5"
                     title="Delete Loan Schedule Permanently"
@@ -741,6 +741,21 @@ export function AmortizationView() {
         </div>
       </div>
 
+      <ConfirmDialog
+        isOpen={Boolean(loanToDelete)}
+        title="Delete Loan Schedule?"
+        itemName={loanToDelete?.name || ''}
+        message="Permanently delete this loan amortization schedule? This action cannot be undone."
+        confirmLabel="Delete Loan"
+        onCancel={() => setLoanToDelete(null)}
+        onConfirm={() => {
+          if (loanToDelete) {
+            deleteLoan(loanToDelete.id);
+            setActiveLoanId(loans.find(other => other.id !== loanToDelete.id)?.id || 'loan-1');
+          }
+          setLoanToDelete(null);
+        }}
+      />
     </div>
   );
 }

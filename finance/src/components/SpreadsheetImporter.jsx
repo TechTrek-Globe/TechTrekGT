@@ -23,7 +23,7 @@ import {
 import { getLedgerRunningBalanceAsOfDate } from '../utils/spreadsheet';
 import { useBudgetMetadataState, useBudgetMetadataDispatch, useLedgerDataDispatch } from '../context/BudgetContext';
 import { logDebug, logInfo, logWarn, logError } from '../utils/debugLogger';
-import { round2 } from '../utils/formatters';
+import { round2, formatSafeLabel } from '../utils/formatters';
 
 // --- Stage constants ---
 const STAGE = {
@@ -1344,7 +1344,10 @@ export function SpreadsheetImporter({
                           </td>
                           {(row || []).slice(0, 8).map((cell, cIdx) => (
                             <td key={cIdx} className="px-2.5 py-1.5 font-mono text-slate-300 truncate max-w-[140px] border-r border-slate-800/40">
-                              {cell ? String(cell).trim() : <span className="text-slate-700 italic">-</span>}
+                              {(() => {
+                                const text = formatSafeLabel(cell, '').trim();
+                                return text || <span className="text-slate-700 italic">-</span>;
+                              })()}
                             </td>
                           ))}
                         </tr>

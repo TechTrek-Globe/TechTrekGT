@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import headerLogoDark from '../assets/header-logo-dark.png';
 import { TurnstileWidget } from './TurnstileWidget';
+import { formatErrorMessage } from '../utils/formatters';
 
 export const PRESET_SECURITY_QUESTIONS = [
   "What was the name of your first pet?",
@@ -44,15 +45,9 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
   const [mode, setMode] = useState('signin');
   const [turnstileToken, setTurnstileToken] = useState('');
   
-  // Form fields
+  // Form fields (P1-4: Remember me defaults to unchecked)
   const [name, setName] = useState('');
-  const [rememberMe, setRememberMe] = useState(() => {
-    try {
-      return Boolean(localStorage.getItem('techtrek_saved_email'));
-    } catch (e) {
-      return false;
-    }
-  });
+  const [rememberMe, setRememberMe] = useState(false);
   const [email, setEmail] = useState(() => {
     try {
       return localStorage.getItem('techtrek_saved_email') || '';
@@ -101,6 +96,16 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
     setVerificationCode('');
     setSecurityAnswer('');
     setTurnstileToken('');
+    if (newMode === 'register') {
+      // P1-3: Never prefill previous user credentials when switching to Create Account
+      setEmail('');
+      setPassword('');
+      setName('');
+      setRememberMe(false);
+    } else if (newMode === 'signin') {
+      setPassword('');
+      setRememberMe(false);
+    }
   };
 
   const handleResendVerification = async () => {
@@ -197,9 +202,9 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
     } catch (err) {
       if (mode === 'register') {
         setPassword('');
-        setErrorAccountMayExist(Boolean(err?.accountMayExist));
+        setErrorAccountMayExist(Boolean(err?.accountMayExist || err?.status === 409));
       }
-      setError(err.message || 'An error occurred. Please try again.');
+      setError(formatErrorMessage(err, 'An error occurred. Please try again.'));
     } finally {
       setIsSubmitting(false);
     }
@@ -331,7 +336,7 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                 </div>
 
                 {/* Authentication Form */}
-                <form onSubmit={handleSubmit} className="space-y-4">
+                <form key={mode} onSubmit={handleSubmit} className="space-y-4">
                   {error && (
                     <div
                       ref={errorBannerRef}
@@ -344,13 +349,22 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                         <span>{error}</span>
                       </div>
                       {mode === 'register' && errorAccountMayExist && (
-                        <button
-                          type="button"
-                          onClick={() => switchMode('signin')}
-                          className="text-blue-300 hover:text-blue-200 underline font-medium cursor-pointer"
-                        >
-                          Try signing in
-                        </button>
+                        <div className="flex flex-wrap items-center gap-3 pt-0.5">
+                          <button
+                            type="button"
+                            onClick={() => switchMode('signin')}
+                            className="text-blue-300 hover:text-blue-200 underline font-medium cursor-pointer"
+                          >
+                            Sign in instead
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => switchMode('forgot')}
+                            className="text-slate-300 hover:text-white underline font-medium cursor-pointer"
+                          >
+                            Reset password
+                          </button>
+                        </div>
                       )}
                     </div>
                   )}
@@ -364,12 +378,15 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
 
                   {mode === 'register' && (
                     <div>
-                      <label className="block text-xs font-medium text-slate-300 mb-1.5">Full Name</label>
+                      <label htmlFor="auth-page-name" className="block text-xs font-medium text-slate-300 mb-1.5">Full Name</label>
                       <div className="relative">
                         <User className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
                         <input
+                          id="auth-page-name"
+                          name="name"
                           type="text"
                           required
+                          autoComplete="name"
                           value={name}
                           onChange={(e) => setName(e.target.value)}
                           placeholder="Alex Morgan"
@@ -381,12 +398,15 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
 
                   {(mode === 'signin' || mode === 'register' || mode === 'forgot' || mode === 'reset' || mode === 'verify') && (
                     <div>
-                      <label className="block text-xs font-medium text-slate-300 mb-1.5">Email Address</label>
+                      <label htmlFor={mode === 'register' ? 'auth-page-register-email' : 'auth-page-email'} className="block text-xs font-medium text-slate-300 mb-1.5">Email Address</label>
                       <div className="relative">
                         <Mail className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
                         <input
+                          id={mode === 'register' ? 'auth-page-register-email' : 'auth-page-email'}
+                          name={mode === 'register' ? 'register_email' : 'email'}
                           type="email"
                           required
+                          autoComplete={mode === 'register' ? 'off' : 'email'}
                           disabled={mode === 'reset' || mode === 'verify'}
                           value={email}
                           onChange={(e) => setEmail(e.target.value)}
@@ -400,7 +420,7 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                   {mode === 'verify' && (
                     <div>
                       <div className="flex items-center justify-between mb-1.5">
-                        <label className="block text-xs font-medium text-slate-300">8-Digit Verification Code</label>
+                        <label htmlFor="auth-page-verify-code" className="block text-xs font-medium text-slate-300">8-Digit Verification Code</label>
                         <button
                           type="button"
                           disabled={resendCooldown > 0 || isSubmitting}
@@ -413,9 +433,12 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                       <div className="relative">
                         <KeyRound className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
                         <input
+                          id="auth-page-verify-code"
+                          name="verification_code"
                           type="text"
                           required
                           maxLength={8}
+                          autoComplete="one-time-code"
                           value={verificationCode}
                           onChange={(e) => setVerificationCode(e.target.value.replace(/\D/g, ''))}
                           placeholder="e.g. 12345678"
@@ -428,7 +451,7 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                   {(mode === 'signin' || mode === 'register') && (
                     <div>
                       <div className="flex items-center justify-between mb-1.5">
-                        <label className="block text-xs font-medium text-slate-300">Password</label>
+                        <label htmlFor={mode === 'register' ? 'auth-page-register-password' : 'auth-page-password'} className="block text-xs font-medium text-slate-300">Password</label>
                         {mode === 'signin' && (
                           <button
                             type="button"
@@ -442,9 +465,12 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                       <div className="relative">
                         <Lock className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
                         <input
+                          id={mode === 'register' ? 'auth-page-register-password' : 'auth-page-password'}
+                          name={mode === 'register' ? 'new-password' : 'password'}
                           type="password"
                           required
                           minLength={8}
+                          autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
                           value={password}
                           onChange={(e) => setPassword(e.target.value)}
                           placeholder="••••••••"
@@ -458,10 +484,12 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                   {mode === 'register' && (
                     <>
                       <div>
-                        <label className="block text-xs font-medium text-slate-300 mb-1.5">Security Question (Required for Recovery)</label>
+                        <label htmlFor="auth-page-security-question" className="block text-xs font-medium text-slate-300 mb-1.5">Security Question (Required for Recovery)</label>
                         <div className="relative">
                           <HelpCircle className="absolute left-3.5 top-3 w-4 h-4 text-slate-400 pointer-events-none" />
                           <select
+                            id="auth-page-security-question"
+                            name="securityQuestion"
                             value={securityQuestion}
                             onChange={(e) => setSecurityQuestion(e.target.value)}
                             className="w-full pl-10 pr-4 py-2.5 bg-slate-950/80 border border-slate-800 rounded-xl text-xs text-slate-100 focus:outline-none focus:border-emerald-500/80 focus:ring-1 focus:ring-emerald-500/80 transition-all"
@@ -474,12 +502,15 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-slate-300 mb-1.5">Security Answer</label>
+                        <label htmlFor="auth-page-security-answer" className="block text-xs font-medium text-slate-300 mb-1.5">Security Answer</label>
                         <div className="relative">
                           <KeyRound className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
                           <input
+                            id="auth-page-security-answer"
+                            name="securityAnswer"
                             type="text"
                             required
+                            autoComplete="off"
                             value={securityAnswer}
                             onChange={(e) => setSecurityAnswer(e.target.value)}
                             placeholder="Your secret answer"
@@ -494,7 +525,7 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                     <>
                       <div>
                         <div className="flex items-center justify-between mb-1.5">
-                          <label className="block text-xs font-medium text-slate-300">8-Digit Reset Code (From Email)</label>
+                          <label htmlFor="auth-page-reset-code" className="block text-xs font-medium text-slate-300">8-Digit Reset Code (From Email)</label>
                           <button
                             type="button"
                             disabled={resendCooldown > 0 || isSubmitting}
@@ -506,7 +537,7 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                                 setResendCooldown(60);
                                 setInfoMessage('If an account exists, a new reset code has been sent to your email.');
                               } catch (err) {
-                                setError(err.message || 'Failed to resend reset code.');
+                                setError(formatErrorMessage(err, 'Failed to resend reset code.'));
                               } finally {
                                 setIsSubmitting(false);
                               }
@@ -519,9 +550,12 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                         <div className="relative">
                           <KeyRound className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
                           <input
+                            id="auth-page-reset-code"
+                            name="resetToken"
                             type="text"
                             required
                             maxLength={8}
+                            autoComplete="one-time-code"
                             value={resetToken}
                             onChange={(e) => setResetToken(e.target.value.replace(/\D/g, ''))}
                             placeholder="e.g. 12345678"
@@ -531,11 +565,14 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-slate-300 mb-1.5">Security Answer (if set on your account)</label>
+                        <label htmlFor="auth-page-reset-answer" className="block text-xs font-medium text-slate-300 mb-1.5">Security Answer (if set on your account)</label>
                         <div className="relative">
                           <HelpCircle className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
                           <input
+                            id="auth-page-reset-answer"
+                            name="resetSecurityAnswer"
                             type="text"
+                            autoComplete="off"
                             value={securityAnswer}
                             onChange={(e) => setSecurityAnswer(e.target.value)}
                             placeholder="Enter your security answer"
@@ -545,13 +582,16 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                       </div>
 
                       <div>
-                        <label className="block text-xs font-medium text-slate-300 mb-1.5">New Password</label>
+                        <label htmlFor="auth-page-new-password" className="block text-xs font-medium text-slate-300 mb-1.5">New Password</label>
                         <div className="relative">
                           <Lock className="absolute left-3.5 top-3 w-4 h-4 text-slate-400" />
                           <input
+                            id="auth-page-new-password"
+                            name="newPassword"
                             type="password"
                             required
                             minLength={8}
+                            autoComplete="new-password"
                             value={newPassword}
                             onChange={(e) => setNewPassword(e.target.value)}
                             placeholder="Min 8 chars, 1 upper, 1 number"

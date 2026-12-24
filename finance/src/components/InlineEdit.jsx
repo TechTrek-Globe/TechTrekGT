@@ -1,6 +1,6 @@
 import React, { useState, useRef, useCallback, useEffect } from 'react';
 import { Pencil, Check, X, Trash2 } from 'lucide-react';
-import { round2 } from '../utils/formatters';
+import { round2, formatSafeLabel } from '../utils/formatters';
 
 /**
  * InlineEdit - universal click-to-edit primitive.
@@ -55,23 +55,26 @@ export function InlineEdit({
   const [draft,   setDraft]     = useState('');
   const inputRef                = useRef(null);
 
+  const plainFormatted = type === 'currency'
+    ? `$${parseFloat(value || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+    : type === 'percent'
+      ? `${parseFloat(value || 0).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 2 })}%`
+      : type === 'integer'
+        ? `${prefix}${parseInt(value || 0, 10).toLocaleString('en-US')}${suffix}`
+        : `${prefix}${formatSafeLabel(value, '')}${suffix}`;
+
   // Format for display
-  const formatted = displayFn
-    ? displayFn(value)
-    : type === 'currency'
-      ? `$${parseFloat(value || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
-      : type === 'percent'
-        ? `${parseFloat(value || 0).toLocaleString('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 2 })}%`
-        : type === 'integer'
-          ? `${prefix}${parseInt(value || 0, 10).toLocaleString('en-US')}${suffix}`
-          : `${prefix}${value}${suffix}`;
+  const formatted = displayFn ? displayFn(value) : plainFormatted;
+  const accessibleValueText = (typeof formatted === 'string' || typeof formatted === 'number')
+    ? String(formatted)
+    : plainFormatted;
 
   const open = useCallback(() => {
     const raw = type === 'currency' || type === 'percent'
       ? parseFloat(value || 0).toFixed(type === 'percent' ? 3 : 2)
       : type === 'integer'
         ? String(parseInt(value || 0, 10))
-        : String(value ?? '');
+        : formatSafeLabel(value, '');
     setDraft(raw);
     setEditing(true);
   }, [value, type]);
@@ -188,7 +191,7 @@ export function InlineEdit({
     <button
       type="button"
       onClick={open}
-      aria-label={`Edit value, current value is ${formatted}`}
+      aria-label={`Edit value, current value is ${accessibleValueText}`}
       className={`group/ie flex items-center ${hasCustomJustify ? '' : 'justify-end'} w-full hover:opacity-90 transition-opacity relative ${className}`}
       title="Click to edit"
     >

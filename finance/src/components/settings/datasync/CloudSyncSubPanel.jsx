@@ -21,6 +21,8 @@ import {
   Trash2
 } from 'lucide-react';
 import { getApiUrl } from '../../../utils/api';
+import { formatErrorMessage } from '../../../utils/formatters';
+import { ConfirmDialog } from '../../ConfirmDialog';
 
 export function CloudSyncSubPanel() {
   const {
@@ -43,6 +45,7 @@ export function CloudSyncSubPanel() {
   const {
     pushCloudBackup,
     retryCloudSync,
+    hydrateLastSyncedAt,
     pullCloudRestore,
     restoreFromBackup,
     setSyncPasscode: setCloudPasscode,
@@ -98,6 +101,7 @@ export function CloudSyncSubPanel() {
   const [isLoadingVersions, setIsLoadingVersions] = useState(false);
   const [restoringVersionId, setRestoringVersionId] = useState(null);
   const [deletingVersionId, setDeletingVersionId] = useState(null);
+  const [versionToDelete, setVersionToDelete] = useState(null);
 
   const loadVersions = useCallback(async () => {
     if (!isAuthenticated) return;
@@ -107,13 +111,16 @@ export function CloudSyncSubPanel() {
       setVersions(vers);
       if (vers.ongoingSync) {
         setOngoingSyncInfo(vers.ongoingSync);
+        if (vers.ongoingSync.updatedAt && hydrateLastSyncedAt) {
+          hydrateLastSyncedAt(vers.ongoingSync.updatedAt);
+        }
       }
     } catch (err) {
       console.warn('Failed to load backup versions:', err);
     } finally {
       setIsLoadingVersions(false);
     }
-  }, [isAuthenticated]);
+  }, [isAuthenticated, hydrateLastSyncedAt]);
 
   useEffect(() => {
     if (isAuthenticated) {
@@ -176,7 +183,7 @@ export function CloudSyncSubPanel() {
       });
       await loadVersions();
     } catch (err) {
-      setCloudSyncStatus({ type: 'error', message: `Failed to delete snapshot: ${err.message}` });
+      setCloudSyncStatus({ type: 'error', message: `Failed to delete snapshot: ${formatErrorMessage(err, 'Unknown error')}` });
     } finally {
       setDeletingVersionId(null);
     }
@@ -491,7 +498,7 @@ export function CloudSyncSubPanel() {
                         <button
                           type="button"
                           disabled={deletingVersionId === ver.id || restoringVersionId === ver.id}
-                          onClick={() => handleDeleteVersion(ver.id, ver.savedAt)}
+                          onClick={() => setVersionToDelete({ id: ver.id, savedAt: ver.savedAt, index: idx + 1 })}
                           title="Delete this saved snapshot"
                           className="p-1.5 text-slate-400 hover:text-rose-400 hover:bg-rose-950/40 border border-slate-800 hover:border-rose-900/60 rounded-md transition-all cursor-pointer disabled:opacity-50"
                         >
@@ -551,6 +558,22 @@ export function CloudSyncSubPanel() {
           When syncing across multiple devices, TechTrek compares the Cloudflare D1 backup timestamp against local IndexedDB modification records (<span className="font-mono text-slate-300">tt_budget_last_modified</span>). Newer cloud snapshots automatically restore upon authenticated load, while unpushed offline changes made locally take precedence and push to the cloud safely without data collisions.
         </p>
       </div>
+
+      <ConfirmDialog
+        isOpen={Boolean(versionToDelete)}
+        title="Delete Backup Snapshot?"
+        itemName={versionToDelete ? `Manual #${versionToDelete.index} (${new Date(versionToDelete.savedAt).toLocaleString()})` : ''}
+        message="Permanently delete this saved cloud backup snapshot? Your current ongoing cloud sync will not be affected, but this rollback point cannot be recovered."
+        confirmLabel="Delete Snapshot"
+        isBusy={Boolean(versionToDelete && deletingVersionId === versionToDelete.id)}
+        onCancel={() => setVersionToDelete(null)}
+        onConfirm={async () => {
+          if (!versionToDelete) return;
+          const target = versionToDelete;
+          setVersionToDelete(null);
+          await handleDeleteVersion(target.id, target.savedAt);
+        }}
+      />
     </div>
   );
 }

@@ -18,12 +18,15 @@ import {
   Check 
 } from 'lucide-react';
 import { getPendingSync, clearPendingSync, flushPendingCloudSync } from '../../../utils/api';
+import { formatSyncTime } from '../../../utils/syncStatus';
 import { logSync } from '../../../utils/logger';
 
 export function SyncQueueSubPanel() {
-  const { currentUserId } = useAuth();
+  const { currentUserId, user } = useAuth();
+  const isAdmin = user?.role === 'admin' || Boolean(user?.isAdmin);
   const { lastCloudSyncTime, setSettingsTab } = useBudgetMetadata();
   const { syncPasscode, isAutoPushPending, isCloudSyncing, lastSyncedAt } = useLedgerDataState();
+  const effectiveSyncTime = formatSyncTime(lastSyncedAt || lastCloudSyncTime);
 
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [pendingSync, setPendingSync] = useState(() => getPendingSync(currentUserId));
@@ -135,12 +138,12 @@ export function SyncQueueSubPanel() {
             <div>
               <div className="text-xs font-bold text-slate-200">Last Cloud Sync</div>
               <div className="text-[11px] text-slate-400">
-                {lastCloudSyncTime ? `Synchronized at ${lastCloudSyncTime}` : 'No sync recorded this session'}
+                {effectiveSyncTime ? `Synchronized at ${effectiveSyncTime}` : 'No sync recorded this session'}
               </div>
             </div>
           </div>
           <span className="text-[10px] font-mono px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-semibold">
-            {lastCloudSyncTime ? 'Active' : 'Idle'}
+            {effectiveSyncTime ? 'Active' : 'Idle'}
           </span>
         </div>
       </div>
@@ -320,38 +323,40 @@ export function SyncQueueSubPanel() {
         )}
       </div>
 
-      {/* Diagnostics & Debugging Bridge */}
-      <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 flex items-center justify-between flex-wrap gap-3">
-        <div className="flex items-center gap-2.5">
-          <div className="p-2 rounded-lg bg-purple-600/20 text-purple-400 border border-purple-500/30">
-            <Terminal className="w-5 h-5" />
-          </div>
-          <div>
-            <div className="text-xs font-bold text-slate-200">Real-Time Telemetry and Tracing</div>
-            <div className="text-[11px] text-slate-400">
-              Inspect granular log records for [SYNC:D1_PUSH], [SYNC:D1_PULL], and conflict evaluations.
+      {/* Diagnostics & Debugging Bridge (Admin only - P1-9) */}
+      {isAdmin && (
+        <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 flex items-center justify-between flex-wrap gap-3">
+          <div className="flex items-center gap-2.5">
+            <div className="p-2 rounded-lg bg-purple-600/20 text-purple-400 border border-purple-500/30">
+              <Terminal className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="text-xs font-bold text-slate-200">Real-Time Telemetry and Tracing</div>
+              <div className="text-[11px] text-slate-400">
+                Inspect granular log records for [SYNC:D1_PUSH], [SYNC:D1_PULL], and conflict evaluations.
+              </div>
             </div>
           </div>
-        </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handleTriggerTestLog}
-            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-medium border border-slate-700 transition-all cursor-pointer"
-          >
-            Emit Test Log
-          </button>
-          <button
-            type="button"
-            onClick={() => setSettingsTab('debug')}
-            className="px-3.5 py-1.5 bg-purple-600/80 hover:bg-purple-600 text-white rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer shadow-sm"
-          >
-            <span>Open Debug Console</span>
-            <ArrowRight className="w-3.5 h-3.5" />
-          </button>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleTriggerTestLog}
+              className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs font-medium border border-slate-700 transition-all cursor-pointer"
+            >
+              Emit Test Log
+            </button>
+            <button
+              type="button"
+              onClick={() => setSettingsTab('debug')}
+              className="px-3.5 py-1.5 bg-purple-600/80 hover:bg-purple-600 text-white rounded-lg text-xs font-semibold transition-all flex items-center gap-1.5 cursor-pointer shadow-sm"
+            >
+              <span>Open Debug Console</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

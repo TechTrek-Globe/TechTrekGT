@@ -119,6 +119,68 @@ export function fmtSignedMoney(val, { showPlus = false, zeroText = '$0.00' } = {
 }
 
 /**
+ * Safely converts any unknown UI value (primitive, array, or plain object) into a readable label string.
+ * Guarantees "[object Object]" is never returned.
+ *
+ * @param {any} val
+ * @param {string} [fallback='']
+ * @returns {string}
+ */
+export function formatSafeLabel(val, fallback = '') {
+  if (val === undefined || val === null) return fallback;
+  if (typeof val === 'string') return val;
+  if (typeof val === 'number') return Number.isFinite(val) ? String(val) : fallback;
+  if (typeof val === 'boolean') return val ? 'true' : 'false';
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? fallback : val.toISOString();
+  }
+  if (Array.isArray(val)) {
+    const parts = val
+      .map(item => formatSafeLabel(item, ''))
+      .filter(Boolean);
+    return parts.length > 0 ? parts.join(', ') : fallback;
+  }
+  if (typeof val === 'object') {
+    // React element guard: never stringify JSX objects to "[object Object]"
+    if (val.$$typeof) return fallback;
+    const candidateKeys = ['name', 'label', 'title', 'message', 'error', 'email', 'description', 'text', 'w', 'v', 'id'];
+    for (const key of candidateKeys) {
+      const candidate = val[key];
+      if (typeof candidate === 'string' && candidate.trim()) return candidate;
+      if (typeof candidate === 'number' && Number.isFinite(candidate)) return String(candidate);
+    }
+    return fallback;
+  }
+  return fallback;
+}
+
+/**
+ * Safely extracts a human-readable error message from an Error, API payload, or unknown rejection.
+ * Never returns "[object Object]".
+ *
+ * @param {any} err
+ * @param {string} [fallback='An error occurred. Please try again.']
+ * @returns {string}
+ */
+export function formatErrorMessage(err, fallback = 'An error occurred. Please try again.') {
+  if (!err) return fallback;
+  if (typeof err === 'string') return err.trim() || fallback;
+  if (err instanceof Error) {
+    return (typeof err.message === 'string' && err.message.trim()) ? err.message : fallback;
+  }
+  if (typeof err === 'object') {
+    const primary = formatSafeLabel(err.message ?? err.error, '');
+    const details = err.details ? formatSafeLabel(err.details, '') : '';
+    if (primary && details && !primary.includes(details)) {
+      return `${primary} (${details})`;
+    }
+    if (primary) return primary;
+    if (details) return details;
+  }
+  return fallback;
+}
+
+/**
  * Display-only negative formatter for debits stored as positive numbers.
  * Zero, -0, null, undefined, and NaN render as zeroText (default '$ -').
  */

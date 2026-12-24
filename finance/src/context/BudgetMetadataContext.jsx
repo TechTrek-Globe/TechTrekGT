@@ -118,12 +118,16 @@ export function BudgetMetadataProvider({ children }) {
   });
 
   const [isDbLoaded, setIsDbLoaded] = useState(false);
+  const [needsCloudInit, setNeedsCloudInit] = useState(false);
+  const [loadedForUserId, setLoadedForUserId] = useState(null);
   const [dbLoadError, setDbLoadError] = useState(null);
   const [dbLoadAttempt, setDbLoadAttempt] = useState(0);
   const [saveError, setSaveError] = useState(null);
   const retryDbLoad = useCallback(() => {
     setDbLoadError(null);
     setSaveError(null);
+    setNeedsCloudInit(false);
+    setLoadedForUserId(null);
     setIsDbLoaded(false);
     setDbLoadAttempt(a => a + 1);
   }, []);
@@ -233,6 +237,8 @@ export function BudgetMetadataProvider({ children }) {
       setSaveError(null);
       setLastCloudSyncTime(null);
       setDbLoadError(null);
+      setNeedsCloudInit(false);
+      setLoadedForUserId(null);
       setIsDbLoaded(false);
       loadedRecordKeyRef.current = null;
     };
@@ -245,14 +251,23 @@ export function BudgetMetadataProvider({ children }) {
   // If authenticated, require user.id - never fall back to the legacy key.
   useEffect(() => {
     if (isAuthLoading) return; // Wait for /api/auth/me to complete
-    if (isAuthenticated && user && user.emailVerified === false) return; // P0.1: Do not trigger DB load errors while unverified.
+    if (isAuthenticated && user && user.emailVerified === false) {
+      // P0.1 / P1-Entry 1: Reset pre-login anonymous ready state while unverified so
+      // emailVerified: false -> true never races reconcile against stale isDbLoaded=true.
+      setIsDbLoaded(false);
+      setNeedsCloudInit(false);
+      setDbLoadError(null);
+      setLoadedForUserId(null);
+      return;
+    }
 
     async function initLocalStorageOrIndexedDB() {
       setIsDbLoaded(false);
+      setNeedsCloudInit(false);
+      let userId = null;
       try {
         // FIX-04: For authenticated users, require a real user.id.
         // Never use the legacy anonymous key for a signed-in user.
-        let userId;
         if (isAuthenticated) {
           if (!user?.id) {
             // Auth resolved but user.id is missing - do not load or mark ready.
@@ -311,18 +326,17 @@ export function BudgetMetadataProvider({ children }) {
             lineItems: Array.isArray(stored.lineItems) ? stored.lineItems : [],
             transactions: Array.isArray(stored.transactions) ? stored.transactions : []
           });
+          setNeedsCloudInit(false);
+          setLoadedForUserId(userId || 'anon');
           setIsDbLoaded(true);
         } else if (isAuthenticated) {
-          // FIX-04: Authenticated user has no IndexedDB record.
-          // Do NOT set isDbLoaded=true; doing so would allow a blank starter to be
-          // saved over a record that may exist on the server or be in transit.
-          // Show a clear error and keep isDbLoaded=false until the user resolves it.
-          setDbLoadError(
-            'Your account data could not be loaded from local storage. ' +
-            'This can happen after clearing browser data. ' +
-            'Restore from a backup or sync from Cloud Vault to recover your data.'
-          );
-          // Do not call setIsDbLoaded(true) here.
+          // P1-Entry 1 / FIX-04: Authenticated user has no local IndexedDB record yet
+          // (fresh browser profile or cleared browser data). Keep isDbLoaded=false so
+          // blank defaults are never saved over a remote backup, and defer error surfacing
+          // until LedgerDataContext checks Cloud Vault (GET /api/sync/restore).
+          setDbLoadError(null);
+          setNeedsCloudInit(true);
+          setLoadedForUserId(userId);
         } else {
           // Unauthenticated: check for legacy localStorage data
           const legacy = localStorage.getItem(STORAGE_KEY);
@@ -358,6 +372,7 @@ export function BudgetMetadataProvider({ children }) {
                 transactions: Array.isArray(parsed.transactions) ? parsed.transactions : []
               });
               localStorage.removeItem(STORAGE_KEY);
+              setLoadedForUserId(userId || 'anon');
               setIsDbLoaded(true);
             }
           } else {
@@ -379,12 +394,15 @@ export function BudgetMetadataProvider({ children }) {
               lineItems: initialBudgetData.lineItems || [],
               transactions: initialBudgetData.transactions || []
             });
+            setLoadedForUserId(userId || 'anon');
             setIsDbLoaded(true);
           }
         }
       } catch (err) {
         console.error('Failed to load metadata from IndexedDB:', err);
         setSaveError('Failed to load budget metadata from local database.');
+        setNeedsCloudInit(false);
+        setLoadedForUserId(userId || null);
         setDbLoadError(
           'Your local budget database failed to open or could not be read. ' +
           'You can retry loading, restore your latest backup from Cloud Vault, or export diagnostics.'
@@ -1021,6 +1039,9 @@ export function BudgetMetadataProvider({ children }) {
     isSettingsOpen,
     settingsTab,
     isDbLoaded,
+    needsCloudInit,
+    loadedForUserId,
+    dbLoadAttempt,
     saveError,
     dbLoadError,
     loadedRecordKeyRef,
@@ -1043,6 +1064,9 @@ export function BudgetMetadataProvider({ children }) {
     isSettingsOpen,
     settingsTab,
     isDbLoaded,
+    needsCloudInit,
+    loadedForUserId,
+    dbLoadAttempt,
     saveError,
     dbLoadError,
     initialLedgerSeed,
@@ -1081,6 +1105,7 @@ export function BudgetMetadataProvider({ children }) {
     setLedgerRole,
     setLedgerPermissions,
     setIsDbLoaded,
+    setNeedsCloudInit,
     setDbLoadError,
     retryDbLoad,
     // actions

@@ -75,7 +75,12 @@ export async function onRequestPost(context) {
       //
       // Future Reviewers: This is an intentional, documented architecture tradeoff. Do not alter
       // without product review and coordination with AuthContext client session initialization.
-      return fail(ERROR_CODES.CONFLICT, 409, 'That email address cannot be registered.', requestId);
+      return fail(
+        ERROR_CODES.CONFLICT,
+        409,
+        'We could not create an account with that email address. If you already have an account, sign in or reset your password.',
+        requestId
+      );
     }
 
     userId = `usr-${crypto.randomUUID()}`;

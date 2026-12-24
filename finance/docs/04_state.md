@@ -351,6 +351,7 @@ For every existing user, their personal ledger ID is identical to their user ID 
   - `functions/utils/auth.js` (`authenticate`) resolves `museAuthPayloads.get(request)` with `source: 'muse'` (exempting programmatic key calls from double-submit CSRF cookies while preserving browser cookie CSRF, CAS `baseVersion` concurrency, and `resolveLedgerAccess` tenant checks).
   - `src/worker.js` scopes `validateMuseApiKey` strictly via `isMuseEligibleFinanceRoute` (sync + ledger routes only), excludes `/api/admin/*` and `/api/auth/*`, falls through to standard JWT auth for non-matching 3-segment Bearer JWTs, enforces case-insensitive `users.status` active/suspended checks, and rejects mixed cookie+key requests with HTTP `400`.
   - Verified by `npm test` (545/545 passing), `node --test tests/muse-api-key.test.js` (10/10 passing), deployed `techtrek-budget` version `b1b291ca-4fd0-4e90-85e0-207559e944b9`, and live smoke tests (`200` valid key/bearer, `401` invalid key, `400` mixed cookie+key, `401` on `/api/admin/stats` and `/api/auth/me`).
+  - **Custom Muse router fix (`functions/api/muse/index.js`):** Fixed `matchRoute()` from `r.regex.exec(path)` to `r.pattern.exec(path)` and stripped the `/finance` prefix before route matching in `handleMuseRequest()`; deployed `techtrek-budget` version `0c4c138d-9c38-4dbc-8573-916c2a58b0ce`.
 
 
 

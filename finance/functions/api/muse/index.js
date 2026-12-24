@@ -37,7 +37,7 @@ export function isMuseApiPath(path) {
 function matchRoute(method, path) {
   for (const r of ROUTES) {
     if (r.method !== method) continue;
-    const m = r.regex.exec(path);
+    const m = r.pattern.exec(path);
     if (m) {
       const params = {};
       if (r.keys) {
@@ -54,7 +54,7 @@ function matchRoute(method, path) {
 export async function handleMuseRequest(context) {
   const { request, env, requestId } = context;
   const url = new URL(request.url);
-  const path = url.pathname;
+  const path = url.pathname.startsWith('/finance/api/') ? url.pathname.slice('/finance'.length) : url.pathname;
   const method = request.method.toUpperCase();
 
   const route = matchRoute(method, path);

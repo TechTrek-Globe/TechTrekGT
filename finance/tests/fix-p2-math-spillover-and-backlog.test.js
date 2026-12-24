@@ -188,8 +188,10 @@ describe('P2 Decision 3 Option A: Bucket routing and bidirectional spillover', (
     const src = readRel('src/components/LedgerView.jsx');
     assert.match(src, /applyBucketRoutingAndSpillover\(/);
     assert.match(src, /Other credits\/debits \(routes to Extra; excess debits spill into Reg when Reg > 0\)\./);
-    assert.match(src, /spillover from Extra/);
-    assert.match(src, /spillover from Reg/);
+    assert.match(src, /from Extra to cover deficit/);
+    assert.match(src, /Transferred \$\{fmtMoney\(row\.spilloverToExtra\)\} to cover Extra deficit/);
+    assert.match(src, /from Reg to cover deficit/);
+    assert.match(src, /Transferred \$\{fmtMoney\(row\.spilloverToReg\)\} to cover Reg deficit/);
   });
 });
 

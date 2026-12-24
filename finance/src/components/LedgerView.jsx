@@ -2516,9 +2516,9 @@ function DailySpreadsheetMatrix() {
                         }`}
                         title={
                           row.spilloverToReg > 0
-                            ? `Includes ${fmtMoney(row.spilloverToReg)} spillover from Extra`
+                            ? `Includes ${fmtMoney(row.spilloverToReg)} from Extra to cover deficit`
                             : row.spilloverToExtra > 0
-                              ? `${fmtMoney(row.spilloverToExtra)} spilled to Extra`
+                              ? `Transferred ${fmtMoney(row.spilloverToExtra)} to cover Extra deficit`
                               : undefined
                         }
                       >
@@ -2543,9 +2543,9 @@ function DailySpreadsheetMatrix() {
                           }`}
                           title={
                             row.spilloverToExtra > 0
-                              ? `Includes ${fmtMoney(row.spilloverToExtra)} spillover from Reg`
+                              ? `Includes ${fmtMoney(row.spilloverToExtra)} from Reg to cover deficit`
                               : row.spilloverToReg > 0
-                                ? `${fmtMoney(row.spilloverToReg)} spilled to Reg`
+                                ? `Transferred ${fmtMoney(row.spilloverToReg)} to cover Reg deficit`
                                 : undefined
                           }
                         >

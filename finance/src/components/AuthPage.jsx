@@ -723,7 +723,7 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
 
       {/* Footer */}
       <footer className="border-t border-slate-800/80 py-6 bg-slate-950/80 relative z-10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-400">
           <div className="flex items-center space-x-2">
             <div className="w-2 h-2 rounded-full bg-emerald-400" />
             <span>TechTrekGT Cloud Platform</span>

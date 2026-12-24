@@ -2,28 +2,36 @@
  * functions/api/ebay/webhook.js - eBay Notification Service Webhook handler for Outpost
  *
  * Routes:
- *   GET  /api/ebay/webhook  - eBay challenge handshake (unauthenticated verification)
- *   POST /api/ebay/webhook  - Receive, cryptographically verify, and dispatch notification events
+ *   GET  /api/ebay/webhook  (& /api/v1/ebay/webhook) - eBay challenge handshake
+ *   POST /api/ebay/webhook  (& /api/v1/ebay/webhook) - Receive, cryptographically verify, and dispatch notification events
  *
  * Security:
- *   HMAC-SHA256 signature validation on every POST request.
- *   Rejects requests with missing or invalid signatures with HTTP 401 Unauthorized.
- *   Computes expected signature using raw request body bytes and EBAY_WEBHOOK_SECRET
- *   (with EBAY_NOTIFICATION_SECRET supported as fallback).
+ *   Dual-mode cryptographic verification on every POST request:
+ *   1. eBay Commerce Notification asymmetric ECDSA/RSA signature (X-EBAY-SIGNATURE Base64 JSON { alg, kid, signature, digest })
+ *   2. HMAC-SHA256 signature using EBAY_WEBHOOK_SECRET / EBAY_NOTIFICATION_SECRET
+ *   Enforces replay window (15m max age, 5m future skew) when event timestamps are present.
+ *   Never uses caller-supplied notificationId or payload hash as delivery_id on rejected rows.
  *
  * eBay SLA:
  *   Returns 200 within 3 seconds. Background work scheduled via ctx.waitUntil when available.
- *
- * Events dispatched:
- *   ITEM_SOLD                    -> auction_items.status = 'delist_pending'
- *   ORDER_PAYMENT_STATUS (PAID)  -> status = 'Sold', draft auction_sales via markItemSold
- *   MARKETPLACE_ACCOUNT_DELETION -> DELETE ebay_oauth_tokens (GDPR compliance, mandatory)
  */
 
 import { ok, err } from '../../utils/guard.js';
 import { markItemSold } from '../../utils/auction.js';
 import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
 import { createOperationId, writeSyncAuditSafe } from '../../utils/syncAudit.js';
+import {
+  sha256Hex,
+  parseEbaySignatureHeader,
+  verifyEbayAsymmetricSignature
+} from '../../utils/ebayWebhookCrypto.js';
+
+export const WEBHOOK_MAX_AGE_MS = 15 * 60 * 1000;
+export const WEBHOOK_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
+
+function isNoSuchTableError(e) {
+  return /no such table/i.test(String(e?.message || e || ''));
+}
 
 /**
  * Timing-safe string comparison to mitigate timing attacks.
@@ -139,17 +147,14 @@ export async function verifyWebhookSignature(rawBody, signatureHeader, secret) {
       candidate = candidate.slice(7).trim();
     }
 
-    // 1. Check hex match (case-insensitive, constant-time)
     if (candidate.length === expectedHex.length && timingSafeEqualString(candidate.toLowerCase(), expectedHex.toLowerCase())) {
       return true;
     }
 
-    // 2. Check base64 match (constant-time)
     if (candidate.length === expectedBase64.length && timingSafeEqualString(candidate, expectedBase64)) {
       return true;
     }
 
-    // 3. Check native crypto.subtle.verify if base64 decodable
     try {
       const decodedRaw = atob(candidate);
       const decodedBuf = new Uint8Array(decodedRaw.length);
@@ -171,8 +176,8 @@ export async function verifyWebhookSignature(rawBody, signatureHeader, secret) {
     }
 
     return false;
-  } catch (err) {
-    console.error('[verifyWebhookSignature] validation error:', err);
+  } catch (e) {
+    console.error('[verifyWebhookSignature] validation error:', e);
     return false;
   }
 }
@@ -194,16 +199,146 @@ export async function buildChallengeResponse(challengeCode, secret, endpointUrl)
 }
 
 /**
+ * Validates an optional webhook event timestamp against the replay window.
+ * Returns { valid: true, timestamp: string|null } or { valid: false, timestamp: string, reason: string }.
+ *
+ * @param {object|null} payload
+ * @param {Request} request
+ * @param {number} [nowMs=Date.now()]
+ */
+export function validateReplayTimestamp(payload, request, nowMs = Date.now()) {
+  const rawTs = (
+    payload?.notification?.eventDate ||
+    payload?.notification?.publishDate ||
+    payload?.metadata?.publishDate ||
+    request?.headers?.get?.('X-Webhook-Timestamp') ||
+    ''
+  );
+  const trimmed = typeof rawTs === 'string' ? rawTs.trim() : '';
+  if (!trimmed) {
+    return { valid: true, timestamp: null };
+  }
+
+  const tsMs = Date.parse(trimmed);
+  if (!Number.isFinite(tsMs)) {
+    return { valid: false, timestamp: trimmed, reason: 'Unparseable webhook event timestamp' };
+  }
+  if (nowMs - tsMs > WEBHOOK_MAX_AGE_MS) {
+    return { valid: false, timestamp: trimmed, reason: 'Webhook event timestamp is older than 15 minutes' };
+  }
+  if (tsMs - nowMs > WEBHOOK_MAX_FUTURE_SKEW_MS) {
+    return { valid: false, timestamp: trimmed, reason: 'Webhook event timestamp is too far in the future' };
+  }
+  return { valid: true, timestamp: new Date(tsMs).toISOString() };
+}
+
+async function logRejectedWebhookReceipt(env, {
+  topic = 'UNKNOWN',
+  apiVersion = 'legacy',
+  signatureScheme = 'unknown',
+  verificationStatus,
+  httpStatus,
+  payloadSha256,
+  eventTimestamp = null,
+  errorMessage = null
+}) {
+  if (!env?.DB) return;
+  const syntheticId = `rej:${crypto.randomUUID()}`;
+  try {
+    await env.DB.prepare(`
+      INSERT INTO webhook_events (
+        id, provider, delivery_id, topic, api_version, signature_scheme,
+        verification_status, processing_outcome, http_status, payload_sha256,
+        event_timestamp, error_message, processed_at
+      ) VALUES (?, 'ebay', ?, ?, ?, ?, ?, 'rejected', ?, ?, ?, ?, datetime('now'))
+    `).bind(
+      `whk_${crypto.randomUUID()}`,
+      syntheticId,
+      String(topic || 'UNKNOWN').slice(0, 120),
+      String(apiVersion || 'legacy').slice(0, 16),
+      String(signatureScheme || 'unknown').slice(0, 32),
+      String(verificationStatus),
+      Number(httpStatus || 401),
+      String(payloadSha256 || ''),
+      eventTimestamp,
+      errorMessage ? String(errorMessage).slice(0, 500) : null
+    ).run();
+  } catch (e) {
+    if (!isNoSuchTableError(e)) {
+      console.error('[ebayWebhook] failed to log rejected receipt:', e?.message || e);
+    }
+  }
+}
+
+async function updateWebhookOutcome(env, deliveryId, outcome, errorMessage = null) {
+  if (!env?.DB || !deliveryId) return;
+  try {
+    await env.DB.prepare(`
+      UPDATE webhook_events
+      SET processing_outcome = ?,
+          error_message = COALESCE(?, error_message),
+          processed_at = datetime('now')
+      WHERE provider = 'ebay' AND delivery_id = ?
+    `).bind(
+      String(outcome),
+      errorMessage ? String(errorMessage).slice(0, 500) : null,
+      String(deliveryId)
+    ).run();
+  } catch (e) {
+    if (!isNoSuchTableError(e)) {
+      console.error('[ebayWebhook] failed to update webhook_events outcome:', e?.message || e);
+    }
+  }
+}
+
+async function parkPendingSaleMatch(env, item, amount, ebayOrderId, eventId, reason) {
+  const existingAlert = await env.DB.prepare(
+    `SELECT id FROM auction_market_alerts WHERE user_id = ? AND item_id = ? AND alert_type = 'PENDING_SALE_MATCH' AND is_read = 0 LIMIT 1`
+  ).bind(item.user_id, item.id).first().catch(() => null);
+
+  if (!existingAlert?.id) {
+    await env.DB.prepare(`
+      INSERT INTO auction_market_alerts (id, user_id, item_id, alert_type, old_value, new_value, percentage_change, is_read, created_at)
+      VALUES (?, ?, ?, 'PENDING_SALE_MATCH', ?, ?, 0, 0, datetime('now'))
+    `).bind(
+      `alt_${crypto.randomUUID()}`,
+      item.user_id,
+      item.id,
+      Number(item.current_list_price || 0),
+      Number.isFinite(amount) && amount > 0 ? amount : 0
+    ).run().catch(() => {});
+  }
+
+  await writeSyncAuditSafe(env, {
+    operation_id: createOperationId('whk'),
+    phase: 'single',
+    user_id: item.user_id,
+    item,
+    actor: 'ebay_webhook',
+    operation: SYNC_OPERATIONS.PULL_FROM_EBAY,
+    direction: 'ebay_to_outpost',
+    route: '/api/ebay/webhook',
+    changes: [],
+    result: 'conflict',
+    reversible: false,
+    irreversible_reason: reason,
+    notes: `Order ${ebayOrderId || 'unknown'} event ${eventId}`
+  });
+}
+
+/**
  * Dispatches a validated webhook event to the appropriate D1 tables.
  *
  * @param {string} eventType
  * @param {object} payload
  * @param {string} eventId
  * @param {object} env
+ * @param {{ deliveryId?: string }} [options]
  */
-export async function dispatchWebhookEvent(eventType, payload, eventId, env) {
+export async function dispatchWebhookEvent(eventType, payload, eventId, env, options = {}) {
   const now = new Date().toISOString();
   const safePayload = (payload && typeof payload === 'object') ? payload : {};
+  const deliveryId = options?.deliveryId || null;
 
   try {
     if (!env || !env.DB) {
@@ -212,7 +347,6 @@ export async function dispatchWebhookEvent(eventType, payload, eventId, env) {
     }
 
     if (eventType === 'MARKETPLACE_ACCOUNT_DELETION') {
-      // GDPR mandatory: delete user OAuth tokens by eBay userId
       const ebayUserId = safePayload.userId || safePayload.UserId || safePayload.user?.userId;
       if (ebayUserId) {
         await env.DB.prepare(
@@ -222,10 +356,10 @@ export async function dispatchWebhookEvent(eventType, payload, eventId, env) {
       await env.DB.prepare(
         'UPDATE ebay_webhook_events SET processed = 1, processed_at = ? WHERE id = ?'
       ).bind(now, eventId).run();
+      await updateWebhookOutcome(env, deliveryId, 'processed');
       return;
     }
 
-    // Extract eBay listing ID and order ID from various payload shapes
     const ebayItemId = (
       safePayload.ItemID || safePayload.itemId ||
       safePayload.item?.itemId ||
@@ -244,7 +378,6 @@ export async function dispatchWebhookEvent(eventType, payload, eventId, env) {
         "SELECT id, user_id, sku, item_name, status, ebay_listing_id, ebay_offer_id, ebay_inventory_sku FROM auction_items WHERE ebay_listing_id = ? AND status IN ('Listed', 'Available') LIMIT 1"
       ).bind(String(ebayItemId)).first().catch(() => null);
 
-      // Set item to delist_pending - seller must de-list from other platforms (no sale invented here)
       await env.DB.prepare(`
         UPDATE auction_items SET
           status = 'delist_pending',
@@ -273,6 +406,7 @@ export async function dispatchWebhookEvent(eventType, payload, eventId, env) {
       await env.DB.prepare(
         'UPDATE ebay_webhook_events SET processed = 1, processed_at = ? WHERE id = ?'
       ).bind(now, eventId).run();
+      await updateWebhookOutcome(env, deliveryId, 'processed');
       return;
     }
 
@@ -282,16 +416,37 @@ export async function dispatchWebhookEvent(eventType, payload, eventId, env) {
         safePayload.notification?.data?.paymentStatus || ''
       ).toUpperCase();
 
-      if (paymentStatus === 'PAID' && ebayItemId) {
-        // Fetch internal item by ebay_listing_id
-        const item = await env.DB.prepare(
-          "SELECT * FROM auction_items WHERE ebay_listing_id = ? AND status IN ('delist_pending', 'Listed', 'Available')"
-        ).bind(String(ebayItemId)).first();
+      let outcome = 'processed';
 
-        if (item) {
-          // TUBR safeguard: NEVER invent sale price (no current_list_price fallback) or date (no today fallback).
-          const rawAmount = safePayload.Price ?? safePayload.price ?? safePayload.notification?.data?.amount;
-          const parsedAmount = rawAmount !== undefined && rawAmount !== null && rawAmount !== '' ? parseFloat(rawAmount) : NaN;
+      if (paymentStatus === 'PAID' && ebayItemId) {
+        const matchedItemsRes = await env.DB.prepare(
+          "SELECT * FROM auction_items WHERE ebay_listing_id = ? AND status IN ('delist_pending', 'Listed', 'Available') LIMIT 2"
+        ).bind(String(ebayItemId)).all();
+        const matchedItems = matchedItemsRes?.results || [];
+
+        const rawAmount = safePayload.Price ?? safePayload.price ?? safePayload.notification?.data?.amount;
+        const parsedAmount = rawAmount !== undefined && rawAmount !== null && rawAmount !== '' ? parseFloat(rawAmount) : NaN;
+
+        if (matchedItems.length > 1) {
+          outcome = 'parked';
+          await parkPendingSaleMatch(
+            env,
+            matchedItems[0],
+            parsedAmount,
+            ebayOrderId,
+            eventId,
+            'ORDER_PAYMENT_STATUS matched multiple Outpost items for the same eBay listing ID; parked PENDING_SALE_MATCH.'
+          );
+        } else if (matchedItems.length === 1) {
+          const item = matchedItems[0];
+          const rawCancel = (
+            safePayload.cancelStatus ||
+            safePayload.CancelStatus ||
+            safePayload.notification?.data?.cancelStatus ||
+            ''
+          ).toString().trim().toUpperCase();
+          const isCanceled = Boolean(rawCancel && !['NONE_REQUESTED', 'NOT_CANCELLED', 'NONE'].includes(rawCancel));
+
           const hasRealPrice = Number.isFinite(parsedAmount) && parsedAmount > 0;
           const rawSaleDate = safePayload.saleDate || safePayload.SaleDate || safePayload.orderDate ||
             safePayload.creationDate || safePayload.notification?.data?.saleDate ||
@@ -299,43 +454,45 @@ export async function dispatchWebhookEvent(eventType, payload, eventId, env) {
           const saleDateMatch = String(rawSaleDate || '').trim().match(/^(\d{4}-\d{2}-\d{2})/);
           const hasRealDate = Boolean(saleDateMatch);
 
-          if (!hasRealPrice || !hasRealDate) {
-            // Park a PENDING_SALE_MATCH conflict awaiting real eBay order data or Jon's input
-            const existingAlert = await env.DB.prepare(
-              `SELECT id FROM auction_market_alerts WHERE user_id = ? AND item_id = ? AND alert_type = 'PENDING_SALE_MATCH' AND is_read = 0 LIMIT 1`
-            ).bind(item.user_id, item.id).first().catch(() => null);
-            if (!existingAlert?.id) {
-              await env.DB.prepare(`
-                INSERT INTO auction_market_alerts (id, user_id, item_id, alert_type, old_value, new_value, percentage_change, is_read, created_at)
-                VALUES (?, ?, ?, 'PENDING_SALE_MATCH', ?, ?, 0, 0, datetime('now'))
-              `).bind(
-                `alt_${crypto.randomUUID()}`,
-                item.user_id,
-                item.id,
-                Number(item.current_list_price || 0),
-                hasRealPrice ? parsedAmount : 0
-              ).run().catch(() => {});
-            }
-            await writeSyncAuditSafe(env, {
-              operation_id: createOperationId('whk'),
-              phase: 'single',
-              user_id: item.user_id,
+          const itemQty = Number(item.quantity || 1);
+          const rawSoldQty = safePayload.quantitySold ?? safePayload.quantity ?? safePayload.notification?.data?.quantitySold ?? safePayload.notification?.data?.quantity;
+          const soldQty = rawSoldQty !== undefined && rawSoldQty !== null && rawSoldQty !== '' ? Number(rawSoldQty) : NaN;
+          const isPartialMultiQty = itemQty > 1 && (!Number.isFinite(soldQty) || soldQty < itemQty);
+
+          if (isCanceled) {
+            outcome = 'parked';
+            await parkPendingSaleMatch(
+              env,
               item,
-              actor: 'ebay_webhook',
-              operation: SYNC_OPERATIONS.PULL_FROM_EBAY,
-              direction: 'ebay_to_outpost',
-              route: '/api/ebay/webhook',
-              changes: [],
-              result: 'conflict',
-              reversible: false,
-              irreversible_reason: 'ORDER_PAYMENT_STATUS webhook lacked real sale price or date; parked PENDING_SALE_MATCH instead of guessing.',
-              notes: `Order ${ebayOrderId || 'unknown'} event ${eventId}`
-            });
+              parsedAmount,
+              ebayOrderId,
+              eventId,
+              `ORDER_PAYMENT_STATUS had non-clear cancelStatus (${rawCancel}); parked PENDING_SALE_MATCH.`
+            );
+          } else if (isPartialMultiQty) {
+            outcome = 'parked';
+            await parkPendingSaleMatch(
+              env,
+              item,
+              parsedAmount,
+              ebayOrderId,
+              eventId,
+              `ORDER_PAYMENT_STATUS partial multi-quantity order (item qty ${itemQty}, sold qty ${Number.isFinite(soldQty) ? soldQty : 'unknown'}); parked PENDING_SALE_MATCH.`
+            );
+          } else if (!hasRealPrice || !hasRealDate) {
+            outcome = 'parked';
+            await parkPendingSaleMatch(
+              env,
+              item,
+              parsedAmount,
+              ebayOrderId,
+              eventId,
+              'ORDER_PAYMENT_STATUS webhook lacked real sale price or date; parked PENDING_SALE_MATCH instead of guessing.'
+            );
           } else {
             const saleDate = saleDateMatch[1];
             const grossPrice = parsedAmount;
 
-            // Mark item Sold with verified webhook price and date
             await env.DB.prepare(`
               UPDATE auction_items SET
                 status = 'Sold',
@@ -399,26 +556,28 @@ export async function dispatchWebhookEvent(eventType, payload, eventId, env) {
       await env.DB.prepare(
         'UPDATE ebay_webhook_events SET processed = 1, processed_at = ? WHERE id = ?'
       ).bind(now, eventId).run();
+      await updateWebhookOutcome(env, deliveryId, outcome);
       return;
     }
 
-    // Unhandled / acknowledged event type
+    // All other commerce/order/item/return topics are audit-only (zero mutations, zero outbound subrequests)
     await env.DB.prepare(
       'UPDATE ebay_webhook_events SET processed = 1, processed_at = ? WHERE id = ?'
     ).bind(now, eventId).run();
-
+    await updateWebhookOutcome(env, deliveryId, 'logged_only');
   } catch (e) {
     console.error(`[ebayWebhook] dispatch error for event ${eventId}:`, e.message);
     if (env?.DB) {
       await env.DB.prepare(
         'UPDATE ebay_webhook_events SET processed = 2, error_message = ? WHERE id = ?'
       ).bind((e.message || 'Dispatch error').slice(0, 500), eventId).run().catch(() => {});
+      await updateWebhookOutcome(env, deliveryId, 'failed', e.message || 'Dispatch error');
     }
   }
 }
 
 /**
- * GET /api/ebay/webhook
+ * GET /api/ebay/webhook (& /api/v1/ebay/webhook)
  * eBay challenge handshake - unauthenticated endpoint called by eBay during endpoint registration.
  */
 export async function onRequestGet(context) {
@@ -436,39 +595,21 @@ export async function onRequestGet(context) {
     return err('Server misconfiguration: missing webhook secret', 500);
   }
 
-  const endpointUrl = `${url.origin}${url.pathname}`;
+  const endpointUrl = (env.EBAY_WEBHOOK_ENDPOINT_URL || '').trim() || `${url.origin}${url.pathname}`;
   const challengeResponse = await buildChallengeResponse(challengeCode, secret, endpointUrl);
 
   return ok({ challengeResponse });
 }
 
 /**
- * POST /api/ebay/webhook
+ * POST /api/ebay/webhook (& /api/v1/ebay/webhook)
  * Receives and cryptographically validates eBay notification events.
- *
- * Security:
- *   Extracts the signature header.
- *   Computes expected HMAC-SHA256 signature using raw body and EBAY_WEBHOOK_SECRET.
- *   Returns 401 Unauthorized for missing or invalid signatures.
  */
 export async function onRequestPost(context) {
   const { request, env, ctx } = context;
+  const apiVersionLabel = context?.isVersionedPath ? 'v1' : 'legacy';
 
-  // 1. Verify configured secret in environment
-  const secret = env?.EBAY_WEBHOOK_SECRET || env?.EBAY_NOTIFICATION_SECRET;
-  if (!secret) {
-    console.error('[ebayWebhook] Webhook secret not configured in environment');
-    return err('Server misconfiguration: missing webhook secret', 500);
-  }
-
-  // 2. Extract signature header
-  const signature = getSignatureHeader(request);
-  if (!signature) {
-    console.warn('[ebayWebhook] Missing signature header on incoming webhook');
-    return err('Unauthorized: missing webhook signature header', 401);
-  }
-
-  // 3. Read raw body BEFORE any parsing (signature covers raw payload bytes)
+  // 1. Read raw body BEFORE any parsing (signature covers raw payload bytes)
   let rawBody;
   try {
     rawBody = await request.arrayBuffer();
@@ -476,10 +617,58 @@ export async function onRequestPost(context) {
     return err('Bad Request: failed to read payload body', 400);
   }
 
-  // 4. Validate cryptographic signature
-  const isValid = await verifyWebhookSignature(rawBody, signature, secret);
-  if (!isValid) {
+  const payloadSha256 = await sha256Hex(rawBody);
+  const signature = getSignatureHeader(request);
+  const parsedAsym = parseEbaySignatureHeader(signature);
+  const secret = env?.EBAY_WEBHOOK_SECRET || env?.EBAY_NOTIFICATION_SECRET;
+
+  // 2. If HMAC mode will be used and secret is missing, return 500 (preserves crit-002 contract)
+  if (!parsedAsym && !secret) {
+    console.error('[ebayWebhook] Webhook secret not configured in environment');
+    return err('Server misconfiguration: missing webhook secret', 500);
+  }
+
+  // 3. Require signature header
+  if (!signature) {
+    console.warn('[ebayWebhook] Missing signature header on incoming webhook');
+    await logRejectedWebhookReceipt(env, {
+      apiVersion: apiVersionLabel,
+      signatureScheme: 'none',
+      verificationStatus: 'rejected_signature',
+      httpStatus: 401,
+      payloadSha256,
+      errorMessage: 'Missing webhook signature header'
+    });
+    return err('Unauthorized: missing webhook signature header', 401);
+  }
+
+  // 4. Dual-mode cryptographic signature verification
+  let signatureScheme = 'hmac_sha256';
+  let signatureValid = false;
+  let verificationError = 'Invalid webhook signature';
+
+  if (parsedAsym) {
+    const asymRes = await verifyEbayAsymmetricSignature(rawBody, parsedAsym, env, {
+      fetchPublicKey: context?.fetchPublicKey
+    });
+    signatureScheme = asymRes.scheme || 'ebay_ecdsa';
+    signatureValid = Boolean(asymRes.valid);
+    if (asymRes.error) verificationError = asymRes.error;
+  } else {
+    signatureScheme = 'hmac_sha256';
+    signatureValid = await verifyWebhookSignature(rawBody, signature, secret);
+  }
+
+  if (!signatureValid) {
     console.warn('[ebayWebhook] Cryptographic signature validation failed - rejecting with 401');
+    await logRejectedWebhookReceipt(env, {
+      apiVersion: apiVersionLabel,
+      signatureScheme,
+      verificationStatus: 'rejected_signature',
+      httpStatus: 401,
+      payloadSha256,
+      errorMessage: verificationError
+    });
     return err('Unauthorized: invalid webhook signature', 401);
   }
 
@@ -488,10 +677,26 @@ export async function onRequestPost(context) {
   try {
     payload = JSON.parse(new TextDecoder().decode(rawBody));
   } catch (_) {
+    await logRejectedWebhookReceipt(env, {
+      apiVersion: apiVersionLabel,
+      signatureScheme,
+      verificationStatus: 'rejected_payload',
+      httpStatus: 400,
+      payloadSha256,
+      errorMessage: 'Invalid JSON payload'
+    });
     return err('Bad Request: invalid JSON payload', 400);
   }
 
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    await logRejectedWebhookReceipt(env, {
+      apiVersion: apiVersionLabel,
+      signatureScheme,
+      verificationStatus: 'rejected_payload',
+      httpStatus: 400,
+      payloadSha256,
+      errorMessage: 'Invalid JSON payload structure'
+    });
     return err('Bad Request: invalid JSON payload structure', 400);
   }
 
@@ -511,6 +716,14 @@ export async function onRequestPost(context) {
 
   if (!hasRecognizedShape) {
     console.warn('[ebayWebhook] Rejected unrecognized webhook payload shape');
+    await logRejectedWebhookReceipt(env, {
+      apiVersion: apiVersionLabel,
+      signatureScheme,
+      verificationStatus: 'rejected_payload',
+      httpStatus: 400,
+      payloadSha256,
+      errorMessage: 'Unrecognized webhook payload shape'
+    });
     return err('Bad Request: unrecognized webhook payload shape', 400);
   }
 
@@ -521,42 +734,138 @@ export async function onRequestPost(context) {
     'UNKNOWN'
   ).toUpperCase().replace(/\./g, '_');
 
+  // 6. Detect eBay Portal MARKETPLACE_ACCOUNT_DELETION test notification (strictly AFTER signature verification)
+  const rawEventTimestamp = (
+    payload.notification?.eventDate ||
+    payload.notification?.publishDate ||
+    payload.metadata?.publishDate ||
+    request.headers.get('X-Webhook-Timestamp') ||
+    ''
+  ).toString().trim();
+  const isAccountDeletionTest = (
+    eventType === 'MARKETPLACE_ACCOUNT_DELETION' &&
+    (
+      payload.notification?.data?.username === 'test_user' ||
+      rawEventTimestamp === '2021-03-19T20:43:59.462Z'
+    )
+  );
+
+  // Replay protection window check (bypassed strictly for signature-verified eBay test notification)
+  const replayCheck = isAccountDeletionTest
+    ? { valid: true, timestamp: rawEventTimestamp || null }
+    : validateReplayTimestamp(payload, request);
+  if (!replayCheck.valid) {
+    await logRejectedWebhookReceipt(env, {
+      topic: eventType,
+      apiVersion: apiVersionLabel,
+      signatureScheme,
+      verificationStatus: 'rejected_replay',
+      httpStatus: 401,
+      payloadSha256,
+      eventTimestamp: replayCheck.timestamp,
+      errorMessage: replayCheck.reason
+    });
+    return err(`Unauthorized: ${replayCheck.reason}`, 401, { code: 'WEBHOOK_REPLAY_REJECTED' });
+  }
+
   const ebayItemId = payload.notification?.data?.itemId || payload.ItemID || payload.itemId || null;
   const ebayOrderId = payload.notification?.data?.orderId || payload.OrderID || payload.orderId || null;
   const rawNotifId = payload.notification?.notificationId || payload.metadata?.notificationId || payload.notificationId || null;
-  const eventId = rawNotifId ? `ebw_${String(rawNotifId).trim()}` : crypto.randomUUID();
+  const headerDeliveryId = (request.headers.get('X-Webhook-Delivery-Id') || '').trim();
+  const deliveryId = rawNotifId
+    ? String(rawNotifId).trim()
+    : (headerDeliveryId || `sha256:${payloadSha256}`);
+  const eventId = rawNotifId
+    ? `ebw_${String(rawNotifId).trim()}`
+    : `ebw_${payloadSha256.slice(0, 32)}`;
 
-  // 6. Log event to D1 immediately with idempotency check (if DB bound)
+  // 7. Idempotent event logging to D1 (webhook_events + legacy ebay_webhook_events)
+  let isDuplicate = false;
+  let webhookEventsTableAvailable = false;
+
   if (env?.DB) {
     try {
-      const insertRes = await env.DB.prepare(`
-        INSERT OR IGNORE INTO ebay_webhook_events (id, event_type, ebay_item_id, ebay_order_id, raw_payload)
-        VALUES (?, ?, ?, ?, ?)
+      const initialOutcome = isAccountDeletionTest ? 'test_notification_ok' : 'received';
+      const processedAtValue = isAccountDeletionTest ? new Date().toISOString() : null;
+      const whInsert = await env.DB.prepare(`
+        INSERT OR IGNORE INTO webhook_events (
+          id, provider, delivery_id, topic, api_version, signature_scheme,
+          verification_status, processing_outcome, http_status, payload_sha256,
+          ebay_item_id, ebay_order_id, event_timestamp, processed_at
+        ) VALUES (?, 'ebay', ?, ?, ?, ?, 'verified', ?, 200, ?, ?, ?, ?, ?)
+      `).bind(
+        `whk_${crypto.randomUUID()}`,
+        deliveryId,
+        eventType,
+        apiVersionLabel,
+        signatureScheme,
+        initialOutcome,
+        payloadSha256,
+        ebayItemId ? String(ebayItemId) : null,
+        ebayOrderId ? String(ebayOrderId) : null,
+        replayCheck.timestamp,
+        processedAtValue
+      ).run();
+      webhookEventsTableAvailable = true;
+      if (whInsert?.meta?.changes === 0) {
+        isDuplicate = true;
+      }
+    } catch (e) {
+      if (!isNoSuchTableError(e)) {
+        console.error('[ebayWebhook] failed to log event to webhook_events:', e?.message || e);
+      }
+    }
+
+    try {
+      const legacyInsert = await env.DB.prepare(`
+        INSERT OR IGNORE INTO ebay_webhook_events (id, event_type, ebay_item_id, ebay_order_id, raw_payload, processed, processed_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
       `).bind(
         eventId,
         eventType,
         ebayItemId,
         ebayOrderId,
-        JSON.stringify(payload).slice(0, 65535)
+        JSON.stringify(payload).slice(0, 65535),
+        isAccountDeletionTest ? 1 : 0,
+        isAccountDeletionTest ? new Date().toISOString() : null
       ).run();
 
-      if (rawNotifId && insertRes?.meta?.changes === 0) {
-        return ok({ success: true, duplicate: true, eventId, eventType });
+      if (!webhookEventsTableAvailable && rawNotifId && legacyInsert?.meta?.changes === 0) {
+        isDuplicate = true;
       }
     } catch (e) {
-      console.error('[ebayWebhook] failed to log event to D1:', e.message);
+      console.error('[ebayWebhook] failed to log event to ebay_webhook_events:', e?.message || e);
     }
   }
 
-  // 7. Dispatch event processing asynchronously (non-blocking for SLA)
-  const dispatchPromise = dispatchWebhookEvent(eventType, payload.notification?.data || payload, eventId, env);
+  if (isAccountDeletionTest) {
+    return ok({
+      success: true,
+      testNotification: true,
+      ...(isDuplicate ? { duplicate: true } : {}),
+      eventId,
+      deliveryId,
+      eventType: 'MARKETPLACE_ACCOUNT_DELETION'
+    });
+  }
+
+  if (isDuplicate) {
+    return ok({ success: true, duplicate: true, eventId, deliveryId, eventType });
+  }
+
+  // 8. Dispatch event processing asynchronously (non-blocking for SLA)
+  const dispatchPromise = dispatchWebhookEvent(
+    eventType,
+    payload.notification?.data || payload,
+    eventId,
+    env,
+    { deliveryId }
+  );
   if (ctx?.waitUntil) {
     ctx.waitUntil(dispatchPromise);
   } else {
-    // If running in environment without ctx.waitUntil (e.g. tests), await completion
     await dispatchPromise;
   }
 
-  // 8. Return 200 OK within eBay SLA
-  return ok({ success: true, eventId, eventType });
+  return ok({ success: true, eventId, deliveryId, eventType });
 }

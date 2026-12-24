@@ -983,6 +983,10 @@ export const executeMigrateEbayListing = (itemId, previewToken) =>
     body: JSON.stringify({ mode: 'execute', preview_token: previewToken })
   });
 
+// --- Webhooks Status (Read-Only, Rec #7) ---
+export const getWebhookStatus = () =>
+  apiFetch('/api/v1/webhooks/status');
+
 
 
 

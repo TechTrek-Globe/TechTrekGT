@@ -12,6 +12,7 @@ import { TaxReportModal } from './TaxReportModal';
 import { EbayConnectBanner } from './EbayConnectBanner';
 import { ListingMatchReviewModal } from './ListingMatchReviewModal';
 import { GlobalActivityPanel } from './sync/GlobalActivityPanel';
+import { WebhookStatusCard } from './WebhookStatusCard';
 import { useAuth } from '../context/AuthContext';
 import { useInventory } from '../context/InventoryContext';
 import {
@@ -1278,7 +1279,10 @@ export function SettingsView() {
               </p>
             </div>
 
-            {/* 6. Global Audit Activity Log */}
+            {/* 6. eBay Webhooks & Event Ingestion Status (Read-Only) */}
+            <WebhookStatusCard />
+
+            {/* 7. Global Audit Activity Log */}
             <GlobalActivityPanel />
           </div>
         )}

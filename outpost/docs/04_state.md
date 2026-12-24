@@ -810,3 +810,19 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Preview-first migration**: `POST /api/items/:id/ebay/migrate` enforces 15-minute HMAC `preview_token`, logs `sync_audit` `intent` (`result: 'pending'`) and `outcome` (`applied` or `failed`), never mutates `auction_items` if `ebay_offer_id` is empty, and refreshes Attention (`d1_only`).
 - **Channel validation**: `GET /api/items/enriched` normalizes `?channel=` with `.trim().toLowerCase()` and returns HTTP `400` on unknown values.
 - **Verification & deploy**: Full `npm test`: **`1,169 / 1,169` passing** across `219` suites (`0` failures, including `t05-route-table-shadowing.test.js`, `crit-001-d1-parameterization.test.js`, `ebay-phase2d-zero-trading.test.js`, and `legacy-ebay-fallback-migrate-channel.test.js`). Gated `npm run build` and `npm run deploy` succeeded: Worker `techtrek-outpost` Version ID **`d046cf03-9bf4-4b98-81eb-ae9e96a038c0`** (`https://techtrekgt.com/outpost/`). Live smoke checks: unauth `401` on migrate and enriched, authed `?channel=nonexistent_xyz` -> `400`, `?channel=all&limit=1` -> `200`.
+
+## API Versioning (/api/v1/*) & Webhooks Hardening State (Rec #7) [ACTION ID: REC7-001]
+
+- **Migration `0029_webhook_events_hardening.sql`** (applied remotely, mirrored in `outpost/auction-schema.sql`, `42 -> 43` tables; remember `git add -f outpost/migrations/0029_webhook_events_hardening.sql`):
+  - Creates `webhook_events` (`UNIQUE(provider, delivery_id)`) plus 3 indexes (`idx_webhook_events_provider_received`, `idx_webhook_events_status_received`, `idx_webhook_events_payload_hash`). Zero existing tables altered or dropped; `ebay_webhook_events` remains intact.
+  - Local D1 validation passed (`PRAGMA foreign_key_check` empty).
+  - Pre-0029 remote Time Travel bookmark: `000001e8-00000000-0000514b-e94c77398ce2a1593bc2ab411da07aba`.
+  - Post-0029 remote Time Travel bookmark: `000001e8-00000006-0000514b-c87b6d213792369af47fb97d399aaa4d`.
+  - Post-apply remote verification: `table_count = 43`, `PRAGMA foreign_key_check` empty, `webhook_events` table present, `ebay_auto_sync = 1`, `ebay_sync_interval_m = 30`.
+- **Route count, tests & deploy**: `144 -> 146` routes in `src/worker.js` (`GET /api/version`, `GET /api/webhooks/status`), full `/api/v1/*` and `/outpost/api/v1/*` prefix normalization with `/api/*` alias preserved. Includes surgical post-verification carve-out for eBay Portal `MARKETPLACE_ACCOUNT_DELETION` test notifications (`username === 'test_user'` or `2021-03-19T20:43:59.462Z`) logged as `test_notification_ok` with zero `ebay_oauth_tokens` deletions (unsigned/invalid signatures still return `401 rejected_signature`). Full `npm test`: **`1,188 / 1,188` passing** across `223` suites (`0` failures, including `t05-route-table-shadowing.test.js`, `crit-001-d1-parameterization.test.js`, `crit-002-webhook-signature-validation.test.js`, `audit-003-external-api-resilience.test.js`, `ebay-phase2d-zero-trading.test.js`, and `rec7-api-versioning-and-webhooks.test.js`). Gated `npm run build` and `npm run deploy` succeeded: Worker `techtrek-outpost` Version ID **`fd11d02e-f66d-44a2-976f-88b80509e606`** (superseding `c3539e79-995a-4b76-8aba-12b0ee2818c5`).
+- **Live smoke checks**:
+  - `GET /outpost/api/v1/version` -> `200` (`X-Outpost-Api-Version: 1`, no `X-Outpost-Api-Alias`, merged `Access-Control-Expose-Headers`)
+  - `GET /outpost/api/version` -> `200` (`X-Outpost-Api-Version: 1`, `X-Outpost-Api-Alias: legacy`)
+  - `GET /outpost/api/v2/items` -> `404` (`code: UNSUPPORTED_API_VERSION`)
+  - Unauth `GET /outpost/api/v1/webhooks/status` -> `401` (`Unauthorized: missing token`)
+  - Unsigned `POST /outpost/api/v1/ebay/webhook` -> `500` (`Server misconfiguration: missing webhook secret`, indicates `EBAY_WEBHOOK_SECRET` / `EBAY_NOTIFICATION_SECRET` is not yet bound in production Worker secrets).

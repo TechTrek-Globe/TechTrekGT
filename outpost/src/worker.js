@@ -116,6 +116,8 @@ import { onRequestGet as matchSoldVinescoutGetHandler, onRequestPost as matchSol
 import { onRequestPost as ebayPushSkuHandler } from '../functions/api/ebay/push-sku.js';
 import { onRequestGet as ebayAnalyticsHandler, onRequestPost as ebayAnalyticsIngestHandler } from '../functions/api/ebay/analytics.js';
 import { onRequestGet as ebayWebhookGetHandler, onRequestPost as ebayWebhookPostHandler, timingSafeEqualString } from '../functions/api/ebay/webhook.js';
+import { onRequestGet as webhookStatusGetHandler } from '../functions/api/ebay/webhook-status.js';
+import { onRequestGet as versionGetHandler } from '../functions/api/version.js';
 import { onRequestGet as vinescoutSalesExportHandler } from '../functions/api/export/vinescout-sales.js';
 import { onRequestGet as vinescoutInventoryExportHandler } from '../functions/api/export/vinescout-inventory.js';
 import { onRequestGet as vinescoutCatalogHandler } from '../functions/api/sync/vinescout-catalog.js';
@@ -228,6 +230,20 @@ function addSecurityHeaders(response, isLocalhostOrOptions = false, maybeRequest
   newHeaders.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-VineScout-Auth, X-Muse-Api-Key');
   newHeaders.set('Access-Control-Allow-Credentials', 'true');
   newHeaders.set('Access-Control-Max-Age', '86400');
+
+  const exposeDefaults = ['X-Outpost-Api-Version', 'X-Outpost-Api-Alias', 'X-Correlation-Id'];
+  const existingExpose = (newHeaders.get('Access-Control-Expose-Headers') || '')
+    .split(',')
+    .map(h => h.trim())
+    .filter(Boolean);
+  const seenExpose = new Set(existingExpose.map(h => h.toLowerCase()));
+  for (const h of exposeDefaults) {
+    if (!seenExpose.has(h.toLowerCase())) {
+      existingExpose.push(h);
+      seenExpose.add(h.toLowerCase());
+    }
+  }
+  newHeaders.set('Access-Control-Expose-Headers', existingExpose.join(', '));
 
   const isHtml = contentType.includes('text/html');
   const isJson = contentType.includes('application/json');
@@ -430,7 +446,11 @@ export const ROUTES = [
   { method: 'POST',   pattern: '/api/ebay/operations/return-reconcile-apply',   handler: ebayOpsReturnApplyHandler,   auth: 'session' },
   { method: 'GET',    pattern: '/api/ebay/operations/offers',                   handler: ebayOpsOffersListHandler,    auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/operations/offers',                   handler: ebayOpsOffersCreateHandler,  auth: 'session' },
-  { method: 'PUT',    pattern: '/api/ebay/operations/offers/:id',               handler: ebayOpsOffersUpdateHandler,  auth: 'session' }
+  { method: 'PUT',    pattern: '/api/ebay/operations/offers/:id',               handler: ebayOpsOffersUpdateHandler,  auth: 'session' },
+
+  // API Versioning & Webhooks Hardening (2 routes, Rec #7)
+  { method: 'GET',    pattern: '/api/version',                                  handler: versionGetHandler,           auth: 'public' },
+  { method: 'GET',    pattern: '/api/webhooks/status',                          handler: webhookStatusGetHandler,     auth: 'session' }
 ];
 
 export function compileRoute(entry) {
@@ -735,6 +755,66 @@ export async function runScheduledPullCron(env, now = new Date(), pullFn = execu
   }
 }
 
+export function normalizeApiPath(pathname) {
+  let stripped = String(pathname || '/');
+  if (/^\/(outpost|auction)(\/|$)/i.test(stripped)) {
+    const rest = stripped.replace(/^\/(outpost|auction)/i, '');
+    if (rest === '/api' || rest.startsWith('/api/')) {
+      stripped = rest;
+    }
+  }
+
+  if (stripped === '/api' || stripped === '/api/') {
+    return {
+      isApiRequest: true,
+      apiVersion: '1',
+      isVersioned: false,
+      unsupportedVersion: null,
+      canonicalPath: '/api'
+    };
+  }
+
+  if (!stripped.startsWith('/api/')) {
+    return {
+      isApiRequest: false,
+      apiVersion: '1',
+      isVersioned: false,
+      unsupportedVersion: null,
+      canonicalPath: stripped
+    };
+  }
+
+  const vMatch = stripped.match(/^\/api\/v(\d+)(?:(\/.*))?$/i);
+  if (vMatch) {
+    const ver = vMatch[1];
+    const rest = vMatch[2] || '';
+    if (ver === '1') {
+      return {
+        isApiRequest: true,
+        apiVersion: '1',
+        isVersioned: true,
+        unsupportedVersion: null,
+        canonicalPath: rest ? `/api${rest}` : '/api'
+      };
+    }
+    return {
+      isApiRequest: true,
+      apiVersion: ver,
+      isVersioned: true,
+      unsupportedVersion: ver,
+      canonicalPath: stripped
+    };
+  }
+
+  return {
+    isApiRequest: true,
+    apiVersion: '1',
+    isVersioned: false,
+    unsupportedVersion: null,
+    canonicalPath: stripped
+  };
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -751,21 +831,11 @@ export default {
       return Response.redirect(url.toString(), 301);
     }
 
-    // Normalize /outpost/api/* or /auction/api/* -> /api/*
-    let apiPath = url.pathname;
-    if (apiPath.startsWith('/outpost/api/')) {
-      apiPath = apiPath.slice('/outpost'.length);
-    } else if (apiPath === '/outpost/api') {
-      apiPath = '/api';
-    } else if (apiPath.startsWith('/auction/api/')) {
-      apiPath = apiPath.slice('/auction'.length);
-    } else if (apiPath === '/auction/api') {
-      apiPath = '/api';
-    } else if (/^\/(outpost|auction)\/api(\/|$)/i.test(apiPath)) {
-      apiPath = apiPath.replace(/^\/(outpost|auction)/i, '');
-    }
-
-    const isApiRequest = apiPath === '/api' || apiPath.startsWith('/api/');
+    const norm = normalizeApiPath(url.pathname);
+    const apiPath = norm.canonicalPath;
+    const isApiRequest = norm.isApiRequest;
+    context.apiVersion = norm.apiVersion;
+    context.isVersionedPath = norm.isVersioned;
 
     if (request.method === 'OPTIONS') {
       return addSecurityHeaders(new Response(null, { status: 204 }), isLocalhost, requestOrigin, nonce);
@@ -782,7 +852,16 @@ export default {
 
     let response;
     try {
-      if (isApiRequest) {
+      if (isApiRequest && norm.unsupportedVersion) {
+        response = new Response(JSON.stringify({
+          error: `Unsupported API version: v${norm.unsupportedVersion}. Supported versions: v1.`,
+          code: 'UNSUPPORTED_API_VERSION',
+          supported_versions: ['v1']
+        }), {
+          status: 404,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      } else if (isApiRequest) {
         const routeMatch = matchRoute(request.method, apiPath);
         if (routeMatch.handler) {
           context.params = routeMatch.params;
@@ -1023,6 +1102,19 @@ export default {
           headers
         });
       }
+    }
+
+    if (isApiRequest && response) {
+      const apiHeaders = new Headers(response.headers);
+      apiHeaders.set('X-Outpost-Api-Version', norm.unsupportedVersion || norm.apiVersion || '1');
+      if (!norm.isVersioned) {
+        apiHeaders.set('X-Outpost-Api-Alias', 'legacy');
+      }
+      response = new Response(response.body, {
+        status: response.status,
+        statusText: response.statusText,
+        headers: apiHeaders
+      });
     }
 
     return addSecurityHeaders(response, isLocalhost, requestOrigin, nonce);

@@ -28,12 +28,12 @@ export function SettingsView({ onNavigateView }) {
     isDebugMode,
     saveError
   } = useBudgetMetadata();
-  const { isCloudSyncing, cloudSyncError } = useLedgerDataState();
+  const { isCloudSyncing, cloudSyncError, isAutoPushPending } = useLedgerDataState();
   const { isAuthenticated, currentUserId } = useAuth();
   const saveLabelInfo = deriveLocalSaveLabel({
     saveError,
     isSyncing: isCloudSyncing,
-    hasPendingQueue: Boolean(isAuthenticated && getPendingSync(currentUserId)),
+    hasPendingQueue: Boolean(isAuthenticated && (isAutoPushPending || getPendingSync(currentUserId))),
     syncError: cloudSyncError
   });
 

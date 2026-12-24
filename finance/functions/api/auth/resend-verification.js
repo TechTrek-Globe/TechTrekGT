@@ -21,7 +21,13 @@ export async function onRequestPost(context) {
     }
 
     if (auth && auth.user && !auth.error) {
-      targetUser = auth.user;
+      const body = await readJson(request, MAX_BODY_AUTH).catch(() => null);
+      const requestedEmail = asTrimmedString(body?.email, MAX_EMAIL_LEN)?.toLowerCase();
+      if (requestedEmail && auth.user.pending_email && requestedEmail === String(auth.user.pending_email).toLowerCase()) {
+        targetUser = { ...auth.user, email: String(auth.user.pending_email).toLowerCase(), email_verified: 0, email_verified_at: null };
+      } else {
+        targetUser = auth.user;
+      }
     } else {
       const body = await readJson(request, MAX_BODY_AUTH);
       const rawEmail = asTrimmedString(body?.email, MAX_EMAIL_LEN);

@@ -22,6 +22,7 @@ export const LedgerDataDispatchContext = createContext(null);
 
 export function LedgerDataProvider({ children }) {
   const { isAuthenticated, currentUserId, user } = useAuth();
+  const isVerifiedSession = isAuthenticated && Boolean(user) && user.emailVerified !== false;
   const metadata = useBudgetMetadata();
   const {
     metadataState,
@@ -36,6 +37,10 @@ export function LedgerDataProvider({ children }) {
     isAutoCloudBackupEnabled,
     isSyncOnLoadEnabled,
     setLastCloudSyncTime,
+    setLedgerRole: setMetadataLedgerRole,
+    setLedgerPermissions: setMetadataLedgerPermissions,
+    setDbLoadError: setMetadataDbLoadError,
+    setIsDbLoaded: setMetadataIsDbLoaded,
     isPersonDepositDay,
     getPersonDepositAmountForAccount,
     getPersonExtraSavingsDepositAmountForAccount
@@ -128,13 +133,22 @@ export function LedgerDataProvider({ children }) {
 
   // Sync initial seed loaded from IndexedDB by BudgetMetadataProvider
   const isSeedHydratedRef = useRef(false);
+  const [isSeedHydrated, setIsSeedHydrated] = useState(false);
   useEffect(() => {
     if (!isDbLoaded) {
       isSeedHydratedRef.current = false;
+      setIsSeedHydrated(false);
       return;
     }
     if (initialLedgerSeed) {
-      suppressDirtyUntilRef.current = Date.now() + 2000;
+      const hasSeedData = Boolean(
+        (initialLedgerSeed.dailyMatrix && Object.keys(initialLedgerSeed.dailyMatrix).length > 0) ||
+        (Array.isArray(initialLedgerSeed.lineItems) && initialLedgerSeed.lineItems.length > 0) ||
+        (Array.isArray(initialLedgerSeed.transactions) && initialLedgerSeed.transactions.length > 0)
+      );
+      if (hasSeedData) {
+        suppressDirtyUntilRef.current = Date.now() + 2000;
+      }
       if (initialLedgerSeed.dailyMatrix) {
         setDailyMatrix(initialLedgerSeed.dailyMatrix);
         dailyMatrixRef.current = initialLedgerSeed.dailyMatrix;
@@ -144,6 +158,7 @@ export function LedgerDataProvider({ children }) {
       if (initialLedgerSeed.transactions) setTransactions(initialLedgerSeed.transactions);
     }
     isSeedHydratedRef.current = true;
+    setIsSeedHydrated(true);
   }, [isDbLoaded, initialLedgerSeed]);
 
   // FIX-01 / CRIT-002: On sign-out or session-expiry, always flush pending saves and
@@ -163,7 +178,12 @@ export function LedgerDataProvider({ children }) {
       try { flushSaveToIndexedDB(); } catch {}
 
       // Always clear the pending sync queue and version markers
-      try { await clearPendingSync(uid); } catch {}
+      try {
+        await clearPendingSync(uid);
+        if (activeLedgerId && activeLedgerId !== uid) {
+          await clearPendingSync(activeLedgerId);
+        }
+      } catch {}
 
       // FIX-01: IndexedDB deletion is restricted to explicit user sign-out only.
       // Session expiry, inactivity timeouts, and all automated reasons preserve local data.
@@ -211,13 +231,23 @@ export function LedgerDataProvider({ children }) {
       setIsCloudSyncing(false);
       setCloudSyncError(null);
       setLastSyncedAt(null);
+      setIsAutoPushPending(false);
+      if (firstBackupTimerRef.current) {
+        clearTimeout(firstBackupTimerRef.current);
+        firstBackupTimerRef.current = null;
+      }
       hasAutoPulledRef.current = false;
       reconcileUserIdRef.current = null;
       reconcileInFlightRef.current = false;
+      setIsReconciling(false);
       autoConflictPendingRef.current = false;
       conflictResolvedAtRef.current = 0;
       suppressDirtyUntilRef.current = 0;
       autoPushPendingRef.current = false;
+      isInitialMountRef.current = true;
+      lastSeenDataRef.current = { ui: null };
+      isSeedHydratedRef.current = false;
+      setIsSeedHydrated(false);
       lastSyncedPayloadHashRef.current = null;
       budgetRef.current = null;
       isPendingSaveRef.current = false;
@@ -357,6 +387,9 @@ export function LedgerDataProvider({ children }) {
   const [isCloudSyncing, setIsCloudSyncing] = useState(false);
   const [cloudSyncError, setCloudSyncError] = useState(null);
   const [lastSyncedAt, setLastSyncedAt] = useState(null);
+  const [isAutoPushPending, setIsAutoPushPending] = useState(false);
+  const [isReconciling, setIsReconciling] = useState(false);
+  const firstBackupTimerRef = useRef(null);
   const lastSyncedPayloadHashRef = useRef(null);
 
   const hasSubstantiveBudgetData = useCallback((b) => {
@@ -399,6 +432,14 @@ export function LedgerDataProvider({ children }) {
     const payloadHash = computePayloadFingerprint(budgetRef.current);
     if (options.auto && !options.force && !options.manual && payloadHash && lastSyncedPayloadHashRef.current === `${targetLid}:${payloadHash}`) {
       logSync('PUSH_SKIPPED_IDENTICAL', 'Skipping auto cloud backup: payload hash unchanged since last sync');
+      autoPushPendingRef.current = false;
+      setIsAutoPushPending(false);
+      if (firstBackupTimerRef.current) {
+        clearTimeout(firstBackupTimerRef.current);
+        firstBackupTimerRef.current = null;
+      }
+      clearPendingSync(targetLid);
+      if (targetLid !== currentUserId) clearPendingSync(currentUserId);
       return { success: true, skipped: true, unchanged: true, version: cloudVersionRef.current };
     }
     logSync('PUSH_DISPATCH', 'Executing pushCloudBackup from LedgerDataContext', { hasPasscode: Boolean(passcode), options, targetLid });
@@ -429,6 +470,7 @@ export function LedgerDataProvider({ children }) {
       }
       const syncTs = result.version || Date.now();
       if (result.version) {
+        cloudVersionRef.current = result.version;
         setCloudVersion(result.version);
         // P3: scope to target ledger / userId
         const uid = targetLid || currentUserId || getCurrentUserId();
@@ -437,6 +479,14 @@ export function LedgerDataProvider({ children }) {
         try { localStorage.setItem(vKey, String(result.version)); } catch {}
         try { localStorage.setItem(mKey, String(result.version)); } catch {}
       }
+      autoPushPendingRef.current = false;
+      setIsAutoPushPending(false);
+      if (firstBackupTimerRef.current) {
+        clearTimeout(firstBackupTimerRef.current);
+        firstBackupTimerRef.current = null;
+      }
+      clearPendingSync(targetLid);
+      if (targetLid !== currentUserId) clearPendingSync(currentUserId);
       autoConflictPendingRef.current = false;
       setSyncConflict(null);
       setCloudSyncError(null);
@@ -529,9 +579,11 @@ export function LedgerDataProvider({ children }) {
 
     suppressDirtyUntilRef.current = Date.now() + 2000;
     autoPushPendingRef.current = false;
+    setIsAutoPushPending(false);
     await clearAndRestoreBudgetData(fullMerged, currentUserId || getCurrentUserId(), activeLedgerId);
     suppressDirtyUntilRef.current = Date.now() + 2000;
     autoPushPendingRef.current = false;
+    setIsAutoPushPending(false);
     dailyMatrixRef.current = newDailyMatrix;
     metadataStateRef.current = mergedMetadata;
     transactionsRef.current = newTransactions;
@@ -616,12 +668,12 @@ export function LedgerDataProvider({ children }) {
     logSync('PULL_SUCCESS', 'Cloud restore payload received successfully', { updatedAt: data.updatedAt });
     await restoreFromBackup(data.budget, true);
     if (dbLoadError) {
-      if (metadata.setDbLoadError) metadata.setDbLoadError(null);
-      if (metadata.setIsDbLoaded) metadata.setIsDbLoaded(true);
+      if (setMetadataDbLoadError) setMetadataDbLoadError(null);
+      if (setMetadataIsDbLoaded) setMetadataIsDbLoaded(true);
     }
     setLastCloudSyncTime(new Date().toLocaleTimeString());
     return data;
-  }, [syncPasscode, restoreFromBackup, setLastCloudSyncTime, activeLedgerId, currentUserId, dbLoadError, metadata]);
+  }, [syncPasscode, restoreFromBackup, setLastCloudSyncTime, activeLedgerId, currentUserId, dbLoadError, setMetadataDbLoadError, setMetadataIsDbLoaded]);
 
   const fetchLedgerAccess = useCallback(async (targetId) => {
     const lid = targetId || activeLedgerId || currentUserId;
@@ -631,7 +683,7 @@ export function LedgerDataProvider({ children }) {
       if (res.ok) {
         const data = await res.json().catch(() => ({}));
         if (data?.role) {
-          setLedgerRole(data.role);
+          setLedgerRole(prev => (prev === data.role ? prev : data.role));
           const perms = data.permissions || {
             read: data.role !== 'none',
             edit: data.role === 'owner' || data.role === 'admin' || data.role === 'editor',
@@ -639,15 +691,23 @@ export function LedgerDataProvider({ children }) {
             isOwner: data.role === 'owner',
             role: data.role
           };
-          setLedgerPermissions(perms);
-          if (metadata.setLedgerRole) metadata.setLedgerRole(data.role);
-          if (metadata.setLedgerPermissions) metadata.setLedgerPermissions(perms);
+          const isSamePerms = (prev) => (
+            Boolean(prev) &&
+            prev.read === perms.read &&
+            prev.edit === perms.edit &&
+            prev.manageShares === perms.manageShares &&
+            prev.isOwner === perms.isOwner &&
+            prev.role === perms.role
+          );
+          setLedgerPermissions(prev => (isSamePerms(prev) ? prev : perms));
+          if (setMetadataLedgerRole) setMetadataLedgerRole(prev => (prev === data.role ? prev : data.role));
+          if (setMetadataLedgerPermissions) setMetadataLedgerPermissions(prev => (isSamePerms(prev) ? prev : perms));
         }
       }
     } catch (e) {
       console.warn('[LedgerDataContext] Failed to fetch ledger access:', e);
     }
-  }, [isAuthenticated, activeLedgerId, currentUserId, metadata]);
+  }, [isAuthenticated, activeLedgerId, currentUserId, setMetadataLedgerRole, setMetadataLedgerPermissions]);
 
   const fetchAvailableLedgers = useCallback(async () => {
     if (!isAuthenticated) return;
@@ -717,8 +777,8 @@ export function LedgerDataProvider({ children }) {
       setActiveLedgerId(newLedgerId);
       setLedgerRole(accessRole);
       setLedgerPermissions(accessPerms);
-      if (metadata.setLedgerRole) metadata.setLedgerRole(accessRole);
-      if (metadata.setLedgerPermissions) metadata.setLedgerPermissions(accessPerms);
+      if (setMetadataLedgerRole) setMetadataLedgerRole(accessRole);
+      if (setMetadataLedgerPermissions) setMetadataLedgerPermissions(accessPerms);
 
       try { sessionStorage.setItem('finance_active_ledger_id', newLedgerId); } catch {}
 
@@ -744,11 +804,11 @@ export function LedgerDataProvider({ children }) {
         switchLedgerAbortRef.current = null;
       }
     }
-  }, [activeLedgerId, restoreFromBackup, setSaveError, metadata]);
+  }, [activeLedgerId, restoreFromBackup, setSaveError, setMetadataLedgerRole, setMetadataLedgerPermissions]);
 
-  // Sync access and available ledgers on auth or ledger change
+  // Sync access and available ledgers on auth or ledger change (verified sessions only)
   useEffect(() => {
-    if (isAuthenticated) {
+    if (isVerifiedSession) {
       const lid = activeLedgerId || currentUserId;
       if (lid && !activeLedgerId) {
         setActiveLedgerId(lid);
@@ -756,7 +816,7 @@ export function LedgerDataProvider({ children }) {
       fetchLedgerAccess(lid);
       fetchAvailableLedgers();
     }
-  }, [isAuthenticated, currentUserId, activeLedgerId, fetchLedgerAccess, fetchAvailableLedgers]);
+  }, [isVerifiedSession, currentUserId, activeLedgerId, fetchLedgerAccess, fetchAvailableLedgers]);
 
   // Export complete JSON backup helper using Blob API
   const exportBackupJson = useCallback(() => {
@@ -788,18 +848,22 @@ export function LedgerDataProvider({ children }) {
         try {
           const fv = parseInt(localStorage.getItem(currentUserId ? `tt_budget_cloud_version:${currentUserId}` : 'tt_budget_cloud_version') || '0', 10) || 0;
           if (fv > 0) { cloudVersionRef.current = fv; setCloudVersion(fv); }
+          setCloudSyncError(null);
+          setLastSyncedAt(fv || Date.now());
+          autoPushPendingRef.current = false;
+          setIsAutoPushPending(false);
         } catch {}
         setLastCloudSyncTime(new Date().toLocaleTimeString());
       }
     };
 
-    if (isAuthenticated && isSyncOnLoadEnabled === false) {
+    if (isVerifiedSession && isSyncOnLoadEnabled === false) {
       handleOnlineRetry();
     }
 
     window.addEventListener('online', handleOnlineRetry);
     return () => window.removeEventListener('online', handleOnlineRetry);
-  }, [isAuthenticated, syncPasscode, setLastCloudSyncTime, isSyncOnLoadEnabled, currentUserId]);
+  }, [isVerifiedSession, syncPasscode, setLastCloudSyncTime, isSyncOnLoadEnabled, currentUserId]);
 
   // Initial auto cloud restore / 2-way sync on authenticated load or fresh sign-in
   const hasAutoPulledRef = useRef(false);
@@ -811,6 +875,10 @@ export function LedgerDataProvider({ children }) {
     }
     if (currentUserId && currentUserId !== prevUserIdRef.current) {
       hasAutoPulledRef.current = false;
+      isInitialMountRef.current = true;
+      lastSeenDataRef.current = { ui: null };
+      autoPushPendingRef.current = false;
+      setIsAutoPushPending(false);
       // CRIT-002: migrate legacy unkeyed record only when the target user record is empty AND user confirms
       (async () => {
         try {
@@ -852,7 +920,7 @@ export function LedgerDataProvider({ children }) {
   }, [isAuthenticated, currentUserId]);
 
   useEffect(() => {
-    if (!isAuthenticated || (!isDbLoaded && !dbLoadError) || hasAutoPulledRef.current) return;
+    if (!isVerifiedSession || (!isDbLoaded && !dbLoadError) || hasAutoPulledRef.current) return;
     if (!currentUserId || reconcileUserIdRef.current === currentUserId || reconcileInFlightRef.current) return;
     if (isSyncOnLoadEnabled === false) {
       const localData = budgetRef.current;
@@ -862,6 +930,7 @@ export function LedgerDataProvider({ children }) {
 
     reconcileUserIdRef.current = currentUserId;
     reconcileInFlightRef.current = true;
+    setIsReconciling(true);
     (async () => {
       let shouldFlushPending = true;
       try {
@@ -884,8 +953,8 @@ export function LedgerDataProvider({ children }) {
 
         if (res.ok && cloudData && cloudData.success && cloudData.budget) {
           if (dbLoadError) {
-            if (metadata.setDbLoadError) metadata.setDbLoadError(null);
-            if (metadata.setIsDbLoaded) metadata.setIsDbLoaded(true);
+            if (setMetadataDbLoadError) setMetadataDbLoadError(null);
+            if (setMetadataIsDbLoaded) setMetadataIsDbLoaded(true);
           }
           // P3: scope version markers to userId
           const uid = currentUserId || getCurrentUserId();
@@ -909,7 +978,10 @@ export function LedgerDataProvider({ children }) {
           if (isLocalEmpty) {
             shouldFlushPending = false;
             clearPendingSync(uid);
+            autoPushPendingRef.current = false;
+            setIsAutoPushPending(false);
             await restoreFromBackup(cloudData.budget, true);
+            cloudVersionRef.current = cloudTime;
             setCloudVersion(cloudTime);
             setCloudSyncError(null);
             setLastSyncedAt(cloudTime || Date.now());
@@ -924,11 +996,14 @@ export function LedgerDataProvider({ children }) {
             // Identical content: adopt the cloud version silently, never prompt
             shouldFlushPending = false;
             clearPendingSync(uid);
+            autoPushPendingRef.current = false;
+            setIsAutoPushPending(false);
             const adopted = Math.max(cloudTime, savedCloudVersion);
             const syncedHash = computePayloadFingerprint(localData);
             if (syncedHash && uid) {
               lastSyncedPayloadHashRef.current = `${uid}:${syncedHash}`;
             }
+            cloudVersionRef.current = adopted;
             setCloudVersion(adopted);
             setCloudSyncError(null);
             setLastSyncedAt(adopted || Date.now());
@@ -943,6 +1018,8 @@ export function LedgerDataProvider({ children }) {
             // Cloud is more recent than this login's last sync: use cloud without prompting
             shouldFlushPending = false;
             clearPendingSync(uid);
+            autoPushPendingRef.current = false;
+            setIsAutoPushPending(false);
             await restoreFromBackup(cloudData.budget, true);
             cloudVersionRef.current = cloudTime;
             setCloudVersion(cloudTime);
@@ -965,8 +1042,8 @@ export function LedgerDataProvider({ children }) {
           // and bind loadedRecordKeyRef so subsequent IndexedDB saves target this user slot.
           if (loadedRecordKeyRef) loadedRecordKeyRef.current = currentUserId;
           if (dbLoadError) {
-            if (metadata.setDbLoadError) metadata.setDbLoadError(null);
-            if (metadata.setIsDbLoaded) metadata.setIsDbLoaded(true);
+            if (setMetadataDbLoadError) setMetadataDbLoadError(null);
+            if (setMetadataIsDbLoaded) setMetadataIsDbLoaded(true);
           }
           // P0: Automatically trigger first cloud sync if verified user already has local data.
           const canAutoSync = isAutoCloudBackupEnabled !== false && (!user || user.emailVerified !== false);
@@ -980,26 +1057,34 @@ export function LedgerDataProvider({ children }) {
         console.info('Initial auto cloud sync check:', err?.message || err);
       } finally {
         reconcileInFlightRef.current = false;
+        setIsReconciling(false);
         if (shouldFlushPending && !autoConflictPendingRef.current) {
           try {
             if (await flushPendingCloudSync(syncPasscode, currentUserId)) {
               const fv = parseInt(localStorage.getItem(currentUserId ? `tt_budget_cloud_version:${currentUserId}` : 'tt_budget_cloud_version') || '0', 10) || 0;
               if (fv > 0) { cloudVersionRef.current = fv; setCloudVersion(fv); }
+              autoPushPendingRef.current = false;
+              setIsAutoPushPending(false);
+              setCloudSyncError(null);
+              setLastSyncedAt(fv || Date.now());
+              setLastCloudSyncTime(new Date(fv || Date.now()).toLocaleTimeString());
             }
           } catch {}
         }
       }
     })();
-  }, [isAuthenticated, isDbLoaded, dbLoadError, isSyncOnLoadEnabled, isAutoCloudBackupEnabled, restoreFromBackup, pushCloudBackup, syncPasscode, setLastCloudSyncTime, currentUserId, computePayloadFingerprint, activeLedgerId, metadata, loadedRecordKeyRef, user, hasSubstantiveBudgetData]);
+  }, [isVerifiedSession, isDbLoaded, dbLoadError, isSyncOnLoadEnabled, isAutoCloudBackupEnabled, restoreFromBackup, pushCloudBackup, syncPasscode, setLastCloudSyncTime, currentUserId, computePayloadFingerprint, activeLedgerId, setMetadataDbLoadError, setMetadataIsDbLoaded, loadedRecordKeyRef, user, hasSubstantiveBudgetData]);
 
-  // P0: Trigger first automatic cloud sync when email verification completes for a user with local data.
+  // P0/P0.1: Reset reconcile guards and trigger first automatic cloud sync when email verification completes.
   const prevEmailVerifiedRef = useRef(user?.emailVerified);
   useEffect(() => {
     const prev = prevEmailVerifiedRef.current;
     const curr = user?.emailVerified;
     prevEmailVerifiedRef.current = curr;
-    if (prev === false && curr === true && isAuthenticated && isDbLoaded && isAutoCloudBackupEnabled !== false && !lastSyncedAt) {
-      if (hasSubstantiveBudgetData(budgetRef.current)) {
+    if (prev === false && curr === true && isAuthenticated) {
+      hasAutoPulledRef.current = false;
+      reconcileUserIdRef.current = null;
+      if (isDbLoaded && isAutoCloudBackupEnabled !== false && !lastSyncedAt && hasSubstantiveBudgetData(budgetRef.current)) {
         logSync('VERIFY_FIRST_SYNC', 'Email verified with local data present; triggering automatic first cloud sync');
         pushCloudBackup(syncPasscode, { auto: true, baseVersion: cloudVersionRef.current || 0 }).catch(() => {});
       }
@@ -1007,15 +1092,52 @@ export function LedgerDataProvider({ children }) {
   }, [user?.emailVerified, isAuthenticated, isDbLoaded, isAutoCloudBackupEnabled, lastSyncedAt, hasSubstantiveBudgetData, pushCloudBackup, syncPasscode]);
 
   // Debounced Auto Cloud Backup effect (5-second debounce on structural/non-matrix changes)
-  // FIX-31: matrixVersion removed from deps - matrix changes are delta-synced via deltaQueue.
+  // FIX-31: matrixVersion removed from deps - matrix changes are delta-synced via deltaQueue,
+  // except when no cloud backup exists yet (handled by scheduleFirstCloudBackup).
   const isInitialMountRef = useRef(true);
   const lastSeenDataRef = useRef({ ui: null });
   const autoPushPendingRef = useRef(false);
+
+  const scheduleFirstCloudBackup = useCallback(() => {
+    if (!isVerifiedSession || isAutoCloudBackupEnabled === false) return;
+    if (lastSyncedAt || cloudVersionRef.current > 0) return;
+    autoPushPendingRef.current = true;
+    setIsAutoPushPending(true);
+    const dirtyUid = activeLedgerId || currentUserId || getCurrentUserId();
+    try { localStorage.setItem(dirtyUid ? `tt_budget_last_modified:${dirtyUid}` : 'tt_budget_last_modified', String(Date.now())); } catch {}
+    if (firstBackupTimerRef.current) {
+      clearTimeout(firstBackupTimerRef.current);
+    }
+    firstBackupTimerRef.current = setTimeout(async () => {
+      firstBackupTimerRef.current = null;
+      autoPushPendingRef.current = false;
+      setIsAutoPushPending(false);
+      try {
+        logSync('AUTO_FIRST_BACKUP_TRIGGER', '5-second debounce expired after first matrix edit; triggering first cloud backup');
+        await pushCloudBackup(syncPasscode, { auto: true, baseVersion: 0 });
+      } catch (err) {
+        logSync('AUTO_BACKUP_ERROR', `First auto cloud backup failed: ${err.message}`, { error: err.message }, 'error');
+      }
+    }, 5000);
+  }, [isVerifiedSession, isAutoCloudBackupEnabled, lastSyncedAt, activeLedgerId, currentUserId, pushCloudBackup, syncPasscode]);
+
   useEffect(() => {
-    if (!isDbLoaded || !isSeedHydratedRef.current || !isAuthenticated) return;
+    return () => {
+      if (firstBackupTimerRef.current) {
+        clearTimeout(firstBackupTimerRef.current);
+        firstBackupTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const pushCloudBackupRef = useRef(pushCloudBackup);
+  pushCloudBackupRef.current = pushCloudBackup;
+
+  useEffect(() => {
+    if (!isDbLoaded || !isSeedHydrated || !isVerifiedSession) return;
     if (isAutoCloudBackupEnabled === false) return;
 
-    // Skip the initial mount trigger before the first sync check completes
+    // Establish initial baseline once hydrated without swallowing subsequent user mutations
     if (isInitialMountRef.current) {
       isInitialMountRef.current = false;
       lastSeenDataRef.current = { ui: budgetForUI };
@@ -1027,20 +1149,23 @@ export function LedgerDataProvider({ children }) {
     if (dataChanged) {
       if (Date.now() < suppressDirtyUntilRef.current) {
         autoPushPendingRef.current = false;
+        setIsAutoPushPending(false);
         return;
       }
       autoPushPendingRef.current = true;
+      setIsAutoPushPending(true);
       const dirtyUid = activeLedgerId || currentUserId || getCurrentUserId();
       try { localStorage.setItem(dirtyUid ? `tt_budget_last_modified:${dirtyUid}` : 'tt_budget_last_modified', String(Date.now())); } catch {}
     }
     if (!autoPushPendingRef.current) return;
-    if (syncConflict || reconcileInFlightRef.current || autoConflictPendingRef.current) return;
+    if (syncConflict || isReconciling || reconcileInFlightRef.current || autoConflictPendingRef.current) return;
 
     const timer = setTimeout(async () => {
       autoPushPendingRef.current = false;
+      setIsAutoPushPending(false);
       try {
         logSync('AUTO_BACKUP_TRIGGER', '5-second debounce expired; triggering auto cloud backup');
-        await pushCloudBackup(syncPasscode, { auto: true });
+        await pushCloudBackupRef.current(syncPasscode, { auto: true });
       } catch (err) {
         logSync('AUTO_BACKUP_ERROR', `Auto cloud backup failed: ${err.message}`, { error: err.message }, 'error');
         console.error('Auto cloud backup failed:', err);
@@ -1048,19 +1173,20 @@ export function LedgerDataProvider({ children }) {
     }, 5000);
 
     return () => clearTimeout(timer);
-  }, [budgetForUI, isDbLoaded, isAutoCloudBackupEnabled, isAuthenticated, syncPasscode, pushCloudBackup, currentUserId, activeLedgerId, syncConflict]);
+  }, [budgetForUI, isDbLoaded, isSeedHydrated, isAutoCloudBackupEnabled, isVerifiedSession, syncPasscode, currentUserId, activeLedgerId, syncConflict, isReconciling]);
 
   // Flush pending structural auto-backup on tab hide or unload
   useEffect(() => {
-    if (!isAuthenticated || isAutoCloudBackupEnabled === false) return;
+    if (!isVerifiedSession || isAutoCloudBackupEnabled === false) return;
     const flushAutoBackupOnLeave = () => {
       if (!autoPushPendingRef.current || !budgetRef.current) return;
       if (syncConflict || reconcileInFlightRef.current || autoConflictPendingRef.current) return;
       const targetLid = activeLedgerId || currentUserId || getCurrentUserId();
-      savePendingSync(budgetRef.current, targetLid);
+      savePendingSync(budgetRef.current, '', targetLid);
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
         autoPushPendingRef.current = false;
-        pushCloudBackup(syncPasscode, { auto: true }).catch(() => {});
+        setIsAutoPushPending(false);
+        pushCloudBackupRef.current(syncPasscode, { auto: true }).catch(() => {});
       }
     };
     const onVisibility = () => {
@@ -1074,7 +1200,7 @@ export function LedgerDataProvider({ children }) {
       window.removeEventListener('beforeunload', flushAutoBackupOnLeave);
       window.removeEventListener('pagehide', flushAutoBackupOnLeave);
     };
-  }, [isAuthenticated, isAutoCloudBackupEnabled, activeLedgerId, currentUserId, syncConflict, syncPasscode, pushCloudBackup]);
+  }, [isVerifiedSession, isAutoCloudBackupEnabled, activeLedgerId, currentUserId, syncConflict, syncPasscode]);
 
   // Load 100% Fake Demo Preset Data
   const loadDemoPreset = useCallback(() => {
@@ -1136,10 +1262,10 @@ export function LedgerDataProvider({ children }) {
     setLineItems([]);
     setTransactions([]);
     if (dbLoadError) {
-      if (metadata.setDbLoadError) metadata.setDbLoadError(null);
-      if (metadata.setIsDbLoaded) metadata.setIsDbLoaded(true);
+      if (setMetadataDbLoadError) setMetadataDbLoadError(null);
+      if (setMetadataIsDbLoaded) setMetadataIsDbLoaded(true);
     }
-  }, [setMetadataState, currentUserId, activeLedgerId, ledgerRole, ledgerPermissions, dbLoadError, metadata]);
+  }, [setMetadataState, currentUserId, activeLedgerId, ledgerRole, ledgerPermissions, dbLoadError, setMetadataDbLoadError, setMetadataIsDbLoaded]);
 
   // Clear all transactions, matrix actuals, and imported balance history for a specific account
   const clearAccountTransactions = useCallback(async (accountId) => {
@@ -1464,7 +1590,13 @@ export function LedgerDataProvider({ children }) {
         strValue: isTextField ? cleanValue : null
       });
     }
-  }, [ledgerRole, ledgerPermissions, activeLedgerId, currentUserId, isAuthenticated]);
+
+    // P0.1 Guardrail 1: First ledger matrix edit schedules the 5s first-backup debounce
+    // even when budgetForUI did not change.
+    if (!lastSyncedAt && cloudVersionRef.current === 0) {
+      scheduleFirstCloudBackup();
+    }
+  }, [ledgerRole, ledgerPermissions, activeLedgerId, currentUserId, isAuthenticated, lastSyncedAt, scheduleFirstCloudBackup]);
 
   const updateDailyMatrixCells = useCallback((updates) => {
     if (ledgerRole === 'viewer' || !ledgerPermissions.edit) {
@@ -1503,8 +1635,14 @@ export function LedgerDataProvider({ children }) {
           });
         }
       }
+
+      // P0.1 Guardrail 1: First ledger matrix batch edit schedules the 5s first-backup debounce
+      // even when budgetForUI did not change.
+      if (!lastSyncedAt && cloudVersionRef.current === 0) {
+        scheduleFirstCloudBackup();
+      }
     }
-  }, [ledgerRole, ledgerPermissions, activeLedgerId, currentUserId, isAuthenticated]);
+  }, [ledgerRole, ledgerPermissions, activeLedgerId, currentUserId, isAuthenticated, lastSyncedAt, scheduleFirstCloudBackup]);
 
   const moveDailyMatrixCell = useCallback((accountId, sourceMonthKey, sourceDay, targetMonthKey, targetDay, field, value, extraData = {}, targetField) => {
     if (ledgerRole === 'viewer' || !ledgerPermissions.edit) {
@@ -1669,6 +1807,7 @@ export function LedgerDataProvider({ children }) {
     isCloudSyncing,
     cloudSyncError,
     lastSyncedAt,
+    isAutoPushPending,
     activeLedgerId,
     ledgerRole,
     ledgerPermissions,
@@ -1678,7 +1817,7 @@ export function LedgerDataProvider({ children }) {
   }), [
     budgetForUI, lineItems, transactions, matrixVersion, syncPasscode,
     isSyncUnlocked, syncConflict, cloudVersion, isCloudSyncing, cloudSyncError,
-    lastSyncedAt, activeLedgerId, ledgerRole,
+    lastSyncedAt, isAutoPushPending, activeLedgerId, ledgerRole,
     ledgerPermissions, isReadOnly, availableLedgers, isShareModalOpen
   ]);
 

@@ -231,6 +231,10 @@ export function BudgetMetadataProvider({ children }) {
         transactions: initialBudgetData.transactions || []
       });
       setSaveError(null);
+      setLastCloudSyncTime(null);
+      setDbLoadError(null);
+      setIsDbLoaded(false);
+      loadedRecordKeyRef.current = null;
     };
     window.addEventListener('techtrek:user-logout', handleLogout);
     return () => window.removeEventListener('techtrek:user-logout', handleLogout);
@@ -241,8 +245,10 @@ export function BudgetMetadataProvider({ children }) {
   // If authenticated, require user.id - never fall back to the legacy key.
   useEffect(() => {
     if (isAuthLoading) return; // Wait for /api/auth/me to complete
+    if (isAuthenticated && user && user.emailVerified === false) return; // P0.1: Do not trigger DB load errors while unverified.
 
     async function initLocalStorageOrIndexedDB() {
+      setIsDbLoaded(false);
       try {
         // FIX-04: For authenticated users, require a real user.id.
         // Never use the legacy anonymous key for a signed-in user.
@@ -388,7 +394,7 @@ export function BudgetMetadataProvider({ children }) {
     }
 
     initLocalStorageOrIndexedDB();
-  }, [isAuthLoading, isAuthenticated, user?.id, setSaveError, dbLoadAttempt]);
+  }, [isAuthLoading, isAuthenticated, user?.id, user?.emailVerified, setSaveError, dbLoadAttempt]);
 
   // Auto Cloud Backup State & Control (default true for authenticated seamless sync)
   const [isAutoCloudBackupEnabled, setIsAutoCloudBackupEnabled] = useState(() => {

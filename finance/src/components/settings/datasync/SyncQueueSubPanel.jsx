@@ -23,7 +23,7 @@ import { logSync } from '../../../utils/logger';
 export function SyncQueueSubPanel() {
   const { currentUserId } = useAuth();
   const { lastCloudSyncTime, setSettingsTab } = useBudgetMetadata();
-  const { syncPasscode } = useLedgerDataState();
+  const { syncPasscode, isAutoPushPending, isCloudSyncing, lastSyncedAt } = useLedgerDataState();
 
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [pendingSync, setPendingSync] = useState(() => getPendingSync(currentUserId));
@@ -34,6 +34,10 @@ export function SyncQueueSubPanel() {
   const refreshQueue = useCallback(() => {
     setPendingSync(getPendingSync(currentUserId));
   }, [currentUserId]);
+
+  useEffect(() => {
+    refreshQueue();
+  }, [refreshQueue, isCloudSyncing, isAutoPushPending, lastSyncedAt]);
 
   // Listen to network status changes
   useEffect(() => {
@@ -182,11 +186,17 @@ export function SyncQueueSubPanel() {
               <h4 className="text-sm font-bold text-slate-100 flex items-center gap-2">
                 Offline Pending Sync Queue
                 <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border ${
-                  pendingSync 
-                    ? 'bg-amber-950 text-amber-300 border-amber-800' 
+                  pendingSync || isAutoPushPending || isCloudSyncing
+                    ? 'bg-amber-950 text-amber-300 border-amber-800'
                     : 'bg-emerald-950 text-emerald-300 border-emerald-800'
                 }`}>
-                  {pendingSync ? '1 Item Queued' : 'Queue Clear'}
+                  {isCloudSyncing
+                    ? 'Syncing...'
+                    : pendingSync
+                    ? '1 Item Queued'
+                    : isAutoPushPending
+                    ? '1 Pending (Auto-push scheduled)'
+                    : 'Queue Clear'}
                 </span>
               </h4>
               <p className="text-xs text-slate-400">
@@ -282,6 +292,20 @@ export function SyncQueueSubPanel() {
                 </button>
               </div>
             </div>
+          </div>
+        ) : (isAutoPushPending || isCloudSyncing) ? (
+          <div className="p-6 rounded-xl bg-slate-950/60 border border-amber-800/50 text-center space-y-2">
+            <div className="inline-flex p-3 rounded-full bg-amber-950/60 text-amber-400 border border-amber-800/60">
+              {isCloudSyncing ? <Loader2 className="w-6 h-6 animate-spin" /> : <Clock className="w-6 h-6" />}
+            </div>
+            <h5 className="text-xs font-bold text-slate-200">
+              {isCloudSyncing ? 'Syncing Changes to Cloud Vault...' : 'Changes Pending (Auto-Push Scheduled)'}
+            </h5>
+            <p className="text-[11px] text-slate-400 max-w-md mx-auto">
+              {isCloudSyncing
+                ? 'Your recent edits are actively uploading to Cloudflare D1.'
+                : 'Your recent edits are saved locally and queued to push automatically after the 5-second debounce window.'}
+            </p>
           </div>
         ) : (
           <div className="p-6 rounded-xl bg-slate-950/40 border border-slate-800 text-center space-y-2">

@@ -3,6 +3,7 @@ import { getApiUrl, apiFetch, setCsrfToken, getCsrfToken } from '../utils/api';
 
 import { isNetworkError } from '../utils/networkError';
 import { getCurrentUserId } from '../utils/indexedDB';
+import { logState } from '../utils/logger';
 
 /** @type {React.Context<any>} */
 const AuthContext = createContext(null);
@@ -244,12 +245,39 @@ export function AuthProvider({ children }) {
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || `Registration failed (HTTP ${res.status})`);
+        const error = new Error(data.error || `Registration failed (HTTP ${res.status})`);
+        error.status = res.status;
+        error.code = data.code;
+        if (res.status >= 500) {
+          error.accountMayExist = true;
+          logState('SIGNUP_API_ERROR', 'Registration failed with server error', { status: res.status }, 'error');
+        } else {
+          logState('SIGNUP_VALIDATION_ERROR', 'Registration rejected by validation or conflict', { status: res.status }, 'warn');
+        }
+        throw error;
       }
+
+      if (!data.user || !data.user.id) {
+        const error = new Error('Your account may have been created, but your session could not be initialized. Please try signing in.');
+        error.status = res.status;
+        error.accountMayExist = true;
+        logState('SIGNUP_API_ERROR', 'Registration returned 2xx without valid user session payload', { status: res.status }, 'error');
+        throw error;
+      }
+
+      const isUnverified = data.user.emailVerified === false;
+      logState(
+        isUnverified ? 'SIGNUP_SUCCESS_UNVERIFIED' : 'SIGNUP_SUCCESS_VERIFIED',
+        isUnverified ? 'Signup succeeded; awaiting email verification' : 'Signup succeeded with verified email',
+        { status: res.status, emailVerified: !isUnverified }
+      );
 
       setIsAuthenticated(true);
       setUser(data.user);
-      setCurrentUserId(data.user?.id || null);
+      setCurrentUserId(data.user.id);
+      if (typeof window !== 'undefined') {
+        try { window.sessionStorage.setItem('tt_signed_in_user_id', data.user.id); } catch {}
+      }
       if (data.csrfToken) {
         setCsrfTokenState(data.csrfToken);
         setCsrfToken(data.csrfToken);
@@ -258,7 +286,11 @@ export function AuthProvider({ children }) {
       return data;
     } catch (err) {
       if (isNetworkError(err)) {
-        throw new Error('We could not reach the server. Check your connection and try again.', { cause: err });
+        logState('SIGNUP_NETWORK_ERROR', 'Registration failed due to network error', {}, 'error');
+        const netErr = new Error('We could not confirm whether your account was created because of a connection issue. Please check your connection or try signing in.', { cause: err });
+        netErr.isNetworkError = true;
+        netErr.accountMayExist = true;
+        throw netErr;
       }
       throw err;
     }
@@ -381,7 +413,9 @@ export function AuthProvider({ children }) {
       throw new Error(data.error || `Failed to confirm email change (HTTP ${res.status})`);
     }
     if (data.user) {
-      setUser(data.user);
+      setUser({ ...data.user, emailVerified: true, pendingEmail: null });
+    } else {
+      setUser(prev => prev ? { ...prev, emailVerified: true, pendingEmail: null } : prev);
     }
     if (data.csrfToken) {
       setCsrfTokenState(data.csrfToken);

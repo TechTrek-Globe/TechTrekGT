@@ -130,13 +130,27 @@ export function VerifyEmailGate({ onNavigateHome }) {
             <Mail className="w-6 h-6" />
           </div>
           <div className="space-y-1">
-            <h1 className="text-xl font-bold text-slate-100">Verify your email to continue</h1>
+            <h1 className="text-xl font-bold text-slate-100">Check your email to continue</h1>
             <p className="text-xs text-slate-400 leading-relaxed">
-              We sent an 8-digit verification code to{' '}
-              <span className="font-semibold text-slate-200 break-all">{activeEmail || 'your email address'}</span>.
+              We sent an 8-digit verification code to your address below.
               Verify your email before setting up accounts or entering budget data so your work is backed up safely.
             </p>
           </div>
+        </div>
+
+        <div>
+          <label htmlFor="verify-gate-email" className="block text-xs font-medium text-slate-400 mb-1.5">
+            {pendingEmailConfirm && user?.pendingEmail ? 'Pending Email Address' : 'Account Email Address'}
+          </label>
+          <input
+            id="verify-gate-email"
+            type="email"
+            value={activeEmail}
+            disabled
+            readOnly
+            aria-label="Account email address"
+            className="w-full px-3 py-2 bg-slate-950/60 border border-slate-800 rounded-xl text-sm text-slate-300 font-medium cursor-not-allowed opacity-90"
+          />
         </div>
 
         {error && (
@@ -273,10 +287,11 @@ export function VerifyEmailGate({ onNavigateHome }) {
           <button
             type="button"
             onClick={() => logout()}
-            className="text-xs font-medium text-rose-400 hover:text-rose-300 flex items-center gap-1.5 cursor-pointer"
+            aria-label="Sign out and clear session"
+            className="w-full py-2 px-3 bg-rose-950/40 hover:bg-rose-900/50 text-rose-300 border border-rose-800/60 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
           >
             <LogOut className="w-3.5 h-3.5" />
-            <span>Sign out</span>
+            <span>Sign Out</span>
           </button>
         </div>
       </div>

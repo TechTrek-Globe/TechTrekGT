@@ -163,11 +163,15 @@ function MainContent({ pathname, navigateTo, onNavigateHome }) {
       return;
     }
 
+    if (user && user.emailVerified === false) {
+      return;
+    }
+
     if (normalized === '/finance' || normalized === '/finance/login' || normalized === '') {
       navigateTo('/finance/dashboard');
       return;
     }
-  }, [normalized, isAuthenticated, isLoading, navigateTo]);
+  }, [normalized, isAuthenticated, isLoading, navigateTo, user]);
 
   if (isLoading) {
     return (

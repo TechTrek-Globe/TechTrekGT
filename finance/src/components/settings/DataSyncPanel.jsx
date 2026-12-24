@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React, { useState, useEffect } from 'react';
-import { useBudgetMetadata } from '../../context/BudgetContext';
+import { useBudgetMetadata, useLedgerDataState } from '../../context/BudgetContext';
 import { useAuth } from '../../context/AuthContext';
 import { 
   Cloud, 
@@ -19,6 +19,7 @@ import { getPendingSync } from '../../utils/api';
 
 export function DataSyncPanel() {
   const { settingsTab, budget } = useBudgetMetadata();
+  const { isAutoPushPending, isCloudSyncing, lastSyncedAt } = useLedgerDataState();
   const { currentUserId } = useAuth();
 
   const [activeTab, setActiveTab] = useState(() => {
@@ -44,7 +45,7 @@ export function DataSyncPanel() {
     checkQueue();
     const interval = setInterval(checkQueue, 5000);
     return () => clearInterval(interval);
-  }, [currentUserId]);
+  }, [currentUserId, isCloudSyncing, isAutoPushPending, lastSyncedAt]);
 
   const SUB_TABS = [
     {
@@ -73,8 +74,8 @@ export function DataSyncPanel() {
       label: 'Queue & Diagnostics',
       icon: Activity,
       description: 'Offline sync queue, network status & telemetry',
-      badge: hasPendingQueue ? 'PENDING' : null,
-      badgeColor: hasPendingQueue ? 'amber' : 'slate'
+      badge: isCloudSyncing ? 'SYNCING' : (hasPendingQueue || isAutoPushPending) ? 'PENDING' : null,
+      badgeColor: (hasPendingQueue || isAutoPushPending || isCloudSyncing) ? 'amber' : 'slate'
     }
   ];
 

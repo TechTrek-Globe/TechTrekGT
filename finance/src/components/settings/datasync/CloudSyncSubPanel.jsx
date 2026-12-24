@@ -37,7 +37,8 @@ export function CloudSyncSubPanel() {
     isSyncUnlocked: isCloudUnlocked,
     isCloudSyncing: isContextSyncing,
     cloudSyncError,
-    lastSyncedAt
+    lastSyncedAt,
+    isAutoPushPending
   } = useLedgerDataState();
   const {
     pushCloudBackup,
@@ -225,7 +226,7 @@ export function CloudSyncSubPanel() {
           <div className="flex items-center gap-2">
             {(() => {
               const effectiveLastSync = ongoingSyncInfo?.updatedAt || lastSyncedAt || lastCloudSyncTime || null;
-              const hasPending = Boolean(isAuthenticated && getPendingSync(currentUserId));
+              const hasPending = Boolean(isAuthenticated && (isAutoPushPending || getPendingSync(currentUserId)));
               const statusInfo = deriveSyncStatus({
                 isAuthenticated,
                 isSyncing: isContextSyncing || isPushing,

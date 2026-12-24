@@ -154,6 +154,7 @@ export function AppLayout({ children, onNavigateHome, onNavigateView, activeView
     cloudSyncError,
     lastSyncedAt,
     lastCloudSyncTime,
+    isAutoPushPending,
     retryCloudSync,
     theme,
     setTheme,
@@ -180,8 +181,8 @@ export function AppLayout({ children, onNavigateHome, onNavigateView, activeView
     isSyncing: isCloudSyncing,
     syncError: cloudSyncError,
     lastSyncedAt: lastSyncedAt || lastCloudSyncTime || null,
-    hasPendingQueue: Boolean(isAuthenticated && getPendingSync(currentUserId))
-  }), [isAuthenticated, isCloudSyncing, cloudSyncError, lastSyncedAt, lastCloudSyncTime, currentUserId]);
+    hasPendingQueue: Boolean(isAuthenticated && (isAutoPushPending || getPendingSync(currentUserId)))
+  }), [isAuthenticated, isCloudSyncing, cloudSyncError, lastSyncedAt, lastCloudSyncTime, isAutoPushPending, currentUserId]);
 
   const handleExportDiagnostics = () => {
     try {

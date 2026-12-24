@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { 
   ShieldCheck, 
@@ -72,9 +72,17 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
   const [newPassword, setNewPassword] = useState('');
   
   const [error, setError] = useState('');
+  const [errorAccountMayExist, setErrorAccountMayExist] = useState(false);
   const [infoMessage, setInfoMessage] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
+  const errorBannerRef = useRef(null);
+
+  useEffect(() => {
+    if (error && errorBannerRef.current && typeof errorBannerRef.current.focus === 'function') {
+      errorBannerRef.current.focus();
+    }
+  }, [error]);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -87,6 +95,7 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
   const switchMode = (newMode) => {
     setMode(newMode);
     setError('');
+    setErrorAccountMayExist(false);
     setInfoMessage('');
     setResetToken('');
     setVerificationCode('');
@@ -115,7 +124,9 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (isSubmitting) return;
     setError('');
+    setErrorAccountMayExist(false);
     setInfoMessage('');
     setIsSubmitting(true);
 
@@ -123,16 +134,22 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
       if (mode === 'register') {
         if (!securityQuestion || !securityAnswer.trim()) {
           setError('Please select a security question and provide an answer.');
+          setPassword('');
           setIsSubmitting(false);
           return;
         }
-        await register(name, email, password, securityQuestion, securityAnswer, rememberMe, turnstileToken);
+        const regData = await register(name, email, password, securityQuestion, securityAnswer, rememberMe, turnstileToken);
         if (rememberMe && email) {
           try { localStorage.setItem('techtrek_saved_email', email); } catch (e) {}
         } else {
           try { localStorage.removeItem('techtrek_saved_email'); } catch (e) {}
         }
-        if (onAuthSuccess) onAuthSuccess();
+        setPassword('');
+        // Only navigate to Dashboard immediately if the account is already verified.
+        // Unverified accounts transition directly to VerifyEmailGate via App.jsx.
+        if (regData?.user?.emailVerified === true && onAuthSuccess) {
+          onAuthSuccess();
+        }
       } else if (mode === 'signin') {
         try {
           await login(email, password, rememberMe, turnstileToken);
@@ -178,6 +195,10 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
         setMode('signin');
       }
     } catch (err) {
+      if (mode === 'register') {
+        setPassword('');
+        setErrorAccountMayExist(Boolean(err?.accountMayExist));
+      }
       setError(err.message || 'An error occurred. Please try again.');
     } finally {
       setIsSubmitting(false);
@@ -312,9 +333,25 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                 {/* Authentication Form */}
                 <form onSubmit={handleSubmit} className="space-y-4">
                   {error && (
-                    <div className="p-3 bg-red-950/60 border border-red-800/80 rounded-xl text-red-300 text-xs flex items-center space-x-2">
-                      <span className="font-semibold">Error:</span>
-                      <span>{error}</span>
+                    <div
+                      ref={errorBannerRef}
+                      tabIndex={-1}
+                      role="alert"
+                      className="p-3 bg-red-950/60 border border-red-800/80 rounded-xl text-red-300 text-xs space-y-2 focus:outline-none focus:ring-2 focus:ring-red-500/60"
+                    >
+                      <div className="flex items-start space-x-2">
+                        <span className="font-semibold shrink-0">Error:</span>
+                        <span>{error}</span>
+                      </div>
+                      {mode === 'register' && errorAccountMayExist && (
+                        <button
+                          type="button"
+                          onClick={() => switchMode('signin')}
+                          className="text-blue-300 hover:text-blue-200 underline font-medium cursor-pointer"
+                        >
+                          Try signing in
+                        </button>
+                      )}
                     </div>
                   )}
 
@@ -557,7 +594,7 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                     {isSubmitting ? (
                       <>
                         <Loader2 className="w-4 h-4 animate-spin" />
-                        <span>Processing...</span>
+                        <span>{mode === 'register' ? 'Creating account...' : 'Processing...'}</span>
                       </>
                     ) : (
                       <>

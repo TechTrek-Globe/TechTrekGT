@@ -1,10 +1,10 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import {
   DollarSign, TrendingUp, ShieldAlert, Sparkles, ExternalLink,
   CheckCircle2, Receipt, Tag, Percent, Calculator,
   Zap, ChevronDown, ChevronUp, ArrowUpRight, ShoppingBag,
   RefreshCw, Loader2, Search, X, Calendar, Unlink, Link2,
-  Lock, Edit2, Truck, ListChecks, ArrowRight, Info
+  Lock, Edit2, Truck, ListChecks, ArrowRight, Info, AlertTriangle
 } from 'lucide-react';
 import { ALL_STATUSES, LISTING_FORMATS, LISTING_STATUSES } from '../../utils/constants';
 import { fmtCurrency, formatPercent } from '../../utils/formulaPreview';
@@ -16,7 +16,7 @@ import {
   enforceMinShippingCost
 } from '../../../functions/utils/constants.js';
 import { MarginHealthBadge } from '../inventory/MarginHealthBadge';
-import { createEbayListingApi } from '../../utils/auctionApi';
+import { createEbayListingApi, previewMigrateEbayListing, executeMigrateEbayListing } from '../../utils/auctionApi';
 import { formatEbayPublishError } from '../../utils/ebayAspectsForm';
 import { BundleTieCard } from './BundleTieCard';
 import { PlatformListingsCard } from './PlatformListingsCard';
@@ -56,6 +56,60 @@ export function EditTabFinancials({
   // 1-Click Publish to eBay state
   const [creatingListing, setCreatingListing] = useState(false);
   const [createListingMsg, setCreateListingMsg] = useState(null);
+
+  // Preview-first Seller Hub -> Inventory API migration state
+  const [migratePreviewLoading, setMigratePreviewLoading] = useState(false);
+  const [migrateExecuting, setMigrateExecuting] = useState(false);
+  const [migratePreview, setMigratePreview] = useState(null);
+  const [migrateMsg, setMigrateMsg] = useState(null);
+  const migrateTriggerRef = useRef(null);
+
+  useEffect(() => {
+    if (!migratePreview) return;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !migrateExecuting) {
+        e.preventDefault();
+        setMigratePreview(null);
+        setTimeout(() => migrateTriggerRef.current?.focus?.(), 10);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [migratePreview, migrateExecuting]);
+
+  const handlePreviewMigration = async () => {
+    if (!item?.id) return;
+    setMigratePreviewLoading(true);
+    setMigrateMsg(null);
+    try {
+      const preview = await previewMigrateEbayListing(item.id);
+      setMigratePreview(preview);
+    } catch (e) {
+      setMigrateMsg({ type: 'error', text: e?.message || 'Failed to preview listing migration.' });
+    } finally {
+      setMigratePreviewLoading(false);
+    }
+  };
+
+  const handleConfirmMigration = async () => {
+    if (!item?.id || !migratePreview?.preview_token) return;
+    setMigrateExecuting(true);
+    setMigrateMsg(null);
+    try {
+      const res = await executeMigrateEbayListing(item.id, migratePreview.preview_token);
+      if (res?.ebay_offer_id) updateField('ebay_offer_id', res.ebay_offer_id);
+      if (res?.ebay_inventory_sku) updateField('ebay_inventory_sku', res.ebay_inventory_sku);
+      setMigratePreview(null);
+      setMigrateMsg({
+        type: 'success',
+        text: res?.message || `Migrated listing #${form.ebay_listing_id} to Inventory API.`
+      });
+    } catch (e) {
+      setMigrateMsg({ type: 'error', text: e?.message || 'Migration failed.' });
+    } finally {
+      setMigrateExecuting(false);
+    }
+  };
 
   const handle1ClickCreateListing = async () => {
     if (!item?.id) return;
@@ -746,6 +800,11 @@ export function EditTabFinancials({
                     <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
                     <span className="text-xs font-bold text-emerald-300">Live eBay Store Listing Connected</span>
                     <span className="text-[10px] text-slate-400 font-mono">({form.status || 'Active'})</span>
+                    {!isSold && !String(form.ebay_offer_id || item?.ebay_offer_id || '').trim() && (
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-200 border border-amber-500/35">
+                        Seller Hub (Legacy)
+                      </span>
+                    )}
                   </div>
                   <p className="text-xs text-slate-300 font-mono flex items-center gap-2 flex-wrap">
                     <span>Listing ID: <strong className="text-white font-bold">#{form.ebay_listing_id}</strong></span>
@@ -767,7 +826,21 @@ export function EditTabFinancials({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 flex-shrink-0">
+              <div className="flex items-center gap-2 flex-wrap flex-shrink-0">
+                {!isSold && !String(form.ebay_offer_id || item?.ebay_offer_id || '').trim() && (
+                  <button
+                    ref={migrateTriggerRef}
+                    type="button"
+                    disabled={migratePreviewLoading || migrateExecuting}
+                    onClick={handlePreviewMigration}
+                    className="px-3 py-1.5 rounded-xl text-xs font-semibold text-amber-200 hover:text-white bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    title="Preview and migrate this Seller Hub listing to eBay Sell Inventory API"
+                  >
+                    {migratePreviewLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUpRight className="w-3.5 h-3.5" />}
+                    <span>{migratePreviewLoading ? 'Checking...' : 'Migrate to Inventory API'}</span>
+                  </button>
+                )}
+
                 <button
                   type="button"
                   disabled={syncingEbay}
@@ -800,6 +873,101 @@ export function EditTabFinancials({
                 </button>
               </div>
             </div>
+
+            {migrateMsg && (
+              <div
+                role="status"
+                className={`p-2.5 rounded-lg border text-xs flex items-start justify-between gap-2 ${
+                  migrateMsg.type === 'success'
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                    : 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                }`}
+              >
+                <span className="break-words">{migrateMsg.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setMigrateMsg(null)}
+                  className="text-slate-400 hover:text-white flex-shrink-0 cursor-pointer"
+                  aria-label="Dismiss migration message"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {migratePreview && (
+              <div className="p-3 rounded-xl bg-slate-900/90 border border-amber-500/40 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+                      <span>
+                        {migratePreview.action === 'adopt_existing_offer'
+                          ? 'Link Existing eBay Inventory Offer'
+                          : 'Confirm Migration to eBay Inventory API'}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-300">
+                      Listing <span className="font-mono text-white">#{migratePreview.ebay_listing_id}</span>
+                      {migratePreview.sku ? <> | SKU <span className="font-mono text-amber-300">{migratePreview.sku}</span></> : null}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={migrateExecuting}
+                    onClick={() => {
+                      setMigratePreview(null);
+                      setTimeout(() => migrateTriggerRef.current?.focus?.(), 10);
+                    }}
+                    className="text-slate-400 hover:text-white cursor-pointer"
+                    aria-label="Close migration preview"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                {migratePreview.live_listing?.live && (
+                  <div className="text-[11px] text-slate-200 bg-slate-950/70 border border-slate-800 rounded-lg p-2 space-y-0.5">
+                    <div className="font-semibold text-white break-words">{migratePreview.live_listing.title}</div>
+                    <div className="text-slate-300 font-mono">
+                      Status: {migratePreview.live_listing.status}
+                      {migratePreview.live_listing.price != null ? ` | Price: $${Number(migratePreview.live_listing.price).toFixed(2)}` : ''}
+                    </div>
+                  </div>
+                )}
+
+                {Array.isArray(migratePreview.warnings) && migratePreview.warnings.length > 0 && (
+                  <ul className="space-y-1 text-[11px] text-amber-200/90 list-disc pl-4">
+                    {migratePreview.warnings.map((w, idx) => (
+                      <li key={idx}>{w}</li>
+                    ))}
+                  </ul>
+                )}
+
+                <div className="flex items-center justify-end gap-2 pt-1">
+                  <button
+                    type="button"
+                    disabled={migrateExecuting}
+                    onClick={() => {
+                      setMigratePreview(null);
+                      setTimeout(() => migrateTriggerRef.current?.focus?.(), 10);
+                    }}
+                    className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer disabled:opacity-50"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={migrateExecuting}
+                    onClick={handleConfirmMigration}
+                    className="px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  >
+                    {migrateExecuting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                    <span>{migrateExecuting ? 'Migrating...' : 'Confirm Migration'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Quick Listing Attributes Controls */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-2 border-t border-slate-800">

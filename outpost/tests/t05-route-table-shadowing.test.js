@@ -11,8 +11,8 @@ import {
 } from '../src/worker.js';
 
 describe('T-05: Route Table & Route Shadowing Elimination', () => {
-  it('defines exactly 143 routes in the route table with explicit auth descriptors', () => {
-    assert.equal(ROUTES.length, 143, `Expected exactly 143 routes, found ${ROUTES.length}`);
+  it('defines exactly 144 routes in the route table with explicit auth descriptors', () => {
+    assert.equal(ROUTES.length, 144, `Expected exactly 144 routes, found ${ROUTES.length}`);
     for (const r of ROUTES) {
       assert.ok(r.method, `Route ${r.pattern} must specify HTTP method`);
       assert.ok(r.pattern, `Route must specify pattern`);
@@ -24,8 +24,8 @@ describe('T-05: Route Table & Route Shadowing Elimination', () => {
     }
   });
 
-  it('exports ROUTE_MANIFEST with 143 entries', () => {
-    assert.equal(ROUTE_MANIFEST.length, 143);
+  it('exports ROUTE_MANIFEST with 144 entries', () => {
+    assert.equal(ROUTE_MANIFEST.length, 144);
     for (const item of ROUTE_MANIFEST) {
       assert.ok(item.method);
       assert.ok(item.pattern);
@@ -158,6 +158,15 @@ describe('T-05: Route Table & Route Shadowing Elimination', () => {
     const reviseIdx = ROUTES.findIndex(r => r.method === 'POST' && r.pattern === '/api/ebay/revise-item');
     assert.ok(createIdx !== -1 && reviseIdx !== -1);
     assert.equal(reviseIdx, createIdx + 1, 'revise-item route must be registered immediately after create-listing');
+  });
+
+  it('resolves POST /api/items/:id/ebay/migrate cleanly with session auth', () => {
+    const match = matchRoute('POST', '/api/items/item-123/ebay/migrate');
+    assert.equal(match.methodNotAllowed, false);
+    assert.equal(typeof match.handler, 'function');
+    assert.equal(match.route?.pattern, '/api/items/:id/ebay/migrate');
+    assert.equal(match.route?.auth, 'session');
+    assert.deepEqual(match.params, { id: 'item-123' });
   });
 
   it('returns 405 methodNotAllowed with Allow header when path matches but method does not', () => {

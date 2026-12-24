@@ -966,6 +966,23 @@ export const verifyPhotosBatch = (payload = { primary_only: true }) =>
     body: JSON.stringify(payload)
   });
 
+// --- Single-Listing Seller Hub -> Sell Inventory API Migration (Preview-First) ---
+export const previewMigrateEbayListing = (itemId) =>
+  apiFetch(`/api/items/${encodeURIComponent(itemId)}/ebay/migrate`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 30000,
+    body: JSON.stringify({ mode: 'preview', dry_run: true })
+  });
+
+export const executeMigrateEbayListing = (itemId, previewToken) =>
+  apiFetch(`/api/items/${encodeURIComponent(itemId)}/ebay/migrate`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 30000,
+    body: JSON.stringify({ mode: 'execute', preview_token: previewToken })
+  });
+
 
 
 

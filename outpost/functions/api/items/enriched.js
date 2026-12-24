@@ -20,6 +20,19 @@ import { getListedCountsBreakdown } from '../ebay/reconcile-inventory.js';
 //   Query params: status, invoice_id, q, page, limit
 // ============================================================
 
+const VALID_CHANNEL_FILTERS = new Set([
+  'all',
+  'ebay',
+  'ebay_only',
+  'facebook',
+  'fb_only',
+  'fb_active',
+  'fb_needs_delist',
+  'cross_listed',
+  'not_listed',
+  'unlisted'
+]);
+
 export async function onRequestGet(context) {
   const { request, env } = context;
   return withAuth(async () => {
@@ -36,6 +49,12 @@ export async function onRequestGet(context) {
     const prepStatus     = url.searchParams.get('prep_status') || '';
     const sourceType     = (url.searchParams.get('source_type') || '').toLowerCase();
     const channelFilter  = (url.searchParams.get('channel') || '').trim().toLowerCase();
+    if (channelFilter && !VALID_CHANNEL_FILTERS.has(channelFilter)) {
+      return err(
+        `Invalid channel filter "${channelFilter}". Valid values: all, ebay, ebay_only, facebook, fb_only, fb_active, fb_needs_delist, cross_listed, not_listed, unlisted.`,
+        400
+      );
+    }
     const invoice_id     = url.searchParams.get('invoice_id') || '';
     const q              = url.searchParams.get('q') || '';
     const sortByParam    = url.searchParams.get('sort_by') || 'created_at';

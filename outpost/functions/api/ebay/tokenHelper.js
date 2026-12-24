@@ -419,6 +419,91 @@ const INVENTORY_LISTING_MAX_PAGES = 5;
 const INVENTORY_LISTING_MAX_ITEMS = 400;
 const INVENTORY_OFFER_LOOKUP_CONCURRENCY = 4;
 const INVENTORY_SUBREQUEST_BUDGET = 220;
+export const MAX_BROWSE_LEGACY_FALLBACK_PER_PULL = 5;
+export const BROWSE_LEGACY_FALLBACK_SUBREQUEST_CEILING = 42;
+
+/**
+ * Read-only Browse API legacy active-check for Seller Hub listings that lack
+ * an Inventory API offer. Always cancels non-200 response bodies so Worker
+ * connections never dangle.
+ */
+export async function fetchBrowseLegacyActiveListing(env, token, listingId, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
+  const cleanId = String(listingId || '').trim();
+  if (!/^\d{8,15}$/.test(cleanId) || !token) {
+    return { live: false, status: null, rateLimited: false, listing: null };
+  }
+  try {
+    const url = `${getEbayApiBase(env)}/buy/browse/v1/item/get_item_by_legacy_id?legacy_item_id=${encodeURIComponent(cleanId)}`;
+    const res = await fetchWithTimeout(url, {
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US',
+        Accept: 'application/json',
+        'Content-Type': 'application/json'
+      }
+    }, timeoutMs);
+
+    if (!res.ok) {
+      try { await res.body?.cancel?.(); } catch (_) {}
+      return {
+        live: false,
+        status: res.status,
+        rateLimited: res.status === 429,
+        listing: null
+      };
+    }
+
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== 'object') {
+      return { live: false, status: 200, rateLimited: false, listing: null };
+    }
+
+    if (data.itemEndDate) {
+      const endMs = Date.parse(data.itemEndDate);
+      if (Number.isFinite(endMs) && endMs < Date.now()) {
+        return { live: false, status: 200, ended: true, rateLimited: false, listing: null };
+      }
+    }
+
+    const availList = Array.isArray(data.estimatedAvailabilities) ? data.estimatedAvailabilities : [];
+    const firstAvail = availList[0] || null;
+    if (firstAvail) {
+      const availStatus = String(firstAvail.estimatedAvailabilityStatus || '').toUpperCase();
+      const availQty = firstAvail.estimatedAvailableQuantity != null ? Number(firstAvail.estimatedAvailableQuantity) : null;
+      if (availStatus === 'OUT_OF_STOCK' || (Number.isFinite(availQty) && availQty <= 0)) {
+        return { live: false, status: 200, ended: true, rateLimited: false, listing: null };
+      }
+    }
+
+    const priceVal = data?.price?.value != null ? parseFloat(data.price.value) : null;
+    const availQtyVal = firstAvail?.estimatedAvailableQuantity != null
+      ? Number(firstAvail.estimatedAvailableQuantity)
+      : NaN;
+    const quantity = Number.isFinite(availQtyVal) && availQtyVal > 0 ? availQtyVal : 1;
+    const imageUrl = data?.image?.imageUrl ? normalizeHttps(data.image.imageUrl) : null;
+
+    return {
+      live: true,
+      status: 200,
+      rateLimited: false,
+      listing: {
+        listing_id: cleanId,
+        sku: null,
+        title: data?.title || '',
+        price: Number.isFinite(priceVal) ? priceVal : null,
+        status: 'Active',
+        ebay_status: 'Active',
+        quantity,
+        quantity_sold: 0,
+        image_url: imageUrl,
+        item_url: data?.itemWebUrl || `https://www.ebay.com/itm/${cleanId}`,
+        source: 'browse_legacy_fallback'
+      }
+    };
+  } catch (_) {
+    return { live: false, status: null, rateLimited: false, listing: null };
+  }
+}
 
 /**
  * GET a JSON eBay REST resource with the bearer header and a bounded timeout.
@@ -1177,6 +1262,84 @@ export async function fetchCanonicalInventorySnapshots(env, accessToken, options
     }
   }
 
+  // Bounded read-only Browse API fallback for Listed Seller Hub items with numeric
+  // ebay_listing_id and no Inventory API offer (capped at max 5 per pull).
+  const legacyCandidatesInput = Array.isArray(options.legacyFallbackCandidates)
+    ? options.legacyFallbackCandidates
+    : [];
+  let browseFallbackChecked = 0;
+  let browseFallbackLive = 0;
+  let browseFallbackSkippedCap = 0;
+
+  if (legacyCandidatesInput.length > 0) {
+    const eligibleLegacyIds = [];
+    const seenLegacyIds = new Set();
+    for (const it of legacyCandidatesInput) {
+      if (String(it?.status || '').trim() !== 'Listed') continue;
+      const lid = String(it?.ebay_listing_id || '').trim();
+      if (!/^\d{8,15}$/.test(lid)) continue;
+      if (String(it?.ebay_offer_id || '').trim()) continue;
+      if (rawByListingId.has(lid) || seenLegacyIds.has(lid)) continue;
+      const invSkuKey = String(it?.ebay_inventory_sku || '').trim().toLowerCase();
+      const skuKey = String(it?.sku || '').trim().toLowerCase();
+      const matchedBySku = (invSkuKey && rawBySku.get(invSkuKey)?.activeListing?.listing_id === lid) ||
+                           (skuKey && rawBySku.get(skuKey)?.activeListing?.listing_id === lid);
+      if (matchedBySku) continue;
+      seenLegacyIds.add(lid);
+      eligibleLegacyIds.push(lid);
+    }
+
+    const fallbackCap = Math.max(
+      0,
+      Math.min(
+        Number(options.maxLegacyFallback ?? MAX_BROWSE_LEGACY_FALLBACK_PER_PULL),
+        MAX_BROWSE_LEGACY_FALLBACK_PER_PULL
+      )
+    );
+    const subrequestCeiling = Number(options.subrequestCeiling ?? BROWSE_LEGACY_FALLBACK_SUBREQUEST_CEILING);
+
+    if (eligibleLegacyIds.length > 0 && fallbackCap > 0 && subrequestCount < subrequestCeiling) {
+      let browseToken = accessToken;
+      try {
+        const resolved = await resolveEbayPublicReadToken(env, options.userId || null);
+        if (resolved?.token) browseToken = resolved.token;
+      } catch (_) {
+        browseToken = accessToken;
+      }
+
+      for (let i = 0; i < eligibleLegacyIds.length; i++) {
+        if (browseFallbackChecked >= fallbackCap || subrequestCount >= subrequestCeiling) {
+          browseFallbackSkippedCap += eligibleLegacyIds.length - i;
+          break;
+        }
+        const lid = eligibleLegacyIds[i];
+        subrequestCount++;
+        browseFallbackChecked++;
+        const browseRes = await fetchBrowseLegacyActiveListing(env, browseToken, lid, DEFAULT_EXTERNAL_TIMEOUT_MS);
+        if (browseRes.rateLimited) {
+          browseFallbackSkippedCap += eligibleLegacyIds.length - i - 1;
+          break;
+        }
+        if (browseRes.live && browseRes.listing) {
+          browseFallbackLive++;
+          listingsMap.set(lid, browseRes.listing);
+          rawByListingId.set(lid, {
+            liveInventory: null,
+            liveOffer: null,
+            liveOffers: [],
+            activeListing: browseRes.listing,
+            offerError: null,
+            fetchSource: 'browse_legacy_fallback',
+            source: 'browse_legacy_fallback',
+            fetchedAt
+          });
+        }
+      }
+    } else if (eligibleLegacyIds.length > 0) {
+      browseFallbackSkippedCap = eligibleLegacyIds.length;
+    }
+  }
+
   return {
     activeListings: Array.from(listingsMap.values()),
     rawBySku,
@@ -1185,7 +1348,10 @@ export async function fetchCanonicalInventorySnapshots(env, accessToken, options
     stats: {
       inventory_items: inventoryItems.length,
       offer_errors: offerErrorsBySku.size,
-      subrequests: subrequestCount
+      subrequests: subrequestCount,
+      browse_fallback_checked: browseFallbackChecked,
+      browse_fallback_live: browseFallbackLive,
+      browse_fallback_skipped_cap: browseFallbackSkippedCap
     }
   };
 }

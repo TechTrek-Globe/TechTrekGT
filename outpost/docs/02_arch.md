@@ -82,7 +82,7 @@ Outpost manages over 50 serverless endpoints organized into modular handler file
 - GET /api/items/:id: Retrieves full item record and historical audit log.
 - PUT /api/items/:id: Updates item status, pricing, condition, or SKU.
 - DELETE /api/items/:id: Removes item record and clears platform associations.
-- GET /api/items/enriched: Fast fuzzy search endpoint powering the Global Command Palette.
+- GET /api/items/enriched: Fast fuzzy search endpoint powering the Global Command Palette and Inventory grid; validates `?channel=` against `VALID_CHANNEL_FILTERS` (`all, ebay, ebay_only, facebook, fb_only, fb_active, fb_needs_delist, cross_listed, not_listed, unlisted`), returning HTTP `400` on unknown values.
 - POST /api/items/auto-sku: Generates collision-free internal SKUs.
 - GET /api/items/image-preview: Read-only external product image preview (never writes D1).
 - POST /api/items/image-preview: Pulls and persists selected item image URL with `sync_audit` logging (`pull_item_image`).
@@ -136,7 +136,8 @@ Outpost manages over 50 serverless endpoints organized into modular handler file
 - POST /api/ebay/reconcile-baseline: Explicit baseline establishment via single-pass `fetchCanonicalInventorySnapshots` (strict, zero silent fallback); seeds `attributes.ebay_title` from live eBay title when empty without changing internal `item_name` or eBay; stores `_meta` inside `ebay_snapshot_json`; audited as `baseline_established`.
 - GET /api/ebay/reconcile-runs/latest: Retrieves latest persisted Reconcile review queue for reload survival without starting a scan; returns ISO 8601 `Z` timestamps, `run_age_seconds`, `stale`, and `last_applied_at`.
 - POST /api/ebay/reconcile-runs/item-status: Updates per-item queue progress/status (`applied`, `no_changes`, `conflict`, `failed`, `skipped`, `dismissed`) and recalculates run group counts.
-- POST /api/ebay/reconcile-runs/dismiss: Per-field or per-item dismiss advancing both sides of `ebay_sync_snapshots` to current values; audited as `reconcile_dismissed`.
+- POST /api/ebay/migrate-listings: Batch legacy listing migration job (`143` legacy route).
+- POST /api/items/:id/ebay/migrate: Single-listing, preview-first migration to eBay Sell Inventory API (`bulk_migrate_listing`, 100% REST, `144` total routes) with 15-minute HMAC `preview_token`, `sync_audit` intent/outcome logging, and `d1_only` Attention refresh.
 - GET /api/sync/audit: Global append-only `sync_audit` recent activity feed (survives item deletion; actor/direction/operation filters).
 - POST /api/ebay/create-listing: Publish to eBay ONLY (new listing when no `ebay_listing_id` exists; returns 409 `LISTING_ALREADY_EXISTS` if linked; `force_new` requires `confirm_duplicate_listing_id`).
 - POST /api/ebay/revise-item: Push to eBay for live listings (title, description, aspects); requires `preview_token` from `dry_run: true` (400 if missing, 409 if stale/mismatched); idempotency replay runs before token check.

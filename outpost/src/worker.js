@@ -67,6 +67,7 @@ import { onRequestGet as ebayCategoryConditionsHandler } from '../functions/api/
 import { onRequestGet as ebayAccountPoliciesHandler } from '../functions/api/ebay/account-policies.js';
 import { onRequestPost as ebayCreateListingHandler } from '../functions/api/ebay/create-listing.js';
 import { onRequestPost as ebayMigrateListingsHandler } from '../functions/api/ebay/migrate-listings.js';
+import { onRequestPost as ebayMigrateItemHandler } from '../functions/api/ebay/migrate-item.js';
 import { onRequestPost as reviseItemHandler } from '../functions/api/ebay/revise-item.js';
 import { onRequestPost as ebayReconcileHandler } from '../functions/api/ebay/reconcile.js';
 import {
@@ -368,6 +369,7 @@ export const ROUTES = [
   { method: 'POST',   pattern: '/api/ebay/reconcile-runs/item-status', handler: ebayReconcileItemStatusHandler, auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/reconcile-runs/dismiss', handler: ebayReconcileDismissHandler, auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/migrate-listings',  handler: ebayMigrateListingsHandler, auth: 'session' },
+  { method: 'POST',   pattern: '/api/items/:id/ebay/migrate',  handler: ebayMigrateItemHandler,     auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/sync-item',         handler: ebaySyncItemHandler,       auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/sync-all',          handler: ebaySyncAllHandler,        auth: 'session' },
   { method: 'GET',    pattern: '/api/ebay/match-sold-vinescout', handler: matchSoldVinescoutGetHandler, auth: 'session' },

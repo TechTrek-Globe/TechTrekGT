@@ -179,7 +179,11 @@ export async function executeEbayPull(env, userId, options = {}) {
   const fetchErrors = [];
 
   const [listingsResult, ordersResult] = await Promise.allSettled([
-    fetchCanonicalInventorySnapshots(env, accessToken, { strict: false }),
+    fetchCanonicalInventorySnapshots(env, accessToken, {
+      strict: false,
+      legacyFallbackCandidates: items,
+      userId
+    }),
     fetchEbayRecentOrders(env, accessToken, 100)
   ]);
 

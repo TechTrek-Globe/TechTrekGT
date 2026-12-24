@@ -999,13 +999,10 @@ export function evaluateAttentionRules({
   }
 
   // ------------------------------------------------------------------
-  // 4. WARNING ITEM-LEVEL RULES (full & d1_only)
+  // 4. LISTED_WITHOUT_EBAY_ID (full, d1_only, and post_pull: 0 extra subrequests)
   // ------------------------------------------------------------------
-  if (mode === 'full' || mode === 'd1_only') {
+  if (mode === 'full' || mode === 'd1_only' || mode === 'post_pull') {
     evaluatedRules.add(ATTENTION_RULES.LISTED_WITHOUT_EBAY_ID);
-    evaluatedRules.add(ATTENTION_RULES.PRICE_BELOW_FLOOR);
-    evaluatedRules.add(ATTENTION_RULES.PRICE_ZERO_OR_MISSING);
-    evaluatedRules.add(ATTENTION_RULES.CERT_UNVERIFIED_AGED);
 
     for (const it of listedItems) {
       const lid = String(it.ebay_listing_id || '').trim();
@@ -1017,24 +1014,46 @@ export function evaluateAttentionRules({
         if (!lid) missing.push('ebay_listing_id');
         if (!offerId) missing.push('ebay_offer_id');
         if (!invSku && !sku) missing.push('sku');
+        const onlyOfferMissing = Boolean(lid) && /^\d{8,15}$/.test(lid) && !offerId && Boolean(invSku || sku);
+        const rawRec = lid ? (lookup?.byListingId?.get(lid) || null) : null;
+        const browseVerified = Boolean(rawRec && (rawRec.fetchSource === 'browse_legacy_fallback' || rawRec.source === 'browse_legacy_fallback'));
         pushFinding({
           rule: ATTENTION_RULES.LISTED_WITHOUT_EBAY_ID,
-          severity: 'warning',
+          severity: onlyOfferMissing ? 'info' : 'warning',
           fingerprint: `item:${ATTENTION_RULES.LISTED_WITHOUT_EBAY_ID}:${it.id}`,
           item_id: it.id,
-          title: `${it.sku || it.id}: Listed without ${missing.join(', ')}`,
+          title: onlyOfferMissing
+            ? `${it.sku || it.id}: Seller Hub listing #${lid} not yet migrated to Inventory API`
+            : `${it.sku || it.id}: Listed without ${missing.join(', ')}`,
           evidence: {
             sku: it.sku || null,
             item_name: it.item_name || null,
             status: it.status,
             listing_status: it.listing_status || null,
             current_list_price: it.current_list_price != null ? Number(it.current_list_price) : 0,
+            ebay_listing_id: lid || null,
             missing_fields: missing,
-            clears_when: 'Link eBay listing ID, offer ID, and SKU, or update item status.'
+            migrate_eligible: onlyOfferMissing,
+            browse_verified: browseVerified,
+            source: browseVerified ? 'browse_legacy_fallback' : null,
+            clears_when: onlyOfferMissing
+              ? 'Use Migrate to Inventory API to link an eBay offer ID and inventory SKU.'
+              : 'Link eBay listing ID, offer ID, and SKU, or update item status.'
           }
         });
       }
+    }
+  }
 
+  // ------------------------------------------------------------------
+  // 4b. WARNING ITEM-LEVEL RULES (full & d1_only)
+  // ------------------------------------------------------------------
+  if (mode === 'full' || mode === 'd1_only') {
+    evaluatedRules.add(ATTENTION_RULES.PRICE_BELOW_FLOOR);
+    evaluatedRules.add(ATTENTION_RULES.PRICE_ZERO_OR_MISSING);
+    evaluatedRules.add(ATTENTION_RULES.CERT_UNVERIFIED_AGED);
+
+    for (const it of listedItems) {
       const cert = String(it.cert_number || '').trim();
       const verified = Boolean(Number(it.cert_verified || 0));
       const daysListed = daysSince(it.date_listed || it.created_at, nowMs);
@@ -2318,7 +2337,11 @@ export async function runAttentionDetection(env, userId, options = {}) {
         subrequestCount++;
         resolvedAccessToken = await getEbayUserToken(env, userId);
       }
-      canonical = await fetchCanonicalInventorySnapshots(env, resolvedAccessToken, { strict: true });
+      canonical = await fetchCanonicalInventorySnapshots(env, resolvedAccessToken, {
+        strict: true,
+        legacyFallbackCandidates: items,
+        userId
+      });
       subrequestCount += Number(canonical?.stats?.subrequests || 0);
     } catch (e) {
       canonicalError = e;

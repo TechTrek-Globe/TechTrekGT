@@ -10,5 +10,6 @@
     "**/CVS": false,
     "**/.DS_Store": false,
     "**/*.code-search": false
-  }
+  },
+  "markdown.validate.enabled": true
 }

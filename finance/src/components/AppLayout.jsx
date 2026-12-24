@@ -2,6 +2,8 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useBudget } from '../context/BudgetContext';
 import { useAuth } from '../context/AuthContext';
 import { fmtSignedMoney } from '../utils/formatters';
+import { getPendingSync } from '../utils/api';
+import { deriveSyncStatus } from '../utils/syncStatus';
 import {
   LayoutDashboard,
   ReceiptText,
@@ -143,9 +145,16 @@ export function AppLayout({ children, onNavigateHome, onNavigateView, activeView
     budget,
     isDbLoaded,
     dbLoadError,
+    retryDbLoad,
     pullCloudRestore,
     clearAllData,
     saveError,
+    isDebugMode,
+    isCloudSyncing,
+    cloudSyncError,
+    lastSyncedAt,
+    lastCloudSyncTime,
+    retryCloudSync,
     theme,
     setTheme,
     setIsSettingsOpen,
@@ -163,8 +172,47 @@ export function AppLayout({ children, onNavigateHome, onNavigateView, activeView
     setIsShareModalOpen,
   } = useBudget();
 
-  const { user, logout, verifyEmail, resendVerification } = useAuth();
+  const { user, isAuthenticated, currentUserId, logout, verifyEmail, resendVerification } = useAuth();
   const isAdmin = user?.role === 'admin' || Boolean(user?.isAdmin);
+
+  const syncChip = useMemo(() => deriveSyncStatus({
+    isAuthenticated,
+    isSyncing: isCloudSyncing,
+    syncError: cloudSyncError,
+    lastSyncedAt: lastSyncedAt || lastCloudSyncTime || null,
+    hasPendingQueue: Boolean(isAuthenticated && getPendingSync(currentUserId))
+  }), [isAuthenticated, isCloudSyncing, cloudSyncError, lastSyncedAt, lastCloudSyncTime, currentUserId]);
+
+  const handleExportDiagnostics = () => {
+    try {
+      const storageKeys = [];
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k) storageKeys.push(k);
+        }
+      } catch {}
+      const payload = {
+        timestamp: new Date().toISOString(),
+        userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown',
+        dbLoadError: dbLoadError || null,
+        saveError: saveError || null,
+        isDbLoaded: Boolean(isDbLoaded),
+        syncState: syncChip.state,
+        hasIndexedDB: typeof window !== 'undefined' && Boolean(window.indexedDB),
+        localStorageKeyNames: storageKeys
+      };
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `finance-diagnostics-${new Date().toISOString().slice(0, 19).replace(/[:]/g, '-')}.json`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    } catch {}
+  };
 
   const [showVerifyModal, setShowVerifyModal] = useState(false);
   const [verifyCode, setVerifyCode] = useState('');
@@ -386,6 +434,37 @@ export function AppLayout({ children, onNavigateHome, onNavigateView, activeView
           {/* Spacer */}
           <div className="flex-1" />
 
+          {/* Persistent Sync Status Chip (visible until first backup, or while syncing/queued/failed) */}
+          {syncChip.showPersistentChip && (
+            <button
+              type="button"
+              onClick={() => {
+                if (syncChip.state === 'failed' && retryCloudSync) {
+                  retryCloudSync();
+                } else if (onNavigateView) {
+                  onNavigateView('sync');
+                }
+              }}
+              title={syncChip.label}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[11px] font-semibold transition-colors cursor-pointer shrink-0 ${
+                syncChip.tone === 'rose'
+                  ? 'bg-rose-950/80 border-rose-700/80 text-rose-200 hover:bg-rose-900/70'
+                  : syncChip.tone === 'blue'
+                  ? 'bg-blue-950/80 border-blue-700/80 text-blue-200'
+                  : 'bg-amber-950/80 border-amber-700/80 text-amber-200 hover:bg-amber-900/60'
+              }`}
+            >
+              {syncChip.state === 'syncing' ? (
+                <Loader2 className="w-3 h-3 animate-spin" />
+              ) : syncChip.state === 'failed' ? (
+                <AlertCircle className="w-3 h-3" />
+              ) : (
+                <Cloud className="w-3 h-3" />
+              )}
+              <span>{syncChip.state === 'failed' ? 'Sync failed - Retry' : syncChip.shortLabel}</span>
+            </button>
+          )}
+
           {/* Share Ledger Button (Owner / Share Admin) */}
           {ledgerPermissions?.manageShares && (
             <button
@@ -403,25 +482,27 @@ export function AppLayout({ children, onNavigateHome, onNavigateView, activeView
             </button>
           )}
 
-          {/* Top-right: KPI pill + Settings */}
-          <div className={`hidden md:flex items-center gap-3 px-4 py-1.5 rounded-full border text-xs ${
-            isLight ? 'bg-slate-100 border-slate-200 text-slate-800' : 'bg-slate-900/80 border-slate-800 text-slate-100'
-          }`}>
-            <span className={isLight ? 'text-slate-500' : 'text-slate-400'}>Net Income:</span>
-            <span className={`font-semibold font-mono ${isLight ? 'text-emerald-600' : 'text-emerald-400'}`}>
-              ${netIncome.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </span>
-            <div className={`h-3 w-px ${isLight ? 'bg-slate-300' : 'bg-slate-700'}`} />
-            <span className={isLight ? 'text-slate-500' : 'text-slate-400'}>Expenses:</span>
-            <span className={`font-semibold font-mono ${isLight ? 'text-rose-600' : 'text-rose-400'}`}>
-              ${expenses.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-            </span>
-            <div className={`h-3 w-px ${isLight ? 'bg-slate-300' : 'bg-slate-700'}`} />
-            <span className={isLight ? 'text-slate-500' : 'text-slate-400'}>Net Flow:</span>
-            <span className={`font-semibold font-mono ${netFlow >= 0 ? (isLight ? 'text-blue-600' : 'text-blue-400') : (isLight ? 'text-rose-600' : 'text-rose-400')}`}>
-              {fmtSignedMoney(netFlow, { showPlus: true, zeroText: '$0.00' })}
-            </span>
-          </div>
+          {/* Top-right: KPI pill (hidden while DB is loading or errored so zero balances never look real) */}
+          {isDbLoaded && !dbLoadError && (
+            <div className={`hidden md:flex items-center gap-3 px-4 py-1.5 rounded-full border text-xs ${
+              isLight ? 'bg-slate-100 border-slate-200 text-slate-800' : 'bg-slate-900/80 border-slate-800 text-slate-100'
+            }`}>
+              <span className={isLight ? 'text-slate-500' : 'text-slate-400'}>Net Income:</span>
+              <span className={`font-semibold font-mono ${isLight ? 'text-emerald-600' : 'text-emerald-400'}`}>
+                ${netIncome.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+              <div className={`h-3 w-px ${isLight ? 'bg-slate-300' : 'bg-slate-700'}`} />
+              <span className={isLight ? 'text-slate-500' : 'text-slate-400'}>Expenses:</span>
+              <span className={`font-semibold font-mono ${isLight ? 'text-rose-600' : 'text-rose-400'}`}>
+                ${expenses.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
+              </span>
+              <div className={`h-3 w-px ${isLight ? 'bg-slate-300' : 'bg-slate-700'}`} />
+              <span className={isLight ? 'text-slate-500' : 'text-slate-400'}>Net Flow:</span>
+              <span className={`font-semibold font-mono ${netFlow >= 0 ? (isLight ? 'text-blue-600' : 'text-blue-400') : (isLight ? 'text-rose-600' : 'text-rose-400')}`}>
+                {fmtSignedMoney(netFlow, { showPlus: true, zeroText: '$0.00' })}
+              </span>
+            </div>
+          )}
 
           <button
             type="button"
@@ -436,6 +517,20 @@ export function AppLayout({ children, onNavigateHome, onNavigateView, activeView
           </button>
 
         </header>
+
+        {/* Persistent banner when admin telemetry debugging is enabled */}
+        {isAdmin && isDebugMode && (
+          <div className="bg-indigo-950/60 border-b border-indigo-700/50 px-4 py-1.5 text-[11px] flex items-center justify-between gap-2 text-indigo-200">
+            <span>Debug logging is active for this session.</span>
+            <button
+              type="button"
+              onClick={() => onNavigateView && onNavigateView('settings')}
+              className="underline hover:text-white cursor-pointer"
+            >
+              Open Settings
+            </button>
+          </div>
+        )}
 
         {/* Email Verification Banner */}
         {user && user.emailVerified === false && (
@@ -470,32 +565,47 @@ export function AppLayout({ children, onNavigateHome, onNavigateView, activeView
         <main className={`flex-1 min-h-0 flex flex-col matrix-scrollbar ${activeView === 'ledger' ? 'p-2 sm:p-3 overflow-hidden' : 'overflow-auto px-3 sm:px-4 pt-0 pb-4'}`}>
           {!isDbLoaded ? (
             dbLoadError ? (
-              <div className="flex flex-col items-center justify-center h-64 gap-4 text-slate-300 max-w-md mx-auto text-center p-6 bg-slate-900/60 border border-slate-800 rounded-2xl shadow-xl my-auto">
+              <div role="alert" className="flex flex-col items-center justify-center gap-4 text-slate-300 max-w-lg mx-auto text-center p-6 bg-slate-900/80 border border-rose-800/50 rounded-2xl shadow-xl my-auto">
                 <AlertCircle className="w-10 h-10 text-rose-400" />
                 <div className="space-y-1">
                   <h3 className="text-base font-semibold text-white">Local Database Error</h3>
                   <p className="text-xs text-slate-400 leading-relaxed">
-                    {dbLoadError || 'Could not load your local budget database. You can pull the latest backup from Cloud Vault or reset your local store.'}
+                    {dbLoadError || 'Could not load your local budget database. Your balances are hidden so empty defaults are not mistaken for your real data.'}
                   </p>
                 </div>
-                <div className="flex items-center gap-3 pt-2">
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => retryDbLoad && retryDbLoad()}
+                    className="px-3.5 py-1.5 bg-slate-700 hover:bg-slate-600 text-white rounded-lg text-xs font-semibold shadow transition-colors flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Retry
+                  </button>
                   <button
                     type="button"
                     onClick={() => pullCloudRestore && pullCloudRestore()}
-                    className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold shadow transition-colors flex items-center gap-2 cursor-pointer"
+                    className="px-3.5 py-1.5 bg-blue-600 hover:bg-blue-500 text-white rounded-lg text-xs font-semibold shadow transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
                     <Cloud className="w-3.5 h-3.5" />
-                    Pull from Cloud
+                    Restore from Cloud
                   </button>
                   <button
                     type="button"
-                    onClick={() => clearAllData && clearAllData()}
-                    className="px-3.5 py-1.5 bg-slate-800 hover:bg-rose-900/40 text-slate-300 hover:text-rose-300 border border-slate-700 hover:border-rose-700/50 rounded-lg text-xs font-semibold transition-colors flex items-center gap-2 cursor-pointer"
+                    onClick={handleExportDiagnostics}
+                    className="px-3.5 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer"
                   >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    Reset Local Database
+                    <Download className="w-3.5 h-3.5" />
+                    Export Diagnostics
                   </button>
                 </div>
+                <button
+                  type="button"
+                  onClick={() => clearAllData && clearAllData()}
+                  className="text-[11px] text-rose-400 hover:text-rose-300 underline cursor-pointer pt-1"
+                >
+                  Reset Local Database
+                </button>
               </div>
             ) : (
               <div className="flex flex-col items-center justify-center h-64 gap-3 text-slate-400">

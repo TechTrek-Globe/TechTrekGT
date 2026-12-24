@@ -352,6 +352,12 @@ For every existing user, their personal ledger ID is identical to their user ID 
   - `src/worker.js` scopes `validateMuseApiKey` strictly via `isMuseEligibleFinanceRoute` (sync + ledger routes only), excludes `/api/admin/*` and `/api/auth/*`, falls through to standard JWT auth for non-matching 3-segment Bearer JWTs, enforces case-insensitive `users.status` active/suspended checks, and rejects mixed cookie+key requests with HTTP `400`.
   - Verified by `npm test` (545/545 passing), `node --test tests/muse-api-key.test.js` (10/10 passing), deployed `techtrek-budget` version `b1b291ca-4fd0-4e90-85e0-207559e944b9`, and live smoke tests (`200` valid key/bearer, `401` invalid key, `400` mixed cookie+key, `401` on `/api/admin/stats` and `/api/auth/me`).
   - **Custom Muse router fix (`functions/api/muse/index.js`):** Fixed `matchRoute()` from `r.regex.exec(path)` to `r.pattern.exec(path)` and stripped the `/finance` prefix before route matching in `handleMuseRequest()`; deployed `techtrek-budget` version `0c4c138d-9c38-4dbc-8573-916c2a58b0ce`.
+- **P0 Data-Loss & Truthful Sync State (2026-12-23 Audit, Not Yet Deployed):**
+  - Decision 1 default selected: **verify-first gate** (`VerifyEmailGate.jsx` in `App.jsx`). Unverified users (`emailVerified === false`) cannot access Dashboard, Ledger, Bills, or Settings until verified.
+  - `LedgerDataContext.jsx` exposes `isCloudSyncing`, `cloudSyncError`, `lastSyncedAt`, and `retryCloudSync`; binds `loadedRecordKeyRef.current = currentUserId` on `404` and triggers automatic first backup on `404` with local data and on `emailVerified: false -> true`.
+  - `src/utils/syncStatus.js` exports `deriveSyncStatus` and `deriveLocalSaveLabel` consumed by `CloudSyncSubPanel.jsx`, `AppLayout.jsx`, `SettingsView.jsx`, and `SettingsModal.jsx`.
+  - `BudgetMetadataContext.jsx` sets `dbLoadError` on IndexedDB `catch` and exports `retryDbLoad`; `AppLayout.jsx` hides the KPI pill during `!isDbLoaded || dbLoadError` and shows `Retry`, `Restore from Cloud`, `Export Diagnostics`, and `Reset Local Database`.
+  - Verified with `npm test` (`562/562` passing across `114` suites, including `17` new tests in `tests/fix-p0-data-loss-and-sync-truth.test.js`) and `npm run build` (awaiting owner go-ahead to deploy P0 alone).
 
 
 

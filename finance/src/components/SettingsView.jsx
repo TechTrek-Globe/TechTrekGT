@@ -1,6 +1,9 @@
 // @ts-nocheck
 import React from 'react';
-import { useBudgetMetadata } from '../context/BudgetContext';
+import { useBudgetMetadata, useLedgerDataState } from '../context/BudgetContext';
+import { useAuth } from '../context/AuthContext';
+import { getPendingSync } from '../utils/api';
+import { deriveLocalSaveLabel } from '../utils/syncStatus';
 import { 
   Users, 
   Receipt, 
@@ -22,8 +25,17 @@ export function SettingsView({ onNavigateView }) {
     budget, 
     settingsTab, 
     setSettingsTab, 
-    isDebugMode 
+    isDebugMode,
+    saveError
   } = useBudgetMetadata();
+  const { isCloudSyncing, cloudSyncError } = useLedgerDataState();
+  const { isAuthenticated, currentUserId } = useAuth();
+  const saveLabelInfo = deriveLocalSaveLabel({
+    saveError,
+    isSyncing: isCloudSyncing,
+    hasPendingQueue: Boolean(isAuthenticated && getPendingSync(currentUserId)),
+    syncError: cloudSyncError
+  });
 
   const SETUP_TABS = ['accounts', 'people', 'splits', 'bills'];
   const activeSection = SETUP_TABS.includes(settingsTab) 
@@ -120,9 +132,25 @@ export function SettingsView({ onNavigateView }) {
               <span>Sections</span>
               <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse block" />
             </p>
-            <div className="text-[9px] text-slate-500 flex items-center gap-1">
-              <span>Auto-saved</span>
-              <CheckCircle2 className="w-2.5 h-2.5 text-emerald-500/70" />
+            <div className={`text-[9px] flex items-center gap-1 ${
+              saveLabelInfo.tone === 'rose'
+                ? 'text-rose-400'
+                : saveLabelInfo.tone === 'amber'
+                ? 'text-amber-400'
+                : saveLabelInfo.tone === 'blue'
+                ? 'text-blue-400'
+                : 'text-slate-500'
+            }`}>
+              <span>{saveLabelInfo.label}</span>
+              <CheckCircle2 className={`w-2.5 h-2.5 ${
+                saveLabelInfo.tone === 'rose'
+                  ? 'text-rose-400'
+                  : saveLabelInfo.tone === 'amber'
+                  ? 'text-amber-400'
+                  : saveLabelInfo.tone === 'blue'
+                  ? 'text-blue-400'
+                  : 'text-emerald-500/70'
+              }`} />
             </div>
           </div>
           

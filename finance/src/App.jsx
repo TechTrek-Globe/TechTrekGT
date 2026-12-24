@@ -41,6 +41,7 @@ const AdminView = lazyWithRetry(() => import('./components/AdminView').then(m =>
 const BackupSyncView = lazyWithRetry(() => import('./components/BackupSyncView').then(m => ({ default: m.BackupSyncView })));
 const InviteClaim = lazyWithRetry(() => import('./components/InviteClaim').then(m => ({ default: m.InviteClaim })));
 const ShareLedgerModal = lazyWithRetry(() => import('./components/ShareLedgerModal').then(m => ({ default: m.ShareLedgerModal })));
+const VerifyEmailGate = lazyWithRetry(() => import('./components/VerifyEmailGate').then(m => ({ default: m.VerifyEmailGate })));
 
 class ErrorBoundary extends React.Component {
   constructor(props) {
@@ -195,6 +196,15 @@ function MainContent({ pathname, navigateTo, onNavigateHome }) {
           onNavigateHome={onNavigateHome}
           onAuthSuccess={() => navigateTo('/finance/dashboard')}
         />
+      </React.Suspense>
+    );
+  }
+
+  // P0 verify-first gate (Decision 1 default): block data-entry surfaces until email is verified.
+  if (user && user.emailVerified === false) {
+    return (
+      <React.Suspense fallback={<div className="p-4 text-gray-400">Loading verification...</div>}>
+        <VerifyEmailGate onNavigateHome={onNavigateHome} />
       </React.Suspense>
     );
   }

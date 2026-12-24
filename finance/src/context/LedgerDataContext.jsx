@@ -21,7 +21,7 @@ export const LedgerDataStateContext = createContext(null);
 export const LedgerDataDispatchContext = createContext(null);
 
 export function LedgerDataProvider({ children }) {
-  const { isAuthenticated, currentUserId } = useAuth();
+  const { isAuthenticated, currentUserId, user } = useAuth();
   const metadata = useBudgetMetadata();
   const {
     metadataState,
@@ -208,6 +208,9 @@ export function LedgerDataProvider({ children }) {
       setSyncConflict(null);
       setCloudVersion(0);
       cloudVersionRef.current = 0;
+      setIsCloudSyncing(false);
+      setCloudSyncError(null);
+      setLastSyncedAt(null);
       hasAutoPulledRef.current = false;
       reconcileUserIdRef.current = null;
       reconcileInFlightRef.current = false;
@@ -351,7 +354,21 @@ export function LedgerDataProvider({ children }) {
   }, [cloudVersion]);
 
   const [syncConflict, setSyncConflict] = useState(null);
+  const [isCloudSyncing, setIsCloudSyncing] = useState(false);
+  const [cloudSyncError, setCloudSyncError] = useState(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState(null);
   const lastSyncedPayloadHashRef = useRef(null);
+
+  const hasSubstantiveBudgetData = useCallback((b) => {
+    if (!b || typeof b !== 'object') return false;
+    return Boolean(
+      (Array.isArray(b.accounts) && b.accounts.length > 0) ||
+      (Array.isArray(b.people) && b.people.length > 0) ||
+      (Array.isArray(b.bills) && b.bills.length > 0) ||
+      (Array.isArray(b.fundingGoals) && b.fundingGoals.length > 0) ||
+      (b.dailyMatrix && Object.keys(b.dailyMatrix).length > 0)
+    );
+  }, []);
 
   const computePayloadFingerprint = useCallback((b) => {
     if (!b || typeof b !== 'object') return '';
@@ -393,17 +410,24 @@ export function LedgerDataProvider({ children }) {
         if (storedBv > 0) effectiveBaseVersion = storedBv;
       } catch {}
     }
-    const result = await pushCloudBackupOptimistic(passcode, budgetRef.current, {
-      baseVersion: effectiveBaseVersion,
-      force: options.force,
-      auto: options.auto,
-      manual: options.manual,
-      ledgerId: targetLid
-    }, currentUserId || getCurrentUserId());
+    setIsCloudSyncing(true);
+    let result;
+    try {
+      result = await pushCloudBackupOptimistic(passcode, budgetRef.current, {
+        baseVersion: effectiveBaseVersion,
+        force: options.force,
+        auto: options.auto,
+        manual: options.manual,
+        ledgerId: targetLid
+      }, currentUserId || getCurrentUserId());
+    } finally {
+      setIsCloudSyncing(false);
+    }
     if (result.success) {
       if (payloadHash) {
         lastSyncedPayloadHashRef.current = `${targetLid}:${payloadHash}`;
       }
+      const syncTs = result.version || Date.now();
       if (result.version) {
         setCloudVersion(result.version);
         // P3: scope to target ledger / userId
@@ -415,8 +439,11 @@ export function LedgerDataProvider({ children }) {
       }
       autoConflictPendingRef.current = false;
       setSyncConflict(null);
-      setLastCloudSyncTime(new Date().toLocaleTimeString());
+      setCloudSyncError(null);
+      setLastSyncedAt(syncTs);
+      setLastCloudSyncTime(new Date(syncTs).toLocaleTimeString());
     } else if (result.conflict) {
+      setCloudSyncError('Cloud has newer changes from another device.');
       if (options.auto) {
         autoConflictPendingRef.current = true;
         if (Date.now() - conflictResolvedAtRef.current < 10000) return result;
@@ -430,14 +457,21 @@ export function LedgerDataProvider({ children }) {
         localTimestamp
       });
     } else if (result.suspicious) {
+      setCloudSyncError(result.error || 'Backup blocked by safety check.');
       logSync('CLOUD_BACKUP_SUSPICIOUS', 'Cloud backup rejected by server <10% shrink guard', {
         ledgerId: targetLid,
         auto: Boolean(options.auto),
         error: result.error
       }, 'warn');
+    } else {
+      setCloudSyncError(result.error || 'Cloud backup failed.');
     }
     return result;
   }, [setLastCloudSyncTime, currentUserId, activeLedgerId, ledgerRole, ledgerPermissions, computePayloadFingerprint]);
+
+  const retryCloudSync = useCallback(async () => {
+    return pushCloudBackup(syncPasscode, { auto: false, force: false });
+  }, [pushCloudBackup, syncPasscode]);
 
 
   // Restore budget state from imported JSON backup
@@ -877,7 +911,9 @@ export function LedgerDataProvider({ children }) {
             clearPendingSync(uid);
             await restoreFromBackup(cloudData.budget, true);
             setCloudVersion(cloudTime);
-            setLastCloudSyncTime(new Date().toLocaleTimeString());
+            setCloudSyncError(null);
+            setLastSyncedAt(cloudTime || Date.now());
+            setLastCloudSyncTime(new Date(cloudTime || Date.now()).toLocaleTimeString());
             if (cloudTime > 0) {
               try {
                 localStorage.setItem(vKey, String(cloudTime));
@@ -894,7 +930,9 @@ export function LedgerDataProvider({ children }) {
               lastSyncedPayloadHashRef.current = `${uid}:${syncedHash}`;
             }
             setCloudVersion(adopted);
-            setLastCloudSyncTime(new Date().toLocaleTimeString());
+            setCloudSyncError(null);
+            setLastSyncedAt(adopted || Date.now());
+            setLastCloudSyncTime(new Date(adopted || Date.now()).toLocaleTimeString());
             if (adopted > 0) {
               try {
                 localStorage.setItem(vKey, String(adopted));
@@ -908,7 +946,9 @@ export function LedgerDataProvider({ children }) {
             await restoreFromBackup(cloudData.budget, true);
             cloudVersionRef.current = cloudTime;
             setCloudVersion(cloudTime);
-            setLastCloudSyncTime(new Date().toLocaleTimeString());
+            setCloudSyncError(null);
+            setLastSyncedAt(cloudTime || Date.now());
+            setLastCloudSyncTime(new Date(cloudTime || Date.now()).toLocaleTimeString());
             if (cloudTime > 0) {
               try {
                 localStorage.setItem(vKey, String(cloudTime));
@@ -920,10 +960,20 @@ export function LedgerDataProvider({ children }) {
             shouldFlushPending = false;
             await pushCloudBackup(syncPasscode, { baseVersion: Math.max(savedCloudVersion, cloudTime), auto: true });
           }
-        } else if (res.status === 404 && dbLoadError) {
+        } else if (res.status === 404) {
           // Brand-new authenticated user with no cloud backup yet: unblock starter workspace
-          if (metadata.setDbLoadError) metadata.setDbLoadError(null);
-          if (metadata.setIsDbLoaded) metadata.setIsDbLoaded(true);
+          // and bind loadedRecordKeyRef so subsequent IndexedDB saves target this user slot.
+          if (loadedRecordKeyRef) loadedRecordKeyRef.current = currentUserId;
+          if (dbLoadError) {
+            if (metadata.setDbLoadError) metadata.setDbLoadError(null);
+            if (metadata.setIsDbLoaded) metadata.setIsDbLoaded(true);
+          }
+          // P0: Automatically trigger first cloud sync if verified user already has local data.
+          const canAutoSync = isAutoCloudBackupEnabled !== false && (!user || user.emailVerified !== false);
+          if (canAutoSync && hasSubstantiveBudgetData(budgetRef.current)) {
+            shouldFlushPending = false;
+            await pushCloudBackup(syncPasscode, { baseVersion: 0, auto: true });
+          }
         }
       } catch (err) {
         logSync('AUTO_SYNC_CHECK_ERROR', `Initial auto cloud sync check failed: ${err?.message || err}`, { error: String(err) }, 'warn');
@@ -940,7 +990,21 @@ export function LedgerDataProvider({ children }) {
         }
       }
     })();
-  }, [isAuthenticated, isDbLoaded, dbLoadError, isSyncOnLoadEnabled, restoreFromBackup, pushCloudBackup, syncPasscode, setLastCloudSyncTime, currentUserId, computePayloadFingerprint, activeLedgerId, metadata]);
+  }, [isAuthenticated, isDbLoaded, dbLoadError, isSyncOnLoadEnabled, isAutoCloudBackupEnabled, restoreFromBackup, pushCloudBackup, syncPasscode, setLastCloudSyncTime, currentUserId, computePayloadFingerprint, activeLedgerId, metadata, loadedRecordKeyRef, user, hasSubstantiveBudgetData]);
+
+  // P0: Trigger first automatic cloud sync when email verification completes for a user with local data.
+  const prevEmailVerifiedRef = useRef(user?.emailVerified);
+  useEffect(() => {
+    const prev = prevEmailVerifiedRef.current;
+    const curr = user?.emailVerified;
+    prevEmailVerifiedRef.current = curr;
+    if (prev === false && curr === true && isAuthenticated && isDbLoaded && isAutoCloudBackupEnabled !== false && !lastSyncedAt) {
+      if (hasSubstantiveBudgetData(budgetRef.current)) {
+        logSync('VERIFY_FIRST_SYNC', 'Email verified with local data present; triggering automatic first cloud sync');
+        pushCloudBackup(syncPasscode, { auto: true, baseVersion: cloudVersionRef.current || 0 }).catch(() => {});
+      }
+    }
+  }, [user?.emailVerified, isAuthenticated, isDbLoaded, isAutoCloudBackupEnabled, lastSyncedAt, hasSubstantiveBudgetData, pushCloudBackup, syncPasscode]);
 
   // Debounced Auto Cloud Backup effect (5-second debounce on structural/non-matrix changes)
   // FIX-31: matrixVersion removed from deps - matrix changes are delta-synced via deltaQueue.
@@ -1602,6 +1666,9 @@ export function LedgerDataProvider({ children }) {
     isSyncUnlocked,
     syncConflict,
     cloudVersion,
+    isCloudSyncing,
+    cloudSyncError,
+    lastSyncedAt,
     activeLedgerId,
     ledgerRole,
     ledgerPermissions,
@@ -1610,7 +1677,8 @@ export function LedgerDataProvider({ children }) {
     isShareModalOpen
   }), [
     budgetForUI, lineItems, transactions, matrixVersion, syncPasscode,
-    isSyncUnlocked, syncConflict, cloudVersion, activeLedgerId, ledgerRole,
+    isSyncUnlocked, syncConflict, cloudVersion, isCloudSyncing, cloudSyncError,
+    lastSyncedAt, activeLedgerId, ledgerRole,
     ledgerPermissions, isReadOnly, availableLedgers, isShareModalOpen
   ]);
 
@@ -1641,6 +1709,7 @@ export function LedgerDataProvider({ children }) {
     exportBackupJson,
     restoreFromBackup,
     pushCloudBackup,
+    retryCloudSync,
     pullCloudRestore,
     setSyncPasscode,
     setIsSyncUnlocked,
@@ -1682,6 +1751,7 @@ export function LedgerDataProvider({ children }) {
     exportBackupJson,
     restoreFromBackup,
     pushCloudBackup,
+    retryCloudSync,
     pullCloudRestore,
     setSyncPasscode,
     setIsSyncUnlocked,

@@ -1,6 +1,9 @@
 // @ts-nocheck
 import React, { useRef, useEffect } from 'react';
-import { useBudgetMetadata } from '../context/BudgetContext';
+import { useBudgetMetadata, useLedgerDataState } from '../context/BudgetContext';
+import { useAuth } from '../context/AuthContext';
+import { getPendingSync } from '../utils/api';
+import { deriveLocalSaveLabel } from '../utils/syncStatus';
 import { 
   X, 
   Users, 
@@ -24,8 +27,17 @@ export function SettingsModal() {
     setIsSettingsOpen, 
     settingsTab, 
     setSettingsTab, 
-    isDebugMode 
+    isDebugMode,
+    saveError
   } = useBudgetMetadata();
+  const { isCloudSyncing, cloudSyncError } = useLedgerDataState();
+  const { isAuthenticated, currentUserId } = useAuth();
+  const saveLabelInfo = deriveLocalSaveLabel({
+    saveError,
+    isSyncing: isCloudSyncing,
+    hasPendingQueue: Boolean(isAuthenticated && getPendingSync(currentUserId)),
+    syncError: cloudSyncError
+  });
 
   const settingsModalRef = useRef(null);
   const previousActiveElementRef = useRef(null);
@@ -150,9 +162,17 @@ export function SettingsModal() {
           <aside className="w-full md:w-60 border-b md:border-b-0 md:border-r border-slate-800 bg-slate-950/50 p-3 flex md:flex-col gap-1 overflow-x-auto md:overflow-y-auto shrink-0 scrollbar-hide">
             <div className="hidden md:flex items-center justify-between px-3 py-1 mb-1 text-[10px] font-bold text-slate-500 uppercase tracking-wider">
               <span>Sections</span>
-              <div className="flex items-center gap-1 text-emerald-500 font-normal">
-                <span>Auto-saved</span>
-                <CheckCircle2 className="w-3 h-3 text-emerald-400" />
+              <div className={`flex items-center gap-1 font-normal ${
+                saveLabelInfo.tone === 'rose'
+                  ? 'text-rose-400'
+                  : saveLabelInfo.tone === 'amber'
+                  ? 'text-amber-400'
+                  : saveLabelInfo.tone === 'blue'
+                  ? 'text-blue-400'
+                  : 'text-emerald-500'
+              }`}>
+                <span>{saveLabelInfo.label}</span>
+                <CheckCircle2 className="w-3 h-3" />
               </div>
             </div>
 

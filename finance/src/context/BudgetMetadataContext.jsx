@@ -119,7 +119,14 @@ export function BudgetMetadataProvider({ children }) {
 
   const [isDbLoaded, setIsDbLoaded] = useState(false);
   const [dbLoadError, setDbLoadError] = useState(null);
+  const [dbLoadAttempt, setDbLoadAttempt] = useState(0);
   const [saveError, setSaveError] = useState(null);
+  const retryDbLoad = useCallback(() => {
+    setDbLoadError(null);
+    setSaveError(null);
+    setIsDbLoaded(false);
+    setDbLoadAttempt(a => a + 1);
+  }, []);
   // FIX-04: Track the IndexedDB key used for the successful load so saves always
   // go to the same slot, even if auth state changes mid-session.
   const loadedRecordKeyRef = useRef(null);
@@ -372,12 +379,16 @@ export function BudgetMetadataProvider({ children }) {
       } catch (err) {
         console.error('Failed to load metadata from IndexedDB:', err);
         setSaveError('Failed to load budget metadata from local database.');
+        setDbLoadError(
+          'Your local budget database failed to open or could not be read. ' +
+          'You can retry loading, restore your latest backup from Cloud Vault, or export diagnostics.'
+        );
         // Do not set isDbLoaded=true on error - prevents blank save overwriting real data.
       }
     }
 
     initLocalStorageOrIndexedDB();
-  }, [isAuthLoading, isAuthenticated, user?.id, setSaveError]);
+  }, [isAuthLoading, isAuthenticated, user?.id, setSaveError, dbLoadAttempt]);
 
   // Auto Cloud Backup State & Control (default true for authenticated seamless sync)
   const [isAutoCloudBackupEnabled, setIsAutoCloudBackupEnabled] = useState(() => {
@@ -1065,6 +1076,7 @@ export function BudgetMetadataProvider({ children }) {
     setLedgerPermissions,
     setIsDbLoaded,
     setDbLoadError,
+    retryDbLoad,
     // actions
     addAccount,
     updateAccount,

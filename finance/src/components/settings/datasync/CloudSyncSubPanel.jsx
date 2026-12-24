@@ -1,6 +1,7 @@
 // @ts-nocheck
 import React, { useState, useEffect, useCallback } from 'react';
-import { apiFetch, fetchBackupVersions, restoreBackupVersion, deleteBackupVersion } from '../../../utils/api';
+import { apiFetch, fetchBackupVersions, restoreBackupVersion, deleteBackupVersion, getPendingSync } from '../../../utils/api';
+import { deriveSyncStatus, formatSyncTime } from '../../../utils/syncStatus';
 import { useBudgetMetadata, useLedgerDataState, useLedgerDataDispatch } from '../../../context/BudgetContext';
 import { useAuth } from '../../../context/AuthContext';
 import { 
@@ -30,10 +31,17 @@ export function CloudSyncSubPanel() {
     lastCloudSyncTime,
   } = useBudgetMetadata();
 
-  const { isAuthenticated, user } = useAuth();
-  const { syncPasscode: cloudPasscode, isSyncUnlocked: isCloudUnlocked } = useLedgerDataState();
+  const { isAuthenticated, user, currentUserId } = useAuth();
+  const {
+    syncPasscode: cloudPasscode,
+    isSyncUnlocked: isCloudUnlocked,
+    isCloudSyncing: isContextSyncing,
+    cloudSyncError,
+    lastSyncedAt
+  } = useLedgerDataState();
   const {
     pushCloudBackup,
+    retryCloudSync,
     pullCloudRestore,
     restoreFromBackup,
     setSyncPasscode: setCloudPasscode,
@@ -215,17 +223,56 @@ export function CloudSyncSubPanel() {
           </div>
 
           <div className="flex items-center gap-2">
-            {isAuthenticated ? (
-              <span className="text-xs font-mono px-3 py-1 rounded-full bg-emerald-950/80 text-emerald-300 border border-emerald-700/80 font-semibold flex items-center gap-1.5 shadow-sm">
-                <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
-                <span>Account Synced ({user?.email || 'Authenticated'})</span>
-              </span>
-            ) : (
-              <span className="text-xs font-mono px-3 py-1 rounded-full bg-slate-800/80 text-slate-400 border border-slate-700 font-semibold flex items-center gap-1.5">
-                <Lock className="w-3.5 h-3.5" />
-                <span>Sign-in Required</span>
-              </span>
-            )}
+            {(() => {
+              const effectiveLastSync = ongoingSyncInfo?.updatedAt || lastSyncedAt || lastCloudSyncTime || null;
+              const hasPending = Boolean(isAuthenticated && getPendingSync(currentUserId));
+              const statusInfo = deriveSyncStatus({
+                isAuthenticated,
+                isSyncing: isContextSyncing || isPushing,
+                syncError: cloudSyncError,
+                lastSyncedAt: effectiveLastSync,
+                hasPendingQueue: hasPending
+              });
+              const toneClass =
+                statusInfo.tone === 'emerald'
+                  ? 'bg-emerald-950/80 text-emerald-300 border-emerald-700/80'
+                  : statusInfo.tone === 'blue'
+                  ? 'bg-blue-950/80 text-blue-300 border-blue-700/80'
+                  : statusInfo.tone === 'rose'
+                  ? 'bg-rose-950/80 text-rose-300 border-rose-700/80'
+                  : statusInfo.tone === 'amber'
+                  ? 'bg-amber-950/80 text-amber-300 border-amber-700/80'
+                  : 'bg-slate-800/80 text-slate-400 border-slate-700';
+              return (
+                <>
+                  <span className={`text-xs font-mono px-3 py-1 rounded-full border font-semibold flex items-center gap-1.5 shadow-sm ${toneClass}`}>
+                    {!isAuthenticated ? (
+                      <Lock className="w-3.5 h-3.5" />
+                    ) : statusInfo.state === 'syncing' ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : statusInfo.state === 'failed' ? (
+                      <AlertTriangle className="w-3.5 h-3.5" />
+                    ) : statusInfo.state === 'synced' ? (
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                    ) : (
+                      <Clock className="w-3.5 h-3.5" />
+                    )}
+                    <span>{statusInfo.state === 'synced' ? statusInfo.label : statusInfo.shortLabel}</span>
+                  </span>
+                  {isAuthenticated && statusInfo.canRetry && (
+                    <button
+                      type="button"
+                      disabled={isContextSyncing || isPushing}
+                      onClick={() => retryCloudSync && retryCloudSync()}
+                      className="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 disabled:opacity-50 cursor-pointer flex items-center gap-1"
+                    >
+                      <RefreshCw className="w-3 h-3" />
+                      <span>{statusInfo.state === 'failed' ? 'Retry' : 'Back up now'}</span>
+                    </button>
+                  )}
+                </>
+              );
+            })()}
           </div>
         </div>
 
@@ -360,7 +407,12 @@ export function CloudSyncSubPanel() {
               <div className="flex items-center justify-between flex-wrap gap-3 pt-1 border-t border-slate-800/80">
                 <div className="text-[11px] text-slate-300 font-mono flex items-center gap-1.5">
                   <Clock className="w-3.5 h-3.5 text-slate-500" />
-                  <span>Last synced: {ongoingSyncInfo?.updatedAt ? new Date(ongoingSyncInfo.updatedAt).toLocaleString() : (lastCloudSyncTime || 'Pending first sync')}</span>
+                  <span>
+                    Last synced:{' '}
+                    {ongoingSyncInfo?.updatedAt
+                      ? new Date(ongoingSyncInfo.updatedAt).toLocaleString()
+                      : (formatSyncTime(lastSyncedAt) || lastCloudSyncTime || 'Not backed up yet')}
+                  </span>
                 </div>
                 <div className="flex items-center gap-2">
                   <button

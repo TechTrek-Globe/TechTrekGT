@@ -798,7 +798,7 @@ export const getAttention = (filters = {}) => {
 };
 
 export const runAttentionDetection = (options = {}) =>
-  apiFetch('/api/attention/run', {
+  apiFetch('/api/v1/attention/run', {
     method: 'POST',
     headers: JSON_HEADERS,
     timeoutMs: 90000,
@@ -924,7 +924,7 @@ export const refreshItemComps = ({ item_id, query, force = false } = {}) =>
   });
 
 export const refreshBatchComps = (payload = { mode: 'stalest' }) =>
-  apiFetch('/api/comps/refresh-batch', {
+  apiFetch('/api/v1/comps/refresh-batch', {
     method: 'POST',
     headers: JSON_HEADERS,
     timeoutMs: 90000,

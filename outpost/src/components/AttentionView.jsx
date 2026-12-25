@@ -18,7 +18,7 @@ import {
 } from '../utils/auctionApi';
 import { formatEasternDateTime } from '../utils/dateFormat';
 import { fmtCurrency } from '../utils/formulaPreview';
-import { formatEvidenceEntries, getEbayItemUrl } from '../utils/attentionHelpers';
+import { formatEvidenceEntries, getEbayItemUrl, runCompRefreshFlow } from '../utils/attentionHelpers';
 import { useInventory } from '../context/InventoryContext';
 import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
 import { ReviewPriceChangeModal } from './comps/ReviewPriceChangeModal';
@@ -138,6 +138,7 @@ export function AttentionView({ onNavigate }) {
   const [reconcileOpen, setReconcileOpen] = useState(false);
   const [reviewPriceTarget, setReviewPriceTarget] = useState(null);
   const [refreshingComps, setRefreshingComps] = useState(false);
+  const [compRefreshFeedback, setCompRefreshFeedback] = useState(null);
   const [checkingPhotosBatch, setCheckingPhotosBatch] = useState(false);
 
   // Dismiss modal state (with Escape close and focus return)
@@ -191,10 +192,12 @@ export function AttentionView({ onNavigate }) {
         setLatestRun(res.latest_run || null);
       }
       refreshAttentionSummary?.();
+      return reqId === fetchReqIdRef.current ? res : null;
     } catch (e) {
       if (reqId === fetchReqIdRef.current) {
         setError(e?.message || 'Failed to load Attention Queue.');
       }
+      return null;
     } finally {
       if (reqId === fetchReqIdRef.current) setLoading(false);
     }
@@ -757,26 +760,19 @@ export function AttentionView({ onNavigate }) {
                       <button
                         type="button"
                         disabled={refreshingComps}
-                        onClick={async () => {
-                          setRefreshingComps(true);
-                          setError('');
-                          try {
-                            const res = await refreshBatchComps({ mode: 'stalest' });
-                            setBanner({
-                              type: 'success',
-                              message: `Refreshed ${res?.refreshed ?? 0} stale item(s) via Browse API (${res?.subrequest_count ?? 0} subrequests).`
-                            });
-                            await loadQueue();
-                          } catch (e) {
-                            setError(e?.message || 'Batch comp refresh failed.');
-                          } finally {
-                            setRefreshingComps(false);
-                          }
-                        }}
+                        onClick={() => runCompRefreshFlow({
+                          refreshBatchComps,
+                          runAttentionDetection,
+                          loadQueue,
+                          setRefreshing: setRefreshingComps,
+                          setBanner,
+                          setError,
+                          setFeedback: setCompRefreshFeedback
+                        })}
                         className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 flex items-center gap-1 disabled:opacity-50 cursor-pointer"
                       >
                         {refreshingComps ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
-                        Refresh market comps
+                        <span>{refreshingComps ? 'Refreshing comps...' : 'Refresh market comps'}</span>
                       </button>
                     )}
                     {ev.source === 'reconcile' && (
@@ -858,6 +854,39 @@ export function AttentionView({ onNavigate }) {
                     )}
                   </div>
                 </div>
+
+                {item.rule === 'comp_snapshot_stale' && compRefreshFeedback && (
+                  <div
+                    role={compRefreshFeedback.type === 'error' ? 'alert' : 'status'}
+                    className={`px-2.5 py-1.5 rounded-md border text-[11px] flex items-center justify-between gap-2 ${
+                      compRefreshFeedback.type === 'error'
+                        ? 'bg-red-950/40 border-red-500/40 text-red-200'
+                        : compRefreshFeedback.type === 'warning'
+                          ? 'bg-amber-500/10 border-amber-500/35 text-amber-100'
+                          : compRefreshFeedback.type === 'progress'
+                            ? 'bg-slate-950/70 border-slate-700 text-slate-200'
+                            : 'bg-emerald-500/10 border-emerald-500/35 text-emerald-100'
+                    }`}
+                  >
+                    <span className="inline-flex items-center gap-1.5 min-w-0 break-words">
+                      {compRefreshFeedback.type === 'progress' && <Loader2 className="w-3.5 h-3.5 animate-spin text-amber-400 shrink-0" />}
+                      {compRefreshFeedback.type === 'success' && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                      {compRefreshFeedback.type === 'warning' && <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                      {compRefreshFeedback.type === 'error' && <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />}
+                      <span>{compRefreshFeedback.message}</span>
+                    </span>
+                    {compRefreshFeedback.type !== 'progress' && (
+                      <button
+                        type="button"
+                        onClick={() => setCompRefreshFeedback(null)}
+                        aria-label="Dismiss comp refresh status"
+                        className="text-slate-300 hover:text-white shrink-0 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+                )}
 
                 {/* Compact Inline Evidence Chips */}
                 {evidenceEntries.length > 0 && (

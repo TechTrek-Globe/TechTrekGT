@@ -29,6 +29,7 @@ import {
 } from '../functions/api/comps/pricing.js';
 import { probeMarketplaceInsightsCapability } from '../functions/api/ebay/tokenHelper.js';
 import { setMuseAuthPayload } from '../functions/utils/guard.js';
+import { extractStaleCompsCount, runCompRefreshFlow } from '../src/utils/attentionHelpers.js';
 
 function createD1Adapter(sqliteDb) {
   const wrapStmt = (sql, binds = []) => ({
@@ -480,5 +481,214 @@ describe('Rec #4: Worker Edge Cases (Ephemeral, Retention, Zero Fan-Out, Fail Lo
       const text = fs.readFileSync(path.join(root, rel), 'utf8');
       assert.equal(/[\u2013\u2014]/.test(text), false, `Found em/en dash in ${rel}`);
     }
+  });
+});
+
+describe('AttentionView: Refresh market comps handler & cooldown guard', () => {
+  it('runs d1_only attention detection and reloads queue on success (29 -> 19)', async () => {
+    const calls = [];
+    const refreshingStates = [];
+    let lastBanner = null;
+    let lastError = 'stale';
+    const feedbacks = [];
+
+    const outcome = await runCompRefreshFlow({
+      refreshBatchComps: async (payload) => {
+        calls.push(['refreshBatchComps', payload]);
+        return { ok: true, refreshed: 10, cached: 0, failed: 0, skipped_budget: [], subrequest_count: 10 };
+      },
+      runAttentionDetection: async (payload) => {
+        calls.push(['runAttentionDetection', payload]);
+        return { success: true };
+      },
+      loadQueue: async () => {
+        calls.push(['loadQueue']);
+        return {
+          items: [{
+            rule: 'comp_snapshot_stale',
+            status: 'open',
+            evidence: { grouped: true, items: Array.from({ length: 19 }, (_, i) => ({ item_id: `it-${i}` })) }
+          }]
+        };
+      },
+      setRefreshing: (v) => refreshingStates.push(v),
+      setBanner: (v) => { lastBanner = v; },
+      setError: (v) => { lastError = v; },
+      setFeedback: (v) => feedbacks.push(v)
+    });
+
+    assert.deepEqual(calls, [
+      ['refreshBatchComps', { mode: 'stalest' }],
+      ['runAttentionDetection', { mode: 'd1_only' }],
+      ['loadQueue']
+    ]);
+    assert.deepEqual(refreshingStates, [true, false]);
+    assert.equal(lastError, '');
+    assert.equal(feedbacks[0].type, 'progress');
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.type, 'success');
+    assert.equal(outcome.remainingCount, 19);
+    assert.match(lastBanner.message, /Refreshed 10 item\(s\)/);
+    assert.match(lastBanner.message, /19 stale item\(s\) remaining/);
+  });
+
+  it('reports all stale pricing comps cleared when tile auto-resolves', async () => {
+    let lastBanner = null;
+    const outcome = await runCompRefreshFlow({
+      refreshBatchComps: async () => ({ ok: true, refreshed: 3, cached: 0, failed: 0, skipped_budget: [], subrequest_count: 3 }),
+      runAttentionDetection: async () => ({ success: true }),
+      loadQueue: async () => ({ items: [] }),
+      setRefreshing: () => {},
+      setBanner: (v) => { lastBanner = v; },
+      setError: () => {},
+      setFeedback: () => {}
+    });
+    assert.equal(outcome.type, 'success');
+    assert.equal(outcome.remainingCount, 0);
+    assert.match(lastBanner.message, /All stale pricing comps cleared/);
+    assert.equal(extractStaleCompsCount([{ rule: 'comp_snapshot_stale', status: 'resolved', evidence: { items: [{ item_id: 'a' }] } }]), 0);
+  });
+
+  it('surfaces warning banner on partial failure, cached items, and skipped_budget', async () => {
+    let lastBanner = null;
+    let lastFeedback = null;
+    const outcome = await runCompRefreshFlow({
+      refreshBatchComps: async () => ({
+        ok: true,
+        refreshed: 4,
+        cached: 2,
+        failed: 2,
+        skipped_budget: ['it-9', 'it-10'],
+        subrequest_count: 25
+      }),
+      runAttentionDetection: async () => ({ success: true }),
+      loadQueue: async () => ({
+        items: [{
+          rule: 'comp_snapshot_stale',
+          status: 'open',
+          evidence: { grouped: true, items: Array.from({ length: 23 }, (_, i) => ({ item_id: `it-${i}` })) }
+        }]
+      }),
+      setRefreshing: () => {},
+      setBanner: (v) => { lastBanner = v; },
+      setError: () => {},
+      setFeedback: (v) => { lastFeedback = v; }
+    });
+    assert.equal(outcome.type, 'warning');
+    assert.equal(lastBanner.type, 'warning');
+    assert.equal(lastFeedback.type, 'warning');
+    assert.match(lastBanner.message, /Refreshed 4 item\(s\), 2 already cached, 2 failed, 2 skipped \(subrequest budget\)/);
+    assert.match(lastBanner.message, /23 stale item\(s\) remaining/);
+  });
+
+  it('surfaces error and skips attention re-run when all items fail or request throws', async () => {
+    let attentionCalls = 0;
+    let lastError = '';
+    const refreshingStates = [];
+    const allFail = await runCompRefreshFlow({
+      refreshBatchComps: async () => ({
+        ok: true,
+        refreshed: 0,
+        cached: 0,
+        failed: 5,
+        skipped_budget: [],
+        results: [{ ok: false, error: 'Browse API HTTP 503' }],
+        subrequest_count: 5
+      }),
+      runAttentionDetection: async () => { attentionCalls += 1; },
+      loadQueue: async () => ({ items: [] }),
+      setRefreshing: (v) => refreshingStates.push(v),
+      setBanner: () => {},
+      setError: (v) => { lastError = v; },
+      setFeedback: () => {}
+    });
+    assert.equal(allFail.ok, false);
+    assert.equal(allFail.type, 'error');
+    assert.equal(attentionCalls, 0);
+    assert.deepEqual(refreshingStates, [true, false]);
+    assert.match(lastError, /Comp refresh failed for all 5 item\(s\)/);
+    assert.match(lastError, /Browse API HTTP 503/);
+
+    let cooldownErr = '';
+    const cooldownRes = await runCompRefreshFlow({
+      refreshBatchComps: async () => { throw new Error('Batch comp refresh is on a 5-minute cooldown.'); },
+      runAttentionDetection: async () => { attentionCalls += 1; },
+      loadQueue: async () => ({ items: [] }),
+      setRefreshing: () => {},
+      setBanner: () => {},
+      setError: (v) => { cooldownErr = v; },
+      setFeedback: () => {}
+    });
+    assert.equal(cooldownRes.ok, false);
+    assert.equal(cooldownRes.type, 'error');
+    assert.equal(attentionCalls, 0);
+    assert.match(cooldownErr, /5-minute cooldown/);
+  });
+
+  it('warns if d1_only attention re-run fails after comps refresh succeeded', async () => {
+    let lastBanner = null;
+    const outcome = await runCompRefreshFlow({
+      refreshBatchComps: async () => ({ ok: true, refreshed: 2, cached: 0, failed: 0, skipped_budget: [], subrequest_count: 2 }),
+      runAttentionDetection: async () => { throw new Error('D1 timeout'); },
+      loadQueue: async () => ({ items: [] }),
+      setRefreshing: () => {},
+      setBanner: (v) => { lastBanner = v; },
+      setError: () => {},
+      setFeedback: () => {}
+    });
+    assert.equal(outcome.ok, true);
+    assert.equal(outcome.type, 'warning');
+    assert.match(lastBanner.message, /Queue refresh failed: D1 timeout/);
+  });
+
+  it('does not trigger 5-minute batch cooldown when token fetch fails or zero items refresh', async () => {
+    const { raw, db } = buildTestDb();
+    raw.prepare("INSERT INTO users (id, email) VALUES ('u-cool-fail', 'f@example.com')").run();
+    raw.prepare("INSERT INTO auction_items (id, user_id, item_name, status, current_list_price) VALUES ('it-cf-1', 'u-cool-fail', 'Signed Ball', 'Listed', 50)").run();
+
+    const origFetch = globalThis.fetch;
+    try {
+      // Missing credentials -> token fetch fails
+      const fail1 = await runBoundedCompRefreshBatch({ DB: db }, 'u-cool-fail', { mode: 'stalest' });
+      assert.equal(fail1.ok, false);
+      assert.notEqual(fail1.cooldown_active, true);
+
+      // Immediate retry must NOT hit 429 cooldown
+      const fail2 = await runBoundedCompRefreshBatch({ DB: db }, 'u-cool-fail', { mode: 'stalest' });
+      assert.equal(fail2.ok, false);
+      assert.notEqual(fail2.httpStatus, 429);
+
+      // All-items-failed Browse response must also NOT trigger cooldown
+      globalThis.fetch = async (url) => {
+        if (String(url).includes('/oauth2/token')) {
+          return new Response(JSON.stringify({ access_token: 'tok-fail-test', expires_in: 7200 }), { status: 200 });
+        }
+        return new Response(JSON.stringify({ errors: [{ errorId: 500, message: 'Upstream failure' }] }), { status: 503 });
+      };
+      const env = { DB: db, EBAY_CLIENT_ID: 'cid-fail', EBAY_CLIENT_SECRET: 'sec-fail' };
+      const batchFail1 = await runBoundedCompRefreshBatch(env, 'u-cool-fail', { mode: 'stalest' });
+      assert.equal(batchFail1.ok, true);
+      assert.equal(batchFail1.success, true);
+      assert.equal(batchFail1.refreshed, 0);
+      assert.equal(batchFail1.failed, 1);
+
+      const batchFail2 = await runBoundedCompRefreshBatch(env, 'u-cool-fail', { mode: 'stalest' });
+      assert.equal(batchFail2.ok, true);
+      assert.notEqual(batchFail2.cooldown_active, true);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('AttentionView.jsx wires runCompRefreshFlow with inline feedback, no alert(), and zero em/en dashes', () => {
+    const root = path.resolve(process.cwd());
+    const viewText = fs.readFileSync(path.join(root, 'src/components/AttentionView.jsx'), 'utf8');
+    const helpersText = fs.readFileSync(path.join(root, 'src/utils/attentionHelpers.js'), 'utf8');
+    assert.equal(/\balert\(/.test(viewText), false);
+    assert.match(viewText, /runCompRefreshFlow/);
+    assert.match(viewText, /Refreshing comps\.\.\./);
+    assert.match(viewText, /compRefreshFeedback/);
+    assert.equal(/[\u2013\u2014]/.test(viewText), false);
+    assert.equal(/[\u2013\u2014]/.test(helpersText), false);
   });
 });

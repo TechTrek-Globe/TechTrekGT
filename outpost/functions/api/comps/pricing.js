@@ -218,7 +218,7 @@ export async function executeSingleItemCompRefresh(env, userId, {
   route = 'POST /api/comps/refresh',
   maxSubrequests = COMP_SINGLE_SUBREQUEST_CEILING,
   preloadedAppToken = null,
-  ownUsername = null
+  ownUsername = undefined
 } = {}) {
   const db = env?.DB;
   const nowIso = new Date().toISOString().replace(/\.000Z$/, 'Z');
@@ -351,7 +351,7 @@ export async function executeSingleItemCompRefresh(env, userId, {
     }
   }
 
-  const resolvedOwnUser = ownUsername !== null
+  const resolvedOwnUser = ownUsername !== undefined
     ? ownUsername
     : (db ? await loadOwnEbayUsername(db, userId) : null);
 
@@ -764,7 +764,6 @@ export async function runBoundedCompRefreshBatch(env, userId, {
     };
   }
 
-  lastBatchRefreshByUser.set(userId, nowMs);
   let totalSubrequests = 0;
   let sharedToken = null;
   const ownUsername = await loadOwnEbayUsername(db, userId);
@@ -834,8 +833,15 @@ export async function runBoundedCompRefreshBatch(env, userId, {
     }
   }
 
+  // Only apply the 5-minute batch cooldown when at least 1 item actually refreshed,
+  // so transient token errors or 100%-failed batches do not lock out retries.
+  if (refreshed > 0) {
+    lastBatchRefreshByUser.set(userId, nowMs);
+  }
+
   return {
     ok: true,
+    success: true,
     httpStatus: 200,
     mode,
     processed: results.length,

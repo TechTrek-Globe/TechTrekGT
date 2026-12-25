@@ -1850,3 +1850,12 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
   - Replaced the tall boxed evidence grid with compact inline key-value chips (omitting empty evidence panels completely).
   - Combined `Clears when` and the `Show/Hide N affected item(s)` toggle into a single-row footer bar.
   - Rendered lazy-loaded thumbnails with `<Package />` fallback (`w-10 h-10` on single-item card headers, `w-8 h-8` next to item titles in expanded affected-item rows and fuzzy pair cards) and `AttentionSkuLink` amber external links (`target="_blank" rel="noopener noreferrer"` with subtle external-link icon, plain amber text when `ebay_listing_id` is absent/invalid). All existing action buttons preserved.
+
+## Attention Market Comps Refresh Feedback & Queue Re-Run [ACTION ID: ATT-006 / REC4-002]
+
+- **Orchestrated Refresh Flow (`src/utils/attentionHelpers.js`, `src/components/AttentionView.jsx`)**:
+  - Clicking **Refresh market comps** on the `comp_snapshot_stale` tile runs `runCompRefreshFlow`: calls `POST /api/v1/comps/refresh-batch` (`mode: 'stalest'`), triggers `POST /api/v1/attention/run` (`mode: 'd1_only'`) whenever any items refreshed or returned cached, reloads the Attention Queue via `loadQueue()`, and extracts the updated remaining stale count from the `comp_snapshot_stale` group (`extractStaleCompsCount`).
+  - Button switches to disabled `"Refreshing comps..."` with spinner while in flight. Non-blocking feedback renders both inline inside the `comp_snapshot_stale` tile (`compRefreshFeedback`) and in the top banner/error slot (zero `alert()` calls), reporting refreshed, cached, failed, `skipped_budget`, remaining count (or cleared message), and any `d1_only` Attention refresh warning.
+- **API v1 Client Paths & Cooldown Guard (`src/utils/auctionApi.js`, `functions/api/comps/pricing.js`)**:
+  - Updated `refreshBatchComps` and `runAttentionDetection` to use `/api/v1/comps/refresh-batch` and `/api/v1/attention/run`.
+  - Updated `runBoundedCompRefreshBatch` to apply the 5-minute `lastBatchRefreshByUser` cooldown strictly when `refreshed > 0` (preventing token errors or 100%-failed batches from locking out retries), include `success: true` on HTTP 200 payloads, and avoid redundant D1 `ebay_oauth_tokens` lookups inside the batch loop when `ownUsername` is explicitly `null`.

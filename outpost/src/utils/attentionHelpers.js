@@ -264,3 +264,104 @@ export function selectDefaultUnmatchedOrderTab(evidence = {}, activeItems = [], 
     listingIdTakenBySoldItem
   };
 }
+
+/**
+ * Extracts the remaining affected stale comp item count from an Attention Queue response.
+ * Returns null if queueItems is not an array.
+ */
+export function extractStaleCompsCount(queueItems) {
+  if (!Array.isArray(queueItems)) return null;
+  const staleGroup = queueItems.find(
+    it => it && it.rule === 'comp_snapshot_stale' && it.status !== 'resolved'
+  );
+  if (!staleGroup) return 0;
+  const ev = staleGroup.evidence || {};
+  if (Array.isArray(ev.items)) return ev.items.length;
+  if (ev.count != null && Number.isFinite(Number(ev.count))) return Number(ev.count);
+  return null;
+}
+
+/**
+ * Orchestrates the "Refresh market comps" button workflow on the Attention Queue:
+ *   1. Refreshes the stalest batch via POST /api/v1/comps/refresh-batch.
+ *   2. Runs d1_only Attention detection when any items refreshed or returned cached.
+ *   3. Reloads the Attention Queue and extracts the remaining stale count.
+ *   4. Surfaces clear non-blocking status, partial, or error feedback (both inline and banner).
+ */
+export async function runCompRefreshFlow({
+  refreshBatchComps,
+  runAttentionDetection,
+  loadQueue,
+  setRefreshing,
+  setBanner,
+  setError,
+  setFeedback
+}) {
+  setRefreshing?.(true);
+  setError?.('');
+  setBanner?.(null);
+  setFeedback?.({
+    type: 'progress',
+    message: 'Refreshing up to 10 stalest items via eBay Browse API...'
+  });
+
+  try {
+    const res = await refreshBatchComps({ mode: 'stalest' });
+    const refreshed = Number(res?.refreshed ?? 0);
+    const cached = Number(res?.cached ?? 0);
+    const failed = Number(res?.failed ?? 0);
+    const skippedCount = Array.isArray(res?.skipped_budget) ? res.skipped_budget.length : 0;
+    const subrequests = Number(res?.subrequest_count ?? 0);
+
+    // Every item in the batch failed (zero refreshed and zero cached)
+    if (refreshed === 0 && cached === 0 && failed > 0) {
+      const firstErr = Array.isArray(res?.results)
+        ? res.results.find(r => r && !r.ok && r.error)?.error
+        : '';
+      const message = `Comp refresh failed for all ${failed} item(s) (${subrequests} subrequests).${firstErr ? ` ${firstErr}` : ''}`;
+      setFeedback?.({ type: 'error', message });
+      setError?.(message);
+      return { ok: false, type: 'error', message, remainingCount: null };
+    }
+
+    let attentionWarning = '';
+    if (refreshed > 0 || cached > 0) {
+      try {
+        await runAttentionDetection({ mode: 'd1_only' });
+      } catch (attErr) {
+        attentionWarning = attErr?.message || 'Attention re-run failed.';
+      }
+    }
+
+    const reloaded = await loadQueue?.();
+    const remainingCount = extractStaleCompsCount(reloaded?.items);
+
+    const parts = [`Refreshed ${refreshed} item(s)`];
+    if (cached > 0) parts.push(`${cached} already cached`);
+    if (failed > 0) parts.push(`${failed} failed`);
+    if (skippedCount > 0) parts.push(`${skippedCount} skipped (subrequest budget)`);
+
+    let message = `${parts.join(', ')} via Browse API (${subrequests} subrequests).`;
+    if (remainingCount === 0) {
+      message += ' All stale pricing comps cleared.';
+    } else if (remainingCount != null) {
+      message += ` ${remainingCount} stale item(s) remaining.`;
+    }
+    if (attentionWarning) {
+      message += ` Queue refresh failed: ${attentionWarning}`;
+    }
+
+    const isWarning = failed > 0 || skippedCount > 0 || Boolean(attentionWarning) || (refreshed === 0 && cached === 0);
+    const type = isWarning ? 'warning' : 'success';
+    setFeedback?.({ type, message });
+    setBanner?.({ type, message });
+    return { ok: true, type, message, remainingCount };
+  } catch (e) {
+    const message = e?.message || 'Batch comp refresh failed.';
+    setFeedback?.({ type: 'error', message });
+    setError?.(message);
+    return { ok: false, type: 'error', message, remainingCount: null };
+  } finally {
+    setRefreshing?.(false);
+  }
+}

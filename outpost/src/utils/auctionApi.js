@@ -747,8 +747,8 @@ export const dismissReconcileFields = (payload) =>
     body: JSON.stringify(payload)
   });
 
-export const getLatestReconcileRun = () =>
-  apiFetch('/api/ebay/reconcile-runs/latest');
+export const getLatestReconcileRun = (runId = null) =>
+  apiFetch(runId ? `/api/ebay/reconcile-runs/latest?run_id=${encodeURIComponent(runId)}` : '/api/ebay/reconcile-runs/latest');
 
 export const updateReconcileItemStatus = (payload) =>
   apiFetch('/api/ebay/reconcile-runs/item-status', {

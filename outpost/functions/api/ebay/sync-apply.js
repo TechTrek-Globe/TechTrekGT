@@ -21,7 +21,8 @@ import {
   SNAPSHOT_FIELDS,
   advanceBaselineSafe,
   normalizeSnapshotFieldValue,
-  getHashPayloadForField
+  getHashPayloadForField,
+  valuesEqualNormalized
 } from '../../utils/syncSnapshot.js';
 import { canonicalizeJson } from '../../utils/syncModel.js';
 import { supersedeReconcileItemAfterApply } from './reconcile-inventory.js';
@@ -349,7 +350,7 @@ export async function onRequestPost(context) {
         if (!PULL_ALLOWED_DIRECT_FIELDS.has(field)) continue;
         const before = outpostState[field] ?? null;
         const after = ebayState[field] ?? null;
-        if (valuesEqual(before, after)) continue;
+        if (valuesEqualNormalized(field, before, after)) continue;
         fieldValuesMap[field] = after;
         changes.push({ field, before, after });
       }

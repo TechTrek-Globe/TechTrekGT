@@ -1,5 +1,6 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { computeManualAvg } from '../../utils/auction.js';
+import { evaluateApplyPriceGuard } from '../../utils/pricingComps.js';
 import {
   parseImageFromNotes,
   parseUserNote,
@@ -147,6 +148,21 @@ export async function onRequestPost(context) {
       : (manualAvg || item.suggested_list_price);
 
     const searchUrl = ebay_search_url || buildEbaySearchUrl(item.item_name, item.athlete_person, item.authenticator);
+
+    // Guard before mutating item price: block below-floor or negative-margin apply
+    if (apply_to_item) {
+      const guard = evaluateApplyPriceGuard({ targetPrice: recPrice, item });
+      if (guard.blocked) {
+        return ok({
+          success: false,
+          code: 'PRICE_BELOW_FLOOR_OR_NEGATIVE_MARGIN',
+          error: guard.warningMessage,
+          effective_floor: guard.effectiveFloor,
+          projected_net_profit: guard.netProfit,
+          projected_margin_pct: guard.marginPct
+        }, 400);
+      }
+    }
 
     // Check if comp row already exists
     const existingComp = await env.DB.prepare(

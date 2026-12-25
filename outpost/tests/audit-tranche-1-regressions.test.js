@@ -1,0 +1,697 @@
+/**
+ * tests/audit-tranche-1-regressions.test.js
+ * Regression suite for MUSE Audit Tranche 1 defects:
+ *   #1 Reconcile instability & condition synonym normalization + queue/diff parity
+ *   #2 Push/Pull Diff header mismatch
+ *   #3 Comp outlier rejection & floor / negative-margin apply guard
+ *   #4 Attention Critical stale reconcile run link & superseded metadata
+ *   #9 Finance Bridge disabled affordance, VScout secret removal, Poll Interval 5-600,
+ *      and MARKETPLACE_ACCOUNT_DELETION webhook flood detection & structured logging
+ */
+
+import { describe, it, beforeEach, afterEach } from 'node:test';
+import assert from 'node:assert/strict';
+import { DatabaseSync } from 'node:sqlite';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { createToken } from '../functions/utils/auth.js';
+import { encryptToken } from '../functions/utils/tokenCrypto.js';
+import { resolveInventoryConditionEnum, resolveEbayConditionId } from '../functions/utils/ebayConditionPolicy.js';
+import {
+  normalizeConditionForSnapshot,
+  valuesEqualNormalized,
+  buildSnapshotPair,
+  compareThreeWay
+} from '../functions/utils/syncSnapshot.js';
+import { buildDynamicSyncHeaderSummary, buildConfirmSummary, SYNC_OPERATIONS } from '../functions/utils/syncModel.js';
+import { buildPullPreview, buildPushPreview } from '../functions/utils/syncPreview.js';
+import {
+  executeReconcileInventory,
+  onRequestGetLatest
+} from '../functions/api/ebay/reconcile-inventory.js';
+import { fetchCanonicalInventorySnapshots } from '../functions/api/ebay/tokenHelper.js';
+import {
+  filterCompOutliers,
+  evaluateApplyPriceGuard,
+  parseBrowseSummaryItems
+} from '../functions/utils/pricingComps.js';
+import { computeManualAvg } from '../functions/utils/auction.js';
+import { computeCompsSummary } from '../src/utils/ebayEnrichment.js';
+import { onRequestPost as compsPostHandler } from '../functions/api/comps/index.js';
+import {
+  ATTENTION_RULES,
+  evaluateAttentionRules,
+  getAttentionQueue
+} from '../functions/utils/attentionEngine.js';
+import { onRequestPost as financePostHandler } from '../functions/api/sync/finance.js';
+import {
+  onRequestGet as syncSettingsGetHandler,
+  onRequestPut as syncSettingsPutHandler,
+  validateSyncIntervalMinutes
+} from '../functions/api/sync/settings.js';
+import {
+  onRequestPost as webhookPostHandler,
+  computeWebhookSignature,
+  bufferToBase64
+} from '../functions/api/ebay/webhook.js';
+import { onRequestGet as webhookStatusGetHandler } from '../functions/api/ebay/webhook-status.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const outpostRoot = path.join(__dirname, '..');
+const auctionSchema = fs.readFileSync(path.join(outpostRoot, 'auction-schema.sql'), 'utf8');
+
+const JWT_SECRET = 'test-tranche1-jwt-secret-32-bytes-minimum!!';
+const ENC_KEY = 'test-tranche1-enc-key-32-bytes-minimum!!';
+const WEBHOOK_SECRET = 'test-tranche1-webhook-secret-32-bytes-min!';
+const USER_ID = 'usr-tranche1-owner';
+
+function createMockD1() {
+  const db = new DatabaseSync(':memory:');
+  db.exec('PRAGMA foreign_keys = OFF;');
+  db.exec(auctionSchema);
+  return {
+    _raw: db,
+    prepare(sql) {
+      let boundParams = [];
+      return {
+        bind(...params) { boundParams = params; return this; },
+        async first() { return db.prepare(sql).get(...boundParams) || null; },
+        async all() { return { results: db.prepare(sql).all(...boundParams) }; },
+        async run() {
+          const info = db.prepare(sql).run(...boundParams);
+          return { success: true, meta: { changes: info.changes, last_row_id: info.lastInsertRowid } };
+        }
+      };
+    },
+    async batch(statements) {
+      const out = [];
+      for (const s of statements) {
+        if (typeof s.all === 'function' && /^[\s\n]*SELECT/i.test(s.toString ? '' : '')) {
+          out.push(await s.all());
+        } else if (typeof s.all === 'function') {
+          try {
+            out.push(await s.all());
+          } catch (_) {
+            out.push(await s.run());
+          }
+        } else {
+          out.push(await s.run());
+        }
+      }
+      return out;
+    }
+  };
+}
+
+function makeReq(url, { method = 'POST', cookie = '', body = undefined, headers = {} } = {}) {
+  return new Request(url, {
+    method,
+    headers: {
+      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      ...(cookie ? { Cookie: cookie } : {}),
+      ...headers
+    },
+    body: body !== undefined ? (typeof body === 'string' ? body : JSON.stringify(body)) : undefined
+  });
+}
+
+describe('Tranche 1 #1: Condition synonym normalization & Reconcile determinism', () => {
+  it('normalizes condition synonyms identically across condition policy and snapshot compare', () => {
+    assert.equal(resolveEbayConditionId(null, 'New with tags'), '1000');
+    assert.equal(resolveEbayConditionId(null, 'Brand New'), '1000');
+    assert.equal(resolveEbayConditionId(null, 'NWT'), '1000');
+    assert.equal(resolveEbayConditionId(null, 'New without tags'), '1500');
+    assert.equal(resolveEbayConditionId(null, 'New other (see details)'), '1500');
+    assert.equal(resolveEbayConditionId(null, 'New with defects'), '1750');
+    assert.equal(resolveEbayConditionId(null, 'Seller refurbished'), '2500');
+    assert.equal(resolveEbayConditionId(null, 'Pre-owned'), '3000');
+
+    assert.equal(normalizeConditionForSnapshot('New with tags'), 'NEW');
+    assert.equal(normalizeConditionForSnapshot('Brand New'), 'NEW');
+    assert.equal(normalizeConditionForSnapshot('New / Unopened'), 'NEW');
+    assert.equal(normalizeConditionForSnapshot('New without tags'), 'NEW_OTHER');
+    assert.equal(normalizeConditionForSnapshot('Pre-owned'), 'USED_GOOD');
+    assert.equal(resolveInventoryConditionEnum(null, 'New with defects'), 'NEW_WITH_DEFECTS');
+
+    assert.equal(valuesEqualNormalized('condition', 'New with tags', 'Brand New'), true);
+    assert.equal(valuesEqualNormalized('condition', 'New with tags', 'NEW'), true);
+    assert.equal(valuesEqualNormalized('condition', 'New with tags', 'Pre-owned'), false);
+  });
+
+  it('produces zero false condition diff in buildPullPreview and compareThreeWay', async () => {
+    const db = createMockD1();
+    const env = { DB: db, JWT_SECRET };
+    const item = {
+      id: 'item-cond-1',
+      user_id: USER_ID,
+      sku: 'OP-COND-1',
+      item_name: 'New Jacket',
+      status: 'Listed',
+      listing_status: 'Active',
+      ebay_listing_id: '336900000001',
+      ebay_offer_id: '426900000001',
+      ebay_inventory_sku: 'OP-COND-1',
+      item_condition: 'New with tags',
+      current_list_price: 50,
+      quantity: 1,
+      attributes: JSON.stringify({ ebay_title: 'New Jacket' })
+    };
+    const liveInventory = {
+      sku: 'OP-COND-1',
+      condition: 'NEW',
+      availability: { shipToLocationAvailability: { quantity: 1 } },
+      product: { title: 'New Jacket', description: '', aspects: {}, imageUrls: [] }
+    };
+    const liveOffer = {
+      offerId: '426900000001',
+      sku: 'OP-COND-1',
+      status: 'PUBLISHED',
+      availableQuantity: 1,
+      pricingSummary: { price: { value: '50.00', currency: 'USD' } },
+      listing: { listingId: '336900000001', listingStatus: 'ACTIVE', soldQuantity: 0 }
+    };
+
+    const preview = await buildPullPreview({
+      env,
+      userId: USER_ID,
+      actor: 'jon_ui',
+      item,
+      liveInventory,
+      liveOffer
+    });
+    const condField = preview.fields.find(f => f.field === 'condition');
+    assert.ok(condField);
+    assert.equal(condField.changed, false);
+    assert.equal(preview.changed_fields.some(f => f.field === 'condition'), false);
+  });
+
+  it('produces deterministic canonical snapshots even when offers arrive shuffled and retries transient 429', async () => {
+    const origFetch = globalThis.fetch;
+    let attempt = 0;
+    globalThis.fetch = async (url) => {
+      const s = String(url);
+      if (s.includes('/sell/inventory/v1/inventory_item?')) {
+        return new Response(JSON.stringify({
+          inventoryItems: [
+            { sku: 'OP-Z', product: { title: 'Z' } },
+            { sku: 'OP-A', product: { title: 'A' } }
+          ]
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (s.includes('sku=OP-A')) {
+        attempt++;
+        if (attempt === 1) {
+          return new Response('rate limit', { status: 429, headers: { 'Retry-After': '0' } });
+        }
+        return new Response(JSON.stringify({
+          offers: [
+            { offerId: 'off-draft', sku: 'OP-A', status: 'UNPUBLISHED', listing: { listingId: '111' } },
+            { offerId: 'off-pub-2', sku: 'OP-A', status: 'PUBLISHED', listing: { listingId: '222', listingStatus: 'ACTIVE' } },
+            { offerId: 'off-pub-1', sku: 'OP-A', status: 'PUBLISHED', listing: { listingId: '333', listingStatus: 'ACTIVE' } }
+          ]
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response(JSON.stringify({ offers: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    };
+    try {
+      const snap = await fetchCanonicalInventorySnapshots({ EBAY_ENV: 'sandbox' }, 'tok', { strict: true });
+      const recA = snap.rawBySku.get('op-a');
+      assert.ok(recA);
+      assert.equal(recA.liveOffer.offerId, 'off-pub-1', 'PUBLISHED + lowest lexical offerId must win');
+      assert.equal(attempt, 2, 'Should retry transient 429 once');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('promotes undismissed normalized Photos diff to push_available (never No Changes) and stays stable back-to-back', async () => {
+    const db = createMockD1();
+    const env = { DB: db, JWT_SECRET, TOKEN_ENCRYPTION_KEY: ENC_KEY, EBAY_ENV: 'sandbox' };
+    const itemId = 'item-photo-parity';
+    const attrs = {
+      ebay_title: 'Signed Ball',
+      ebay_description: '<p>Great ball</p>',
+      image_urls: ['https://i.ebayimg.com/images/g/NEWLOCAL/s-l1600.jpg']
+    };
+    db._raw.prepare(`
+      INSERT INTO auction_items (
+        id, user_id, invoice_id, sku, item_name, status, listing_status,
+        ebay_listing_id, ebay_offer_id, ebay_inventory_sku, current_list_price,
+        quantity, item_condition, image_url, attributes
+      ) VALUES (?, ?, 'inv-1', 'OP-PP-1', 'Signed Ball', 'Listed', 'Active',
+        '336900000010', '426900000010', 'OP-PP-1', 45, 1, 'Brand New', ?, ?)
+    `).run(itemId, USER_ID, attrs.image_urls[0], JSON.stringify(attrs));
+
+    const itemRow = db._raw.prepare('SELECT * FROM auction_items WHERE id = ?').get(itemId);
+    const outpostBaseline = {
+      title: 'Signed Ball',
+      description: '<p>Great ball</p>',
+      aspects: {},
+      category_id: null,
+      condition: 'Brand New',
+      current_list_price: 45,
+      quantity: 1,
+      image_urls: ['https://i.ebayimg.com/images/g/NEWLOCAL/s-l1600.jpg'],
+      listing_status: 'Active'
+    };
+    const ebayBaseline = {
+      ...outpostBaseline,
+      image_urls: ['https://i.ebayimg.com/images/g/OLDEBAY/s-l1600.jpg']
+    };
+    const pair = await buildSnapshotPair(outpostBaseline, ebayBaseline);
+    db._raw.prepare(`
+      INSERT INTO ebay_sync_snapshots (
+        id, user_id, item_id, ebay_listing_id, ebay_offer_id, ebay_inventory_sku,
+        outpost_snapshot_json, ebay_snapshot_json, outpost_field_hashes_json, ebay_field_hashes_json,
+        outpost_hash, ebay_hash
+      ) VALUES ('snap-pp-1', ?, ?, '336900000010', '426900000010', 'OP-PP-1', ?, ?, ?, ?, ?, ?)
+    `).run(
+      USER_ID,
+      itemId,
+      JSON.stringify(pair.outpost_snapshot),
+      JSON.stringify(pair.ebay_snapshot),
+      JSON.stringify(pair.outpost_field_hashes),
+      JSON.stringify(pair.ebay_field_hashes),
+      pair.outpost_hash,
+      pair.ebay_hash
+    );
+
+    const liveCanonical = {
+      fetchedAt: '2026-12-25T16:00:00Z',
+      stats: { subrequests: 2 },
+      rawByListingId: new Map([
+        ['336900000010', {
+          liveInventory: {
+            sku: 'OP-PP-1',
+            condition: 'NEW',
+            availability: { shipToLocationAvailability: { quantity: 1 } },
+            product: {
+              title: 'Signed Ball',
+              description: '<p>Great ball</p>',
+              aspects: {},
+              imageUrls: ['https://i.ebayimg.com/images/g/OLDEBAY/s-l1600.jpg']
+            }
+          },
+          liveOffer: {
+            offerId: '426900000010',
+            sku: 'OP-PP-1',
+            status: 'PUBLISHED',
+            availableQuantity: 1,
+            pricingSummary: { price: { value: '45.00', currency: 'USD' } },
+            listing: { listingId: '336900000010', listingStatus: 'ACTIVE', soldQuantity: 0 }
+          },
+          activeListing: { listing_id: '336900000010', status: 'Active' },
+          offerError: null,
+          fetchSource: 'sell_inventory_item_and_offer'
+        }]
+      ]),
+      rawBySku: new Map()
+    };
+
+    const run1 = await executeReconcileInventory(env, USER_ID, {
+      preloadedCanonical: liveCanonical,
+      preloadedOrders: []
+    });
+    const run2 = await executeReconcileInventory(env, USER_ID, {
+      preloadedCanonical: liveCanonical,
+      preloadedOrders: []
+    });
+
+    assert.equal(run1.body.counts.no_changes, 0, 'Item with undismissed Photos diff must not be No Changes');
+    assert.equal(run1.body.counts.push_available, 1, 'Pushable local Photos diff routes to push_available');
+    assert.deepEqual(run1.body.counts, run2.body.counts, 'Back-to-back runs must produce identical counts');
+    assert.deepEqual(
+      run1.body.groups.push_available[0].field_summary.push_fields,
+      ['image_urls']
+    );
+  });
+});
+
+describe('Tranche 1 #2: Push/Pull Diff header accuracy', () => {
+  it('updates dynamic header summary when Photos is checked and never says No fields will change', () => {
+    const changed = [{ field: 'image_urls', label: 'Photos' }];
+
+    const headerZeroSelected = buildDynamicSyncHeaderSummary({
+      direction: 'push',
+      listingId: '336900000010',
+      selectedFields: [],
+      changedFields: changed
+    });
+    assert.match(headerZeroSelected, /1 field differ/);
+    assert.doesNotMatch(headerZeroSelected, /No fields.*will change/i);
+
+    const headerPhotosSelected = buildDynamicSyncHeaderSummary({
+      direction: 'push',
+      listingId: '336900000010',
+      selectedFields: ['image_urls'],
+      changedFields: changed
+    });
+    assert.equal(headerPhotosSelected, 'Push to eBay: 1 field (Photos) on listing 336900000010 will change.');
+    assert.doesNotMatch(headerPhotosSelected, /No fields.*will change/i);
+
+    const serverSummary = buildConfirmSummary({
+      operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
+      listingId: '336900000010',
+      changedFields: [],
+      availableChangedCount: 1
+    });
+    assert.match(serverSummary, /1 field differ/);
+    assert.doesNotMatch(serverSummary, /No fields.*will change/i);
+  });
+
+  it('sets buildPushPreview no_changes=false when Photos differs even if unchecked by default', async () => {
+    const db = createMockD1();
+    const env = { DB: db, JWT_SECRET };
+    const item = {
+      id: 'item-push-photo',
+      user_id: USER_ID,
+      sku: 'OP-PHOTO-2',
+      item_name: 'Helmet',
+      status: 'Listed',
+      ebay_listing_id: '336900000020',
+      ebay_offer_id: '426900000020',
+      ebay_inventory_sku: 'OP-PHOTO-2',
+      current_list_price: 100,
+      quantity: 1,
+      image_url: 'https://i.ebayimg.com/images/g/NEWONE/s-l1600.jpg',
+      attributes: JSON.stringify({
+        ebay_title: 'Helmet',
+        image_urls: ['https://i.ebayimg.com/images/g/NEWONE/s-l1600.jpg']
+      })
+    };
+    const preview = await buildPushPreview({
+      env,
+      userId: USER_ID,
+      actor: 'jon_ui',
+      item,
+      liveInventory: {
+        sku: 'OP-PHOTO-2',
+        condition: 'NEW',
+        availability: { shipToLocationAvailability: { quantity: 1 } },
+        product: {
+          title: 'Helmet',
+          description: '',
+          aspects: {},
+          imageUrls: ['https://i.ebayimg.com/images/g/OLDONE/s-l1600.jpg']
+        }
+      },
+      liveOffer: {
+        offerId: '426900000020',
+        sku: 'OP-PHOTO-2',
+        status: 'PUBLISHED',
+        availableQuantity: 1,
+        pricingSummary: { price: { value: '100.00', currency: 'USD' } },
+        listing: { listingId: '336900000020', listingStatus: 'ACTIVE', soldQuantity: 0 }
+      }
+    });
+    assert.equal(preview.changed_fields.some(f => f.field === 'image_urls'), true);
+    assert.equal(preview.no_changes, false);
+    assert.match(preview.confirm_summary, /1 field differ/);
+  });
+});
+
+describe('Tranche 1 #3: Comp outlier rejection & floor / negative-margin apply guard', () => {
+  it('rejects $8,585.85 outlier alongside $25 and $71.99 across all helpers', () => {
+    const filtered = filterCompOutliers([25, 71.99, 8585.85]);
+    assert.deepEqual(filtered.validValues, [25, 71.99]);
+    assert.deepEqual(filtered.excludedValues, [8585.85]);
+    assert.equal(filtered.avg, 48.5);
+    assert.equal(filtered.median, 48.5);
+
+    // Normal spread stays untouched
+    const normal = filterCompOutliers([25, 50, 75]);
+    assert.equal(normal.excludedValues.length, 0);
+    assert.equal(normal.avg, 50);
+
+    // computeManualAvg delegates to filterCompOutliers
+    assert.equal(computeManualAvg(25, 71.99, 8585.85), 48.5);
+
+    // computeCompsSummary filters outliers too
+    const summary = computeCompsSummary({
+      sold_comps: [{ price: 25 }, { price: 71.99 }, { price: 8585.85 }],
+      active_comps: []
+    });
+    assert.equal(summary.soldAvg, 48.5);
+    assert.equal(summary.median, 48.5);
+    assert.equal(summary.excludedOutlierCount, 1);
+
+    // parseBrowseSummaryItems flags outlier even when n === 3
+    const browse = parseBrowseSummaryItems([
+      { itemId: 'v1|1|0', title: 'Signed Mask A', price: { value: '25.00', currency: 'USD' }, shippingOptions: [{ shippingCostType: 'FREE' }] },
+      { itemId: 'v1|2|0', title: 'Signed Mask B', price: { value: '71.99', currency: 'USD' }, shippingOptions: [{ shippingCostType: 'FREE' }] },
+      { itemId: 'v1|3|0', title: 'Signed Mask C', price: { value: '8585.85', currency: 'USD' }, shippingOptions: [{ shippingCostType: 'FREE' }] }
+    ], { query: 'Signed Mask' });
+    assert.equal(browse.stats.valid_count, 2);
+    assert.equal(browse.stats.median_landed, 48.5);
+    assert.equal(browse.entries[2].is_valid, 0);
+    assert.equal(browse.entries[2].exclusion_reason, 'outlier');
+  });
+
+  it('blocks applying prices below floor or with negative margin in guard and POST /api/comps', async () => {
+    const item = {
+      id: 'item-floor-1',
+      user_id: USER_ID,
+      item_name: 'Signed Jersey',
+      true_total_cost: 60,
+      est_shipping_cost: 6.95,
+      platform_fee_pct: 0.136,
+      platform_flat_fee: 0.40,
+      floor_price: 85,
+      current_list_price: 120
+    };
+
+    const blocked = evaluateApplyPriceGuard({ targetPrice: 50, item });
+    assert.equal(blocked.blocked, true);
+    assert.equal(blocked.belowFloor, true);
+    assert.equal(blocked.negativeMargin, true);
+    assert.match(blocked.warningMessage, /below item floor/i);
+
+    const allowed = evaluateApplyPriceGuard({ targetPrice: 120, item });
+    assert.equal(allowed.blocked, false);
+    assert.equal(allowed.allowed, true);
+
+    const db = createMockD1();
+    db._raw.prepare(`
+      INSERT INTO auction_items (
+        id, user_id, invoice_id, sku, item_name, status, true_total_cost,
+        est_shipping_cost, platform_fee_pct, platform_flat_fee, floor_price, current_list_price
+      ) VALUES (?, ?, 'inv-1', 'OP-FL-1', 'Signed Jersey', 'Listed', 60, 6.95, 0.136, 0.40, 85, 120)
+    `).run(item.id, USER_ID);
+    const token = await createToken({ userId: USER_ID, email: 'jon@test.local' }, JWT_SECRET, 3600);
+    const cookie = `auth_token=${token}`;
+    const env = { DB: db, JWT_SECRET };
+
+    // Blocked apply_to_item: true -> HTTP 400 and item price untouched
+    const badRes = await compsPostHandler({
+      request: makeReq('https://x/api/comps', {
+        cookie,
+        body: { item_id: item.id, comp_1: 50, recommended_list_price: 50, apply_to_item: true }
+      }),
+      env
+    });
+    assert.equal(badRes.status, 400);
+    const badJson = await badRes.json();
+    assert.equal(badJson.code, 'PRICE_BELOW_FLOOR_OR_NEGATIVE_MARGIN');
+    assert.equal(db._raw.prepare('SELECT current_list_price FROM auction_items WHERE id = ?').get(item.id).current_list_price, 120);
+
+    // Saving comps without applying remains allowed
+    const saveRes = await compsPostHandler({
+      request: makeReq('https://x/api/comps', {
+        cookie,
+        body: { item_id: item.id, comp_1: 50, recommended_list_price: 50, apply_to_item: false }
+      }),
+      env
+    });
+    assert.equal(saveRes.status, 200);
+  });
+});
+
+describe('Tranche 1 #4: Attention stale reconcile run link & superseded metadata', () => {
+  it('loads exact historical run_id with superseded_by and attaches superseded_info in getAttentionQueue', async () => {
+    const db = createMockD1();
+    const env = { DB: db, JWT_SECRET };
+    const token = await createToken({ userId: USER_ID, email: 'jon@test.local' }, JWT_SECRET, 3600);
+    const cookie = `auth_token=${token}`;
+
+    db._raw.prepare(`
+      INSERT INTO sync_reconcile_runs (id, user_id, actor, status, total_items, conflict_count, error_count, started_at, completed_at)
+      VALUES
+        ('rec_e283', ?, 'jon_ui', 'reviewed', 1, 1, 0, '2026-12-24 10:00:00', '2026-12-24 10:01:00'),
+        ('rec_new1', ?, 'jon_ui', 'completed', 1, 0, 0, '2026-12-25 10:00:00', '2026-12-25 10:01:00')
+    `).run(USER_ID, USER_ID);
+    db._raw.prepare(`
+      INSERT INTO sync_reconcile_items (id, run_id, user_id, item_id, sku_snapshot, title_snapshot, outcome, apply_status)
+      VALUES
+        ('ri_old', 'rec_e283', ?, 'item-c1', 'OP-C1', 'Conflict Item', 'conflict', 'pending'),
+        ('ri_new', 'rec_new1', ?, 'item-c1', 'OP-C1', 'Conflict Item', 'no_changes', 'no_changes')
+    `).run(USER_ID, USER_ID);
+    db._raw.prepare(`
+      INSERT INTO attention_items (id, user_id, rule, severity, status, fingerprint, title, evidence_json)
+      VALUES ('att_rec', ?, 'reconcile_conflict_or_error', 'critical', 'open', 'pipeline:reconcile_conflict_or_error',
+        'Latest Reconcile run has 1 conflict(s)', ?)
+    `).run(USER_ID, JSON.stringify({ run_id: 'rec_e283', source: 'reconcile', conflict_count: 1 }));
+
+    const histRes = await onRequestGetLatest({
+      request: makeReq('https://x/api/ebay/reconcile-runs/latest?run_id=rec_e283', { method: 'GET', cookie }),
+      env
+    });
+    assert.equal(histRes.status, 200);
+    const histJson = await histRes.json();
+    assert.equal(histJson.run.id, 'rec_e283');
+    assert.equal(histJson.is_historical_run, true);
+    assert.equal(histJson.groups.conflict.length, 1);
+    assert.equal(histJson.superseded_by.id, 'rec_new1');
+    assert.equal(histJson.superseded_by.conflicts_resolved, true);
+
+    const invalidRes = await onRequestGetLatest({
+      request: makeReq('https://x/api/ebay/reconcile-runs/latest?run_id=bad!id', { method: 'GET', cookie }),
+      env
+    });
+    assert.equal(invalidRes.status, 400);
+
+    const queue = await getAttentionQueue(db, USER_ID);
+    const recCard = queue.items.find(i => i.id === 'att_rec');
+    assert.ok(recCard?.superseded_info?.superseded);
+    assert.equal(recCard.superseded_info.cited_run_id, 'rec_e283');
+    assert.equal(recCard.superseded_info.latest_run_id, 'rec_new1');
+    assert.equal(recCard.superseded_info.conflicts_resolved, true);
+  });
+});
+
+describe('Tranche 1 #9: Finance Bridge, VScout copy, Poll Interval bounds, and Webhook flood', () => {
+  it('returns HTTP 503 on POST /api/sync/finance when bridge is unconfigured and UI disables Push button', async () => {
+    const db = createMockD1();
+    const env = { DB: db, JWT_SECRET };
+    const token = await createToken({ userId: USER_ID, email: 'jon@test.local' }, JWT_SECRET, 3600);
+    const cookie = `auth_token=${token}`;
+
+    const res = await financePostHandler({
+      request: makeReq('https://x/api/sync/finance', { cookie, body: {} }),
+      env
+    });
+    assert.equal(res.status, 503);
+    const body = await res.json();
+    assert.equal(body.code, 'BRIDGE_NOT_CONFIGURED');
+    assert.equal(body.bridge_unavailable, true);
+
+    const modalSrc = fs.readFileSync(path.join(outpostRoot, 'src/components/FinanceSyncModal.jsx'), 'utf8');
+    assert.ok(modalSrc.includes('isBridgeConfigured'));
+    assert.ok(modalSrc.includes('disabled={syncing || loading || !isBridgeConfigured}'));
+  });
+
+  it('removes plaintext VScout unlock password from SettingsView and enforces Poll Interval 5-600 with differential upsert', async () => {
+    const settingsViewSrc = fs.readFileSync(path.join(outpostRoot, 'src/components/SettingsView.jsx'), 'utf8');
+    assert.equal(/password\s+Outpost\b/i.test(settingsViewSrc), false);
+    assert.ok(settingsViewSrc.includes('max={MAX_SYNC_INTERVAL_M}'));
+
+    assert.equal(validateSyncIntervalMinutes(5000).ok, false);
+    assert.equal(validateSyncIntervalMinutes(0).ok, false);
+    assert.equal(validateSyncIntervalMinutes(5).ok, true);
+    assert.equal(validateSyncIntervalMinutes(600).ok, true);
+
+    const db = createMockD1();
+    const env = { DB: db, JWT_SECRET };
+    const token = await createToken({ userId: USER_ID, email: 'jon@test.local' }, JWT_SECRET, 3600);
+    const cookie = `auth_token=${token}`;
+
+    // Seed legacy 5000 interval and freshness timestamp
+    db._raw.prepare(`
+      INSERT INTO outpost_sync_settings (user_id, ebay_auto_sync, ebay_sync_interval_m, last_reconcile_at, last_reconcile_status)
+      VALUES (?, 1, 5000, '2026-12-25 12:00:00', 'success')
+    `).run(USER_ID);
+
+    const getRes = await syncSettingsGetHandler({
+      request: makeReq('https://x/api/sync/settings', { method: 'GET', cookie }),
+      env
+    });
+    const getJson = await getRes.json();
+    assert.equal(getJson.settings.ebay_sync_interval_m, 600);
+    assert.equal(getJson.settings.interval_clamped, true);
+
+    const badPut = await syncSettingsPutHandler({
+      request: makeReq('https://x/api/sync/settings', { method: 'PUT', cookie, body: { ebay_sync_interval_m: 5000 } }),
+      env
+    });
+    assert.equal(badPut.status, 400);
+
+    const goodPut = await syncSettingsPutHandler({
+      request: makeReq('https://x/api/sync/settings', { method: 'PUT', cookie, body: { ebay_sync_interval_m: 30 } }),
+      env
+    });
+    assert.equal(goodPut.status, 200);
+    const persisted = db._raw.prepare('SELECT ebay_sync_interval_m, last_reconcile_at, last_reconcile_status FROM outpost_sync_settings WHERE user_id = ?').get(USER_ID);
+    assert.equal(persisted.ebay_sync_interval_m, 30);
+    assert.equal(persisted.last_reconcile_at, '2026-12-25 12:00:00', 'Differential upsert must preserve freshness timestamps');
+    assert.equal(persisted.last_reconcile_status, 'success');
+  });
+
+  it('logs structured JSON and flags MARKETPLACE_ACCOUNT_DELETION flood in webhook-status and Attention engine', async () => {
+    const db = createMockD1();
+    const env = { DB: db, JWT_SECRET, EBAY_WEBHOOK_SECRET: WEBHOOK_SECRET };
+
+    // Seed 10 recent MARKETPLACE_ACCOUNT_DELETION events within 15m
+    for (let i = 0; i < 10; i++) {
+      db._raw.prepare(`
+        INSERT INTO webhook_events (id, provider, delivery_id, topic, api_version, signature_scheme, verification_status, processing_outcome, http_status, payload_sha256, received_at)
+        VALUES (?, 'ebay', ?, 'MARKETPLACE_ACCOUNT_DELETION', 'v1', 'hmac_sha256', 'verified', 'test_notification_ok', 200, ?, datetime('now'))
+      `).run(`whk_seed_${i}`, `del_seed_${i}`, `hash_${i}`);
+    }
+
+    // Trigger one more verified webhook and verify structured flood log with zero secret leakage
+    const payloadStr = JSON.stringify({
+      metadata: { topic: 'MARKETPLACE_ACCOUNT_DELETION' },
+      notification: {
+        notificationId: 'notif-flood-test-11',
+        eventDate: '2021-03-19T20:43:59.462Z',
+        data: { username: 'test_user' }
+      }
+    });
+    const sigBuf = await computeWebhookSignature(payloadStr, WEBHOOK_SECRET);
+    const sigHeader = bufferToBase64(sigBuf);
+
+    const capturedLogs = [];
+    const origWarn = console.warn;
+    console.warn = (...args) => capturedLogs.push(args.join(' '));
+    try {
+      const whRes = await webhookPostHandler({
+        request: makeReq('https://x/api/v1/ebay/webhook', {
+          body: payloadStr,
+          headers: { 'X-EBAY-SIGNATURE': sigHeader }
+        }),
+        env,
+        isVersionedPath: true
+      });
+      assert.equal(whRes.status, 200);
+    } finally {
+      console.warn = origWarn;
+    }
+
+    assert.ok(capturedLogs.some(l => l.includes('webhook_anomaly_flood')));
+    assert.ok(capturedLogs.every(l => !l.includes(WEBHOOK_SECRET)), 'Secret must never appear in logs');
+
+    // Check webhook-status anomaly_alert
+    const statusRes = await webhookStatusGetHandler({ env });
+    const statusJson = await statusRes.json();
+    assert.equal(statusJson.anomaly_alert?.active, true);
+    assert.equal(statusJson.anomaly_alert?.code, 'WEBHOOK_ACCOUNT_DELETION_FLOOD');
+    assert.ok(statusJson.anomaly_alert.count_15m >= 10);
+
+    // Check Attention rule #51 fires when flooded and stays quiet when normal
+    const flooded = evaluateAttentionRules({
+      items: [],
+      sales: [],
+      webhookFloodStats: { count_15m: 11, count_60m: 11 }
+    });
+    assert.ok(flooded.findings.some(f => f.rule === ATTENTION_RULES.WEBHOOK_ACCOUNT_DELETION_FLOOD));
+
+    const normal = evaluateAttentionRules({
+      items: [],
+      sales: [],
+      webhookFloodStats: { count_15m: 1, count_60m: 2 }
+    });
+    assert.equal(normal.findings.some(f => f.rule === ATTENTION_RULES.WEBHOOK_ACCOUNT_DELETION_FLOOD), false);
+  });
+});

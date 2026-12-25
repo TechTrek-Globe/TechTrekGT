@@ -20,7 +20,12 @@ import { toIsoUtc, parseUtcDate } from '../../src/utils/dateFormat.js';
 import { computeListingCompleteness, resolveItemPhotoInfo, getNonOverlappingSpecificsDetails } from './listingCompleteness.js';
 import { findDuplicatePrimaryPhotos, reconstructEbayDisplayUrl } from './photoVerification.js';
 import { evaluatePricingGuidance } from './pricingComps.js';
-import { COMP_STALE_RULE_MIN_PRICE, COMP_STALE_DAYS } from './constants.js';
+import {
+  COMP_STALE_RULE_MIN_PRICE,
+  COMP_STALE_DAYS,
+  WEBHOOK_DELETION_FLOOD_THRESHOLD_15M,
+  WEBHOOK_DELETION_FLOOD_THRESHOLD_60M
+} from './constants.js';
 import {
   FACEBOOK_CHANNEL,
   FB_LIVE_STATUS_SET,
@@ -87,7 +92,9 @@ export const ATTENTION_RULES = Object.freeze({
   CROSS_LIST_DOUBLE_SELL_FB_ACTIVE: 'cross_list_double_sell_fb_active',
   CROSS_LIST_DOUBLE_SELL_EBAY_ACTIVE: 'cross_list_double_sell_ebay_active',
   FB_LISTING_PRICE_BELOW_FLOOR: 'fb_listing_price_below_floor',
-  FB_LISTING_STALE_NEEDS_RENEW: 'fb_listing_stale_needs_renew'
+  FB_LISTING_STALE_NEEDS_RENEW: 'fb_listing_stale_needs_renew',
+  // Tranche 1 / #9 (Webhook anomaly alerting - D1-only, +0 subrequests)
+  WEBHOOK_ACCOUNT_DELETION_FLOOD: 'webhook_account_deletion_flood'
 });
 
 export const RULE_LABELS = Object.freeze({
@@ -140,7 +147,8 @@ export const RULE_LABELS = Object.freeze({
   [ATTENTION_RULES.CROSS_LIST_DOUBLE_SELL_FB_ACTIVE]: 'Double-Sell Risk: Sold in Outpost, Active on Facebook',
   [ATTENTION_RULES.CROSS_LIST_DOUBLE_SELL_EBAY_ACTIVE]: 'Double-Sell Risk: Sold on Facebook, Active on eBay',
   [ATTENTION_RULES.FB_LISTING_PRICE_BELOW_FLOOR]: 'Facebook Listing Price Below Floor',
-  [ATTENTION_RULES.FB_LISTING_STALE_NEEDS_RENEW]: 'Facebook Listing Due for Renew (>14d)'
+  [ATTENTION_RULES.FB_LISTING_STALE_NEEDS_RENEW]: 'Facebook Listing Due for Renew (>14d)',
+  [ATTENTION_RULES.WEBHOOK_ACCOUNT_DELETION_FLOOD]: 'eBay Account Deletion Webhook Flood'
 });
 
 const GROUPED_MEMBER_RULES = new Set([
@@ -441,6 +449,7 @@ export function evaluateAttentionRules({
   photoVerifTableAvailable = false,
   channelListings = [],
   channelListingsTableAvailable = false,
+  webhookFloodStats = null,
   mode = 'full',
   nowMs = Date.now()
 }) {
@@ -575,6 +584,35 @@ export function evaluateAttentionRules({
             listed_items_count: listedItems.length,
             source: 'reconcile',
             clears_when: 'Run Reconcile completes successfully within 48 hours.'
+          }
+        });
+      }
+    }
+
+    // Webhook MARKETPLACE_ACCOUNT_DELETION flood anomaly (D1-only, +0 subrequests)
+    evaluatedRules.add(ATTENTION_RULES.WEBHOOK_ACCOUNT_DELETION_FLOOD);
+    if (webhookFloodStats) {
+      const c15 = Number(webhookFloodStats.count_15m || 0);
+      const c60 = Number(webhookFloodStats.count_60m || 0);
+      if (c15 >= WEBHOOK_DELETION_FLOOD_THRESHOLD_15M || c60 >= WEBHOOK_DELETION_FLOOD_THRESHOLD_60M) {
+        const rate15 = Math.round((c15 / 15) * 100) / 100;
+        const rate60 = Math.round((c60 / 60) * 100) / 100;
+        pushFinding({
+          rule: ATTENTION_RULES.WEBHOOK_ACCOUNT_DELETION_FLOOD,
+          severity: 'warning',
+          fingerprint: `pipeline:${ATTENTION_RULES.WEBHOOK_ACCOUNT_DELETION_FLOOD}`,
+          item_id: null,
+          title: `Anomalous MARKETPLACE_ACCOUNT_DELETION webhook volume (${c15}/15m, ${c60}/60m)`,
+          evidence: {
+            topic: 'MARKETPLACE_ACCOUNT_DELETION',
+            count_15m: c15,
+            count_60m: c60,
+            rate_per_min_15m: rate15,
+            rate_per_min_60m: rate60,
+            threshold_15m: WEBHOOK_DELETION_FLOOD_THRESHOLD_15M,
+            threshold_60m: WEBHOOK_DELETION_FLOOD_THRESHOLD_60M,
+            source: 'webhooks',
+            clears_when: 'MARKETPLACE_ACCOUNT_DELETION delivery rate drops below 10 per 15m and 20 per 60m.'
           }
         });
       }
@@ -2660,6 +2698,40 @@ export async function runAttentionDetection(env, userId, options = {}) {
     }
   }
 
+  // Load MARKETPLACE_ACCOUNT_DELETION webhook flood counts (D1-only, no such table safe)
+  let webhookFloodStats = null;
+  try {
+    const whFloodRow = await db.prepare(`
+      SELECT
+        SUM(CASE WHEN received_at >= datetime('now', '-15 minutes') THEN 1 ELSE 0 END) AS count_15m,
+        SUM(CASE WHEN received_at >= datetime('now', '-60 minutes') THEN 1 ELSE 0 END) AS count_60m
+      FROM webhook_events
+      WHERE provider = 'ebay' AND topic = 'MARKETPLACE_ACCOUNT_DELETION'
+        AND received_at >= datetime('now', '-60 minutes')
+    `).first();
+    webhookFloodStats = {
+      count_15m: Number(whFloodRow?.count_15m || 0),
+      count_60m: Number(whFloodRow?.count_60m || 0)
+    };
+  } catch (whErr) {
+    if (/no such table/i.test(String(whErr?.message || ''))) {
+      try {
+        const legacyFloodRow = await db.prepare(`
+          SELECT
+            SUM(CASE WHEN received_at >= datetime('now', '-15 minutes') THEN 1 ELSE 0 END) AS count_15m,
+            SUM(CASE WHEN received_at >= datetime('now', '-60 minutes') THEN 1 ELSE 0 END) AS count_60m
+          FROM ebay_webhook_events
+          WHERE event_type = 'MARKETPLACE_ACCOUNT_DELETION'
+            AND received_at >= datetime('now', '-60 minutes')
+        `).first();
+        webhookFloodStats = {
+          count_15m: Number(legacyFloodRow?.count_15m || 0),
+          count_60m: Number(legacyFloodRow?.count_60m || 0)
+        };
+      } catch (_) {}
+    }
+  }
+
   // 4. Evaluate rules
   const { findings, evaluatedRules } = evaluateAttentionRules({
     items,
@@ -2686,6 +2758,7 @@ export async function runAttentionDetection(env, userId, options = {}) {
     photoVerifTableAvailable,
     channelListings,
     channelListingsTableAvailable,
+    webhookFloodStats,
     mode,
     nowMs
   });
@@ -3269,6 +3342,22 @@ export async function getAttentionQueue(db, userId, filters = {}) {
     }
   }
 
+  // Read-only latest reconcile run lookup to detect superseded reconcile alerts
+  let latestReconcileRun = null;
+  try {
+    latestReconcileRun = await db.prepare(`
+      SELECT id, completed_at, started_at, conflict_count, error_count
+      FROM sync_reconcile_runs
+      WHERE user_id = ?
+      ORDER BY started_at DESC, rowid DESC
+      LIMIT 1
+    `).bind(userId).first();
+  } catch (recErr) {
+    if (!/no such table/i.test(String(recErr?.message || ''))) {
+      throw recErr;
+    }
+  }
+
   const resolveMetaImage = (itemId) => {
     if (!itemId) return null;
     const m = metaMap.get(itemId);
@@ -3356,6 +3445,20 @@ export async function getAttentionQueue(db, userId, filters = {}) {
       if (Array.isArray(evidence.pair)) {
         evidence.pair = evidence.pair.map(hydrateItemEntry);
       }
+      const citedRunId = (r.rule === ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR || r.rule === ATTENTION_RULES.RECONCILE_STALE)
+        ? (evidence.run_id || evidence.last_run_id || null)
+        : null;
+      const supersededInfo = (citedRunId && latestReconcileRun && latestReconcileRun.id !== citedRunId)
+        ? {
+          superseded: true,
+          cited_run_id: citedRunId,
+          latest_run_id: latestReconcileRun.id,
+          latest_completed_at: toIsoUtc(latestReconcileRun.completed_at || latestReconcileRun.started_at),
+          latest_conflict_count: Number(latestReconcileRun.conflict_count || 0),
+          latest_error_count: Number(latestReconcileRun.error_count || 0),
+          conflicts_resolved: Number(latestReconcileRun.conflict_count || 0) === 0 && Number(latestReconcileRun.error_count || 0) === 0
+        }
+        : null;
       return {
         ...r,
         rule_label: RULE_LABELS[r.rule] || r.rule,
@@ -3370,7 +3473,8 @@ export async function getAttentionQueue(db, userId, filters = {}) {
         sku: meta?.sku || null,
         item_name: meta?.item_name || null,
         ebay_listing_id: topListingId,
-        image_url: topImageUrl
+        image_url: topImageUrl,
+        ...(supersededInfo ? { superseded_info: supersededInfo } : {})
       };
     });
 

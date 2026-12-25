@@ -39,6 +39,9 @@ export function FinanceSyncModal({ isOpen, onClose }) {
   };
 
   const handleSync = async () => {
+    if (data?.bridge_status !== 'connected') {
+      return;
+    }
     setSyncing(true);
     setError('');
     setSuccess('');
@@ -72,6 +75,7 @@ export function FinanceSyncModal({ isOpen, onClose }) {
   const metrics = data?.metrics || {};
   const accounts = data?.accounts || [];
   const households = data?.households || [];
+  const isBridgeConfigured = data?.bridge_status === 'connected';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/70 backdrop-blur-sm animate-fade-in">
@@ -85,8 +89,12 @@ export function FinanceSyncModal({ isOpen, onClose }) {
             <div>
               <h2 className="text-base font-black text-slate-100 flex items-center gap-2">
                 TechTrek Finance Integration
-                <span className="hidden sm:inline px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                  Live D1 Bridge
+                <span className={`hidden sm:inline px-2 py-0.5 rounded text-[10px] font-bold border ${
+                  isBridgeConfigured
+                    ? 'bg-emerald-500/10 text-emerald-400 border-emerald-500/20'
+                    : 'bg-amber-500/10 text-amber-400 border-amber-500/20'
+                }`}>
+                  {isBridgeConfigured ? 'Live D1 Bridge' : 'Bridge Not Configured'}
                 </span>
               </h2>
               <p className="text-xs text-slate-400 line-clamp-1 sm:line-clamp-none">Push realized auction net profits to your household budget</p>
@@ -210,8 +218,9 @@ export function FinanceSyncModal({ isOpen, onClose }) {
                   <button
                     type="button"
                     onClick={handleSync}
-                    disabled={syncing}
-                    className="px-5 py-2 rounded-xl text-xs font-black text-slate-950 bg-gradient-to-r from-amber-400 to-emerald-400 hover:from-amber-300 hover:to-emerald-300 shadow-lg shadow-emerald-500/20 flex items-center gap-1.5 transition-all disabled:opacity-50"
+                    disabled={syncing || loading || !isBridgeConfigured}
+                    title={isBridgeConfigured ? 'Push realized net profit to TechTrek Finance' : 'Finance Bridge is not configured'}
+                    className="px-5 py-2 rounded-xl text-xs font-black text-slate-950 bg-gradient-to-r from-amber-400 to-emerald-400 hover:from-amber-300 hover:to-emerald-300 shadow-lg shadow-emerald-500/20 flex items-center gap-1.5 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     {syncing ? (
                       <>

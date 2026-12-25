@@ -9,6 +9,7 @@
 // are only invoked at call time, never during module evaluation.
 import { normalizeSaleInput, upsertSale } from './sales.js';
 import { DEFAULT_PLATFORM_FEE_PCT, DEFAULT_PLATFORM_FLAT_FEE } from './constants.js';
+import { filterCompOutliers } from './pricingComps.js';
 
 // LOW-5: Shared currency rounding helper. Centralizes floating-point rounding. Candidate for future integer-cents migration.
 //
@@ -363,8 +364,8 @@ export function computeManualAvg(c1, c2, c3) {
     .filter(v => v !== null && v !== undefined && v !== '' && !isNaN(Number(v)) && Number(v) > 0)
     .map(Number);
   if (vals.length === 0) return null;
-  const sum = vals.reduce((a, b) => a + b, 0);
-  return round2(sum / vals.length);
+  const filtered = filterCompOutliers(vals);
+  return filtered.avg != null ? round2(filtered.avg) : null;
 }
 
 /**
@@ -421,11 +422,11 @@ export function cleanItemName(title) {
   cleaned = cleaned.replace(/(?:\s*\$?\d+(?:,\d{3})*(?:\.\d{2})?){1,4}\s*$/gi, '');
 
   // 2. Strip trailing orphaned prepositions/connectors left behind e.g. "Box of", "Jersey for", "-"
-  cleaned = cleaned.replace(/\s+(?:of|for|at|with|and|[-–—:])\s*$/gi, '');
+  cleaned = cleaned.replace(/\s+(?:of|for|at|with|and|[-\u2013\u2014:])\s*$/gi, '');
 
   // 3. Strip leading Item # or Lot # prefixes e.g. "Item #3931984", "Lot #1234", "3931984 - ", "#3931984"
-  cleaned = cleaned.replace(/^(?:item\s*#?|lot\s*#?|#)\s*\d{4,12}(?:\s*[-–—:]\s*|\s+)?/gi, '');
-  cleaned = cleaned.replace(/^\d{5,12}\s*[-–—:]\s*/g, '');
+  cleaned = cleaned.replace(/^(?:item\s*#?|lot\s*#?|#)\s*\d{4,12}(?:\s*[-\u2013\u2014:]\s*|\s+)?/gi, '');
+  cleaned = cleaned.replace(/^\d{5,12}\s*[-\u2013\u2014:]\s*/g, '');
   cleaned = cleaned.replace(/^\d{5,12}\s+(?=[A-Za-z])/g, '');
 
   // 4. Strip standalone non-year 5-12 digit numbers trailing at the end (unless 4-digit year like 1996, 2024)
@@ -439,8 +440,8 @@ export function cleanAthleteName(athlete) {
   let cleaned = athlete.trim();
 
   // Strip leading Item #, Lot #, or standalone 4-12 digit numbers (e.g. "3931984 Raul Rosas Jr." -> "Raul Rosas Jr.")
-  cleaned = cleaned.replace(/^(?:item\s*#?|lot\s*#?|#)\s*\d{4,12}(?:\s*[-–—:]\s*|\s+)?/gi, '');
-  cleaned = cleaned.replace(/^\d{5,12}\s*[-–—:]\s*/g, '');
+  cleaned = cleaned.replace(/^(?:item\s*#?|lot\s*#?|#)\s*\d{4,12}(?:\s*[-\u2013\u2014:]\s*|\s+)?/gi, '');
+  cleaned = cleaned.replace(/^\d{5,12}\s*[-\u2013\u2014:]\s*/g, '');
   cleaned = cleaned.replace(/^\d{5,12}\s+/g, '');
 
   return cleaned.trim() || athlete.trim();
@@ -469,8 +470,8 @@ export function cleanItemDescription(itemName, athletePerson, authenticator) {
   desc = desc.replace(/\b\((?:JSA|Beckett|BAS|BGS|PSA|ACOA|SGC|CGC|Fanatics|Upper Deck|UDA|Tristar|Steiner|Schwartz)\)/gi, '');
   desc = desc.replace(/\b(?:COA|LOA)\b/gi, '');
 
-  desc = desc.replace(/^[\s\-–—:]+/g, '');
-  desc = desc.replace(/[\s\-–—:]+$/g, '');
+  desc = desc.replace(/^[\s\-\u2013\u2014:]+/g, '');
+  desc = desc.replace(/[\s\-\u2013\u2014:]+$/g, '');
 
   return desc.replace(/\s+/g, ' ').trim() || cleanItemName(itemName);
 }

@@ -12,11 +12,13 @@ import {
 } from '../../utils/syncPreview.js';
 import {
   SNAPSHOT_FIELDS,
+  PUSH_SUPPORTED_SNAPSHOT_FIELDS,
   compareThreeWay,
   buildEstablishBaselineStatement,
   buildAdvanceBaselineStatement,
   isValidSnapshotField
 } from '../../utils/syncSnapshot.js';
+import { runAttentionDetection } from '../../utils/attentionEngine.js';
 import { toIsoUtc, parseUtcDate } from '../../../src/utils/dateFormat.js';
 
 /**
@@ -215,7 +217,7 @@ export async function executeReconcileInventory(env, userId, options = {}) {
     query += ` AND id IN (${itemIdFilter.map(() => '?').join(',')})`;
     binds.push(...itemIdFilter);
   }
-  query += ' ORDER BY updated_at DESC LIMIT 200';
+  query += ' ORDER BY updated_at DESC, id ASC LIMIT 200';
 
   const items = (await env.DB.prepare(query).bind(...binds).all())?.results || [];
   const runId = `rec_${crypto.randomUUID()}`;
@@ -223,7 +225,11 @@ export async function executeReconcileInventory(env, userId, options = {}) {
 
   const canonicalPromise = options.preloadedCanonical
     ? Promise.resolve({ status: 'fulfilled', value: options.preloadedCanonical })
-    : fetchCanonicalInventorySnapshots(env, accessToken, { strict: true }).then(
+    : fetchCanonicalInventorySnapshots(env, accessToken, {
+      strict: true,
+      legacyFallbackCandidates: items,
+      userId
+    }).then(
       v => ({ status: 'fulfilled', value: v }),
       r => ({ status: 'rejected', reason: r })
     );
@@ -234,19 +240,34 @@ export async function executeReconcileInventory(env, userId, options = {}) {
       r => ({ status: 'rejected', reason: r })
     );
 
-  const [canonicalRes, ordersRes, snapshotsMap, listedCounts] = await Promise.all([
+  const [canonicalRes, ordersRes, snapshotsMap, listedCounts, recordedSalesRes] = await Promise.all([
     canonicalPromise,
     ordersPromise,
     loadSnapshotsMap(env.DB, userId),
-    getListedCountsBreakdown(env.DB, userId).catch(() => null)
+    getListedCountsBreakdown(env.DB, userId).catch(() => null),
+    env.DB.prepare(
+      'SELECT ebay_order_id FROM auction_sales WHERE user_id = ? AND ebay_order_id IS NOT NULL'
+    ).bind(userId).all().catch(() => ({ results: [] }))
   ]);
 
   const canonical = canonicalRes.status === 'fulfilled' ? canonicalRes.value : null;
   const recentOrders = ordersRes.status === 'fulfilled' ? ordersRes.value : [];
+  const ordersFetchError = ordersRes.status === 'rejected'
+    ? (ordersRes.reason?.message || 'Failed to read recent eBay orders')
+    : null;
+  const recordedOrderIds = new Set(
+    (recordedSalesRes?.results || [])
+      .map(r => String(r?.ebay_order_id || '').trim())
+      .filter(Boolean)
+  );
   const subrequestCount = (options.preloadedCanonical ? 0 : (tokenSubreq + Number(canonical?.stats?.subrequests || 28)))
     + (options.preloadedOrders ? 0 : 1);
     const orderByListingId = new Map();
     for (const o of recentOrders) {
+      const orderIdStr = String(o?.orderId || '').trim();
+      const cancelState = String(o?.cancelStatus?.cancelState || o?.cancelState || '').trim().toUpperCase();
+      if (cancelState && cancelState !== 'NONE_REQUESTED') continue;
+      if (orderIdStr && recordedOrderIds.has(orderIdStr)) continue;
       for (const li of (o.lineItems || [])) {
         if (li.legacyItemId) orderByListingId.set(String(li.legacyItemId).trim(), o);
         if (li.itemId) orderByListingId.set(String(li.itemId).trim(), o);
@@ -363,6 +384,85 @@ export async function executeReconcileInventory(env, userId, options = {}) {
                 outcome = 'conflict';
               } else {
                 outcome = threeWay.outcome;
+
+                // Keep queue classification in lockstep with SyncDiffModal:
+                // 1. If threeWay says push_available ONLY due to non-pushable fields (e.g. condition, category_id,
+                //    cert_number, authenticator), route those fields to pull_fields so Push Diff is never empty.
+                if (fieldSummary && Array.isArray(fieldSummary.push_fields) && fieldSummary.push_fields.length > 0) {
+                  const keptPush = [];
+                  const reroutedToPull = [];
+                  for (const pf of fieldSummary.push_fields) {
+                    if (PUSH_SUPPORTED_SNAPSHOT_FIELDS.has(pf)) keptPush.push(pf);
+                    else reroutedToPull.push(pf);
+                  }
+                  if (reroutedToPull.length > 0) {
+                    fieldSummary.push_fields = keptPush;
+                    for (const rf of reroutedToPull) {
+                      if (!fieldSummary.pull_fields.includes(rf)) fieldSummary.pull_fields.push(rf);
+                    }
+                    if (outcome === 'push_available' && keptPush.length === 0) {
+                      outcome = 'pull_available';
+                    }
+                  }
+                }
+
+                // 2. Promote undismissed normalized live diffs out of no_changes ONLY when
+                //    `compareThreeWay` did NOT intentionally keep them unchanged due to an
+                //    established baseline with zero movement on either side.
+                //    Only promote when `preview.changed_fields` has an actionable pushable
+                //    or pullable diff AND the item has no baseline hash recorded for it, OR
+                //    when `live_diff_fields` specifically flags a non-empty Outpost value on
+                //    a push-supported field (like Photos / image_urls) that differs from eBay.
+                if (outcome === 'no_changes' && fieldSummary) {
+                  const obParsed = (() => {
+                    try {
+                      const p = JSON.parse(snapshotRow?.outpost_snapshot_json || '{}');
+                      return p && typeof p === 'object' ? p : {};
+                    } catch (_) { return {}; }
+                  })();
+                  const dismissedMap = (obParsed._dismissed_fields && typeof obParsed._dismissed_fields === 'object' && !Array.isArray(obParsed._dismissed_fields))
+                    ? obParsed._dismissed_fields
+                    : {};
+                  const threeWayByField = new Map((threeWay.fields || []).map(f => [f.field, f]));
+                  const candidateDiffs = new Set(
+                    Array.isArray(fieldSummary.live_diff_fields) ? fieldSummary.live_diff_fields : []
+                  );
+
+                  const hasOutpostValue = (fName) => {
+                    const v = outpostState?.[fName];
+                    if (v === null || v === undefined || v === '') return false;
+                    if (Array.isArray(v)) return v.length > 0;
+                    if (typeof v === 'object') return Object.keys(v).length > 0;
+                    return true;
+                  };
+
+                  for (const fName of candidateDiffs) {
+                    if (fieldSummary.conflict_fields.includes(fName) ||
+                        fieldSummary.pull_fields.includes(fName) ||
+                        fieldSummary.push_fields.includes(fName)) {
+                      continue;
+                    }
+                    const tRow = threeWayByField.get(fName);
+                    const dm = dismissedMap[fName];
+                    if (dm && tRow && dm.outpost_hash === tRow.outpost_hash && dm.ebay_hash === tRow.ebay_hash) {
+                      continue;
+                    }
+                    // Preserve legitimate baseline-acknowledged representation differences on
+                    // title/description/aspects/category_id/cert_number/authenticator; promote
+                    // actionable photo diffs (image_urls) when Outpost has non-empty local photos.
+                    if (fName === 'image_urls' && hasOutpostValue('image_urls')) {
+                      fieldSummary.push_fields.push(fName);
+                    } else if (fName === 'current_list_price' || fName === 'quantity') {
+                      if (PUSH_SUPPORTED_SNAPSHOT_FIELDS.has(fName) && hasOutpostValue(fName)) {
+                        fieldSummary.push_fields.push(fName);
+                      } else {
+                        fieldSummary.pull_fields.push(fName);
+                      }
+                    }
+                  }
+                  if (fieldSummary.pull_fields.length > 0) outcome = 'pull_available';
+                  else if (fieldSummary.push_fields.length > 0) outcome = 'push_available';
+                }
               }
 
               diffPayload = {
@@ -451,7 +551,8 @@ export async function executeReconcileInventory(env, userId, options = {}) {
         operation_id: operationId,
         deep: deepCheck,
         fetch_stats: canonical?.stats || null,
-        fetched_at: canonical?.fetchedAt || null
+        fetched_at: canonical?.fetchedAt || null,
+        ...(ordersFetchError ? { orders_fetch_error: ordersFetchError } : {})
       })
     );
 
@@ -459,6 +560,13 @@ export async function executeReconcileInventory(env, userId, options = {}) {
 
     const reconcileStatus = groups.error.length > 0 ? 'partial' : (groups.conflict.length > 0 ? 'conflict' : 'applied');
     await stampPipelineFreshness(env, userId, 'reconcile', reconcileStatus === 'partial' ? 'partial' : 'success').catch(() => {});
+
+    // Trigger zero-subrequest d1_only Attention refresh so cleared reconcile_conflict_or_error
+    // and reconcile_stale alerts auto-resolve immediately after a clean Reconcile run.
+    await runAttentionDetection(env, userId, {
+      trigger: 'post_reconcile',
+      mode: 'd1_only'
+    }).catch(() => {});
 
     await writeSyncAudit(env, {
       operation_id: operationId,
@@ -848,7 +956,15 @@ export async function onRequestDismissFields(context) {
       ebayValue: ebayState[field]
     }));
 
-    const advanceStmt = await buildAdvanceBaselineStatement(env.DB, payload.userId, item, updates, operationId);
+    const advanceStmt = await buildAdvanceBaselineStatement(
+      env.DB,
+      payload.userId,
+      item,
+      updates,
+      operationId,
+      null,
+      { markDismissed: true }
+    );
     if (!advanceStmt) {
       return ok({ success: false, code: 'BASELINE_MISSING', error: 'Baseline could not be advanced.' }, 409);
     }
@@ -986,12 +1102,43 @@ export async function onRequestGetLatest(context) {
     const payload = await requireAuth(request, env);
     if (!env.DB) return err('Database not available', 500);
 
-    const run = await env.DB.prepare(`
+    const url = new URL(request.url);
+    const requestedRunId = String(url.searchParams.get('run_id') || '').trim();
+    if (requestedRunId && !/^rec_[a-zA-Z0-9_-]{3,80}$/.test(requestedRunId)) {
+      return err('Invalid run_id format', 400);
+    }
+
+    const latestRun = await env.DB.prepare(`
       SELECT * FROM sync_reconcile_runs
       WHERE user_id = ?
       ORDER BY started_at DESC, rowid DESC
       LIMIT 1
     `).bind(payload.userId).first();
+
+    let run = latestRun;
+    if (requestedRunId) {
+      if (latestRun && latestRun.id === requestedRunId) {
+        run = latestRun;
+      } else {
+        run = await env.DB.prepare(`
+          SELECT * FROM sync_reconcile_runs
+          WHERE id = ? AND user_id = ?
+          LIMIT 1
+        `).bind(requestedRunId, payload.userId).first();
+        if (!run) {
+          return err('Reconcile run not found', 404);
+        }
+      }
+    }
+
+    const isHistoricalRun = Boolean(latestRun && run && latestRun.id !== run.id);
+    const supersededBy = isHistoricalRun ? {
+      id: latestRun.id,
+      completed_at: toIsoUtc(latestRun.completed_at || latestRun.started_at),
+      conflict_count: Number(latestRun.conflict_count || 0),
+      error_count: Number(latestRun.error_count || 0),
+      conflicts_resolved: Number(latestRun.conflict_count || 0) === 0 && Number(latestRun.error_count || 0) === 0
+    } : null;
 
     const listedCounts = await getListedCountsBreakdown(env.DB, payload.userId).catch(() => null);
 
@@ -999,6 +1146,9 @@ export async function onRequestGetLatest(context) {
       return ok({
         success: true,
         run: null,
+        is_historical_run: false,
+        latest_run_id: null,
+        superseded_by: null,
         run_age_seconds: null,
         stale: false,
         last_applied_at: null,
@@ -1047,8 +1197,11 @@ export async function onRequestGetLatest(context) {
     return ok({
       success: true,
       run: normRun,
+      is_historical_run: isHistoricalRun,
+      latest_run_id: latestRun?.id || normRun.id,
+      superseded_by: supersededBy,
       run_age_seconds: runAgeSeconds,
-      stale,
+      stale: isHistoricalRun ? false : stale,
       last_applied_at: lastAppliedIso,
       last_applied_operation_id: lastApplied?.operation_id || null,
       last_applied_operation: lastApplied?.operation || null,

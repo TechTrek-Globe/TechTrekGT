@@ -1904,3 +1904,32 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
   - `functions/api/ebay/reconcile-inventory.js`: exported `supersedeReconcileItemAfterApply` using static `?` bindings to clear applied fields from `field_summary_json`, recompute `outcome` / `apply_status`, and recalculate `sync_reconcile_runs` counts; wired `onRequestUpdateItemStatus` to it.
   - `functions/api/ebay/sync-apply.js`: advances converged `no_changes` pull baselines and invokes `supersedeReconcileItemAfterApply` on pull (`no_changes` / `applied`) and push completion.
   - `src/components/sync/ReconcileQueueModal.jsx`: forwards `applied_fields` and surfaces `res.message` banner on apply.
+
+## MUSE Audit Tranche 1 Fixes (#1, #2, #3, #4, #9) [ACTION ID: AUDIT-T1]
+
+### Defect #1: Reconcile Determinism & Condition Synonym Normalization
+- Expanded `EXACT_LABEL_BY_TEXT` and `resolveEbayConditionId` in `functions/utils/ebayConditionPolicy.js` to map `New with tags` / `Brand New` / `NWT` / `NIB` / `Factory Sealed` -> `1000` (`NEW`), `New without tags` / `New without box` / `New other (see details)` / `NWOT` / `Open box` -> `1500` (`NEW_OTHER`), `New with defects` -> `1750` (`NEW_WITH_DEFECTS`), `Refurbished` variants -> `2500` (`REFURBISHED`), and `Pre-owned` / `Used` -> `3000` (`USED_GOOD`).
+- Exported `normalizeConditionForSnapshot`, `valuesEqualNormalized`, and `PUSH_SUPPORTED_SNAPSHOT_FIELDS` in `functions/utils/syncSnapshot.js` so `buildPullPreview`, `buildPushPreview`, and `sync-apply` match Reconcile normalization identically.
+- Added bounded 429/503 retries (up to 2 retries, `AbortSignal.timeout(15000)`) in `ebayRestGetJson` and deterministic SKU + offer sorting in `fetchCanonicalInventorySnapshots` (`functions/api/ebay/tokenHelper.js`).
+- In `functions/api/ebay/reconcile-inventory.js`: passed `legacyFallbackCandidates: items, userId`, added `, id ASC` tie-breaker, excluded canceled and already-recorded orders from `orderByListingId`, recorded `orders_fetch_error` in `summary_json`, persisted `_dismissed_fields` hash maps on dismiss (zero schema change), rerouted non-pushable fields out of `push_fields`, and promoted undismissed normalized live diffs (`image_urls` / `current_list_price` / `quantity`) by pushability (`push_available` vs `pull_available`).
+
+### Defect #2: Push/Pull Diff Header Accuracy
+- Extended `buildConfirmSummary` and added client-safe `buildDynamicSyncHeaderSummary` in `functions/utils/syncModel.js`.
+- Updated `buildPushPreview` (`no_changes: changedFields.length === 0`) and `buildPullPreview` in `functions/utils/syncPreview.js` to expose `changed_count` and `selected_count`.
+- Updated `src/components/sync/SyncDiffModal.jsx` to render `buildDynamicSyncHeaderSummary` live on every checkbox toggle (including `Photos`), never displaying "No fields will change" when fields differ or are selected.
+
+### Defect #3: Comp Outlier Rejection & Floor / Negative-Margin Apply Guard
+- Exported `filterCompOutliers` (covering `n >= 2`, including `n = 3` leave-one-out rejection of `$8,585.85` alongside `$25` and `$71.99`) and `evaluateApplyPriceGuard` in `functions/utils/pricingComps.js`.
+- Wired outlier trimming into `parseBrowseSummaryItems`, `computeManualAvg` (`functions/utils/auction.js`), `computeCompsSummary` (`src/utils/ebayEnrichment.js`), `EditTabComps.jsx`, `EditItemModal.jsx`, and `PricingCard.jsx`.
+- Hard-blocked below-floor and negative-margin applies in `POST /api/comps` (HTTP `400` `PRICE_BELOW_FLOOR_OR_NEGATIVE_MARGIN`) and disabled Apply controls with explicit warnings across `EditTabComps.jsx`, `EditItemModal.jsx`, `PricingCard.jsx`, `LiveCompsMarginDrawer.jsx`, `MarketPositionCard.jsx`, and `ReviewPriceChangeModal.jsx`.
+
+### Defect #4: Attention Critical Stale Reconcile Run Link
+- Extended `GET /api/ebay/reconcile-runs/latest` to accept optional `?run_id=rec_...` (format validated, HTTP `400`/`404`) returning `is_historical_run`, `latest_run_id`, and `superseded_by` without adding new routes (`150` routes unchanged).
+- Added zero-subrequest `d1_only` Attention refresh after `executeReconcileInventory`.
+- Hydrated `superseded_info` read-only in `getAttentionQueue` (`functions/utils/attentionEngine.js`) and wired `AttentionView.jsx` + `ReconcileQueueModal.jsx` to open the exact cited run ID with conflict row highlight and a "Switch to Latest Run" banner.
+
+### Defect #9: Finance Bridge, VScout Copy, Poll Interval Bounds & Webhook Flood
+- Disabled `Push to Finance Bridge` and switched badge to amber `Bridge Not Configured` in `FinanceSyncModal.jsx` when `bridge_status !== 'connected'`; `POST /api/sync/finance` now returns HTTP `503` `BRIDGE_NOT_CONFIGURED`.
+- Removed plaintext VScout unlock password from `SettingsView.jsx` pairing copy.
+- Enforced Poll Interval bounds `5-600` (`MIN_SYNC_INTERVAL_M` / `MAX_SYNC_INTERVAL_M`) in `SettingsView.jsx` and `PUT /api/sync/settings` (HTTP `400` on invalid values like `5000`), switched `outpost_sync_settings` writes to differential `ON CONFLICT DO UPDATE` (preserving Migration 0030 freshness columns), and clamped legacy out-of-range intervals on `GET /api/sync/settings`.
+- Added structured JSON logging and 15m/60m `MARKETPLACE_ACCOUNT_DELETION` flood detection (`>= 10 / 15m` or `>= 20 / 60m`) in `functions/api/ebay/webhook.js`, `functions/api/ebay/webhook-status.js`, `src/components/WebhookStatusCard.jsx`, and Attention rule #51 (`webhook_account_deletion_flood`, D1-only, `+0` subrequests).

@@ -8,7 +8,7 @@
  * snapshot compare and NEVER create push_available.
  */
 
-import { canonicalizeJson, sha256Hex, canonicalizeSyncFieldName } from './syncModel.js';
+import { canonicalizeJson, sha256Hex, canonicalizeSyncFieldName, valuesEqual } from './syncModel.js';
 import { resolveInventoryConditionEnum } from './ebayConditionPolicy.js';
 
 /**
@@ -44,6 +44,19 @@ export const PUSHABLE_SNAPSHOT_FIELDS = new Set([
   'image_urls',
   'cert_number',
   'authenticator'
+]);
+
+/**
+ * Subset of snapshot fields that buildPushPreview and executePushWrite can push directly.
+ * Keeps Reconcile queue push_available routing aligned with Push Diff modal capabilities.
+ */
+export const PUSH_SUPPORTED_SNAPSHOT_FIELDS = new Set([
+  'title',
+  'description',
+  'aspects',
+  'current_list_price',
+  'quantity',
+  'image_urls'
 ]);
 
 const NAMED_HTML_ENTITIES = {
@@ -324,6 +337,13 @@ export function normalizePriceCents(raw) {
   return Math.round(num * 100);
 }
 
+/** Normalizes condition synonyms (e.g. "New with tags" vs "Brand New") to canonical Inventory enum. */
+export function normalizeConditionForSnapshot(raw) {
+  const s = raw == null ? '' : String(raw).trim();
+  if (!s) return null;
+  return resolveInventoryConditionEnum(null, s) || s.toUpperCase();
+}
+
 /** Normalizes a single snapshot field value to its canonical comparable representation. */
 export function normalizeSnapshotFieldValue(field, value) {
   const canon = canonicalizeSyncFieldName(field);
@@ -338,11 +358,8 @@ export function normalizeSnapshotFieldValue(field, value) {
       const s = value == null ? '' : String(value).trim();
       return s || null;
     }
-    case 'condition': {
-      const s = value == null ? '' : String(value).trim();
-      if (!s) return null;
-      return resolveInventoryConditionEnum(null, s) || s.toUpperCase();
-    }
+    case 'condition':
+      return normalizeConditionForSnapshot(value);
     case 'current_list_price':
       return normalizePriceCents(value);
     case 'quantity': {
@@ -371,6 +388,21 @@ export function getHashPayloadForField(field, normalizedValue) {
     return { cover: normalizedValue.cover || null, set: normalizedValue.set || [] };
   }
   return normalizedValue;
+}
+
+/**
+ * Compares two values using snapshot normalization for SNAPSHOT_FIELDS so condition synonyms,
+ * HTML whitespace/entities, aspect key aliases, authenticator aliases, EPS photo URL variants,
+ * and listing_status vocabulary match identically across Reconcile and Pull/Push Diff modals.
+ */
+export function valuesEqualNormalized(field, a, b) {
+  const canon = canonicalizeSyncFieldName(field);
+  if (SNAPSHOT_FIELDS.includes(canon)) {
+    const normA = getHashPayloadForField(canon, normalizeSnapshotFieldValue(canon, a));
+    const normB = getHashPayloadForField(canon, normalizeSnapshotFieldValue(canon, b));
+    return canonicalizeJson(normA) === canonicalizeJson(normB);
+  }
+  return valuesEqual(a, b);
 }
 
 /** Computes normalized snapshot values and per-field SHA-256 hashes for one side. */
@@ -460,7 +492,8 @@ export async function compareThreeWay(snapshotRow, item, outpostState, ebayState
         conflict_fields: [],
         unchanged_fields: [],
         converged_fields: [],
-        reordered_only_fields: []
+        reordered_only_fields: [],
+        live_diff_fields: []
       },
       has_converged_fields: false
     };
@@ -470,6 +503,9 @@ export async function compareThreeWay(snapshotRow, item, outpostState, ebayState
   const ebSnap = safeParseJson(snapshotRow.ebay_snapshot_json, {});
   const obHashes = safeParseJson(snapshotRow.outpost_field_hashes_json, {});
   const ebHashes = safeParseJson(snapshotRow.ebay_field_hashes_json, {});
+  const dismissedMap = (obSnap._dismissed_fields && typeof obSnap._dismissed_fields === 'object' && !Array.isArray(obSnap._dismissed_fields))
+    ? obSnap._dismissed_fields
+    : {};
 
   const [curOutpost, curEbay] = await Promise.all([
     buildSideSnapshot(outpostState),
@@ -483,6 +519,7 @@ export async function compareThreeWay(snapshotRow, item, outpostState, ebayState
   const unchangedFields = [];
   const convergedFields = [];
   const reorderedOnlyFields = [];
+  const liveDiffFields = [];
 
   for (const field of SNAPSHOT_FIELDS) {
     const oHash = curOutpost.fieldHashes[field];
@@ -495,6 +532,14 @@ export async function compareThreeWay(snapshotRow, item, outpostState, ebayState
     let fieldOutcome = 'no_changes';
     let converged = false;
     let meta = null;
+
+    if (!oMoved && !eMoved && oHash !== eHash) {
+      const dm = dismissedMap[field];
+      const isDismissedMatch = Boolean(dm && dm.outpost_hash === oHash && dm.ebay_hash === eHash);
+      if (!isDismissedMatch) {
+        liveDiffFields.push(field);
+      }
+    }
 
     if (field === 'image_urls') {
       const oPhotoMeta = describePhotoDiff(obSnap[field], curOutpost.snapshot[field]);
@@ -565,7 +610,8 @@ export async function compareThreeWay(snapshotRow, item, outpostState, ebayState
       conflict_fields: conflictFields,
       unchanged_fields: unchangedFields,
       converged_fields: convergedFields,
-      reordered_only_fields: reorderedOnlyFields
+      reordered_only_fields: reorderedOnlyFields,
+      live_diff_fields: liveDiffFields
     },
     has_converged_fields: convergedFields.length > 0
   };
@@ -650,7 +696,7 @@ export async function buildEstablishBaselineStatement(db, userId, item, outpostS
  * @param {string|null} operationId
  * @returns {Promise<object|null>} Prepared D1 statement or null if no existing valid row
  */
-export async function buildAdvanceBaselineStatement(db, userId, item, fieldUpdates = [], operationId = null, fetchMeta = null) {
+export async function buildAdvanceBaselineStatement(db, userId, item, fieldUpdates = [], operationId = null, fetchMeta = null, options = null) {
   if (!db || !userId || !item?.id || !Array.isArray(fieldUpdates) || fieldUpdates.length === 0) return null;
   let existing = null;
   try {
@@ -669,6 +715,10 @@ export async function buildAdvanceBaselineStatement(db, userId, item, fieldUpdat
   const ebSnap = safeParseJson(existing.ebay_snapshot_json, {});
   const obHashes = safeParseJson(existing.outpost_field_hashes_json, {});
   const ebHashes = safeParseJson(existing.ebay_field_hashes_json, {});
+  const markDismissed = Boolean(options && options.markDismissed);
+  if (markDismissed && (!obSnap._dismissed_fields || typeof obSnap._dismissed_fields !== 'object' || Array.isArray(obSnap._dismissed_fields))) {
+    obSnap._dismissed_fields = {};
+  }
   let touched = 0;
 
   for (const upd of fieldUpdates) {
@@ -686,6 +736,14 @@ export async function buildAdvanceBaselineStatement(db, userId, item, fieldUpdat
       const eNorm = normalizeSnapshotFieldValue(field, upd.ebayValue);
       ebSnap[field] = eNorm;
       ebHashes[field] = await sha256Hex(getHashPayloadForField(field, eNorm));
+    }
+    if (markDismissed) {
+      obSnap._dismissed_fields[field] = {
+        outpost_hash: obHashes[field],
+        ebay_hash: ebHashes[field]
+      };
+    } else if (obSnap._dismissed_fields && obSnap._dismissed_fields[field]) {
+      delete obSnap._dismissed_fields[field];
     }
     touched++;
   }

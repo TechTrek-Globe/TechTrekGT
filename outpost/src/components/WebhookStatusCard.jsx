@@ -78,6 +78,20 @@ export function WebhookStatusCard() {
 
       {!error && statusData && (
         <>
+          {statusData.anomaly_alert?.active && (
+            <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-xs text-amber-100 flex items-start gap-2" role="alert">
+              <AlertTriangle className="w-4 h-4 text-amber-300 flex-shrink-0 mt-0.5" />
+              <div className="min-w-0 space-y-0.5">
+                <div className="font-bold text-amber-200">
+                  High {statusData.anomaly_alert.topic} Volume ({statusData.anomaly_alert.count_15m}/15m, {statusData.anomaly_alert.count_60m}/60m)
+                </div>
+                <div className="text-[11px] text-amber-100/90 break-words">
+                  {statusData.anomaly_alert.message}
+                </div>
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-semibold ${
               config.webhook_secret_configured

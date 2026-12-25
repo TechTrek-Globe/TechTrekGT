@@ -89,6 +89,153 @@ export function computeCompStats(values) {
   };
 }
 
+/**
+ * Rejects extreme outlier comps across all sample sizes (including n = 2, 3, 4)
+ * so listings like $8,585.85 cannot skew Avg/Median/Target alongside $25 and $71.99.
+ */
+export function filterCompOutliers(values) {
+  const indexed = (Array.isArray(values) ? values : [])
+    .map((v, idx) => ({ idx, val: Number(v) }))
+    .filter(entry => Number.isFinite(entry.val) && entry.val > 0);
+
+  if (indexed.length <= 1) {
+    const validValues = indexed.map(e => e.val);
+    return {
+      validValues,
+      excludedValues: [],
+      validIndices: indexed.map(e => e.idx),
+      excludedIndices: [],
+      avg: validValues.length === 1 ? round2(validValues[0]) : null,
+      median: validValues.length === 1 ? round2(validValues[0]) : null
+    };
+  }
+
+  const sortedVals = indexed.map(e => e.val).sort((a, b) => a - b);
+  const fullMedian = computePercentile(sortedVals, 0.5);
+  const minVal = sortedVals[0];
+  const maxVal = sortedVals[sortedVals.length - 1];
+  const excludedSet = new Set();
+
+  if (indexed.length >= 5) {
+    const q1 = computePercentile(sortedVals, 0.25);
+    const q3 = computePercentile(sortedVals, 0.75);
+    const iqr = q3 - q1;
+    const lowFence = q1 - 1.5 * iqr;
+    const highFence = q3 + 1.5 * iqr;
+    for (const entry of indexed) {
+      const outsideIqr = entry.val < lowFence || entry.val > highFence;
+      const outsideRatio = fullMedian > 0 && (entry.val > fullMedian * 5 || entry.val < fullMedian * 0.15);
+      if (outsideIqr || outsideRatio) {
+        excludedSet.add(entry.idx);
+      }
+    }
+  } else if (indexed.length === 3 || indexed.length === 4) {
+    // Use leave-one-out median: only flag values that are far above (>4x) or
+    // far below (<0.2x when remaining spread is tight, never dropping the lower
+    // anchor of a [25, 71.99, 8585.85] set because 8585.85 inflates the other median).
+    for (const entry of indexed) {
+      const others = indexed
+        .filter(o => o.idx !== entry.idx)
+        .map(o => o.val)
+        .sort((a, b) => a - b);
+      const otherMed = computePercentile(others, 0.5);
+      if (otherMed > 0 && entry.val > otherMed * 4) {
+        excludedSet.add(entry.idx);
+      }
+    }
+    const remaining = indexed.filter(e => !excludedSet.has(e.idx));
+    if (remaining.length >= 3) {
+      const remSorted = remaining.map(e => e.val).sort((a, b) => a - b);
+      const remMed = computePercentile(remSorted, 0.5);
+      for (const entry of remaining) {
+        if (remMed > 0 && entry.val < remMed * 0.2) {
+          excludedSet.add(entry.idx);
+        }
+      }
+    }
+  } else if (indexed.length === 2) {
+    if (minVal > 0 && (maxVal / minVal >= 10)) {
+      const highEntry = indexed[0].val >= indexed[1].val ? indexed[0] : indexed[1];
+      excludedSet.add(highEntry.idx);
+    }
+  }
+
+  // Safety: never exclude every comp; keep the one closest to the median.
+  if (excludedSet.size >= indexed.length) {
+    let best = indexed[0];
+    let bestDist = Math.abs(indexed[0].val - fullMedian);
+    for (const entry of indexed) {
+      const d = Math.abs(entry.val - fullMedian);
+      if (d < bestDist) {
+        best = entry;
+        bestDist = d;
+      }
+    }
+    excludedSet.delete(best.idx);
+  }
+
+  const validEntries = indexed.filter(e => !excludedSet.has(e.idx));
+  const excludedEntries = indexed.filter(e => excludedSet.has(e.idx));
+  const validValues = validEntries.map(e => e.val);
+  const sortedValid = [...validValues].sort((a, b) => a - b);
+  const avg = validValues.length > 0
+    ? round2(validValues.reduce((s, v) => s + v, 0) / validValues.length)
+    : null;
+  const median = sortedValid.length > 0 ? computePercentile(sortedValid, 0.5) : null;
+
+  return {
+    validValues,
+    excludedValues: excludedEntries.map(e => e.val),
+    validIndices: validEntries.map(e => e.idx),
+    excludedIndices: excludedEntries.map(e => e.idx),
+    avg,
+    median
+  };
+}
+
+/**
+ * Evaluates whether applying a target/suggested list price violates the item floor
+ * or produces negative net profit / margin. Shared between Worker API and React UI.
+ */
+export function evaluateApplyPriceGuard({ targetPrice, item = {}, minSellPrice = null } = {}) {
+  const price = Number(targetPrice);
+  const validPrice = Number.isFinite(price) && price > 0;
+  const breakdown = validPrice ? computeFeeBreakdown({ ...(item || {}), sellPrice: price }) : null;
+  const explicitFloor = resolveItemEffectiveFloor(item) || 0;
+  const paramFloor = Number(minSellPrice);
+  const safeParamFloor = Number.isFinite(paramFloor) && paramFloor > 0 ? paramFloor : 0;
+  const computedFloor = Number(breakdown?.breakEvenFloor || 0);
+  const effectiveFloor = round2(Math.max(explicitFloor, safeParamFloor, Number.isFinite(computedFloor) && computedFloor > 0 ? computedFloor : 0));
+
+  const netProfit = breakdown ? round2(Number(breakdown.netProfit || 0)) : null;
+  const marginPct = breakdown ? round2(Number(breakdown.marginPct || 0)) : null;
+  const belowFloor = validPrice && effectiveFloor > 0 && price < effectiveFloor;
+  const negativeMargin = Boolean(breakdown && (netProfit < 0 || marginPct < 0));
+  const blocked = !validPrice || belowFloor || negativeMargin;
+
+  let warningMessage = null;
+  if (!validPrice) {
+    warningMessage = 'Enter a valid price greater than $0.00 before applying.';
+  } else if (belowFloor && negativeMargin) {
+    warningMessage = `Blocked: $${price.toFixed(2)} is below item floor ($${effectiveFloor.toFixed(2)}) and projects negative profit ($${netProfit.toFixed(2)}, ${marginPct.toFixed(1)}% margin).`;
+  } else if (belowFloor) {
+    warningMessage = `Blocked: $${price.toFixed(2)} is below item floor ($${effectiveFloor.toFixed(2)}). Projected profit: $${(netProfit ?? 0).toFixed(2)} (${(marginPct ?? 0).toFixed(1)}% margin).`;
+  } else if (negativeMargin) {
+    warningMessage = `Blocked: $${price.toFixed(2)} projects negative profit ($${netProfit.toFixed(2)}, ${marginPct.toFixed(1)}% margin).`;
+  }
+
+  return {
+    allowed: !blocked,
+    blocked,
+    belowFloor,
+    negativeMargin,
+    effectiveFloor: effectiveFloor > 0 ? effectiveFloor : null,
+    netProfit,
+    marginPct,
+    warningMessage
+  };
+}
+
 export function computeConfidence(validCount) {
   const n = Number(validCount) || 0;
   if (n >= 10) return 'high';
@@ -216,22 +363,18 @@ export function parseBrowseSummaryItems(rawItems, options = {}) {
     };
   });
 
-  // IQR outlier post-pass on currently valid comps (requires >= 5 valid rows)
+  // Outlier post-pass on currently valid comps (runs for n >= 2 so small sets reject extremes)
   const preValid = entries.filter(e => e.is_valid === 1 && e.landed_cost > 0);
-  if (preValid.length >= 5) {
-    const sortedLanded = preValid.map(e => e.landed_cost).sort((a, b) => a - b);
-    const q1 = computePercentile(sortedLanded, 0.25);
-    const q3 = computePercentile(sortedLanded, 0.75);
-    const iqr = q3 - q1;
-    const lowFence = q1 - 1.5 * iqr;
-    const highFence = q3 + 1.5 * iqr;
-    for (const e of preValid) {
-      if (e.landed_cost < lowFence || e.landed_cost > highFence) {
+  if (preValid.length >= 2) {
+    const filtered = filterCompOutliers(preValid.map(e => e.landed_cost));
+    const excludedSet = new Set(filtered.excludedIndices);
+    preValid.forEach((e, idx) => {
+      if (excludedSet.has(idx)) {
         e.is_valid = 0;
         e.exclusion_reason = 'outlier';
         e.notes = 'excluded:outlier';
       }
-    }
+    });
   }
 
   const finalValidLanded = entries
@@ -364,12 +507,16 @@ export function evaluatePricingGuidance({
     ? computeFeeBreakdown({ ...item, sellPrice: suggestedPrice, buyer_shipping_cost: buyerShipping })
     : null;
 
+  const suggestedGuard = suggestedPrice != null && suggestedPrice > 0
+    ? evaluateApplyPriceGuard({ targetPrice: suggestedPrice, item: { ...item, buyer_shipping_cost: buyerShipping }, minSellPrice: floor })
+    : null;
   const canReprice = Boolean(
     !repriceLocked &&
     item?.status === 'Listed' &&
     suggestedPrice != null &&
     itemPrice > 0 &&
-    Math.abs(suggestedPrice - itemPrice) >= 0.01
+    Math.abs(suggestedPrice - itemPrice) >= 0.01 &&
+    (!suggestedGuard || !suggestedGuard.blocked)
   );
 
   return {

@@ -25,6 +25,10 @@ import {
   parseEbaySignatureHeader,
   verifyEbayAsymmetricSignature
 } from '../../utils/ebayWebhookCrypto.js';
+import {
+  WEBHOOK_DELETION_FLOOD_WINDOW_MINUTES,
+  WEBHOOK_DELETION_FLOOD_THRESHOLD_15M
+} from '../../utils/constants.js';
 
 export const WEBHOOK_MAX_AGE_MS = 15 * 60 * 1000;
 export const WEBHOOK_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
@@ -835,6 +839,46 @@ export async function onRequestPost(context) {
       }
     } catch (e) {
       console.error('[ebayWebhook] failed to log event to ebay_webhook_events:', e?.message || e);
+    }
+  }
+
+  // 7.1 Structured logging & anomaly detection for MARKETPLACE_ACCOUNT_DELETION volume (zero secrets/PII)
+  if (eventType === 'MARKETPLACE_ACCOUNT_DELETION') {
+    console.warn(JSON.stringify({
+      event: 'webhook_account_deletion',
+      topic: eventType,
+      delivery_id: deliveryId,
+      is_test: isAccountDeletionTest,
+      is_duplicate: isDuplicate,
+      verification_status: 'verified',
+      api_version: apiVersionLabel
+    }));
+
+    if (env?.DB) {
+      try {
+        const floodRow = await env.DB.prepare(`
+          SELECT COUNT(*) AS count_15m
+          FROM webhook_events
+          WHERE provider = 'ebay'
+            AND topic = 'MARKETPLACE_ACCOUNT_DELETION'
+            AND received_at >= datetime('now', '-15 minutes')
+        `).first();
+        const count15m = Number(floodRow?.count_15m || 0);
+        if (count15m >= WEBHOOK_DELETION_FLOOD_THRESHOLD_15M) {
+          console.warn(JSON.stringify({
+            event: 'webhook_anomaly_flood',
+            topic: 'MARKETPLACE_ACCOUNT_DELETION',
+            window_minutes: WEBHOOK_DELETION_FLOOD_WINDOW_MINUTES,
+            count_15m: count15m,
+            rate_per_min: Math.round((count15m / WEBHOOK_DELETION_FLOOD_WINDOW_MINUTES) * 100) / 100,
+            threshold_15m: WEBHOOK_DELETION_FLOOD_THRESHOLD_15M
+          }));
+        }
+      } catch (floodErr) {
+        if (!isNoSuchTableError(floodErr)) {
+          console.warn('[ebayWebhook] flood check skipped:', floodErr?.message || floodErr);
+        }
+      }
     }
   }
 

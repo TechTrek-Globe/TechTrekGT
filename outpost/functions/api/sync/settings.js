@@ -1,6 +1,7 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { ensureSyncHistoryTable, readPipelineFreshness } from '../../utils/syncLogger.js';
 import { getListedCountsBreakdown } from '../ebay/reconcile-inventory.js';
+import { MIN_SYNC_INTERVAL_M, MAX_SYNC_INTERVAL_M } from '../../utils/constants.js';
 
 const DEFAULTS = {
   ebay_auto_sync: 0,
@@ -15,10 +16,29 @@ const DEFAULTS = {
   last_vscout_sync_error: null
 };
 
+export function validateSyncIntervalMinutes(raw) {
+  if (raw === '' || raw === null || raw === undefined || typeof raw === 'boolean') {
+    return { ok: false, error: `Poll interval must be an integer between ${MIN_SYNC_INTERVAL_M} and ${MAX_SYNC_INTERVAL_M} minutes.` };
+  }
+  const num = Number(raw);
+  if (!Number.isInteger(num) || num < MIN_SYNC_INTERVAL_M || num > MAX_SYNC_INTERVAL_M) {
+    return { ok: false, error: `Poll interval must be an integer between ${MIN_SYNC_INTERVAL_M} and ${MAX_SYNC_INTERVAL_M} minutes.` };
+  }
+  return { ok: true, value: num };
+}
+
+export function clampSyncIntervalMinutes(raw, fallback = 30) {
+  const num = Number(raw);
+  if (!Number.isFinite(num)) return fallback;
+  const rounded = Math.round(num);
+  return Math.min(MAX_SYNC_INTERVAL_M, Math.max(MIN_SYNC_INTERVAL_M, rounded));
+}
+
 /**
  * GET /api/sync/settings
  * Returns the user sync automation preferences.
  * If no row exists, returns defaults without writing.
+ * Read-only clamp protects UI against legacy out-of-range DB values (e.g. 5000 -> 600).
  */
 export async function onRequestGet(context) {
   const { request, env } = context;
@@ -36,18 +56,28 @@ export async function onRequestGet(context) {
       'SELECT * FROM outpost_sync_history WHERE user_id = ? ORDER BY started_at DESC LIMIT 10'
     ).bind(userId).all().catch(() => ({ results: [] }));
 
+    let intervalClamped = false;
+    const rawEbayInterval = row?.ebay_sync_interval_m ?? DEFAULTS.ebay_sync_interval_m;
+    const rawVscoutInterval = row?.vscout_sync_interval_m ?? DEFAULTS.vscout_sync_interval_m;
+    const clampedEbayInterval = clampSyncIntervalMinutes(rawEbayInterval, DEFAULTS.ebay_sync_interval_m);
+    const clampedVscoutInterval = clampSyncIntervalMinutes(rawVscoutInterval, DEFAULTS.vscout_sync_interval_m);
+    if (Number(rawEbayInterval) !== clampedEbayInterval || Number(rawVscoutInterval) !== clampedVscoutInterval) {
+      intervalClamped = true;
+    }
+
     const settings = row ? {
       ebay_auto_sync: row.ebay_auto_sync ?? DEFAULTS.ebay_auto_sync,
-      ebay_sync_interval_m: row.ebay_sync_interval_m ?? DEFAULTS.ebay_sync_interval_m,
+      ebay_sync_interval_m: clampedEbayInterval,
       vscout_auto_sync: row.vscout_auto_sync ?? DEFAULTS.vscout_auto_sync,
-      vscout_sync_interval_m: row.vscout_sync_interval_m ?? DEFAULTS.vscout_sync_interval_m,
+      vscout_sync_interval_m: clampedVscoutInterval,
       last_ebay_sync_at: row.last_ebay_sync_at ?? null,
       last_vscout_sync_at: row.last_vscout_sync_at ?? null,
       last_ebay_sync_status: row.last_ebay_sync_status ?? null,
       last_ebay_sync_error: row.last_ebay_sync_error ?? null,
       last_vscout_sync_status: row.last_vscout_sync_status ?? null,
       last_vscout_sync_error: row.last_vscout_sync_error ?? null,
-      updated_at: row.updated_at ?? null
+      updated_at: row.updated_at ?? null,
+      ...(intervalClamped ? { interval_clamped: true } : {})
     } : { ...DEFAULTS };
 
     const listedCounts = await getListedCountsBreakdown(env.DB, userId).catch(() => null);
@@ -58,8 +88,9 @@ export async function onRequestGet(context) {
 
 /**
  * PUT /api/sync/settings
- * Upserts the user sync automation preferences.
- * Accepts a partial body; unspecified fields are preserved via merge-before-replace.
+ * Upserts the user sync automation preferences using differential ON CONFLICT DO UPDATE
+ * so Migration 0030 pipeline freshness columns are preserved.
+ * Enforces integer poll intervals in [5, 600] minutes.
  */
 export async function onRequestPut(context) {
   const { request, env } = context;
@@ -72,14 +103,19 @@ export async function onRequestPut(context) {
     let body = {};
     try { body = await request.json(); } catch (_) {}
 
-    const allowed = [
-      'ebay_auto_sync', 'ebay_sync_interval_m',
-      'vscout_auto_sync', 'vscout_sync_interval_m'
-    ];
     const patch = {};
-    for (const key of allowed) {
-      if (body[key] !== undefined) {
-        patch[key] = Math.max(0, parseInt(body[key], 10) || 0);
+    for (const toggleKey of ['ebay_auto_sync', 'vscout_auto_sync']) {
+      if (body[toggleKey] !== undefined) {
+        patch[toggleKey] = body[toggleKey] ? 1 : 0;
+      }
+    }
+    for (const intervalKey of ['ebay_sync_interval_m', 'vscout_sync_interval_m']) {
+      if (body[intervalKey] !== undefined) {
+        const checked = validateSyncIntervalMinutes(body[intervalKey]);
+        if (!checked.ok) {
+          return err(checked.error, 400);
+        }
+        patch[intervalKey] = checked.value;
       }
     }
 
@@ -90,33 +126,27 @@ export async function onRequestPut(context) {
     const merged = {
       user_id: userId,
       ebay_auto_sync: patch.ebay_auto_sync ?? existing.ebay_auto_sync ?? DEFAULTS.ebay_auto_sync,
-      ebay_sync_interval_m: patch.ebay_sync_interval_m ?? existing.ebay_sync_interval_m ?? DEFAULTS.ebay_sync_interval_m,
+      ebay_sync_interval_m: patch.ebay_sync_interval_m ?? clampSyncIntervalMinutes(existing.ebay_sync_interval_m ?? DEFAULTS.ebay_sync_interval_m, DEFAULTS.ebay_sync_interval_m),
       vscout_auto_sync: patch.vscout_auto_sync ?? existing.vscout_auto_sync ?? DEFAULTS.vscout_auto_sync,
-      vscout_sync_interval_m: patch.vscout_sync_interval_m ?? existing.vscout_sync_interval_m ?? DEFAULTS.vscout_sync_interval_m,
-      last_ebay_sync_at: existing.last_ebay_sync_at ?? null,
-      last_vscout_sync_at: existing.last_vscout_sync_at ?? null,
-      last_ebay_sync_status: existing.last_ebay_sync_status ?? null,
-      last_ebay_sync_error: existing.last_ebay_sync_error ?? null,
-      last_vscout_sync_status: existing.last_vscout_sync_status ?? null,
-      last_vscout_sync_error: existing.last_vscout_sync_error ?? null
+      vscout_sync_interval_m: patch.vscout_sync_interval_m ?? clampSyncIntervalMinutes(existing.vscout_sync_interval_m ?? DEFAULTS.vscout_sync_interval_m, DEFAULTS.vscout_sync_interval_m)
     };
 
     await env.DB.prepare(`
-      INSERT OR REPLACE INTO outpost_sync_settings
-        (user_id, ebay_auto_sync, ebay_sync_interval_m, vscout_auto_sync, vscout_sync_interval_m, last_ebay_sync_at, last_vscout_sync_at, last_ebay_sync_status, last_ebay_sync_error, last_vscout_sync_status, last_vscout_sync_error, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      INSERT INTO outpost_sync_settings
+        (user_id, ebay_auto_sync, ebay_sync_interval_m, vscout_auto_sync, vscout_sync_interval_m, updated_at)
+      VALUES (?, ?, ?, ?, ?, datetime('now'))
+      ON CONFLICT(user_id) DO UPDATE SET
+        ebay_auto_sync = excluded.ebay_auto_sync,
+        ebay_sync_interval_m = excluded.ebay_sync_interval_m,
+        vscout_auto_sync = excluded.vscout_auto_sync,
+        vscout_sync_interval_m = excluded.vscout_sync_interval_m,
+        updated_at = datetime('now')
     `).bind(
       merged.user_id,
       merged.ebay_auto_sync,
       merged.ebay_sync_interval_m,
       merged.vscout_auto_sync,
-      merged.vscout_sync_interval_m,
-      merged.last_ebay_sync_at,
-      merged.last_vscout_sync_at,
-      merged.last_ebay_sync_status,
-      merged.last_ebay_sync_error,
-      merged.last_vscout_sync_status,
-      merged.last_vscout_sync_error
+      merged.vscout_sync_interval_m
     ).run();
 
     const updated = await env.DB.prepare(

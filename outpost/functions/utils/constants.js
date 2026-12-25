@@ -289,3 +289,13 @@ export const COMP_MIN_RELEVANCE_OVERLAP = 0.5;
 export const COMPLETENESS_POOR_THRESHOLD = 60;
 export const COMPLETENESS_NEEDS_WORK_THRESHOLD = 75;
 export const COMPLETENESS_EXCELLENT_THRESHOLD = 90;
+
+// ---------------------------------------------------------------------------
+// SYNC POLL INTERVAL BOUNDS & WEBHOOK FLOOD DETECTION (Tranche 1 / #9)
+// ---------------------------------------------------------------------------
+
+export const MIN_SYNC_INTERVAL_M = 5;
+export const MAX_SYNC_INTERVAL_M = 600;
+export const WEBHOOK_DELETION_FLOOD_WINDOW_MINUTES = 15;
+export const WEBHOOK_DELETION_FLOOD_THRESHOLD_15M = 10;
+export const WEBHOOK_DELETION_FLOOD_THRESHOLD_60M = 20;

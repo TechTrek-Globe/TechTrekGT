@@ -66,10 +66,11 @@ export async function onRequestPost(context) {
 
     return ok({
       success: false,
+      code: 'BRIDGE_NOT_CONFIGURED',
       bridge_unavailable: true,
       synced_net_profit: netProfit,
-      message: 'Finance account sync is unavailable: the cross-portal database bridge has not been configured. Your metrics above reflect live data from Outpost.'
-    });
+      error: 'Finance account push is unavailable: the cross-portal Finance bridge is not configured.'
+    }, 503);
   });
 }
 

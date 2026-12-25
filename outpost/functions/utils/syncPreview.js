@@ -36,7 +36,8 @@ import {
   SNAPSHOT_FIELDS,
   advanceBaselineSafe,
   normalizeSnapshotFieldValue,
-  getHashPayloadForField
+  getHashPayloadForField,
+  valuesEqualNormalized
 } from './syncSnapshot.js';
 import {
   getInventoryItemBySku,
@@ -728,7 +729,9 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
       continue;
     }
 
-    const riskFlags = evaluateFieldRiskFlags(field, {
+    const isFieldEqual = valuesEqualNormalized(field, outpostVal, ebayVal);
+    // Always evaluate price_below_floor on current_list_price even when Outpost and eBay agree on the price
+    const rawRiskFlags = isFieldEqual && field !== 'current_list_price' ? [] : evaluateFieldRiskFlags(field, {
       outpostValue: outpostVal,
       ebayValue: ebayVal,
       proposedValue: ebayVal,
@@ -737,11 +740,14 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
       ebayListingStatus: ebayState.raw_listing_status || ebayState.listing_status,
       ebayQtySold: ebayState.quantity_sold
     });
+    const riskFlags = isFieldEqual && field === 'current_list_price'
+      ? rawRiskFlags.filter(f => f.code === 'price_below_floor')
+      : rawRiskFlags;
 
     const isStatusSoldConflict = (field === 'listing_status' || field === 'quantity_sold') &&
       riskFlags.some(f => f.code === 'status_conflict');
     const isCertConflict = field === 'cert_number' && riskFlags.some(f => f.code === 'cert_mismatch');
-    const isSharedDiff = !EBAY_AUTHORITATIVE_SET.has(field) && !valuesEqual(outpostVal, ebayVal);
+    const isSharedDiff = !EBAY_AUTHORITATIVE_SET.has(field) && !isFieldEqual;
     const conflict = Boolean(isStatusSoldConflict || isCertConflict);
 
     // Safe defaults on pull:
@@ -750,8 +756,8 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     // - Outpost-only fields are never included as changeable
     let defaultSelected = false;
     if (selectedSet) {
-      defaultSelected = selectedSet.has(field) && !valuesEqual(outpostVal, ebayVal) && !isStatusSoldConflict && field !== 'quantity_sold';
-    } else if (!conflict && !valuesEqual(outpostVal, ebayVal) && EBAY_AUTHORITATIVE_SET.has(field) && field !== 'quantity_sold') {
+      defaultSelected = selectedSet.has(field) && !isFieldEqual && !isStatusSoldConflict && field !== 'quantity_sold';
+    } else if (!conflict && !isFieldEqual && EBAY_AUTHORITATIVE_SET.has(field) && field !== 'quantity_sold') {
       defaultSelected = true;
     }
 
@@ -760,11 +766,12 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
       outpost_value: outpostVal,
       ebay_value: ebayVal,
       proposed_value: ebayVal,
-      winning_side: conflict ? 'conflict' : (isSharedDiff ? 'conflict' : (valuesEqual(outpostVal, ebayVal) ? 'none' : 'ebay')),
+      winning_side: conflict ? 'conflict' : (isSharedDiff ? 'conflict' : (isFieldEqual ? 'none' : 'ebay')),
       direction: 'pull',
       risk_flags: riskFlags,
       conflict,
-      default_selected: defaultSelected
+      default_selected: defaultSelected,
+      isChanged: !isFieldEqual
     });
 
     if (field === 'current_list_price' && entry.risk_flags.length > 0) {
@@ -853,6 +860,7 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     operation: SYNC_OPERATIONS.PULL_FROM_EBAY,
     listingId: ebayState.ebay_listing_id || item.ebay_listing_id,
     changedFields: selectedForApply,
+    availableChangedCount: changedFields.length,
     unchangedProtected: ['Cost, floor, target net, notes, and storage location']
   });
 
@@ -882,6 +890,8 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     unchanged_fields: fields.filter(f => !f.changed),
     protected_fields: protectedFields,
     selected_fields_default: selectedForApply,
+    changed_count: changedFields.length,
+    selected_count: selectedForApply.length,
     no_changes: changedFields.length === 0
   };
 }
@@ -1097,6 +1107,7 @@ export async function buildPushPreview({
     winning_side: priceDiffers ? 'outpost' : 'none',
     direction: 'push',
     risk_flags: priceRisk,
+    isChanged: Boolean(priceDiffers),
     default_selected: Boolean(priceDiffers && (explicitSelectedSet ? explicitSelectedSet.has('current_list_price') : patch.current_list_price !== undefined))
   }));
 
@@ -1117,6 +1128,7 @@ export async function buildPushPreview({
     winning_side: qtyDiffers ? 'outpost' : 'none',
     direction: 'push',
     risk_flags: qtyRisk,
+    isChanged: Boolean(qtyDiffers),
     default_selected: Boolean(qtyDiffers && (explicitSelectedSet ? explicitSelectedSet.has('quantity') : patch.quantity !== undefined))
   }));
 
@@ -1127,17 +1139,18 @@ export async function buildPushPreview({
     proposed_value: ebayState.buyer_shipping_cost,
     winning_side: 'none',
     direction: 'push',
+    isChanged: false,
     default_selected: false
   }));
 
   const photosDiffers = hasPhotos && (isImplicitCompare
     ? snapshotValuesDiffer('image_urls', requestedPhotos, ebayState.image_urls)
-    : !valuesEqual(requestedPhotos, ebayState.image_urls));
-  const photoRisk = evaluateFieldRiskFlags('image_urls', {
+    : !valuesEqualNormalized('image_urls', requestedPhotos, ebayState.image_urls));
+  const photoRisk = photosDiffers ? evaluateFieldRiskFlags('image_urls', {
     outpostValue: hasPhotos ? requestedPhotos : outpostState.image_urls,
     ebayValue: ebayState.image_urls,
     proposedValue: requestedPhotos
-  });
+  }) : [];
   allRiskFlags.push(...photoRisk);
   fields.push(makeDiffField({
     field: 'image_urls',
@@ -1147,6 +1160,7 @@ export async function buildPushPreview({
     winning_side: photosDiffers ? 'outpost' : 'none',
     direction: 'push',
     risk_flags: photoRisk,
+    isChanged: Boolean(photosDiffers),
     default_selected: Boolean(photosDiffers && (explicitSelectedSet ? explicitSelectedSet.has('image_urls') : patch.image_urls !== undefined))
   }));
 
@@ -1198,6 +1212,7 @@ export async function buildPushPreview({
     operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
     listingId: ebayState.ebay_listing_id || item.ebay_listing_id,
     changedFields: selectedForApply,
+    availableChangedCount: changedFields.length,
     unchangedProtected: formattedProtected ? [formattedProtected] : []
   });
 
@@ -1237,6 +1252,8 @@ export async function buildPushPreview({
     changed_fields: changedFields,
     unchanged_fields: fields.filter(f => !f.changed),
     selected_fields_default: selectedForApply,
+    changed_count: changedFields.length,
+    selected_count: selectedForApply.length,
     proposed_patch: Object.keys(canonicalPatch).length > 0 ? canonicalPatch : null,
     revise_diff: reviseDiff,
     description_matches: descriptionMatches,
@@ -1244,7 +1261,7 @@ export async function buildPushPreview({
     aspects_merged: hasAspects ? mergedAspects : null,
     inventory_description_skipped: inventoryDescriptionSkipped,
     inventory_weight_dropped: inventoryWeightDropped,
-    no_changes: selectedForApply.length === 0
+    no_changes: changedFields.length === 0
   };
 }
 

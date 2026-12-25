@@ -510,24 +510,34 @@ export async function fetchBrowseLegacyActiveListing(env, token, listingId, time
  * Rate limit (429) and unavailable (503) responses throw so callers can back off;
  * other non-2xx responses return { ok: false } for graceful degradation.
  */
-async function ebayRestGetJson(url, accessToken, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
-  const res = await fetchWithTimeout(url, {
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      Accept: 'application/json',
-      'Content-Type': 'application/json'
+async function ebayRestGetJson(url, accessToken, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS, maxRetries = 2) {
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    const res = await fetchWithTimeout(url, {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/json',
+        'Content-Type': 'application/json'
+      }
+    }, timeoutMs);
+
+    if (res.status === 429 || res.status === 503) {
+      await res.body?.cancel?.().catch(() => {});
+      if (attempt < maxRetries) {
+        const retryAfterMs = parseRetryAfterMs(res);
+        await sleepMs(retryAfterMs != null ? Math.min(retryAfterMs, 2000) : 300 * (attempt + 1));
+        continue;
+      }
+      throw buildEbayRestError(res.status, null, `eBay API rate limited or unavailable (${res.status})`);
     }
-  }, timeoutMs);
+    if (!res.ok) {
+      await res.body?.cancel?.().catch(() => {});
+      return { ok: false, status: res.status, data: null };
+    }
 
-  if (res.status === 429 || res.status === 503) {
-    throw buildEbayRestError(res.status, null, `eBay API rate limited or unavailable (${res.status})`);
+    const data = await res.json().catch(() => ({}));
+    return { ok: true, status: res.status, data };
   }
-  if (!res.ok) {
-    return { ok: false, status: res.status, data: null };
-  }
-
-  const data = await res.json().catch(() => ({}));
-  return { ok: true, status: res.status, data };
+  throw buildEbayRestError(503, null, 'eBay API unavailable after retries');
 }
 
 /**
@@ -1169,6 +1179,22 @@ export async function fetchCanonicalInventorySnapshots(env, accessToken, options
     offset += INVENTORY_LISTING_PAGE_LIMIT;
   }
 
+  // Deterministic SKU ordering prevents run-to-run variance on back-to-back Reconcile scans
+  inventoryItems.sort((a, b) => String(a.sku || '').localeCompare(String(b.sku || '')));
+  if (options.targetSkus) {
+    const targetSet = options.targetSkus instanceof Set
+      ? new Set(Array.from(options.targetSkus, s => String(s || '').trim().toLowerCase()).filter(Boolean))
+      : new Set((Array.isArray(options.targetSkus) ? options.targetSkus : []).map(s => String(s || '').trim().toLowerCase()).filter(Boolean));
+    if (targetSet.size > 0) {
+      inventoryItems.sort((a, b) => {
+        const aHit = targetSet.has(String(a.sku || '').trim().toLowerCase()) ? 0 : 1;
+        const bHit = targetSet.has(String(b.sku || '').trim().toLowerCase()) ? 0 : 1;
+        if (aHit !== bHit) return aHit - bHit;
+        return String(a.sku || '').localeCompare(String(b.sku || ''));
+      });
+    }
+  }
+
   const offersBySku = new Map();
   const offerErrorsBySku = new Map();
   let cursor = 0;
@@ -1216,7 +1242,22 @@ export async function fetchCanonicalInventorySnapshots(env, accessToken, options
     const skuKey = String(inv.sku || '').trim().toLowerCase();
     const rawOffers = offersBySku.get(inv.sku);
     const offerError = offerErrorsBySku.get(inv.sku) || null;
-    const offers = Array.isArray(rawOffers) ? rawOffers : [];
+    const offers = (Array.isArray(rawOffers) ? [...rawOffers] : []).sort((a, b) => {
+      const rankStatus = (o) => {
+        const st = String(o?.status || '').toUpperCase();
+        const lst = String(o?.listing?.listingStatus || '').toUpperCase();
+        if (lst === 'ACTIVE' || st === 'PUBLISHED') return 0;
+        if (lst === 'OUT_OF_STOCK') return 1;
+        if (st === 'UNPUBLISHED') return 2;
+        return 3;
+      };
+      const rDiff = rankStatus(a) - rankStatus(b);
+      if (rDiff !== 0) return rDiff;
+      const aHasId = String(a?.listing?.listingId || a?.listingId || '').trim() ? 0 : 1;
+      const bHasId = String(b?.listing?.listingId || b?.listingId || '').trim() ? 0 : 1;
+      if (aHasId !== bHasId) return aHasId - bHasId;
+      return String(a?.offerId || '').localeCompare(String(b?.offerId || ''));
+    });
 
     const listingOffers = offers
       .map(offer => ({ offer, listingId: String(offer?.listing?.listingId || offer?.listingId || '').trim() }))

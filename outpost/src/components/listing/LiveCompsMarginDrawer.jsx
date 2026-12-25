@@ -7,6 +7,7 @@ import { fetchLiveComps } from '../../utils/auctionApi';
 import { buildStructuredCompQuery } from '../../utils/ebaySearch';
 import { getItemFloorMetrics } from '../../utils/pricingMetrics';
 import { computeCompsSummary } from '../../utils/ebayEnrichment';
+import { evaluateApplyPriceGuard } from '../../../functions/utils/pricingComps.js';
 
 export function LiveCompsMarginDrawer({
   item,
@@ -81,6 +82,12 @@ export function LiveCompsMarginDrawer({
 
   const floorDiff = (compsSummary?.median && metrics.breakEvenFloor > 0)
     ? compsSummary.median - metrics.breakEvenFloor
+    : null;
+  const medianGuard = compsSummary?.median != null
+    ? evaluateApplyPriceGuard({ targetPrice: compsSummary.median, item, minSellPrice: metrics.breakEvenFloor })
+    : null;
+  const avgGuard = compsSummary?.soldAvg != null
+    ? evaluateApplyPriceGuard({ targetPrice: compsSummary.soldAvg, item, minSellPrice: metrics.breakEvenFloor })
     : null;
 
   return (
@@ -197,8 +204,10 @@ export function LiveCompsMarginDrawer({
                   {compsSummary.median != null && (
                     <button
                       type="button"
+                      disabled={Boolean(medianGuard?.blocked)}
+                      title={medianGuard?.blocked ? medianGuard.warningMessage : 'Apply market median'}
                       onClick={() => applyPrice(compsSummary.median, 'median')}
-                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer"
                     >
                       {appliedLabel === 'median' ? <Check className="w-3 h-3 text-emerald-400" /> : <DollarSign className="w-3 h-3" />}
                       <span>Use Median (${compsSummary.median.toFixed(2)})</span>
@@ -207,8 +216,10 @@ export function LiveCompsMarginDrawer({
                   {compsSummary.soldAvg != null && (
                     <button
                       type="button"
+                      disabled={Boolean(avgGuard?.blocked)}
+                      title={avgGuard?.blocked ? avgGuard.warningMessage : 'Apply sold average'}
                       onClick={() => applyPrice(compsSummary.soldAvg, 'avg')}
-                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 flex items-center gap-1 cursor-pointer"
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer"
                     >
                       {appliedLabel === 'avg' ? <Check className="w-3 h-3" /> : <DollarSign className="w-3 h-3" />}
                       <span>Use Sold Avg (${compsSummary.soldAvg.toFixed(2)})</span>
@@ -228,6 +239,11 @@ export function LiveCompsMarginDrawer({
                   </a>
                 )}
               </div>
+              {(medianGuard?.blocked || avgGuard?.blocked) && (
+                <div className="p-2 rounded-lg bg-rose-950/50 border border-rose-500/40 text-rose-200 text-[11px]" role="alert">
+                  {medianGuard?.blocked ? medianGuard.warningMessage : avgGuard?.warningMessage}
+                </div>
+              )}
 
               {compsSummary.sampleSold.length > 0 && (
                 <div className="space-y-1">

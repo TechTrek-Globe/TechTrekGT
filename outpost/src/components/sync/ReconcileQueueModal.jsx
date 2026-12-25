@@ -40,8 +40,10 @@ const EMPTY_GROUPS = () => ({
  * establishment, per-field direction badges, stale-run banner, dismiss, and subset apply.
  * Opening loads GET /api/ebay/reconcile-runs/latest WITHOUT starting a scan.
  */
-export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied }) {
+export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied, initialRunId = null, highlightItemId = null }) {
   const [run, setRun] = useState(null);
+  const [activeRunId, setActiveRunId] = useState(initialRunId || null);
+  const [supersededBy, setSupersededBy] = useState(null);
   const [listedCounts, setListedCounts] = useState(null);
   const [staleInfo, setStaleInfo] = useState({ stale: false, lastAppliedAt: null, ageSeconds: null });
   const [groups, setGroups] = useState(EMPTY_GROUPS);
@@ -59,12 +61,14 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied }) {
   const closeBtnRef = useRef(null);
   const prevFocusRef = useRef(null);
 
-  const loadLatest = useCallback(async () => {
+  const loadLatest = useCallback(async (runIdOverride = undefined) => {
+    const targetRunId = runIdOverride === undefined ? activeRunId : runIdOverride;
     setLoading(true);
     setError('');
     try {
-      const res = await getLatestReconcileRun();
+      const res = await getLatestReconcileRun(targetRunId || null);
       setRun(res.run || null);
+      setSupersededBy(res.superseded_by || null);
       setListedCounts(res.listed_counts || null);
       setStaleInfo({
         stale: Boolean(res.stale),
@@ -73,16 +77,18 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied }) {
       });
       setGroups({ ...EMPTY_GROUPS(), ...(res.groups || {}) });
     } catch (e) {
-      setError(e?.message || 'Failed to load latest reconcile run.');
+      setError(e?.message || 'Failed to load reconcile run.');
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [activeRunId]);
 
   useEffect(() => {
     if (isOpen) {
+      const nextRunId = initialRunId || null;
+      setActiveRunId(nextRunId);
       prevFocusRef.current = document.activeElement;
-      loadLatest();
+      loadLatest(nextRunId);
       requestAnimationFrame(() => {
         if (scrollBodyRef.current) scrollBodyRef.current.scrollTop = 0;
         closeBtnRef.current?.focus?.();
@@ -92,7 +98,7 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied }) {
       prevFocusRef.current = null;
       requestAnimationFrame(() => { toFocus.focus?.(); });
     }
-  }, [isOpen, loadLatest]);
+  }, [isOpen, initialRunId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!isOpen) return;
@@ -115,6 +121,8 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied }) {
     setCheckedIds([]);
     try {
       const res = await runReconcileInventory({});
+      setActiveRunId(null);
+      setSupersededBy(null);
       setRun(res.run || { id: res.run_id, status: 'reviewed', total_items: res.counts.total, ...res.counts });
       if (res.listed_counts) setListedCounts(res.listed_counts);
       setStaleInfo({ stale: false, lastAppliedAt: null, ageSeconds: 0 });
@@ -308,6 +316,30 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied }) {
             </div>
           )}
 
+          {/* Historical / superseded run banner */}
+          {supersededBy && run && (
+            <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+              <div className="flex items-start gap-2 min-w-0">
+                <AlertTriangle className="w-4 h-4 text-amber-300 flex-shrink-0 mt-0.5" />
+                <span className="break-words">
+                  Viewing historical run <strong className="font-mono text-white">{run.id}</strong>. Superseded by newer run{' '}
+                  <strong className="font-mono text-white">{supersededBy.id}</strong> ({supersededBy.conflict_count} conflict(s), {supersededBy.error_count} error(s)
+                  {supersededBy.conflicts_resolved ? ' - conflicts resolved' : ''}).
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveRunId(null);
+                  loadLatest(null);
+                }}
+                className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex-shrink-0 cursor-pointer"
+              >
+                Switch to Latest Run
+              </button>
+            </div>
+          )}
+
           {/* Stale run banner */}
           {staleInfo.stale && (
             <div className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-100 flex items-start gap-2">
@@ -378,7 +410,14 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied }) {
                       const canDismiss = !isBaselineMissing && (pullFields.length > 0 || pushFields.length > 0 || conflictFields.length > 0);
 
                       return (
-                        <div key={row.id || row.item_id} className="p-2.5 rounded-xl bg-slate-950/75 border border-slate-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                        <div
+                          key={row.id || row.item_id}
+                          className={`p-2.5 rounded-xl bg-slate-950/75 border flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 ${
+                            highlightItemId && row.item_id === highlightItemId
+                              ? 'border-amber-400 ring-1 ring-amber-400/50'
+                              : 'border-slate-800'
+                          }`}
+                        >
                           <div className="flex items-start gap-2 min-w-0">
                             {meta.key === 'pull_available' && row.apply_status !== 'applied' && (
                               <input

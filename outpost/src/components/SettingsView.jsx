@@ -24,6 +24,7 @@ import {
   fetchEbayAnalyticsQuota
 } from '../utils/auctionApi';
 import { fmtCurrency, fmtPct } from '../utils/formulaPreview';
+import { MIN_SYNC_INTERVAL_M, MAX_SYNC_INTERVAL_M } from '../../functions/utils/constants.js';
 import { DEFAULT_COLUMNS, DEFAULT_CATEGORIES, getStoredUserSettings, saveUserSettings, resetColumnWidths } from '../utils/userSettings';
 import { escapeCsvCell } from '../utils/csvExport';
 import { formatEasternDateTime, formatEasternDate } from '../utils/dateFormat';
@@ -215,9 +216,18 @@ export function SettingsView() {
   };
 
   const handleSyncIntervalChange = async (key, rawVal) => {
-    const val = Math.max(5, parseInt(rawVal, 10) || 30);
+    const parsed = Number(rawVal);
+    if (!Number.isInteger(parsed) || parsed < MIN_SYNC_INTERVAL_M || parsed > MAX_SYNC_INTERVAL_M) {
+      setError(`Poll interval must be an integer between ${MIN_SYNC_INTERVAL_M} and ${MAX_SYNC_INTERVAL_M} minutes.`);
+      const clamped = Number.isFinite(parsed)
+        ? Math.min(MAX_SYNC_INTERVAL_M, Math.max(MIN_SYNC_INTERVAL_M, Math.round(parsed)))
+        : 30;
+      setSyncSettings(prev => ({ ...(prev || {}), [key]: clamped }));
+      return;
+    }
+    setError('');
     try {
-      const res = await updateSyncSettings({ [key]: val });
+      const res = await updateSyncSettings({ [key]: parsed });
       setSyncSettings(res.settings || res);
     } catch (e) {
       setError(`Failed to save interval: ${e.message}`);
@@ -993,8 +1003,8 @@ export function SettingsView() {
                     <input
                       id="ebay-sync-interval-input"
                       type="number"
-                      min="5"
-                      max="1440"
+                      min={MIN_SYNC_INTERVAL_M}
+                      max={MAX_SYNC_INTERVAL_M}
                       step="5"
                       value={syncSettings?.ebay_sync_interval_m ?? 30}
                       onChange={e => handleSyncIntervalChange('ebay_sync_interval_m', e.target.value)}
@@ -1203,8 +1213,8 @@ export function SettingsView() {
                     <input
                       id="vscout-sync-interval-input"
                       type="number"
-                      min="5"
-                      max="1440"
+                      min={MIN_SYNC_INTERVAL_M}
+                      max={MAX_SYNC_INTERVAL_M}
                       step="5"
                       value={syncSettings?.vscout_sync_interval_m ?? 60}
                       onChange={e => handleSyncIntervalChange('vscout_sync_interval_m', e.target.value)}
@@ -1823,7 +1833,7 @@ function VineScoutSection({ token, hasToken, loading, rotating, copied, onLoad, 
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-center">
         {[
           { step: '1', text: 'Copy the Outpost Tracker URL and API Secret Key below' },
-          { step: '2', text: 'In VScout Settings, unlock "Outpost Bridge" with password Outpost' },
+          { step: '2', text: 'In VScout Settings, unlock "Outpost Bridge" using your configured bridge passphrase' },
           { step: '3', text: 'Paste both credentials and VScout will send catalog items and verified sales' }
         ].map(({ step, text }) => (
           <div key={step} className="p-3 rounded-xl bg-slate-900/80 border border-slate-800/80">

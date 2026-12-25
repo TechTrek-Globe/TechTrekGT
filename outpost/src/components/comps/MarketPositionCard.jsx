@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { formatEasternDateTime } from '../../utils/dateFormat';
 import { updateMarketComp } from '../../utils/auctionApi';
+import { evaluateApplyPriceGuard } from '../../../functions/utils/pricingComps.js';
 import { ReviewPriceChangeModal } from './ReviewPriceChangeModal';
 
 function fmtMoney(val) {
@@ -46,6 +47,9 @@ export function MarketPositionCard({
   const entries = Array.isArray(snapshotData?.entries) ? snapshotData.entries : [];
   const soldComps = Array.isArray(snapshotData?.sold_comps) ? snapshotData.sold_comps : [];
   const posMeta = POSITION_STYLES[g?.position || 'insufficient_data'] || POSITION_STYLES.insufficient_data;
+  const suggestedGuard = g?.suggested_price != null
+    ? evaluateApplyPriceGuard({ targetPrice: g.suggested_price, item, minSellPrice: g.floor_price })
+    : null;
 
   const handleToggleValidity = async (entry) => {
     if (!entry?.id || togglingId) return;
@@ -183,7 +187,7 @@ export function MarketPositionCard({
                 <Lock className="w-3.5 h-3.5" />
                 Reprice locked on this item
               </span>
-            ) : g.can_reprice ? (
+            ) : g.can_reprice && !suggestedGuard?.blocked ? (
               <button
                 type="button"
                 onClick={() => setReviewOpen(true)}
@@ -192,6 +196,11 @@ export function MarketPositionCard({
                 <CheckCircle2 className="w-3.5 h-3.5" />
                 Review price change
               </button>
+            ) : suggestedGuard?.blocked ? (
+              <span className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-rose-950/50 text-rose-200 border border-rose-500/40 flex items-center gap-1.5">
+                <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
+                {suggestedGuard.warningMessage}
+              </span>
             ) : null}
 
             {snapshotData?.ebay_search_url && (

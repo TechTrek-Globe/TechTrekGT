@@ -8,6 +8,7 @@ import { buildEbaySearchUrl } from '../../utils/ebaySearch';
 import { saveComp, fetchLiveComps } from '../../utils/auctionApi';
 import { FeeBreakdownPanel } from './FeeBreakdownPanel';
 import { computeFeeBreakdown } from '../../utils/feeEngine';
+import { filterCompOutliers, evaluateApplyPriceGuard } from '../../../functions/utils/pricingComps.js';
 import { useInventory } from '../../context/InventoryContext';
 
 function normalizeHttps(url) {
@@ -59,8 +60,9 @@ export function PricingCard({
         const c2 = field === 'comp_2' ? value : prev.comp_2;
         const c3 = field === 'comp_3' ? value : prev.comp_3;
         const vals = [c1, c2, c3].filter(v => v !== '' && !isNaN(Number(v)) && Number(v) > 0).map(Number);
-        if (vals.length > 0) {
-          updated.recommended_list_price = round2(vals.reduce((a, b) => a + b, 0) / vals.length);
+        const filtered = filterCompOutliers(vals);
+        if (filtered.avg != null) {
+          updated.recommended_list_price = round2(filtered.avg);
         }
       }
       return updated;
@@ -141,10 +143,15 @@ export function PricingCard({
   };
 
   const soldVals = [draft.comp_1, draft.comp_2, draft.comp_3].filter(v => v !== '' && !isNaN(Number(v)) && Number(v) > 0).map(Number);
-  const soldAvg = soldVals.length > 0 ? soldVals.reduce((a, b) => a + b, 0) / soldVals.length : null;
+  const soldAvg = filterCompOutliers(soldVals).avg;
 
   const activeVals = [draft.active_comp_1, draft.active_comp_2, draft.active_comp_3].filter(v => v !== '' && !isNaN(Number(v)) && Number(v) > 0).map(Number);
-  const activeAvg = activeVals.length > 0 ? activeVals.reduce((a, b) => a + b, 0) / activeVals.length : null;
+  const activeAvg = filterCompOutliers(activeVals).avg;
+
+  const applyGuard = evaluateApplyPriceGuard({
+    targetPrice: Number(draft.recommended_list_price || 0),
+    item
+  });
 
   const breakdown = computeFeeBreakdown({
     ...item,
@@ -364,18 +371,23 @@ export function PricingCard({
 
             <button
               onClick={() => handleSave(true)}
-              disabled={draft.saving || !draft.recommended_list_price}
-              className={`p-2 rounded-lg text-xs font-semibold flex items-center justify-center transition-all ${
+              disabled={draft.saving || applyGuard.blocked}
+              className={`p-2 rounded-lg text-xs font-semibold flex items-center justify-center transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
                 draft.applied
                   ? 'bg-emerald-500 text-slate-950 font-bold'
                   : 'bg-amber-500/20 hover:bg-amber-500/30 text-amber-400 border border-amber-500/30'
               }`}
-              title="Apply target price to item list price"
+              title={applyGuard.blocked ? (applyGuard.warningMessage || 'Blocked by floor or margin guard') : 'Apply target price to item list price'}
             >
               {draft.applied ? <CheckCircle2 className="w-3.5 h-3.5" /> : <ArrowUpRight className="w-3.5 h-3.5" />}
             </button>
           </div>
         </div>
+        {draft.recommended_list_price !== '' && applyGuard.blocked && (
+          <div className="p-1.5 rounded-lg bg-rose-950/50 border border-rose-500/40 text-rose-200 text-[10px] leading-tight" role="alert">
+            {applyGuard.warningMessage}
+          </div>
+        )}
       </div>
     </div>
   );

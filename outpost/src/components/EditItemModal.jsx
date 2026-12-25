@@ -9,6 +9,7 @@ import {
   DEFAULT_EST_SHIPPING_COST,
   enforceMinShippingCost
 } from '../../functions/utils/constants.js';
+import { filterCompOutliers, evaluateApplyPriceGuard } from '../../functions/utils/pricingComps.js';
 import { cleanEbaySearchQuery, buildStructuredCompQuery } from '../utils/ebaySearch';
 import { ALL_ITEM_CATEGORIES } from '../utils/itemCategories';
 import {
@@ -532,8 +533,8 @@ export function EditItemModal({
       const soldVals = [c1, c2, c3].filter(v => v !== '' && v != null && !isNaN(Number(v)) && Number(v) > 0).map(Number);
       const activeVals = [a1, a2, a3].filter(v => v !== '' && v != null && !isNaN(Number(v)) && Number(v) > 0).map(Number);
 
-      const soldAvg = soldVals.length > 0 ? (soldVals.reduce((a, b) => a + b, 0) / soldVals.length) : null;
-      const activeAvg = activeVals.length > 0 ? (activeVals.reduce((a, b) => a + b, 0) / activeVals.length) : null;
+      const soldAvg = filterCompOutliers(soldVals).avg;
+      const activeAvg = filterCompOutliers(activeVals).avg;
 
       if (field.startsWith('comp_') || field.startsWith('active_comp_')) {
         const target = soldAvg || activeAvg;
@@ -574,7 +575,7 @@ export function EditItemModal({
           const a3 = targetSlot === 'active_comp_3' ? detail.price : updated.active_comp_3;
           const soldVals = [c1, c2, c3].filter(v => v !== '' && v != null && !isNaN(Number(v)) && Number(v) > 0).map(Number);
           const activeVals = [a1, a2, a3].filter(v => v !== '' && v != null && !isNaN(Number(v)) && Number(v) > 0).map(Number);
-          const target = soldVals.length > 0 ? (soldVals.reduce((a, b) => a + b, 0) / soldVals.length) : (activeVals.length > 0 ? (activeVals.reduce((a, b) => a + b, 0) / activeVals.length) : null);
+          const target = filterCompOutliers(soldVals).avg || filterCompOutliers(activeVals).avg || null;
           if (target != null) {
             updated.recommended_list_price = Number(target).toFixed(2);
           }
@@ -601,6 +602,19 @@ export function EditItemModal({
       const a2 = (compsDraft.active_comp_2 !== '' && compsDraft.active_comp_2 != null && !isNaN(Number(compsDraft.active_comp_2)) && Number(compsDraft.active_comp_2) > 0) ? Number(compsDraft.active_comp_2) : null;
       const a3 = (compsDraft.active_comp_3 !== '' && compsDraft.active_comp_3 != null && !isNaN(Number(compsDraft.active_comp_3)) && Number(compsDraft.active_comp_3) > 0) ? Number(compsDraft.active_comp_3) : null;
       const rec = (compsDraft.recommended_list_price !== '' && compsDraft.recommended_list_price != null && !isNaN(Number(compsDraft.recommended_list_price)) && Number(compsDraft.recommended_list_price) > 0) ? Number(compsDraft.recommended_list_price) : null;
+
+      if (applyToItem) {
+        const guard = evaluateApplyPriceGuard({
+          targetPrice: rec,
+          item: { ...item, ...form },
+          minSellPrice: item?.min_sell_price
+        });
+        if (guard.blocked) {
+          setError(guard.warningMessage || 'Price blocked by floor or margin guard.');
+          setCompsDraft(prev => ({ ...prev, saving: false }));
+          return;
+        }
+      }
 
       await saveComp({
         item_id: item.id,

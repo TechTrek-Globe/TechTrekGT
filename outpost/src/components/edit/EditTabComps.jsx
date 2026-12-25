@@ -8,6 +8,7 @@ import {
 import { buildEbaySearchUrl, buildStructuredCompQuery } from '../../utils/ebaySearch';
 import { fmtCurrency } from '../../utils/formulaPreview';
 import { getItemCompSnapshots, refreshItemComps } from '../../utils/auctionApi';
+import { filterCompOutliers, evaluateApplyPriceGuard } from '../../../functions/utils/pricingComps.js';
 import { MarketPositionCard } from '../comps/MarketPositionCard';
 import { CompletenessBreakdownCard } from '../comps/CompletenessBreakdownCard';
 
@@ -104,21 +105,30 @@ export function EditTabComps({
   const [lookingUpSold, setLookingUpSold] = useState(false);
   const [lookupFeedback, setLookupFeedback] = useState(null);
 
-  const soldVals = [compsDraft.comp_1, compsDraft.comp_2, compsDraft.comp_3]
+  const soldValsRaw = [compsDraft.comp_1, compsDraft.comp_2, compsDraft.comp_3]
     .filter(v => v !== '' && !isNaN(Number(v)) && Number(v) > 0)
     .map(Number);
-  const soldAvg = soldVals.length > 0 ? soldVals.reduce((a, b) => a + b, 0) / soldVals.length : null;
+  const soldFiltered = filterCompOutliers(soldValsRaw);
+  const soldAvg = soldFiltered.avg;
 
-  const activeVals = [compsDraft.active_comp_1, compsDraft.active_comp_2, compsDraft.active_comp_3]
+  const activeValsRaw = [compsDraft.active_comp_1, compsDraft.active_comp_2, compsDraft.active_comp_3]
     .filter(v => v !== '' && !isNaN(Number(v)) && Number(v) > 0)
     .map(Number);
-  const activeAvg = activeVals.length > 0 ? activeVals.reduce((a, b) => a + b, 0) / activeVals.length : null;
+  const activeFiltered = filterCompOutliers(activeValsRaw);
+  const activeAvg = activeFiltered.avg;
 
-  const hasAnyCompData = soldVals.length > 0 || activeVals.length > 0 || Boolean(compsDraft.recommended_list_price);
+  const excludedOutliers = [...soldFiltered.excludedValues, ...activeFiltered.excludedValues];
+  const hasAnyCompData = soldValsRaw.length > 0 || activeValsRaw.length > 0 || Boolean(compsDraft.recommended_list_price);
 
   const effectiveFloor = parseFloat(form.floor_price) || parseFloat(minSellPrice) || null;
-  const floorSpread = compsDraft.recommended_list_price && effectiveFloor
-    ? Number(compsDraft.recommended_list_price) - effectiveFloor
+  const targetPriceForApply = Number(compsDraft.recommended_list_price || soldAvg || activeAvg || 0);
+  const applyGuard = evaluateApplyPriceGuard({
+    targetPrice: targetPriceForApply,
+    item: { ...item, ...form },
+    minSellPrice
+  });
+  const floorSpread = targetPriceForApply > 0 && effectiveFloor
+    ? targetPriceForApply - effectiveFloor
     : null;
   const isSold = form.status === 'Sold';
 
@@ -624,6 +634,18 @@ export function EditTabComps({
           <span className="text-[11px] text-amber-400/80">Suggested asking price based on live marketplace comps</span>
         </div>
 
+        {excludedOutliers.length > 0 && (
+          <div className="p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/35 text-amber-200 text-xs">
+            Outlier comp(s) excluded from Avg/Median/Target: {excludedOutliers.map(v => fmtCurrency(v)).join(', ')}.
+          </div>
+        )}
+
+        {!isSold && targetPriceForApply > 0 && applyGuard.blocked && (
+          <div className="p-2.5 rounded-lg bg-rose-950/50 border border-rose-500/40 text-rose-200 text-xs font-medium" role="alert">
+            {applyGuard.warningMessage}
+          </div>
+        )}
+
         <div className="flex items-center gap-3 flex-wrap sm:flex-nowrap">
           <div className="relative flex-1 min-w-[140px]">
             <span className="absolute left-3 top-1/2 -translate-y-1/2 text-amber-400 text-xs font-bold pointer-events-none">$</span>
@@ -649,9 +671,10 @@ export function EditTabComps({
           {!isSold && (
             <button
               type="button"
-              disabled={compsDraft.saving || (!compsDraft.recommended_list_price && !soldAvg && !activeAvg)}
+              disabled={compsDraft.saving || applyGuard.blocked}
+              title={applyGuard.blocked ? (applyGuard.warningMessage || 'Price blocked by floor or margin guard') : 'Apply target price to listing'}
               onClick={() => handleSaveComps(true)}
-              className={`px-3.5 py-2 text-xs rounded-xl font-bold transition-all flex items-center gap-1.5 disabled:opacity-50 flex-shrink-0 cursor-pointer ${
+              className={`px-3.5 py-2 text-xs rounded-xl font-bold transition-all flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed flex-shrink-0 cursor-pointer ${
                 compsDraft.applied
                   ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
                   : 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'

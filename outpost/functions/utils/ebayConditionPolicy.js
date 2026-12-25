@@ -74,6 +74,30 @@ const EXACT_LABEL_BY_TEXT = Object.freeze({
   'authentic used / game-used': { id: '3000', enum: 'USED_GOOD' },
   'authentic used': { id: '3000', enum: 'USED_GOOD' },
   'new / unopened': { id: '1000', enum: 'NEW' },
+  'brand new': { id: '1000', enum: 'NEW' },
+  'new': { id: '1000', enum: 'NEW' },
+  'new with tags': { id: '1000', enum: 'NEW' },
+  'new with box': { id: '1000', enum: 'NEW' },
+  'new in box': { id: '1000', enum: 'NEW' },
+  'nwt': { id: '1000', enum: 'NEW' },
+  'nib': { id: '1000', enum: 'NEW' },
+  'factory sealed': { id: '1000', enum: 'NEW' },
+  'sealed': { id: '1000', enum: 'NEW' },
+  'new other': { id: '1500', enum: 'NEW_OTHER' },
+  'new other (see details)': { id: '1500', enum: 'NEW_OTHER' },
+  'new without tags': { id: '1500', enum: 'NEW_OTHER' },
+  'new without box': { id: '1500', enum: 'NEW_OTHER' },
+  'nwot': { id: '1500', enum: 'NEW_OTHER' },
+  'open box': { id: '1500', enum: 'NEW_OTHER' },
+  'new with defects': { id: '1750', enum: 'NEW_WITH_DEFECTS' },
+  'refurbished': { id: '2500', enum: 'REFURBISHED' },
+  'seller refurbished': { id: '2500', enum: 'REFURBISHED' },
+  'certified refurbished': { id: '2500', enum: 'REFURBISHED' },
+  'manufacturer refurbished': { id: '2500', enum: 'REFURBISHED' },
+  'pre-owned': { id: '3000', enum: 'USED_GOOD' },
+  'preowned': { id: '3000', enum: 'USED_GOOD' },
+  'pre owned': { id: '3000', enum: 'USED_GOOD' },
+  'used': { id: '3000', enum: 'USED_GOOD' },
   'very good': { id: '4000', enum: 'USED_VERY_GOOD' },
   'good': { id: '5000', enum: 'USED_GOOD' }
 });
@@ -114,6 +138,9 @@ export function resolveEbayConditionId(explicitId, conditionText) {
   if (c.includes('ungraded')) return '4000';
   if (c.includes('graded')) return '2750';
   if (c.includes('poor')) return '6000';
+  if (c.includes('new with defects')) return '1750';
+  if (c.includes('new without tags') || c.includes('new without box') || c.includes('new other') || c.includes('open box') || c === 'nwot') return '1500';
+  if (c.includes('refurbished')) return '2500';
   if (
     c.includes('authentic used') ||
     c.includes('game-used') ||
@@ -124,6 +151,9 @@ export function resolveEbayConditionId(explicitId, conditionText) {
     c.includes('stage played') ||
     c.includes('stage-used') ||
     c.includes('actual played') ||
+    c.includes('pre-owned') ||
+    c.includes('preowned') ||
+    c.includes('pre owned') ||
     c === 'used'
   ) {
     return '3000';
@@ -131,10 +161,20 @@ export function resolveEbayConditionId(explicitId, conditionText) {
   if (c.includes('like new') || c.includes('near mint') || c.includes('mint')) {
     return '2750';
   }
-  if (c.includes('brand new') || c === 'new' || c.includes('unopened') || c.includes('in box')) {
+  if (
+    c.includes('brand new') ||
+    c.includes('new with tags') ||
+    c.includes('new with box') ||
+    c.includes('new in box') ||
+    c.includes('factory sealed') ||
+    c === 'nwt' ||
+    c === 'nib' ||
+    c === 'new' ||
+    c.includes('unopened') ||
+    c.includes('in box')
+  ) {
     return '1000';
   }
-  if (c.includes('open box')) return '1500';
   if (c.includes('very good')) return '4000';
   if (c.includes('good')) return '5000';
   if (c.includes('acceptable')) return '6000';

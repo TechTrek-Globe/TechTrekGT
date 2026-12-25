@@ -4,9 +4,36 @@
  */
 
 import { ok, err } from '../../utils/guard.js';
+import {
+  WEBHOOK_DELETION_FLOOD_THRESHOLD_15M,
+  WEBHOOK_DELETION_FLOOD_THRESHOLD_60M
+} from '../../utils/constants.js';
 
 function isNoSuchTableError(e) {
   return /no such table/i.test(String(e?.message || e || ''));
+}
+
+function buildDeletionAnomalyAlert(count15m, count60m) {
+  const c15 = Number(count15m || 0);
+  const c60 = Number(count60m || 0);
+  if (c15 < WEBHOOK_DELETION_FLOOD_THRESHOLD_15M && c60 < WEBHOOK_DELETION_FLOOD_THRESHOLD_60M) {
+    return null;
+  }
+  const rate15 = Math.round((c15 / 15) * 100) / 100;
+  const rate60 = Math.round((c60 / 60) * 100) / 100;
+  return {
+    active: true,
+    code: 'WEBHOOK_ACCOUNT_DELETION_FLOOD',
+    severity: 'warning',
+    topic: 'MARKETPLACE_ACCOUNT_DELETION',
+    count_15m: c15,
+    count_60m: c60,
+    rate_per_min_15m: rate15,
+    rate_per_min_60m: rate60,
+    threshold_15m: WEBHOOK_DELETION_FLOOD_THRESHOLD_15M,
+    threshold_60m: WEBHOOK_DELETION_FLOOD_THRESHOLD_60M,
+    message: `Anomalous MARKETPLACE_ACCOUNT_DELETION volume detected: ${c15} in 15m (${rate15}/min), ${c60} in 60m (${rate60}/min). Check eBay Portal notification endpoint configuration.`
+  };
 }
 
 export async function onRequestGet(context) {
@@ -26,7 +53,7 @@ export async function onRequestGet(context) {
   }
 
   try {
-    const [countsRow, deliveriesRes] = await env.DB.batch([
+    const [countsRow, deliveriesRes, floodRowRes] = await env.DB.batch([
       env.DB.prepare(`
         SELECT
           COUNT(*) AS total,
@@ -61,13 +88,26 @@ export async function onRequestGet(context) {
         WHERE provider = 'ebay'
         ORDER BY received_at DESC
         LIMIT 25
+      `),
+      env.DB.prepare(`
+        SELECT
+          SUM(CASE WHEN received_at >= datetime('now', '-15 minutes') THEN 1 ELSE 0 END) AS count_15m,
+          SUM(CASE WHEN received_at >= datetime('now', '-60 minutes') THEN 1 ELSE 0 END) AS count_60m
+        FROM webhook_events
+        WHERE provider = 'ebay'
+          AND topic = 'MARKETPLACE_ACCOUNT_DELETION'
+          AND received_at >= datetime('now', '-60 minutes')
       `)
     ]);
 
     const rawCounts = countsRow?.results?.[0] || {};
+    const floodCounts = floodRowRes?.results?.[0] || {};
+    const anomalyAlert = buildDeletionAnomalyAlert(floodCounts.count_15m, floodCounts.count_60m);
+
     return ok({
       schema_ready: true,
       config,
+      anomaly_alert: anomalyAlert,
       counts_7d: {
         total: Number(rawCounts.total || 0),
         verified: Number(rawCounts.verified || 0),
@@ -87,7 +127,7 @@ export async function onRequestGet(context) {
 
     // Graceful fallback before Migration 0029 is applied
     try {
-      const [legacyCountRow, legacyRows] = await env.DB.batch([
+      const [legacyCountRow, legacyRows, legacyFloodRow] = await env.DB.batch([
         env.DB.prepare(`
           SELECT
             COUNT(*) AS total,
@@ -109,10 +149,20 @@ export async function onRequestGet(context) {
           FROM ebay_webhook_events
           ORDER BY received_at DESC
           LIMIT 25
+        `),
+        env.DB.prepare(`
+          SELECT
+            SUM(CASE WHEN received_at >= datetime('now', '-15 minutes') THEN 1 ELSE 0 END) AS count_15m,
+            SUM(CASE WHEN received_at >= datetime('now', '-60 minutes') THEN 1 ELSE 0 END) AS count_60m
+          FROM ebay_webhook_events
+          WHERE event_type = 'MARKETPLACE_ACCOUNT_DELETION'
+            AND received_at >= datetime('now', '-60 minutes')
         `)
       ]);
 
       const rawCounts = legacyCountRow?.results?.[0] || {};
+      const floodCounts = legacyFloodRow?.results?.[0] || {};
+      const anomalyAlert = buildDeletionAnomalyAlert(floodCounts.count_15m, floodCounts.count_60m);
       const deliveries = (legacyRows?.results || []).map(row => ({
         id: row.id,
         provider: 'ebay',
@@ -134,6 +184,7 @@ export async function onRequestGet(context) {
       return ok({
         schema_ready: false,
         config,
+        anomaly_alert: anomalyAlert,
         counts_7d: {
           total: Number(rawCounts.total || 0),
           verified: Number(rawCounts.verified || 0),

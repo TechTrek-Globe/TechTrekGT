@@ -74,8 +74,12 @@ export function ReviewPriceChangeModal({
 
   if (!isOpen) return null;
 
+  const isBelowFloor = Boolean(
+    preview && Number(preview.break_even_floor) > 0 && Number(preview.new_price) < Number(preview.break_even_floor)
+  );
+
   const handleApply = async () => {
-    if (!preview || applying) return;
+    if (!preview || applying || isBelowFloor) return;
     setApplying(true);
     setError('');
     setResultBanner(null);
@@ -175,6 +179,15 @@ export function ReviewPriceChangeModal({
                 </div>
               </div>
 
+              {isBelowFloor && (
+                <div className="flex items-start gap-2 p-2.5 rounded-xl bg-rose-950/50 border border-rose-500/40 text-rose-200 text-[11px]" role="alert">
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <span>
+                    Blocked: proposed price ({fmtMoney(preview.new_price)}) is below break-even floor ({fmtMoney(preview.break_even_floor)}).
+                  </span>
+                </div>
+              )}
+
               {preview.ebay_listing_id && (
                 <div className="flex items-start gap-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-200 text-[11px]">
                   <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
@@ -198,7 +211,7 @@ export function ReviewPriceChangeModal({
           {!resultBanner && (
             <button
               type="button"
-              disabled={!preview || applying || loading}
+              disabled={!preview || applying || loading || isBelowFloor}
               onClick={handleApply}
               className="px-3.5 py-1.5 rounded-lg text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 disabled:opacity-50 disabled:cursor-not-allowed transition-colors flex items-center gap-1.5"
             >

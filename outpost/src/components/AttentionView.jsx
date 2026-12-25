@@ -135,7 +135,7 @@ export function AttentionView({ onNavigate }) {
   const [error, setError] = useState('');
   const [banner, setBanner] = useState(null);
   const [expandedIds, setExpandedIds] = useState({});
-  const [reconcileOpen, setReconcileOpen] = useState(false);
+  const [reconcileTarget, setReconcileTarget] = useState(null);
   const [reviewPriceTarget, setReviewPriceTarget] = useState(null);
   const [refreshingComps, setRefreshingComps] = useState(false);
   const [compRefreshFeedback, setCompRefreshFeedback] = useState(null);
@@ -778,11 +778,21 @@ export function AttentionView({ onNavigate }) {
                     {ev.source === 'reconcile' && (
                       <button
                         type="button"
-                        onClick={() => setReconcileOpen(true)}
+                        onClick={() => setReconcileTarget({
+                          runId: ev.run_id || ev.last_run_id || null,
+                          itemId: item.item_id || null,
+                          rule: item.rule
+                        })}
                         className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/35 flex items-center gap-1 cursor-pointer"
                       >
                         <GitCompare className="w-3 h-3" /> Review Diff
                       </button>
+                    )}
+                    {item.superseded_info?.superseded && (
+                      <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-200 border border-amber-500/35">
+                        Superseded by {item.superseded_info.latest_run_id}
+                        {item.superseded_info.conflicts_resolved ? ' (resolved)' : ''}
+                      </span>
                     )}
                     {item.rule === 'unmatched_ebay_order' && item.status === 'open' && (
                       <button
@@ -1148,8 +1158,10 @@ export function AttentionView({ onNavigate }) {
       )}
 
       <ReconcileQueueModal
-        isOpen={reconcileOpen}
-        onClose={() => setReconcileOpen(false)}
+        isOpen={Boolean(reconcileTarget)}
+        initialRunId={reconcileTarget?.runId || null}
+        highlightItemId={reconcileTarget?.itemId || null}
+        onClose={() => setReconcileTarget(null)}
         onAnyApplied={() => loadQueue()}
       />
 

@@ -925,3 +925,22 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Changes**: Updated `functions/utils/syncSnapshot.js`, `functions/utils/syncPreview.js`, `functions/api/ebay/reconcile-inventory.js`, `functions/api/ebay/sync-apply.js`, and `src/components/sync/ReconcileQueueModal.jsx`. Added end-to-end push -> re-reconcile convergence regression test in `tests/sync-snapshots-and-ui.test.js`.
 - **Verification & deploy**: Full `npm test`: **`1,248 / 1,248` passing** across `234` suites (`0` failures, zero em dashes verified). Gated `npm run build` and `npm run deploy` succeeded: Worker `techtrek-outpost` Version ID **`bc301590-78b3-4372-b9bf-a84ac130d80e`** (superseding `73d78aec-aecf-4ef9-9bc3-7d9d96689742`, URL `https://techtrekgt.com/outpost/`).
 
+
+## MUSE Audit Tranche 1 State (#1, #2, #3, #4, #9) [ACTION ID: AUDIT-T1]
+
+- **Zero D1 schema migrations / zero new routes**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes (`ATTENTION_RULES` expanded `50 -> 51` with D1-only `webhook_account_deletion_flood`).
+- **Lint script**: Added zero-dependency `scripts/lint-outpost.mjs` wired to `npm run lint` (syntax check, zero em dashes on Tranche 1 files, zero plaintext VScout password copy, static D1 SQL interpolation guard).
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`255 files syntax-checked, 0 errors`).
+  - `npm test`: PASS (`1,260 / 1,260` passing across `239` suites, `0` failures, including `tests/audit-tranche-1-regressions.test.js`).
+  - `npm run build`: PASS (SSR `4.52s`, client `5.50s` / `5.78s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2772.57 KiB / gzip: 592.69 KiB`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`75f0450a-d94e-4259-abbf-c960850ca915`**, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**:
+  - `GET https://techtrekgt.com/outpost/api/v1/version` -> `200` (`api_version: "1"`, `status: "ok"`).
+  - Unauth `GET https://techtrekgt.com/outpost/api/v1/webhooks/status` -> `401`.
+  - Unauth `GET https://techtrekgt.com/outpost/api/ebay/reconcile-runs/latest?run_id=rec_test` -> `401`.
+  - Unauth `POST https://techtrekgt.com/outpost/api/sync/finance` -> `401`.
+  - `GET https://techtrekgt.com/outpost/` -> `200` (SPA root `<div id="root"></div>` present).
+- **Legacy D1 note**: Any pre-existing `outpost_sync_settings.ebay_sync_interval_m = 5000` row is clamped to `600` on read by `GET /api/sync/settings` (`interval_clamped: true`); no ad-hoc production D1 writes were performed.
+- **Plan cleanup**: Deleted `docs/_plans/outpost-audit-tranche-1.md`; root-cause entries logged in `docs/agent-failures.md`.

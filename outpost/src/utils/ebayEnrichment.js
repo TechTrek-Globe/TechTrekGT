@@ -328,6 +328,8 @@ export function buildLiveEbayDiffFields(snapshot, currentState = {}) {
  * Normalizes Gateway /api/ebay/comps output into summary metrics and samples
  * for the Live Comps & Margin drawer.
  */
+import { filterCompOutliers } from '../../functions/utils/pricingComps.js';
+
 export function computeCompsSummary(data) {
   if (!data || typeof data !== 'object') return null;
 
@@ -339,25 +341,21 @@ export function computeCompsSummary(data) {
     return Number.isFinite(n) && n > 0 ? n : null;
   };
 
-  const soldPrices = soldItems.map(i => toNum(i?.price)).filter(Boolean);
-  const activePrices = activeItems.map(i => toNum(i?.price)).filter(Boolean);
-  const allPrices = soldPrices.length > 0 ? soldPrices : activePrices;
+  const soldPricesRaw = soldItems.map(i => toNum(i?.price)).filter(Boolean);
+  const activePricesRaw = activeItems.map(i => toNum(i?.price)).filter(Boolean);
+  const soldFiltered = filterCompOutliers(soldPricesRaw);
+  const activeFiltered = filterCompOutliers(activePricesRaw);
 
-  const sorted = [...allPrices].sort((a, b) => a - b);
-  const computedMedian = sorted.length > 0
-    ? (sorted.length % 2 === 1
-      ? sorted[(sorted.length - 1) / 2]
-      : (sorted[sorted.length / 2 - 1] + sorted[sorted.length / 2]) / 2)
-    : null;
+  const primaryFiltered = soldFiltered.validValues.length > 0 ? soldFiltered : activeFiltered;
+  const sorted = [...primaryFiltered.validValues].sort((a, b) => a - b);
+  const computedMedian = primaryFiltered.median;
+  const computedAvg = primaryFiltered.avg;
 
-  const computedAvg = allPrices.length > 0
-    ? allPrices.reduce((sum, p) => sum + p, 0) / allPrices.length
-    : null;
-
-  const soldAvg = toNum(data.sold_avg) ?? (soldPrices.length > 0 ? soldPrices.reduce((s, p) => s + p, 0) / soldPrices.length : null);
-  const activeAvg = toNum(data.active_avg) ?? (activePrices.length > 0 ? activePrices.reduce((s, p) => s + p, 0) / activePrices.length : null);
-  const median = toNum(data.median) ?? computedMedian;
-  const recommended = toNum(data.recommended_list_price) ?? toNum(data.live_avg) ?? median ?? computedAvg;
+  const soldAvg = soldFiltered.avg ?? toNum(data.sold_avg);
+  const activeAvg = activeFiltered.avg ?? toNum(data.active_avg);
+  const median = computedMedian ?? toNum(data.median);
+  const recommended = toNum(data.recommended_list_price) ?? median ?? computedAvg ?? toNum(data.live_avg);
+  const excludedOutlierCount = soldFiltered.excludedValues.length + activeFiltered.excludedValues.length;
 
   return {
     query: data.query || '',
@@ -369,6 +367,7 @@ export function computeCompsSummary(data) {
     recommendedPrice: recommended != null ? Math.round(recommended * 100) / 100 : null,
     minPrice: sorted.length > 0 ? sorted[0] : toNum(data.min_comp),
     maxPrice: sorted.length > 0 ? sorted[sorted.length - 1] : toNum(data.max_comp),
+    excludedOutlierCount,
     ebaySearchUrl: data.ebay_search_url || null,
     sampleSold: soldItems.slice(0, 4),
     sampleActive: activeItems.slice(0, 4),

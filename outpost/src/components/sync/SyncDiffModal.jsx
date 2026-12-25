@@ -5,6 +5,7 @@ import {
   ChevronDown, ChevronRight, Loader2, CheckCircle2, Lock, EyeOff
 } from 'lucide-react';
 import { previewEbaySync, applyEbaySync, dismissReconcileFields, updateReconcileItemStatus } from '../../utils/auctionApi';
+import { buildDynamicSyncHeaderSummary } from '../../../functions/utils/syncModel.js';
 import { DiffFieldView } from './DiffFieldView';
 
 function formatSummaryValue(val) {
@@ -97,7 +98,10 @@ export function SyncDiffModal({
 
     if (initialPreview) {
       setPreview(initialPreview);
-      setSelectedFields(Array.isArray(initialPreview.selected_fields_default) ? initialPreview.selected_fields_default : []);
+      const validNames = new Set((initialPreview.changed_fields || []).map(f => f.field));
+      setSelectedFields(Array.isArray(initialPreview.selected_fields_default)
+        ? initialPreview.selected_fields_default.filter(f => validNames.has(f))
+        : []);
       return;
     }
 
@@ -113,7 +117,10 @@ export function SyncDiffModal({
       .then((res) => {
         if (!active) return;
         setPreview(res);
-        setSelectedFields(Array.isArray(res.selected_fields_default) ? res.selected_fields_default : []);
+        const validNames = new Set((res.changed_fields || []).map(f => f.field));
+        setSelectedFields(Array.isArray(res.selected_fields_default)
+          ? res.selected_fields_default.filter(f => validNames.has(f))
+          : []);
       })
       .catch((e) => {
         if (!active) return;
@@ -344,9 +351,14 @@ export function SyncDiffModal({
 
           {!loading && preview && (
             <>
-              {/* Plain-language confirm banner */}
+              {/* Plain-language dynamic confirm banner */}
               <div className="p-3 rounded-xl bg-slate-950 border border-slate-700 text-slate-100 font-medium">
-                {preview.confirm_summary || `${isPull ? 'Pull from eBay' : 'Push to eBay'}: ${count} ${fieldWord} on listing ${listingId} will change.`}
+                {buildDynamicSyncHeaderSummary({
+                  direction,
+                  listingId,
+                  selectedFields,
+                  changedFields
+                })}
               </div>
 
               {/* Duplicate block */}

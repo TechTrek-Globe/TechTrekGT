@@ -633,18 +633,52 @@ export function evaluateFieldRiskFlags(field, context = {}) {
 /**
  * Generates plain-language confirmation copy required by Section 1.
  */
-export function buildConfirmSummary({ operation, listingId, changedFields = [], unchangedProtected = [] }) {
+export function buildConfirmSummary({ operation, listingId, changedFields = [], availableChangedCount = 0, unchangedProtected = [] }) {
   const opLabel = OPERATION_LABELS[operation] || operation;
   const count = changedFields.length;
   const fieldWord = count === 1 ? 'field' : 'fields';
   const target = listingId ? `listing ${listingId}` : 'this Outpost item';
   if (count === 0) {
+    if (availableChangedCount > 0) {
+      const availWord = availableChangedCount === 1 ? 'field' : 'fields';
+      return `${opLabel}: ${availableChangedCount} ${availWord} differ on ${target} (0 selected - select fields below to apply).`;
+    }
     return `${opLabel}: No fields on ${target} will change.`;
   }
   const suffix = unchangedProtected.length > 0
     ? ` ${unchangedProtected.join(', ')} will not change.`
     : '';
   return `${opLabel}: ${count} ${fieldWord} on ${target} will change.${suffix}`;
+}
+
+/**
+ * Dynamic header banner summary shared by SyncDiffModal and tests.
+ * Updates live whenever checkboxes (e.g. Photos) are toggled so the header
+ * never claims "No fields will change" while any field is checked or differs.
+ */
+export function buildDynamicSyncHeaderSummary({ direction = 'pull', listingId = null, selectedFields = [], changedFields = [] }) {
+  const opLabel = direction === 'pull' ? 'Pull from eBay' : 'Push to eBay';
+  const target = listingId ? `listing ${listingId}` : 'this Outpost item';
+  const changedList = Array.isArray(changedFields) ? changedFields : [];
+  const changedNames = new Set(changedList.map(f => (typeof f === 'string' ? f : f?.field)).filter(Boolean));
+  const diffCount = changedList.length;
+
+  if (diffCount === 0) {
+    return `${opLabel}: Already in sync - 0 field differences on ${target}.`;
+  }
+
+  const activeSelected = Array.from(new Set(
+    (Array.isArray(selectedFields) ? selectedFields : []).filter(f => changedNames.has(f))
+  ));
+
+  if (activeSelected.length === 0) {
+    const diffWord = diffCount === 1 ? 'field' : 'fields';
+    return `${opLabel}: ${diffCount} ${diffWord} differ on ${target} (0 selected - check fields below to include).`;
+  }
+
+  const selWord = activeSelected.length === 1 ? 'field' : 'fields';
+  const labels = activeSelected.map(f => getFieldLabel(f)).join(', ');
+  return `${opLabel}: ${activeSelected.length} ${selWord} (${labels}) on ${target} will change.`;
 }
 
 /**
@@ -660,14 +694,17 @@ export function makeDiffField({
   risk_flags = [],
   conflict = false,
   meta = null,
-  default_selected
+  default_selected,
+  isChanged
 }) {
   const ownership = getFieldOwnership(field);
-  const changed = !valuesEqual(outpost_value, ebay_value) && (
-    direction === 'pull'
-      ? !valuesEqual(outpost_value, proposed_value)
-      : !valuesEqual(ebay_value, proposed_value)
-  );
+  const changed = typeof isChanged === 'boolean'
+    ? isChanged
+    : (!valuesEqual(outpost_value, ebay_value) && (
+      direction === 'pull'
+        ? !valuesEqual(outpost_value, proposed_value)
+        : !valuesEqual(ebay_value, proposed_value)
+    ));
   const isProtected = direction === 'pull'
     ? ownership === 'outpost_only'
     : PUSH_PROTECTED_SET.has(field);

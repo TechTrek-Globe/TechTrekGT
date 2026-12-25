@@ -1781,6 +1781,39 @@ Replaces ambiguous bare "Sync" operations across UI, API, and logs with four exp
 - **Route-Table-Driven v1 API Reference & Header Verification (`scripts/generate-v1-api-reference.mjs`, `docs/v1-api-reference.md`)**:
   - Generates `outpost/docs/v1-api-reference.md` directly from `ROUTE_MANIFEST` (`150` routes) + `V1_ROUTE_CATALOG`, and `src/worker.js` emits `X-Outpost-Api-Version: 1` (and `X-Outpost-Api-Alias: legacy` on unversioned paths) across all API responses including `OPTIONS` and errors.
 
+## Attention Plain-English Copy & Direct Unmatched eBay Order Fix Workflow [ACTION ID: ATT-003 / UI-014]
+
+Eliminated raw database jargon across Attention Queue cards, hid internal routing metadata (`TAB: shipping`) from the details grid, and added a direct one-click **"Fix: Record / Link Sale"** modal workflow on `unmatched_ebay_order` cards.
+
+### Plain-English Attention Copy & Details Cleanup
+- **`unmatched_ebay_order` (`functions/utils/attentionEngine.js`, `src/utils/attentionHelpers.js`, `src/components/AttentionView.jsx`)**:
+  - Adds a plain-English `summary` ("eBay shows this order was paid, but no matching sale is recorded in your Outpost Sales Log yet.") rendered directly below the card title.
+  - Replaces raw DB `clears_when` text ("Order is linked to an auction_sales record.") with "Clears automatically once this order is linked to a sale in your Sales Log." and suppresses duplicate "Clears when:" prefixes in `AttentionView.jsx`.
+  - Includes `buyer_shipping_amount` in `evidence` when non-zero; hides internal routing keys (`tab`, `summary`) from the user-facing Evidence Key-Value Grid via `EVIDENCE_SKIP_KEYS`; applies friendly field labels (`Item`, `Item Price`, `Buyer Shipping`, `Buyer`, `Order Date`, `eBay Listing ID`, `eBay Order ID`).
+- **Rule-Wide Jargon Audit (`functions/utils/attentionEngine.js`)**:
+  - Humanized raw SQL table/column identifiers (`listing_status`, `ebay_listing_id`, `ebay_offer_id`, `cert_verified`, `cert_number`, `current_list_price`, `weight_oz`, `pkg_length_in`, `storage_location`, `attributes.ebay_title`, `attributes.ebay_description`) across all Attention `clears_when`, `title`, and `safeguard` strings while preserving all structured `evidence` keys and fingerprints.
+
+### Direct "Fix: Record / Link Sale" Modal (`src/components/attention/FixUnmatchedOrderModal.jsx`)
+- Adds a primary **"Fix: Record / Link Sale"** button on open `unmatched_ebay_order` cards (keeping **Open Shipping** secondary and also accessible inside the modal).
+- Pre-fills order snapshot metadata (`ebay_order_id`, `ebay_listing_id`, `title_snapshot`, `gross_item_amount`, `buyer_shipping_amount`, `buyer_handle`, Eastern `order_created_at`) and auto-selects the smartest default tab via `selectDefaultUnmatchedOrderTab`:
+  1. **Record Sale for Existing Item** (default when a non-Sold inventory item matches `ebay_listing_id`, `item_id`, or `sku`): searchable Available/Listed picker calling `POST /outpost/api/v1/sales` with `ebay_order_id_source: "manual"`.
+  2. **Create Item + Record Sale** (default when no matching inventory item or unlinked sale exists): pre-fills title and optional `ebay_listing_id` (auto-unchecked if already owned by a sold item on a multi-quantity listing), accepts purchase cost (default `$0.00`), source/vendor, and notes, calls `POST /outpost/api/v1/items` (`createItem`, retry-safe via `createdItemId`) then `POST /outpost/api/v1/sales`.
+  3. **Link to Existing Sale** (default when an unlinked sale closely matches price and date): searchable Sales Log picker calling `PUT /outpost/api/v1/sales/:id` with `{ ebay_order_id, ebay_order_id_source: "manual" }`.
+- **Backend Order Link Sync (`functions/api/sales/index.js`, `functions/api/sales/[id].js`, `functions/utils/attentionEngine.js`)**:
+  - `POST /api/sales` and `PUT /api/sales/:id` sync `ebay_orders.sale_id` and `ebay_orders.item_id` (clearing the prior order link if `ebay_order_id` changes on `PUT`, isolated with `no such table` safety).
+  - `evaluateAttentionRules` also cross-checks `salesByEbayOrderId` against `auction_sales`.
+  - Saving from any modal tab triggers `POST /outpost/api/v1/attention/run` (`mode: "d1_only"`, 0 external subrequests), reloads the Attention Queue and `InventoryContext`, and displays a non-blocking emerald confirmation banner.
+
+## Reconciled Fee Preservation & Targeted/Historical eBay Finances Reconciliation [ACTION ID: FIN-003 / OPS-002]
+
+- **Reconciled Fee Preservation (`functions/api/sales/[id].js`, `functions/utils/sales.js`)**:
+  - `PUT /api/v1/sales/:id` preserves existing reconciled `platform_fees_amt`, `promoted_listing_fee`, `actual_shipping_cost`, and `fee_reconciled_at` when an already-reconciled sale is edited (e.g. updating `gross_sale_price`) without explicitly passing `platform_fees_amt`, `platform_fee_pct`, `platform_flat_fee`, or `fee_reconciled_at: null`.
+  - `normalizeSaleInput` derives `net_proceeds`, `net_profit`, and `roi_pct` using explicit `platform_fees_amt` when `net_proceeds` is omitted, rather than silently subtracting the percentage-formula estimate. Explicit `platform_fees_amt` overrides and `fee_reconciled_at: null` clearing continue to work as requested.
+- **Targeted `orderId` & Historical Date-Range Finances Reconciliation (`functions/utils/ebayOperations.js`, `functions/api/ebay/operations.js`)**:
+  - `POST /api/v1/ebay/operations/pull` accepts optional `sale_ids`, `from`, `to`, and `since_days` (up to `730`). When `sale_ids` is passed without `from`, it runs a targeted fast path querying `GET /sell/finances/v1/transaction?filter=orderId:{ebay_order_id}` (with legacy order ID fallback, `AbortSignal.timeout(15000)`, capped at `MAX_TARGETED_FINANCES_FETCHES = 15`), staging `ebay_fee_reconciliations` and idempotent `ebay_reconciliation_fee_lines` without touching `auction_sales` or `last_ebay_sync_at`.
+  - Historical `from`/`to` pulls use `fetchFinancesTransactionsByDateRange` (explicit `transactionDate:[from..to]`, max `4` pages, `AbortSignal.timeout(15000)`) plus bounded fallback `orderId` lookups (`MAX_TARGETED_FINANCES_FALLBACK = 6`, within `OPS_PULL_SUBREQUEST_HARD_CAP = 16`) for older linked unreconciled sales outside the range window.
+  - `POST /api/v1/ebay/operations/fee-reconcile-preview` accepts optional `sale_ids`, `refresh_finances`, `from`, and `to`, automatically fetching targeted Finances `orderId` data when requested sales lack staged `ebay_fee_reconciliations` rows (or when `refresh_finances: true` / `from` is provided). Existing preview-token verification, `sync_audit` logging (`pull_ebay_fees`), and `last_ebay_sync_at` isolation remain strictly enforced.
+
 
 
 

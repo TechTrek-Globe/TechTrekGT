@@ -143,6 +143,17 @@ export async function onRequestPut(context) {
     // was internally inconsistent and roi_pct stopped tracking the sale price.
     let directNetProceeds;
 
+    // Preserve already-reconciled eBay actuals (platform_fees_amt, promoted_listing_fee,
+    // actual_shipping_cost, fee_reconciled_at) when the caller updates other fields like
+    // gross_sale_price without explicitly overriding fees or clearing fee_reconciled_at.
+    const isAlreadyReconciled = Boolean(existing.fee_reconciled_at || Number(existing.fee_reconciled || 0) === 1);
+    const explicitlyClearedReconciled = body.fee_reconciled_at === null || body.fee_reconciled === false;
+    const explicitlyOverrodeFees =
+      body.platform_fees_amt !== undefined ||
+      body.platform_fee_pct !== undefined ||
+      body.platform_flat_fee !== undefined;
+    const preserveReconciledFees = isAlreadyReconciled && !explicitlyClearedReconciled && !explicitlyOverrodeFees;
+
     try {
       if (body.gross_sale_price !== undefined) {
         gross_sale_price = validateNonNegativeMoney(body.gross_sale_price, 'gross_sale_price') ?? existing.gross_sale_price;
@@ -162,6 +173,8 @@ export async function onRequestPut(context) {
       }
       if (body.platform_fees_amt !== undefined) {
         directPlatformFees = validateNonNegativeMoney(body.platform_fees_amt, 'platform_fees_amt');
+      } else if (preserveReconciledFees && existing.platform_fees_amt !== null && existing.platform_fees_amt !== undefined) {
+        directPlatformFees = Number(existing.platform_fees_amt);
       }
       if (body.payment_processing_amt !== undefined) {
         payment_processing_amt = validateNonNegativeMoney(body.payment_processing_amt, 'payment_processing_amt') ?? 0;
@@ -236,6 +249,31 @@ export async function onRequestPut(context) {
         item_id: existing.item_id
       }, item)).catch(() => {});
       return err('Failed to update associated item. Sale update rolled back.', 500);
+    }
+
+    const prevOrderId = String(existing.ebay_order_id || '').trim();
+    const nextOrderId = String(record.ebay_order_id || '').trim();
+    if (prevOrderId !== nextOrderId || nextOrderId) {
+      try {
+        if (prevOrderId && prevOrderId !== nextOrderId) {
+          await env.DB.prepare(`
+            UPDATE ebay_orders
+            SET sale_id = NULL, updated_at = datetime('now')
+            WHERE user_id = ? AND ebay_order_id = ? AND sale_id = ?
+          `).bind(payload.userId, prevOrderId, id).run();
+        }
+        if (nextOrderId) {
+          await env.DB.prepare(`
+            UPDATE ebay_orders
+            SET sale_id = ?, item_id = COALESCE(?, item_id), updated_at = datetime('now')
+            WHERE user_id = ? AND ebay_order_id = ?
+          `).bind(id, existing.item_id, payload.userId, nextOrderId).run();
+        }
+      } catch (orderLinkErr) {
+        if (!String(orderLinkErr?.message || '').includes('no such table')) {
+          console.warn('[sales] Failed to sync ebay_orders.sale_id on sale update:', orderLinkErr);
+        }
+      }
     }
 
     const saleEditOpId = createOperationId('sale');

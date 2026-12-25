@@ -451,6 +451,20 @@ export async function onRequestPost(context) {
       return err('Failed to finalize sale recording. Database state rolled back.', 500);
     }
 
+    if (record.ebay_order_id) {
+      try {
+        await env.DB.prepare(`
+          UPDATE ebay_orders
+          SET sale_id = ?, item_id = COALESCE(?, item_id), updated_at = datetime('now')
+          WHERE user_id = ? AND ebay_order_id = ?
+        `).bind(saleId, item_id, payload.userId, record.ebay_order_id).run();
+      } catch (orderLinkErr) {
+        if (!String(orderLinkErr?.message || '').includes('no such table')) {
+          console.warn('[sales] Failed to link ebay_orders.sale_id:', orderLinkErr);
+        }
+      }
+    }
+
     const saleOpId = createOperationId('sale');
     const idempotencyKey = extractIdempotencyKey(request, body);
     await writeSyncAuditSafe(env, {

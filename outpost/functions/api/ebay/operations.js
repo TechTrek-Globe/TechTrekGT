@@ -58,6 +58,7 @@ export async function onRequestPull({ request, env }) {
         sinceDays: body.since_days,
         from: body.from,
         to: body.to,
+        saleIds: Array.isArray(body?.sale_ids) ? body.sale_ids : undefined,
         probePostOrder: body.probe_post_order !== false
       });
       return ok(result);
@@ -158,7 +159,10 @@ export async function onRequestFeeReconcilePreview({ request, env }) {
     const body = await request.json().catch(() => ({}));
     const actor = resolveActor(request);
     const data = await previewFeeReconciliation(env, auth.userId, actor, {
-      sale_ids: Array.isArray(body?.sale_ids) ? body.sale_ids : undefined
+      sale_ids: Array.isArray(body?.sale_ids) ? body.sale_ids : undefined,
+      refresh_finances: body?.refresh_finances,
+      from: body?.from,
+      to: body?.to
     });
     return ok(data);
   });

@@ -1,0 +1,255 @@
+/**
+ * attentionHelpers.js - Pure formatting and matching helpers for Attention Queue cards
+ * and the Unmatched Paid eBay Order fix modal.
+ * Pure ESM (zero React/DOM imports) so Node unit tests can import directly.
+ */
+
+import { DISPLAY_TIMEZONE, formatEasternDateTime, parseUtcDate } from './dateFormat.js';
+import { fmtCurrency } from './formulaPreview.js';
+
+export const EVIDENCE_SKIP_KEYS = new Set([
+  'items', 'pair', 'clears_when', 'grouped', 'bulk_edit_supported',
+  'candidate_only', 'never_auto_merge', 'dismiss_snapshot',
+  'last_member_cleared', 'source', 'safeguard', 'mode', 'image_url', 'deep_link',
+  'tab', 'summary'
+]);
+
+export const EVIDENCE_HUMAN_ORDER = [
+  'title_snapshot',
+  'item_name',
+  'ebay_title',
+  'sku',
+  'gross_sale_price',
+  'gross_item_amount',
+  'buyer_shipping_amount',
+  'claim_amount',
+  'refund_amount',
+  'offer_price',
+  'price',
+  'item_landed',
+  'current_list_price',
+  'ebay_price',
+  'outpost_price',
+  'fb_list_price',
+  'fb_floor_price',
+  'fb_sold_price',
+  'floor',
+  'floor_price',
+  'suggested_price',
+  'recorded_platform_fees',
+  'ebay_final_value_fee',
+  'recorded_shipping_cost',
+  'ebay_shipping_label_cost',
+  'buyer_handle',
+  'platform',
+  'sale_platform',
+  'sale_date',
+  'order_created_at',
+  'ship_by_date',
+  'response_due_at',
+  'expires_at'
+];
+
+export const EVIDENCE_ID_KEYS = new Set([
+  'ebay_listing_id',
+  'ebay_order_id',
+  'sale_id',
+  'case_id',
+  'offer_id',
+  'run_id',
+  'last_run_id',
+  'snapshot_id',
+  'item_id'
+]);
+
+export const EVIDENCE_CURRENCY_KEYS = new Set([
+  'gross_sale_price',
+  'gross_item_amount',
+  'buyer_shipping_amount',
+  'claim_amount',
+  'refund_amount',
+  'offer_price',
+  'price',
+  'item_landed',
+  'current_list_price',
+  'ebay_price',
+  'outpost_price',
+  'fb_list_price',
+  'fb_floor_price',
+  'fb_sold_price',
+  'floor',
+  'floor_price',
+  'suggested_price',
+  'recorded_platform_fees',
+  'ebay_final_value_fee',
+  'recorded_shipping_cost',
+  'ebay_shipping_label_cost',
+  'benchmark',
+  'net_profit_now',
+  'net_profit_at_suggested',
+  'shortfall'
+]);
+
+export const EVIDENCE_LABEL_OVERRIDES = Object.freeze({
+  title_snapshot: 'Item',
+  item_name: 'Item Name',
+  ebay_title: 'eBay Title',
+  sku: 'SKU',
+  gross_item_amount: 'Item Price',
+  gross_sale_price: 'Sale Price',
+  buyer_shipping_amount: 'Buyer Shipping',
+  buyer_handle: 'Buyer',
+  order_created_at: 'Order Date',
+  ebay_listing_id: 'eBay Listing ID',
+  ebay_order_id: 'eBay Order ID',
+  sale_id: 'Sale ID',
+  sale_date: 'Sale Date',
+  ship_by_date: 'Ship By',
+  recorded_platform_fees: 'Recorded Fees',
+  ebay_final_value_fee: 'eBay Fees',
+  recorded_shipping_cost: 'Recorded Shipping',
+  ebay_shipping_label_cost: 'eBay Label Cost'
+});
+
+function evidenceSortRank(key) {
+  const humanIdx = EVIDENCE_HUMAN_ORDER.indexOf(key);
+  if (humanIdx !== -1) return humanIdx;
+  if (EVIDENCE_ID_KEYS.has(key)) return 1000 + Array.from(EVIDENCE_ID_KEYS).indexOf(key);
+  return 500;
+}
+
+export function formatEvidenceEntries(evidence) {
+  if (!evidence || typeof evidence !== 'object') return [];
+  return Object.entries(evidence)
+    .filter(([k, v]) => !EVIDENCE_SKIP_KEYS.has(k) && v !== null && v !== undefined && v !== '' && typeof v !== 'object')
+    .sort(([a], [b]) => evidenceSortRank(a) - evidenceSortRank(b))
+    .slice(0, 14)
+    .map(([k, v]) => {
+      let value;
+      if (EVIDENCE_CURRENCY_KEYS.has(k) && Number.isFinite(Number(v))) {
+        value = fmtCurrency(Number(v));
+      } else if (k.endsWith('_at') || k === 'refresh_token_exp' || k === 'resets_at' || k === 'ship_by_date') {
+        value = formatEasternDateTime(String(v));
+      } else if (typeof v === 'boolean') {
+        value = v ? 'Yes' : 'No';
+      } else {
+        value = String(v);
+      }
+      return {
+        key: k,
+        label: EVIDENCE_LABEL_OVERRIDES[k] || k.replace(/_/g, ' '),
+        value
+      };
+    });
+}
+
+/**
+ * Formats an ISO/SQLite UTC timestamp into a YYYY-MM-DD value in America/New_York
+ * for HTML <input type="date"> fields.
+ */
+export function toEasternDateInputValue(rawTimestamp, nowMs = Date.now()) {
+  const s = String(rawTimestamp || '').trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const parsed = parseUtcDate(s) || new Date(nowMs);
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: DISPLAY_TIMEZONE,
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  }).formatToParts(parsed);
+  const year = parts.find(p => p.type === 'year')?.value;
+  const month = parts.find(p => p.type === 'month')?.value;
+  const day = parts.find(p => p.type === 'day')?.value;
+  if (year && month && day) return `${year}-${month}-${day}`;
+  return new Date(nowMs).toISOString().split('T')[0];
+}
+
+function daysDiffYmd(ymdA, ymdB) {
+  if (!ymdA || !ymdB) return Infinity;
+  const a = new Date(`${String(ymdA).slice(0, 10)}T12:00:00Z`).getTime();
+  const b = new Date(`${String(ymdB).slice(0, 10)}T12:00:00Z`).getTime();
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return Infinity;
+  return Math.abs(a - b) / (24 * 60 * 60 * 1000);
+}
+
+/**
+ * Selects the smartest default tab for FixUnmatchedOrderModal:
+ * 1. 'existing_item' if a non-Sold inventory item matches ebay_listing_id, item_id, or sku.
+ * 2. 'link_sale' if an unlinked sale closely matches gross price (<= $0.05) and date (<= 7d).
+ * 3. 'create_and_record' otherwise (e.g. item sold on eBay that was never entered in Outpost).
+ */
+export function selectDefaultUnmatchedOrderTab(evidence = {}, activeItems = [], sales = []) {
+  const ev = evidence || {};
+  const targetListingId = String(ev.ebay_listing_id || '').trim();
+  const targetItemId = String(ev.item_id || '').trim();
+  const targetSku = String(ev.sku || '').trim().toLowerCase();
+  const targetGross = Number(ev.gross_item_amount);
+  const targetDateYmd = ev.order_created_at ? toEasternDateInputValue(ev.order_created_at) : null;
+
+  const nonSoldItems = (Array.isArray(activeItems) ? activeItems : []).filter(
+    it => it && String(it.status || '').toLowerCase() !== 'sold'
+  );
+
+  let matchedItem = null;
+  if (targetListingId) {
+    matchedItem = nonSoldItems.find(it => String(it.ebay_listing_id || '').trim() === targetListingId) || null;
+  }
+  if (!matchedItem && targetItemId) {
+    matchedItem = nonSoldItems.find(it => String(it.id || '').trim() === targetItemId) || null;
+  }
+  if (!matchedItem && targetSku) {
+    matchedItem = nonSoldItems.find(it => String(it.sku || '').trim().toLowerCase() === targetSku) || null;
+  }
+
+  const allSales = Array.isArray(sales) ? sales : [];
+  const listingIdTakenBySoldItem = Boolean(
+    targetListingId &&
+    allSales.some(s => String(s?.ebay_listing_id || '').trim() === targetListingId)
+  );
+
+  if (matchedItem) {
+    return {
+      defaultTab: 'existing_item',
+      matchedItem,
+      matchedSale: null,
+      listingIdTakenBySoldItem
+    };
+  }
+
+  const unlinkedSales = allSales.filter(s => s && !String(s.ebay_order_id || '').trim());
+  let matchedSale = null;
+  if (Number.isFinite(targetGross) && targetGross > 0 && unlinkedSales.length > 0) {
+    const candidates = unlinkedSales
+      .map(s => {
+        const priceDiff = Math.abs(Number(s.gross_sale_price || 0) - targetGross);
+        const dateDiff = targetDateYmd ? daysDiffYmd(s.sale_date, targetDateYmd) : 0;
+        const isEbay = String(s.platform || '').toLowerCase().includes('ebay');
+        return { sale: s, priceDiff, dateDiff, isEbay };
+      })
+      .filter(c => c.priceDiff <= 0.05 && c.dateDiff <= 7)
+      .sort((a, b) => {
+        if (a.isEbay !== b.isEbay) return a.isEbay ? -1 : 1;
+        if (a.priceDiff !== b.priceDiff) return a.priceDiff - b.priceDiff;
+        return a.dateDiff - b.dateDiff;
+      });
+    if (candidates.length > 0) {
+      matchedSale = candidates[0].sale;
+    }
+  }
+
+  if (matchedSale) {
+    return {
+      defaultTab: 'link_sale',
+      matchedItem: null,
+      matchedSale,
+      listingIdTakenBySoldItem
+    };
+  }
+
+  return {
+    defaultTab: 'create_and_record',
+    matchedItem: null,
+    matchedSale: null,
+    listingIdTakenBySoldItem
+  };
+}

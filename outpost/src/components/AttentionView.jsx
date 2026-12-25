@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import {
   AlertTriangle, AlertCircle, Info, CheckCircle2, RefreshCw, Loader2,
   ChevronDown, ChevronRight, Clock, RotateCcw, EyeOff, ExternalLink,
-  GitCompare, Layers, X, ShieldAlert, Package
+  GitCompare, Layers, X, ShieldAlert, Package, Wrench
 } from 'lucide-react';
 import {
   getAttention,
@@ -18,9 +18,11 @@ import {
 } from '../utils/auctionApi';
 import { formatEasternDateTime } from '../utils/dateFormat';
 import { fmtCurrency } from '../utils/formulaPreview';
+import { formatEvidenceEntries } from '../utils/attentionHelpers';
 import { useInventory } from '../context/InventoryContext';
 import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
 import { ReviewPriceChangeModal } from './comps/ReviewPriceChangeModal';
+import { FixUnmatchedOrderModal } from './attention/FixUnmatchedOrderModal';
 
 const STATUS_OPTIONS = [
   { id: 'open', label: 'Open' },
@@ -66,117 +68,6 @@ function readInitialFilterParams() {
     rule: p.get('rule') || '',
     item_id: p.get('item_id') || ''
   };
-}
-
-const EVIDENCE_SKIP_KEYS = new Set([
-  'items', 'pair', 'clears_when', 'grouped', 'bulk_edit_supported',
-  'candidate_only', 'never_auto_merge', 'dismiss_snapshot',
-  'last_member_cleared', 'source', 'safeguard', 'mode', 'image_url', 'deep_link'
-]);
-
-const EVIDENCE_HUMAN_ORDER = [
-  'title_snapshot',
-  'item_name',
-  'ebay_title',
-  'sku',
-  'gross_sale_price',
-  'gross_item_amount',
-  'claim_amount',
-  'refund_amount',
-  'offer_price',
-  'price',
-  'item_landed',
-  'current_list_price',
-  'ebay_price',
-  'outpost_price',
-  'fb_list_price',
-  'fb_floor_price',
-  'fb_sold_price',
-  'floor',
-  'floor_price',
-  'suggested_price',
-  'recorded_platform_fees',
-  'ebay_final_value_fee',
-  'recorded_shipping_cost',
-  'ebay_shipping_label_cost',
-  'buyer_handle',
-  'platform',
-  'sale_platform',
-  'sale_date',
-  'order_created_at',
-  'ship_by_date',
-  'response_due_at',
-  'expires_at'
-];
-
-const EVIDENCE_ID_KEYS = new Set([
-  'ebay_listing_id',
-  'ebay_order_id',
-  'sale_id',
-  'case_id',
-  'offer_id',
-  'run_id',
-  'last_run_id',
-  'snapshot_id',
-  'item_id'
-]);
-
-const EVIDENCE_CURRENCY_KEYS = new Set([
-  'gross_sale_price',
-  'gross_item_amount',
-  'claim_amount',
-  'refund_amount',
-  'offer_price',
-  'price',
-  'item_landed',
-  'current_list_price',
-  'ebay_price',
-  'outpost_price',
-  'fb_list_price',
-  'fb_floor_price',
-  'fb_sold_price',
-  'floor',
-  'floor_price',
-  'suggested_price',
-  'recorded_platform_fees',
-  'ebay_final_value_fee',
-  'recorded_shipping_cost',
-  'ebay_shipping_label_cost',
-  'benchmark',
-  'net_profit_now',
-  'net_profit_at_suggested',
-  'shortfall'
-]);
-
-function evidenceSortRank(key) {
-  const humanIdx = EVIDENCE_HUMAN_ORDER.indexOf(key);
-  if (humanIdx !== -1) return humanIdx;
-  if (EVIDENCE_ID_KEYS.has(key)) return 1000 + Array.from(EVIDENCE_ID_KEYS).indexOf(key);
-  return 500;
-}
-
-function formatEvidenceEntries(evidence) {
-  if (!evidence || typeof evidence !== 'object') return [];
-  return Object.entries(evidence)
-    .filter(([k, v]) => !EVIDENCE_SKIP_KEYS.has(k) && v !== null && v !== undefined && v !== '' && typeof v !== 'object')
-    .sort(([a], [b]) => evidenceSortRank(a) - evidenceSortRank(b))
-    .slice(0, 14)
-    .map(([k, v]) => {
-      let value;
-      if (EVIDENCE_CURRENCY_KEYS.has(k) && Number.isFinite(Number(v))) {
-        value = fmtCurrency(Number(v));
-      } else if (k.endsWith('_at') || k === 'refresh_token_exp' || k === 'resets_at' || k === 'ship_by_date') {
-        value = formatEasternDateTime(String(v));
-      } else if (typeof v === 'boolean') {
-        value = v ? 'Yes' : 'No';
-      } else {
-        value = String(v);
-      }
-      return {
-        label: k.replace(/_/g, ' '),
-        value
-      };
-    });
 }
 
 function AttentionItemThumbnail({ src, alt }) {
@@ -237,12 +128,17 @@ export function AttentionView({ onNavigate }) {
   const migrateTriggerRef = useRef(null);
   const migrateCancelBtnRef = useRef(null);
 
+  // Direct "Record / Link Sale" fix modal state for unmatched_ebay_order
+  const [fixOrderTarget, setFixOrderTarget] = useState(null);
+  const fixOrderTriggerRef = useRef(null);
+
   let inventoryCtx = null;
   try { inventoryCtx = useInventory(); } catch (_) {}
   const setSearch = inventoryCtx?.setSearch;
   const setStatusInvFilter = inventoryCtx?.setStatusFilter;
   const setPendingCommandAction = inventoryCtx?.setPendingCommandAction;
   const refreshAttentionSummary = inventoryCtx?.refreshAttentionSummary;
+  const fetchInventoryItems = inventoryCtx?.fetchItems;
 
   const loadQueue = useCallback(async (overrides = {}) => {
     const reqId = ++fetchReqIdRef.current;
@@ -696,6 +592,11 @@ export function AttentionView({ onNavigate }) {
                         </span>
                       </div>
                       <h3 className="text-sm font-bold text-white break-words">{item.title}</h3>
+                      {(ev.summary || item.rule === 'unmatched_ebay_order') && (
+                        <p className="text-xs text-slate-200 leading-relaxed break-words">
+                          {ev.summary || 'eBay shows this order was paid, but no matching sale is recorded in your Outpost Sales Log yet.'}
+                        </p>
+                      )}
                       {item.item_id && !isGrouped && !isFuzzy && (
                         <div className="flex items-center gap-2 pt-0.5 min-w-0">
                           <AttentionItemThumbnail
@@ -853,11 +754,27 @@ export function AttentionView({ onNavigate }) {
                         <GitCompare className="w-3 h-3" /> Review Diff
                       </button>
                     )}
+                    {item.rule === 'unmatched_ebay_order' && item.status === 'open' && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          fixOrderTriggerRef.current = e.currentTarget;
+                          setFixOrderTarget(item);
+                        }}
+                        className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer shadow-sm"
+                      >
+                        <Wrench className="w-3 h-3" /> Fix: Record / Link Sale
+                      </button>
+                    )}
                     {ev.tab && ['shipping', 'returns', 'fees', 'offers'].includes(ev.tab) && (
                       <button
                         type="button"
                         onClick={() => onNavigate?.(`sales?tab=${ev.tab}`)}
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 flex items-center gap-1 cursor-pointer"
+                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer border ${
+                          item.rule === 'unmatched_ebay_order'
+                            ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
+                            : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-500/35'
+                        }`}
                       >
                         <ExternalLink className="w-3 h-3" /> Open {ev.tab === 'shipping' ? 'Shipping' : ev.tab === 'returns' ? 'Returns' : ev.tab === 'fees' ? 'Fees & Payouts' : 'Offers'}
                       </button>
@@ -928,7 +845,13 @@ export function AttentionView({ onNavigate }) {
 
                 {ev.clears_when && (
                   <p className="text-[11px] text-slate-300">
-                    <strong className="text-slate-200">Clears when:</strong> {ev.clears_when}
+                    {/^clears\b/i.test(String(ev.clears_when).trim()) ? (
+                      ev.clears_when
+                    ) : (
+                      <>
+                        <strong className="text-slate-200">Clears when:</strong> {ev.clears_when}
+                      </>
+                    )}
                   </p>
                 )}
 
@@ -1135,6 +1058,26 @@ export function AttentionView({ onNavigate }) {
         onApplied={() => {
           setReviewPriceTarget(null);
           loadQueue();
+        }}
+      />
+
+      <FixUnmatchedOrderModal
+        isOpen={Boolean(fixOrderTarget)}
+        attentionItem={fixOrderTarget}
+        onClose={() => {
+          setFixOrderTarget(null);
+          setTimeout(() => fixOrderTriggerRef.current?.focus?.(), 10);
+        }}
+        onOpenShipping={() => onNavigate?.('sales?tab=shipping')}
+        onResolved={async ({ message }) => {
+          setFixOrderTarget(null);
+          setTimeout(() => fixOrderTriggerRef.current?.focus?.(), 10);
+          setBanner({
+            type: 'success',
+            message: message || 'Sale linked and Attention warning cleared.'
+          });
+          await loadQueue();
+          fetchInventoryItems?.(1);
         }}
       />
 

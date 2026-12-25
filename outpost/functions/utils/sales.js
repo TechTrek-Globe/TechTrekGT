@@ -164,6 +164,15 @@ export function normalizeSaleInput(raw = {}, item = {}) {
   );
   const explicitPlatformFees = firstDefined(raw.platform_fees_amt, raw.platformFeesAmt);
 
+  // When explicit platform_fees_amt is supplied (e.g. preserved reconciled eBay actuals)
+  // without explicit net_proceeds, derive net_proceeds using that explicit fee amount
+  // instead of silently subtracting the percentage-formula estimate.
+  const effectiveNetProceedsInput = explicitNetProceeds !== undefined
+    ? explicitNetProceeds
+    : (explicitPlatformFees !== undefined
+      ? (grossSalePrice + buyerShippingPaid - actualShippingCost - num(explicitPlatformFees) - paymentProcessingAmt - promotedListingFee)
+      : undefined);
+
   const metrics = computeSaleMetrics({
     gross_sale_price: grossSalePrice,
     buyer_shipping_paid: buyerShippingPaid,
@@ -172,7 +181,7 @@ export function normalizeSaleInput(raw = {}, item = {}) {
     platform_flat_fee: platformFlatFee,
     payment_processing_amt: paymentProcessingAmt,
     promoted_listing_fee: promotedListingFee,
-    net_proceeds: explicitNetProceeds,
+    net_proceeds: effectiveNetProceedsInput,
     true_total_cost: trueTotalCost
   });
 return {

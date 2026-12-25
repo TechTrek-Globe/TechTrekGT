@@ -34,6 +34,7 @@ import {
   scanFulfillmentOrders,
   fetchEbayOrderById,
   fetchEbayOrderShippingFulfillments,
+  fetchEbayOrderFinances,
   fetchEbayFinancesTransactionsRange,
   fetchEbayPayouts,
   fetchEbaySellerFundsSummary,
@@ -47,8 +48,11 @@ import {
 
 export const MAX_TRACKING_FETCHES_PER_PULL = 6;
 export const MAX_CANCEL_DETAIL_FETCHES_PER_PULL = 2;
+export const MAX_TARGETED_FINANCES_FETCHES = 15;
+export const MAX_TARGETED_FINANCES_FALLBACK = 6;
 export const OPS_PULL_SUBREQUEST_HARD_CAP = 16;
 export const MAX_BACKFILL_ORDER_PAGES = 6;
+export const MAX_FINANCES_DATE_RANGE_PAGES = 4;
 export const MAX_OPS_SINCE_DAYS = 730;
 const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -433,8 +437,249 @@ export async function backfillHistoricalOrders(env, userId, options = {}) {
 }
 
 /**
+ * Resolves the eBay Finances API base URL matching the active environment.
+ */
+function getFinancesBaseForOps(env) {
+  const apiBase = String(getEbayApiBase(env) || '');
+  return apiBase.includes('sandbox') ? 'https://apiz.sandbox.ebay.com' : 'https://apiz.ebay.com';
+}
+
+/**
+ * Fetches Finances API transactions for an explicit YYYY-MM-DD date range
+ * with bounded pagination (max 4 pages) and AbortSignal.timeout(15000).
+ */
+export async function fetchFinancesTransactionsByDateRange(env, accessToken, options = {}) {
+  const fromDate = String(options.fromDate || '').trim();
+  const toDate = String(options.toDate || '').trim();
+  if (!ISO_DATE_ONLY_RE.test(fromDate)) {
+    return { ok: false, transactions: [], subrequests: 0, error: 'from date must use YYYY-MM-DD format' };
+  }
+  const safeLimit = Math.min(Math.max(parseInt(options.limit || '200', 10) || 200, 1), 200);
+  const maxPages = Math.min(Math.max(parseInt(options.maxPages || String(MAX_FINANCES_DATE_RANGE_PAGES), 10) || MAX_FINANCES_DATE_RANGE_PAGES, 1), MAX_FINANCES_DATE_RANGE_PAGES);
+  const fromIso = `${fromDate}T00:00:00.000Z`;
+  const toIso = ISO_DATE_ONLY_RE.test(toDate) ? `${toDate}T23:59:59.999Z` : new Date().toISOString();
+  if (fromIso > toIso) {
+    return { ok: true, transactions: [], subrequests: 0, error: null };
+  }
+
+  const financesBase = getFinancesBaseForOps(env);
+  const dateFilter = `transactionDate:[${fromIso}..${toIso}]`;
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US'
+  };
+
+  const transactions = [];
+  let offset = 0;
+  let subrequests = 0;
+  for (let page = 0; page < maxPages; page++) {
+    const qs = new URLSearchParams({ limit: String(safeLimit), offset: String(offset), filter: dateFilter });
+    const url = `${financesBase}/sell/finances/v1/transaction?${qs.toString()}`;
+    let res;
+    try {
+      subrequests++;
+      res = await fetchWithTimeout(url, { headers }, 15000);
+    } catch (e) {
+      return { ok: page > 0, transactions, subrequests, error: e?.message || 'Finances range fetch failed' };
+    }
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      return {
+        ok: page > 0,
+        transactions,
+        subrequests,
+        error: `Finances API range error (${res.status}): ${errText.slice(0, 160)}`
+      };
+    }
+    const data = await res.json().catch(() => ({}));
+    const pageTxns = Array.isArray(data?.transactions) ? data.transactions : [];
+    transactions.push(...pageTxns);
+    offset += pageTxns.length;
+    if (!data?.next || pageTxns.length === 0 || (data?.total != null && offset >= Number(data.total))) {
+      break;
+    }
+  }
+  return { ok: true, transactions, subrequests, error: null };
+}
+
+/**
+ * Builds idempotent upsert statements for ebay_fee_reconciliations and
+ * ebay_reconciliation_fee_lines without modifying auction_sales.
+ */
+function buildReconUpsertStatements(db, userId, matchSale, oid, orderTxns, existingReconBySaleId) {
+  const summary = summarizeOrderFinancesTransactions(oid, orderTxns);
+  if (
+    summary.final_value_fee === 0 &&
+    summary.shipping_label_cost === 0 &&
+    summary.promoted_listing_fee === 0 &&
+    summary.regulatory_fee === 0 &&
+    summary.payment_processing_fee === 0
+  ) {
+    return null;
+  }
+
+  const existingRecon = existingReconBySaleId.get(matchSale.id);
+  const reconId = existingRecon?.id || `recon-${crypto.randomUUID()}`;
+  const estimatedFees = round2(Number(matchSale.platform_fees_amt || 0));
+  const actualPlatformFees = round2(
+    summary.final_value_fee + summary.promoted_listing_fee + summary.payment_processing_fee + summary.regulatory_fee
+  );
+  const feeDelta = parseFloat((actualPlatformFees - estimatedFees).toFixed(4));
+  const gross = Number(matchSale.gross_sale_price || summary.gross_sale_amount || 0);
+  const buyerShip = Number(matchSale.buyer_shipping_paid || 0);
+  const trueCost = Number(matchSale.true_total_cost || 0);
+  const netProceeds = round2(gross + buyerShip - summary.total_ebay_fees);
+  const metrics = computeSaleMetrics({
+    gross_sale_price: gross,
+    buyer_shipping_paid: buyerShip,
+    actual_shipping_cost: summary.shipping_label_cost > 0 ? summary.shipping_label_cost : Number(matchSale.actual_shipping_cost || 0),
+    platform_fee_pct: 0,
+    platform_flat_fee: 0,
+    payment_processing_amt: summary.payment_processing_fee,
+    promoted_listing_fee: summary.promoted_listing_fee,
+    net_proceeds: netProceeds,
+    true_total_cost: trueCost
+  });
+
+  const stmts = [
+    db.prepare(`
+      INSERT INTO ebay_fee_reconciliations (
+        id, sale_id, user_id, ebay_order_id,
+        final_value_fee, promoted_listing_fee, shipping_label_cost,
+        payment_processing_fee, regulatory_fee,
+        total_ebay_fees, estimated_fees, fee_delta, reconciled_net_profit,
+        promoted_listing_rate, promoted_listing_active, finances_api_raw, reconciled_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
+      ON CONFLICT(sale_id) DO UPDATE SET
+        ebay_order_id           = excluded.ebay_order_id,
+        final_value_fee         = excluded.final_value_fee,
+        promoted_listing_fee    = excluded.promoted_listing_fee,
+        shipping_label_cost     = excluded.shipping_label_cost,
+        payment_processing_fee  = excluded.payment_processing_fee,
+        regulatory_fee          = excluded.regulatory_fee,
+        total_ebay_fees         = excluded.total_ebay_fees,
+        estimated_fees          = excluded.estimated_fees,
+        fee_delta               = excluded.fee_delta,
+        reconciled_net_profit   = excluded.reconciled_net_profit,
+        promoted_listing_rate   = excluded.promoted_listing_rate,
+        promoted_listing_active = excluded.promoted_listing_active,
+        finances_api_raw        = excluded.finances_api_raw,
+        reconciled_at           = datetime('now')
+    `).bind(
+      reconId, matchSale.id, userId, oid,
+      summary.final_value_fee, summary.promoted_listing_fee, summary.shipping_label_cost,
+      summary.payment_processing_fee, summary.regulatory_fee,
+      summary.total_ebay_fees, estimatedFees, feeDelta, metrics.net_profit,
+      summary.promoted_listing_rate, summary.promoted_listing_active ? 1 : 0,
+      buildFinancesSummary(orderTxns)
+    ),
+    db.prepare('DELETE FROM ebay_reconciliation_fee_lines WHERE reconciliation_id = ? AND user_id = ?').bind(reconId, userId)
+  ];
+
+  const feeLines = extractFeeLinesFromTransactions(orderTxns, {
+    reconciliationId: reconId,
+    saleId: matchSale.id,
+    userId,
+    ebayOrderId: oid
+  });
+  for (const line of feeLines) {
+    stmts.push(
+      db.prepare(`
+        INSERT INTO ebay_reconciliation_fee_lines (
+          id, reconciliation_id, sale_id, user_id, ebay_order_id,
+          transaction_type, fee_type, amount, description, occurred_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).bind(
+        line.id, line.reconciliation_id, line.sale_id, line.user_id, line.ebay_order_id,
+        line.transaction_type, line.fee_type, line.amount, line.description, line.occurred_at
+      )
+    );
+  }
+  return { reconId, stmts };
+}
+
+/**
+ * Fetches eBay Finances transactions by exact orderId (with legacy order ID fallback)
+ * for targeted sales regardless of the default 90-day pull window, bounded by
+ * subrequest cap and AbortSignal.timeout(15000).
+ * Never mutates auction_sales or outpost_sync_settings.last_ebay_sync_at.
+ */
+async function pullTargetedFinancesForSales(env, userId, targetSales, existingReconBySaleId, options = {}) {
+  const db = env?.DB;
+  const maxFetches = Math.min(Math.max(Number(options.maxFetches) || MAX_TARGETED_FINANCES_FETCHES, 1), MAX_TARGETED_FINANCES_FETCHES);
+  let subrequestCount = 0;
+  let accessToken = options.accessToken || null;
+  if (!accessToken) {
+    subrequestCount++;
+    accessToken = await getEbayUserToken(env, userId);
+  }
+
+  const reconWriteStmts = [];
+  let fetchedOrders = 0;
+  let stagedSales = 0;
+  let transactionCount = 0;
+  const errors = [];
+
+  for (const sale of targetSales) {
+    if (fetchedOrders >= maxFetches) break;
+    const primaryOid = normalizeEbayOrderId(sale?.ebay_order_id);
+    if (!primaryOid) continue;
+
+    fetchedOrders++;
+    subrequestCount++;
+    let fin = await fetchEbayOrderFinances(env, accessToken, primaryOid);
+    let resolvedOid = primaryOid;
+
+    const legacyOid = normalizeEbayOrderId(sale?.ebay_order_id_legacy);
+    if (
+      fin?.finances_available &&
+      (!Array.isArray(fin.raw) || fin.raw.length === 0) &&
+      legacyOid &&
+      legacyOid !== primaryOid &&
+      fetchedOrders < maxFetches
+    ) {
+      fetchedOrders++;
+      subrequestCount++;
+      const legFin = await fetchEbayOrderFinances(env, accessToken, legacyOid);
+      if (legFin?.finances_available && Array.isArray(legFin.raw) && legFin.raw.length > 0) {
+        fin = legFin;
+        resolvedOid = legacyOid;
+      }
+    }
+
+    if (!fin?.finances_available) {
+      errors.push(`${primaryOid}: ${fin?.error || fin?.message || 'Finances lookup unavailable'}`);
+      continue;
+    }
+    const rawTxns = Array.isArray(fin.raw) ? fin.raw : [];
+    transactionCount += rawTxns.length;
+    if (rawTxns.length === 0) continue;
+
+    const built = buildReconUpsertStatements(db, userId, sale, resolvedOid, rawTxns, existingReconBySaleId);
+    if (!built) continue;
+    reconWriteStmts.push(...built.stmts);
+    existingReconBySaleId.set(sale.id, { id: built.reconId, sale_id: sale.id, ebay_order_id: resolvedOid });
+    stagedSales++;
+  }
+
+  await execBatchChunked(db, reconWriteStmts);
+  return {
+    ok: errors.length === 0 || stagedSales > 0,
+    fetched_orders: fetchedOrders,
+    staged_sales: stagedSales,
+    transaction_count: transactionCount,
+    subrequest_count: subrequestCount,
+    errors
+  };
+}
+
+/**
  * Pulls Fulfillment orders, bounded uncached tracking, Finances 90d transactions,
  * payouts, seller funds summary, and optional Post-Order IAF return probe.
+ * Supports targeted sale_ids (queries Finances by orderId regardless of 90d window)
+ * and explicit historical from/to date ranges (up to 365+ days).
  * NEVER modifies outpost_sync_settings.last_ebay_sync_at.
  * NEVER mutates auction_sales rows (stages verified fee rows in ebay_fee_reconciliations
  * and idempotently replaces ebay_reconciliation_fee_lines per reconciliation_id).
@@ -448,6 +693,9 @@ export async function pullEbayOperations(env, userId, options = {}) {
   const rawTo = String(options.to || '').trim();
   const explicitFrom = ISO_DATE_ONLY_RE.test(rawFrom) ? rawFrom : '';
   const explicitTo = ISO_DATE_ONLY_RE.test(rawTo) ? rawTo : '';
+  const targetedSaleIds = Array.isArray(options.saleIds) && options.saleIds.length > 0
+    ? [...new Set(options.saleIds.map(s => String(s || '').trim()).filter(Boolean))]
+    : [];
   const sinceDays = Math.min(Math.max(Number(options.sinceDays) || 90, 1), MAX_OPS_SINCE_DAYS);
   const financesSinceDays = Math.min(sinceDays, 365);
   const maxOrderPages = sinceDays > 90 ? Math.min(MAX_BACKFILL_ORDER_PAGES, 4) : 2;
@@ -477,6 +725,64 @@ export async function pullEbayOperations(env, userId, options = {}) {
   const existingReconBySaleId = new Map();
   for (const r of (existingReconRes?.results || [])) existingReconBySaleId.set(r.sale_id, r);
   const prevCaps = safeJsonParse(existingSnapRes?.results?.[0]?.capabilities_json, {});
+
+  // Fast path: targeted sale_ids Finances reconciliation by orderId (any age, bounded subrequests)
+  if (targetedSaleIds.length > 0 && !explicitFrom) {
+    const idSet = new Set(targetedSaleIds);
+    const targetSales = sales.filter(s => idSet.has(s.id) && normalizeEbayOrderId(s.ebay_order_id));
+    const targetedRes = await pullTargetedFinancesForSales(env, userId, targetSales, existingReconBySaleId, {
+      accessToken,
+      maxFetches: MAX_TARGETED_FINANCES_FETCHES
+    });
+    subrequestCount += targetedRes.subrequest_count;
+    const pullStatus = targetedRes.errors.length === 0
+      ? 'success'
+      : (targetedRes.staged_sales > 0 ? 'partial' : 'failed');
+    const opId = createOperationId('opsfin');
+    await writeSyncAuditSafe(env, {
+      operation_id: opId,
+      phase: 'single',
+      user_id: userId,
+      item_id: null,
+      actor,
+      operation: SYNC_OPERATIONS.PULL_EBAY_OPERATIONS,
+      direction: 'ebay_to_outpost',
+      route: 'POST /api/ebay/operations/pull',
+      changes: [{
+        field: 'targeted_finances_pull',
+        before: null,
+        after: {
+          status: pullStatus,
+          requested_sale_ids: targetedSaleIds,
+          matched_sales: targetSales.length,
+          fetched_orders: targetedRes.fetched_orders,
+          transactions: targetedRes.transaction_count,
+          staged_sales: targetedRes.staged_sales,
+          subrequest_count: subrequestCount
+        }
+      }],
+      result: pullStatus === 'failed' ? 'failed' : 'applied',
+      reversible: false,
+      irreversible_reason: 'Targeted Finances pull stages read-only fee reconciliations without altering auction_sales or last_ebay_sync_at.',
+      notes: targetedRes.errors.length > 0
+        ? targetedRes.errors.join('; ')
+        : `Staged ${targetedRes.staged_sales} targeted sale(s) from ${targetedRes.fetched_orders} Finances orderId lookup(s).`
+    });
+    return {
+      success: pullStatus !== 'failed',
+      mode: 'targeted_finances',
+      operation_id: opId,
+      status: pullStatus,
+      subrequest_count: subrequestCount,
+      requested_count: targetedSaleIds.length,
+      matched_count: targetSales.length,
+      fetched_orders: targetedRes.fetched_orders,
+      staged_sales: targetedRes.staged_sales,
+      transaction_count: targetedRes.transaction_count,
+      errors: targetedRes.errors,
+      synced_at: new Date().toISOString().replace(/\.000Z$/, 'Z')
+    };
+  }
 
   const itemsByListingId = new Map();
   const itemsBySku = new Map();
@@ -612,10 +918,21 @@ export async function pullEbayOperations(env, userId, options = {}) {
     }
   }
 
-  // 3. Finances 90d transactions (range query: zero per-order fetch loops!)
+  // 3. Finances transactions (explicit from/to historical range OR rolling sinceDays)
   let txns = [];
   if (subrequestCount < OPS_PULL_SUBREQUEST_HARD_CAP) {
-    const tRes = await fetchEbayFinancesTransactionsRange(env, accessToken, { sinceDays: financesSinceDays, limit: 200, maxPages: 2 });
+    const tRes = explicitFrom
+      ? await fetchFinancesTransactionsByDateRange(env, accessToken, {
+          fromDate: explicitFrom,
+          toDate: explicitTo,
+          limit: 200,
+          maxPages: MAX_FINANCES_DATE_RANGE_PAGES
+        })
+      : await fetchEbayFinancesTransactionsRange(env, accessToken, {
+          sinceDays: financesSinceDays,
+          limit: 200,
+          maxPages: 2
+        });
     subrequestCount += tRes.subrequests;
     if (tRes.ok) {
       txns = tRes.transactions;
@@ -626,8 +943,8 @@ export async function pullEbayOperations(env, userId, options = {}) {
     }
   }
 
+  const txnsByOrderId = new Map();
   if (pillarStatus.finances_transactions.ok && txns.length > 0) {
-    const txnsByOrderId = new Map();
     for (const txn of txns) {
       const txnType = String(txn?.transactionType || '').toUpperCase();
       const oid = normalizeEbayOrderId(txn?.orderId);
@@ -683,92 +1000,34 @@ export async function pullEbayOperations(env, userId, options = {}) {
       const matchSale = sales.find(s => s.ebay_order_id && ebayOrderIdsEquivalent(s.ebay_order_id, oid));
       if (!matchSale) continue;
 
-      const summary = summarizeOrderFinancesTransactions(oid, orderTxns);
-      if (summary.final_value_fee === 0 && summary.shipping_label_cost === 0 && summary.promoted_listing_fee === 0 && summary.regulatory_fee === 0) {
-        continue;
-      }
-
-      const existingRecon = existingReconBySaleId.get(matchSale.id);
-      const reconId = existingRecon?.id || `recon-${crypto.randomUUID()}`;
-      const estimatedFees = round2(Number(matchSale.platform_fees_amt || 0));
-      const actualPlatformFees = round2(
-        summary.final_value_fee + summary.promoted_listing_fee + summary.payment_processing_fee + summary.regulatory_fee
-      );
-      const feeDelta = parseFloat((actualPlatformFees - estimatedFees).toFixed(4));
-      const gross = Number(matchSale.gross_sale_price || summary.gross_sale_amount || 0);
-      const buyerShip = Number(matchSale.buyer_shipping_paid || 0);
-      const trueCost = Number(matchSale.true_total_cost || 0);
-      const netProceeds = round2(gross + buyerShip - summary.total_ebay_fees);
-      const metrics = computeSaleMetrics({
-        gross_sale_price: gross,
-        buyer_shipping_paid: buyerShip,
-        actual_shipping_cost: summary.shipping_label_cost > 0 ? summary.shipping_label_cost : Number(matchSale.actual_shipping_cost || 0),
-        platform_fee_pct: 0,
-        platform_flat_fee: 0,
-        payment_processing_amt: summary.payment_processing_fee,
-        promoted_listing_fee: summary.promoted_listing_fee,
-        net_proceeds: netProceeds,
-        true_total_cost: trueCost
-      });
-
-      reconWriteStmts.push(
-        db.prepare(`
-          INSERT INTO ebay_fee_reconciliations (
-            id, sale_id, user_id, ebay_order_id,
-            final_value_fee, promoted_listing_fee, shipping_label_cost,
-            payment_processing_fee, regulatory_fee,
-            total_ebay_fees, estimated_fees, fee_delta, reconciled_net_profit,
-            promoted_listing_rate, promoted_listing_active, finances_api_raw, reconciled_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-          ON CONFLICT(sale_id) DO UPDATE SET
-            ebay_order_id           = excluded.ebay_order_id,
-            final_value_fee         = excluded.final_value_fee,
-            promoted_listing_fee    = excluded.promoted_listing_fee,
-            shipping_label_cost     = excluded.shipping_label_cost,
-            payment_processing_fee  = excluded.payment_processing_fee,
-            regulatory_fee          = excluded.regulatory_fee,
-            total_ebay_fees         = excluded.total_ebay_fees,
-            estimated_fees          = excluded.estimated_fees,
-            fee_delta               = excluded.fee_delta,
-            reconciled_net_profit   = excluded.reconciled_net_profit,
-            promoted_listing_rate   = excluded.promoted_listing_rate,
-            promoted_listing_active = excluded.promoted_listing_active,
-            finances_api_raw        = excluded.finances_api_raw,
-            reconciled_at           = datetime('now')
-        `).bind(
-          reconId, matchSale.id, userId, oid,
-          summary.final_value_fee, summary.promoted_listing_fee, summary.shipping_label_cost,
-          summary.payment_processing_fee, summary.regulatory_fee,
-          summary.total_ebay_fees, estimatedFees, feeDelta, metrics.net_profit,
-          summary.promoted_listing_rate, summary.promoted_listing_active ? 1 : 0,
-          buildFinancesSummary(orderTxns)
-        )
-      );
-
-      // Mandatory Adjustment #2: idempotent replacement per reconciliation_id
-      reconWriteStmts.push(
-        db.prepare('DELETE FROM ebay_reconciliation_fee_lines WHERE reconciliation_id = ? AND user_id = ?').bind(reconId, userId)
-      );
-      const feeLines = extractFeeLinesFromTransactions(orderTxns, {
-        reconciliationId: reconId,
-        saleId: matchSale.id,
-        userId,
-        ebayOrderId: oid
-      });
-      for (const line of feeLines) {
-        reconWriteStmts.push(
-          db.prepare(`
-            INSERT INTO ebay_reconciliation_fee_lines (
-              id, reconciliation_id, sale_id, user_id, ebay_order_id,
-              transaction_type, fee_type, amount, description, occurred_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-          `).bind(
-            line.id, line.reconciliation_id, line.sale_id, line.user_id, line.ebay_order_id,
-            line.transaction_type, line.fee_type, line.amount, line.description, line.occurred_at
-          )
-        );
-      }
+      const built = buildReconUpsertStatements(db, userId, matchSale, oid, orderTxns, existingReconBySaleId);
+      if (!built) continue;
+      reconWriteStmts.push(...built.stmts);
+      existingReconBySaleId.set(matchSale.id, { id: built.reconId, sale_id: matchSale.id, ebay_order_id: oid });
       pillarStatus.finances_transactions.staged_sales++;
+    }
+  }
+
+  // 3b. Bounded fallback: lookup older linked unreconciled sales by exact orderId
+  // when they fell outside the range query window.
+  if (subrequestCount < OPS_PULL_SUBREQUEST_HARD_CAP) {
+    const remainingBudget = Math.min(MAX_TARGETED_FINANCES_FALLBACK, OPS_PULL_SUBREQUEST_HARD_CAP - subrequestCount);
+    const missingOlderSales = sales.filter(s => {
+      if (s.fee_reconciled_at || existingReconBySaleId.has(s.id)) return false;
+      const oid = normalizeEbayOrderId(s.ebay_order_id);
+      if (!oid) return false;
+      if (txnsByOrderId.has(oid)) return false;
+      return true;
+    });
+    if (missingOlderSales.length > 0 && remainingBudget > 0) {
+      const targetedFallback = await pullTargetedFinancesForSales(env, userId, missingOlderSales, existingReconBySaleId, {
+        accessToken,
+        maxFetches: remainingBudget
+      });
+      subrequestCount += targetedFallback.subrequest_count;
+      pillarStatus.finances_transactions.staged_sales += targetedFallback.staged_sales;
+      pillarStatus.finances_transactions.count += targetedFallback.transaction_count;
+      if (targetedFallback.staged_sales > 0) pillarStatus.finances_transactions.ok = true;
     }
   }
 
@@ -1487,9 +1746,48 @@ async function loadFeeReconcileCandidates(db, userId, saleIds = null) {
   return rows.map(buildFeeReconcileCandidate);
 }
 
-export async function previewFeeReconciliation(env, userId, actor, { sale_ids } = {}) {
+export async function previewFeeReconciliation(env, userId, actor, { sale_ids, refresh_finances, from, to } = {}) {
   const db = env?.DB;
-  const candidates = await loadFeeReconcileCandidates(db, userId, sale_ids);
+  const normalizedSaleIds = Array.isArray(sale_ids) && sale_ids.length > 0
+    ? [...new Set(sale_ids.map(s => String(s || '').trim()).filter(Boolean))]
+    : null;
+  const explicitFrom = ISO_DATE_ONLY_RE.test(String(from || '').trim()) ? String(from).trim() : '';
+  const explicitTo = ISO_DATE_ONLY_RE.test(String(to || '').trim()) ? String(to).trim() : '';
+
+  let financesRefresh = null;
+  const wantsExplicitRefresh = refresh_finances === true || Boolean(explicitFrom);
+  const allowImplicitTargetedRefresh = Boolean(normalizedSaleIds) && refresh_finances !== false;
+
+  if (wantsExplicitRefresh || allowImplicitTargetedRefresh) {
+    const [salesRes, reconRes] = await db.batch([
+      db.prepare('SELECT id, item_id, ebay_order_id, ebay_order_id_legacy, gross_sale_price, platform_fees_amt, promoted_listing_fee, actual_shipping_cost, buyer_shipping_paid, true_total_cost, fee_reconciled_at, sale_date, platform FROM auction_sales WHERE user_id = ?').bind(userId),
+      db.prepare('SELECT id, sale_id, ebay_order_id FROM ebay_fee_reconciliations WHERE user_id = ?').bind(userId)
+    ]);
+    const allSales = salesRes?.results || [];
+    const existingReconBySaleId = new Map();
+    for (const r of (reconRes?.results || [])) existingReconBySaleId.set(r.sale_id, r);
+
+    const targets = normalizedSaleIds
+      ? allSales.filter(s => {
+          if (!normalizedSaleIds.includes(s.id)) return false;
+          if (!normalizeEbayOrderId(s.ebay_order_id)) return false;
+          return wantsExplicitRefresh || !existingReconBySaleId.has(s.id);
+        })
+      : allSales.filter(s => {
+          if (!normalizeEbayOrderId(s.ebay_order_id)) return false;
+          if (explicitFrom && String(s.sale_date || '') < explicitFrom) return false;
+          if (explicitTo && String(s.sale_date || '') > explicitTo) return false;
+          return wantsExplicitRefresh || !existingReconBySaleId.has(s.id);
+        });
+
+    if (targets.length > 0) {
+      financesRefresh = await pullTargetedFinancesForSales(env, userId, targets, existingReconBySaleId, {
+        maxFetches: MAX_TARGETED_FINANCES_FETCHES
+      });
+    }
+  }
+
+  const candidates = await loadFeeReconcileCandidates(db, userId, normalizedSaleIds);
   const selectedIds = candidates.map(c => c.sale_id).sort();
   const stateHash = await sha256Hex(candidates.map(c => ({ sale_id: c.sale_id, before: c.before, after: c.after })));
   const preview_token = await createPreviewToken(env, {
@@ -1508,6 +1806,7 @@ export async function previewFeeReconciliation(env, userId, actor, { sale_ids } 
     count: candidates.length,
     total_profit_delta: round2(candidates.reduce((acc, c) => acc + c.profit_delta, 0)),
     candidates,
+    ...(financesRefresh ? { finances_refresh: financesRefresh } : {}),
     note: 'Preview only. Zero auction_sales rows were modified.'
   };
 }

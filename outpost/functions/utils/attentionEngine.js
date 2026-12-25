@@ -719,7 +719,7 @@ export function evaluateAttentionRules({
           severity: 'warning',
           fingerprint: `item:${ATTENTION_RULES.STATUS_MISMATCH_SOLD_ACTIVE}:${it.id}`,
           item_id: it.id,
-          title: `${it.sku || it.id}: Sold in Outpost with stale local listing_status "Active"`,
+          title: `${it.sku || it.id}: Sold in Outpost with stale local eBay listing status "Active"`,
           evidence: {
             sku: it.sku || null,
             item_name: it.item_name || null,
@@ -733,7 +733,7 @@ export function evaluateAttentionRules({
             ebay_order_id: sale?.ebay_order_id || null,
             live_ebay_active: false,
             record_class: sale?.ebay_order_id ? 'order_backed_stale_status' : 'unlinked_sale_stale_status',
-            clears_when: 'Verify not live on eBay and update local listing_status to Sold or Ended.'
+            clears_when: 'Verify the listing is not live on eBay, then update its eBay listing status in Outpost to Sold or Ended.'
           }
         });
       }
@@ -828,14 +828,14 @@ export function evaluateAttentionRules({
         severity: 'warning',
         fingerprint: `item:${ATTENTION_RULES.STATUS_MISMATCH_LISTED_ENDED_OR_DRAFT}:${it.id}`,
         item_id: it.id,
-        title: `${it.sku || it.id}: Status Listed but listing_status is "${it.listing_status}"`,
+        title: `${it.sku || it.id}: Status Listed but eBay listing status is "${it.listing_status}"`,
         evidence: {
           sku: it.sku || null,
           item_name: it.item_name || null,
           status: it.status,
           listing_status: it.listing_status,
           ebay_listing_id: it.ebay_listing_id || null,
-          clears_when: 'Resolve item status and listing_status mismatch.'
+          clears_when: 'Update the item status or eBay listing status so they match.'
         }
       });
     }
@@ -852,7 +852,7 @@ export function evaluateAttentionRules({
           status: it.status,
           listing_status: it.listing_status || null,
           ebay_listing_id: it.ebay_listing_id,
-          clears_when: 'Transition item to Listed or clear stale ebay_listing_id.'
+          clears_when: 'Change the item status to Listed, or clear the stale eBay Listing ID.'
         }
       });
     }
@@ -881,12 +881,19 @@ export function evaluateAttentionRules({
             exactPairKeys.add(pairKey);
           }
         }
+        const fieldLabel = field === 'ebay_listing_id'
+          ? 'eBay Listing ID'
+          : field === 'sku'
+            ? 'SKU'
+            : field === 'cert_number'
+              ? 'Cert Number'
+              : field;
         pushFinding({
           rule,
           severity: 'critical',
           fingerprint: `dup:exact:${field}:${val}`,
           item_id: groupItems[0].id,
-          title: `Duplicate ${field} "${val}" across ${groupItems.length} items`,
+          title: `Duplicate ${fieldLabel} "${val}" across ${groupItems.length} items`,
           evidence: {
             field,
             normalized_value: val,
@@ -898,7 +905,7 @@ export function evaluateAttentionRules({
               ebay_listing_id: x.ebay_listing_id || null,
               cert_number: x.cert_number || null
             })),
-            clears_when: `Ensure fewer than 2 items share ${field} "${val}".`
+            clears_when: `Ensure fewer than 2 items share ${fieldLabel} "${val}".`
           }
         });
       }
@@ -1028,6 +1035,11 @@ export function evaluateAttentionRules({
         const onlyOfferMissing = Boolean(lid) && /^\d{8,15}$/.test(lid) && !offerId && Boolean(invSku || sku);
         const rawRec = lid ? (lookup?.byListingId?.get(lid) || null) : null;
         const browseVerified = Boolean(rawRec && (rawRec.fetchSource === 'browse_legacy_fallback' || rawRec.source === 'browse_legacy_fallback'));
+        const missingLabels = missing.map(f => (
+          f === 'ebay_listing_id' ? 'eBay Listing ID'
+            : f === 'ebay_offer_id' ? 'eBay Offer ID'
+              : f === 'sku' ? 'SKU' : f
+        ));
         pushFinding({
           rule: ATTENTION_RULES.LISTED_WITHOUT_EBAY_ID,
           severity: onlyOfferMissing ? 'info' : 'warning',
@@ -1035,7 +1047,7 @@ export function evaluateAttentionRules({
           item_id: it.id,
           title: onlyOfferMissing
             ? `${it.sku || it.id}: Seller Hub listing #${lid} not yet migrated to Inventory API`
-            : `${it.sku || it.id}: Listed without ${missing.join(', ')}`,
+            : `${it.sku || it.id}: Listed without ${missingLabels.join(', ')}`,
           evidence: {
             sku: it.sku || null,
             item_name: it.item_name || null,
@@ -1083,7 +1095,7 @@ export function evaluateAttentionRules({
             cert_verified: false,
             days_listed: daysListed,
             threshold_days: 14,
-            clears_when: 'Mark cert_verified after confirming the physical hologram with the authenticator.'
+            clears_when: 'Mark the certification as verified in Outpost after confirming the physical hologram with the authenticator.'
           }
         });
       }
@@ -1105,7 +1117,7 @@ export function evaluateAttentionRules({
             status: it.status,
             current_list_price: Number.isFinite(price) ? price : null,
             floor_price: floor,
-            clears_when: 'Set current_list_price above $0.00.'
+            clears_when: 'Set a list price above $0.00.'
           }
         });
       } else if (floor != null && floor > 0 && price < floor) {
@@ -1217,7 +1229,7 @@ export function evaluateAttentionRules({
           count: missingPkgRows.length,
           bulk_edit_supported: true,
           items: missingPkgRows,
-          clears_when: 'Populate weight_oz and pkg_length_in/width/height on Listed items.'
+          clears_when: 'Add package weight and dimensions (length, width, height) to these listed items.'
         }
       });
     }
@@ -1234,7 +1246,7 @@ export function evaluateAttentionRules({
           count: missingStorageRows.length,
           bulk_edit_supported: true,
           items: missingStorageRows,
-          clears_when: 'Populate storage_location on Listed items.'
+          clears_when: 'Add a storage location to these listed items.'
         }
       });
     }
@@ -1288,7 +1300,7 @@ export function evaluateAttentionRules({
           mode: 'grouped',
           count: missingCertRows.length,
           items: missingCertRows,
-          clears_when: 'Populate cert_number on signed items.'
+          clears_when: 'Add a certification number to these signed items.'
         }
       });
     } else {
@@ -1302,7 +1314,7 @@ export function evaluateAttentionRules({
           evidence: {
             mode: 'per_item',
             ...row,
-            clears_when: 'Populate cert_number on this signed item.'
+            clears_when: 'Add a certification number to this signed item.'
           }
         });
       }
@@ -1320,7 +1332,7 @@ export function evaluateAttentionRules({
           mode: 'grouped',
           count: missingEbayTitleRows.length,
           items: missingEbayTitleRows,
-          clears_when: 'Populate attributes.ebay_title on Listed items.'
+          clears_when: 'Add an eBay Title to these listed items.'
         }
       });
     } else {
@@ -1334,7 +1346,7 @@ export function evaluateAttentionRules({
           evidence: {
             mode: 'per_item',
             ...row,
-            clears_when: 'Populate attributes.ebay_title on this item.'
+            clears_when: 'Add an eBay Title to this item.'
           }
         });
       }
@@ -1375,7 +1387,7 @@ export function evaluateAttentionRules({
           mode: 'grouped',
           count: descRows.length,
           items: descRows,
-          clears_when: 'Pull description from eBay or populate attributes.ebay_description.'
+          clears_when: 'Pull the description from eBay or add an eBay Description in Outpost.'
         }
       });
     } else {
@@ -1389,7 +1401,7 @@ export function evaluateAttentionRules({
           evidence: {
             mode: 'per_item',
             ...row,
-            clears_when: 'Pull description from eBay or populate attributes.ebay_description.'
+            clears_when: 'Pull the description from eBay or add an eBay Description in Outpost.'
           }
         });
       }
@@ -1409,8 +1421,11 @@ export function evaluateAttentionRules({
       }
     }
     const salesById = new Map();
+    const salesByEbayOrderId = new Map();
     for (const s of sales) {
       if (s?.id) salesById.set(s.id, s);
+      const sOid = String(s?.ebay_order_id || '').trim();
+      if (sOid && !salesByEbayOrderId.has(sOid)) salesByEbayOrderId.set(sOid, s);
     }
     const reconBySaleId = new Map();
     for (const r of opsRecons) {
@@ -1501,11 +1516,12 @@ export function evaluateAttentionRules({
         }
       }
 
-      if (isPaid && !isCanceled && !o.sale_id) {
+      if (isPaid && !isCanceled && !o.sale_id && !salesByEbayOrderId.has(oid)) {
         const ageDays = o.order_created_at ? daysSince(o.order_created_at, nowMs) : 0;
         if (ageDays <= 90) {
           const linkedItem = o.item_id ? itemsById.get(o.item_id) || null : null;
           const grossAmt = Number(o.gross_item_amount || 0);
+          const buyerShipAmt = Number(o.buyer_shipping_amount || 0);
           const orderTitle = shortItemName(o.title_snapshot || linkedItem?.item_name || '', 56);
           const orderCreatedIso = o.order_created_at ? toIsoUtc(o.order_created_at) : null;
           pushFinding({
@@ -1517,17 +1533,19 @@ export function evaluateAttentionRules({
               ? `${orderTitle}: Paid eBay order ${oid} ($${grossAmt.toFixed(2)}) has no linked Outpost sale`
               : `Paid eBay order ${oid} ($${grossAmt.toFixed(2)}) has no linked Outpost sale`,
             evidence: {
+              summary: 'eBay shows this order was paid, but no matching sale is recorded in your Outpost Sales Log yet.',
               title_snapshot: o.title_snapshot || linkedItem?.item_name || null,
               sku: o.sku || linkedItem?.sku || null,
               item_name: linkedItem?.item_name || null,
               gross_item_amount: grossAmt,
+              ...(buyerShipAmt > 0 ? { buyer_shipping_amount: buyerShipAmt } : {}),
               buyer_handle: o.buyer_handle || null,
               order_created_at: orderCreatedIso,
               ebay_listing_id: o.ebay_listing_id || linkedItem?.ebay_listing_id || null,
               ebay_order_id: oid,
               image_url: linkedItem ? resolvePrimaryImageUrl(linkedItem) : null,
               tab: 'shipping',
-              clears_when: 'Order is linked to an auction_sales record.'
+              clears_when: 'Clears automatically once this order is linked to a sale in your Sales Log.'
             }
           });
         }
@@ -2011,7 +2029,7 @@ export function evaluateAttentionRules({
               observed_cert_number: vr.observed_cert_number || null,
               review_notes: vr.review_notes || null,
               visual_reviewed_at: vr.visual_reviewed_at || null,
-              safeguard: 'Review only. Never auto-edits cert_number or cert_verified.',
+              safeguard: 'Review only. Outpost never auto-edits your certification number or verification status.',
               clears_when: 'Update photo visual review status after confirming the physical item.'
             }
           });

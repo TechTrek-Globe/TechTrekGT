@@ -133,6 +133,13 @@ export const getEnrichedItems = (params = {}, options = {}) => {
   return apiFetch(`/api/items/enriched${qs ? `?${qs}` : ''}`, options);
 };
 
+export const createItem = (body) =>
+  apiFetch('/api/v1/items', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(body)
+  });
+
 export const updateItem = (id, body) =>
   apiFetch(`/api/items/${id}`, {
     method: 'PUT',

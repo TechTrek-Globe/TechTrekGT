@@ -242,6 +242,57 @@ describe('Three-way compare fixture tests', () => {
     assert.equal(converged.has_converged_fields, true);
   });
 
+  test('one-sided backfill matching the other side resolves to no_changes (converged), not push_available or pull_available', async () => {
+    const outpostBaseline = {
+      title: 'Signed Mini Helmet',
+      description: '',
+      aspects: {},
+      category_id: null,
+      current_list_price: 65,
+      quantity: 1,
+      listing_status: 'Active'
+    };
+    const ebayBaseline = {
+      title: 'Signed Mini Helmet',
+      description: '<div>  Hello&nbsp;&amp;\n World! </div>',
+      aspects: { 'Player/Athlete': ['Ari Lehman'], 'Autograph Authentication': ['James Spence Authentication (JSA)'] },
+      category_id: '32988',
+      current_list_price: 65,
+      quantity: 1,
+      listing_status: 'Active'
+    };
+    const snap = await makeSnap(outpostBaseline, ebayBaseline);
+
+    // Metadata backfill populates Outpost to match eBay (HTML whitespace, aspect aliases, numeric category_id)
+    const outpostBackfilled = {
+      ...outpostBaseline,
+      description: '<div>Hello & World!</div>',
+      aspects: { player: ['Ari Lehman'], authentication: ['JSA'] },
+      category_id: 32988
+    };
+    const res = await compareThreeWay(snap, baseItem, outpostBackfilled, ebayBaseline);
+    assert.equal(res.outcome, 'no_changes');
+    assert.deepEqual(res.field_summary.push_fields, []);
+    assert.deepEqual(res.field_summary.pull_fields, []);
+    assert.equal(res.has_converged_fields, true);
+    assert.deepEqual(res.field_summary.converged_fields.sort(), ['aspects', 'category_id', 'description']);
+
+    // Symmetric eBay-only move that now matches Outpost also resolves to no_changes
+    const snap2 = await makeSnap(
+      { ...outpostBaseline, category_id: '27269' },
+      { ...ebayBaseline, category_id: '59' }
+    );
+    const res2 = await compareThreeWay(
+      snap2,
+      baseItem,
+      { ...outpostBaseline, category_id: '27269' },
+      { ...ebayBaseline, category_id: '27269' }
+    );
+    assert.equal(res2.outcome, 'no_changes');
+    assert.deepEqual(res2.field_summary.pull_fields, []);
+    assert.deepEqual(res2.field_summary.converged_fields, ['category_id']);
+  });
+
   test('mixed pull and push fields on same item are both preserved in field_summary', async () => {
     const outpost = { title: 'Mask', current_list_price: 39, quantity: 1, cert_number: 'C1' };
     const ebay = { title: 'Mask', current_list_price: 39, quantity: 1, cert_number: 'C1' };
@@ -642,5 +693,167 @@ describe('Baseline establish, dismiss, reconcile, and subset isolation APIs', ()
     assert.equal(breakdown.push_sku_eligible, 1);
     assert.equal(breakdown.excluded_items[0].sku, 'OP-C2');
     assert.match(breakdown.data_warnings[0].message, /OP-C2/);
+  });
+
+  test('implicit push preview matches Reconcile diffs and stale zero-diff pending row clears via dismiss', async () => {
+    const attrs = {
+      ebay_title: 'Test Jersey Title',
+      ebay_description: '<div>  Hello&nbsp;World </div>',
+      ebay_aspects: { player: ['Derek Harper'], authentication: ['JSA'] },
+      category_id: '32988'
+    };
+    db._raw.prepare(`
+      INSERT INTO auction_items (id, user_id, invoice_id, sku, item_name, status, listing_status, ebay_listing_id, ebay_offer_id, ebay_inventory_sku, current_list_price, min_sell_price, unit_price, true_total_cost, quantity, attributes)
+      VALUES ('item-p1', ?, 'inv-1', 'OP-PG6L', 'Internal Name', 'Listed', 'Active', '336944967567', '426199999999', 'OP-PG6L', 75, 40, 20, 20, 1, ?)
+    `).run(USER_ID, JSON.stringify(attrs));
+
+    const ebayState = {
+      'OP-PG6L': {
+        inv: {
+          sku: 'OP-PG6L',
+          condition: 'USED_EXCELLENT',
+          availability: { shipToLocationAvailability: { quantity: 1 } },
+          product: {
+            title: 'Test Jersey Title',
+            description: '<div>Hello World</div>',
+            imageUrls: ['https://i.ebayimg.com/images/g/P1/s-l1600.jpg'],
+            aspects: {
+              'Player/Athlete': ['Derek Harper'],
+              'Autograph Authentication': ['James Spence Authentication (JSA)']
+            }
+          }
+        },
+        offer: {
+          offerId: '426199999999',
+          sku: 'OP-PG6L',
+          status: 'PUBLISHED',
+          availableQuantity: 1,
+          categoryId: '32988',
+          listingDescription: '<div>Hello World</div>',
+          pricingSummary: { price: { value: '75.00', currency: 'USD' } },
+          listing: { listingId: '336944967567', listingStatus: 'ACTIVE', soldQuantity: 0 }
+        }
+      }
+    };
+
+    const putCalls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      const method = String(init.method || 'GET').toUpperCase();
+      if (method === 'PUT') {
+        putCalls.push({ url: u, body: init.body ? JSON.parse(init.body) : null });
+        if (u.includes('/inventory_item/')) {
+          ebayState['OP-PG6L'].inv = { ...ebayState['OP-PG6L'].inv, ...JSON.parse(init.body), sku: 'OP-PG6L' };
+        } else if (u.includes('/offer/')) {
+          ebayState['OP-PG6L'].offer = { ...ebayState['OP-PG6L'].offer, ...JSON.parse(init.body), offerId: '426199999999', listing: ebayState['OP-PG6L'].offer.listing };
+        }
+        return jsonRes(null, 204);
+      }
+      if (u.includes('/sell/inventory/v1/inventory_item?')) {
+        return jsonRes({ inventoryItems: [ebayState['OP-PG6L'].inv] });
+      }
+      if (u.includes('/sell/inventory/v1/offer?sku=')) {
+        return jsonRes({ offers: [ebayState['OP-PG6L'].offer] });
+      }
+      if (u.includes('/sell/inventory/v1/inventory_item/')) {
+        return jsonRes(ebayState['OP-PG6L'].inv);
+      }
+      if (u.includes('/sell/fulfillment/v1/order')) return jsonRes({ orders: [] });
+      return jsonRes({});
+    };
+
+    // 1. Seed a stale baseline where Outpost had empty description/category_id (simulating pre-backfill baseline)
+    await onRequestEstablishBaseline({
+      request: makeReq('https://x/api/ebay/reconcile-baseline', { cookie, body: { item_id: 'item-p1' } }),
+      env
+    });
+    const staleSnap = db._raw.prepare("SELECT outpost_snapshot_json, outpost_field_hashes_json FROM ebay_sync_snapshots WHERE item_id='item-p1'").get();
+    const obSnap = JSON.parse(staleSnap.outpost_snapshot_json);
+    const obHashes = JSON.parse(staleSnap.outpost_field_hashes_json);
+    obSnap.description = '';
+    obSnap.category_id = null;
+    obHashes.description = 'deadbeef-stale-desc';
+    obHashes.category_id = 'deadbeef-stale-cat';
+    db._raw.prepare("UPDATE ebay_sync_snapshots SET outpost_snapshot_json = ?, outpost_field_hashes_json = ? WHERE item_id = 'item-p1'")
+      .run(JSON.stringify(obSnap), JSON.stringify(obHashes));
+
+    // 2. Reconcile now detects convergence (no false push_available!)
+    const recClean = await (await reconcileInventoryPost({
+      request: makeReq('https://x/api/ebay/reconcile-inventory', { cookie }),
+      env
+    })).json();
+    assert.equal(recClean.counts.no_changes, 1);
+    assert.equal(recClean.counts.push_available, 0);
+
+    // 3. Implicit push preview (no patch) also reports 0 changed fields after normalization
+    const previewZero = await (await syncPreviewPost({
+      request: makeReq('https://x/api/ebay/sync-preview', { cookie, body: { item_id: 'item-p1', direction: 'push' } }),
+      env
+    })).json();
+    assert.equal(previewZero.changed_fields.length, 0);
+    assert.equal(previewZero.selected_fields_default.length, 0);
+    assert.equal(previewZero.no_changes, true);
+    assert.equal(previewZero.proposed_patch, null);
+
+    // 4. Simulate a pre-fix stale pending push_available row in sync_reconcile_items and clear it via dismiss
+    db._raw.prepare(`
+      INSERT INTO sync_reconcile_runs (id, user_id, actor, status, total_items, push_count, no_changes_count)
+      VALUES ('rec-stale-1', ?, 'jon_ui', 'reviewed', 1, 1, 0)
+    `).run(USER_ID);
+    db._raw.prepare(`
+      INSERT INTO sync_reconcile_items (id, run_id, user_id, item_id, sku_snapshot, title_snapshot, ebay_listing_id, outcome, field_summary_json, apply_status)
+      VALUES ('ri-stale-1', 'rec-stale-1', ?, 'item-p1', 'OP-PG6L', 'Internal Name', '336944967567', 'push_available', '{"push_fields":["description","category_id"],"pull_fields":[],"conflict_fields":[]}', 'pending')
+    `).run(USER_ID);
+
+    const cleared = await (await onRequestDismissFields({
+      request: makeReq('https://x/api/ebay/reconcile-runs/dismiss', { cookie, body: { run_id: 'rec-stale-1', item_id: 'item-p1' } }),
+      env
+    })).json();
+    assert.equal(cleared.success, true);
+    assert.equal(cleared.no_changes, true);
+
+    const afterItem = db._raw.prepare("SELECT outcome, apply_status FROM sync_reconcile_items WHERE id = 'ri-stale-1'").get();
+    assert.equal(afterItem.outcome, 'no_changes');
+    assert.equal(afterItem.apply_status, 'no_changes');
+    const afterRun = db._raw.prepare("SELECT push_count, no_changes_count, status FROM sync_reconcile_runs WHERE id = 'rec-stale-1'").get();
+    assert.equal(afterRun.push_count, 0);
+    assert.equal(afterRun.no_changes_count, 1);
+    assert.equal(afterRun.status, 'completed');
+
+    // 5. Real local Outpost edit now surfaces in BOTH Reconcile AND implicit push preview, and applies cleanly
+    const editedAttrs = { ...attrs, ebay_description: '<div>Updated Real Description</div>' };
+    db._raw.prepare("UPDATE auction_items SET attributes = ? WHERE id = 'item-p1'").run(JSON.stringify(editedAttrs));
+
+    const recReal = await (await reconcileInventoryPost({
+      request: makeReq('https://x/api/ebay/reconcile-inventory', { cookie }),
+      env
+    })).json();
+    assert.equal(recReal.counts.push_available, 1);
+    assert.deepEqual(recReal.groups.push_available[0].field_summary.push_fields, ['description']);
+
+    const previewReal = await (await syncPreviewPost({
+      request: makeReq('https://x/api/ebay/sync-preview', { cookie, body: { item_id: 'item-p1', direction: 'push' } }),
+      env
+    })).json();
+    assert.deepEqual(previewReal.changed_fields.map(f => f.field), ['description']);
+    assert.deepEqual(previewReal.selected_fields_default, ['description']);
+    assert.equal(previewReal.proposed_patch.description, '<div>Updated Real Description</div>');
+
+    const applyRes = await syncApplyPost({
+      request: makeReq('https://x/api/ebay/sync-apply', {
+        cookie,
+        body: {
+          item_id: 'item-p1',
+          direction: 'push',
+          preview_token: previewReal.preview_token,
+          selected_fields: previewReal.selected_fields_default,
+          patch: previewReal.proposed_patch
+        }
+      }),
+      env
+    });
+    assert.equal(applyRes.status, 200);
+    assert.ok(putCalls.length >= 1, 'Expected live eBay PUT for real description change');
+    assert.equal(ebayState['OP-PG6L'].offer.listingDescription, '<div>Updated Real Description</div>');
   });
 });

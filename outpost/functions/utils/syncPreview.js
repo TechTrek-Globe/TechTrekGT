@@ -30,7 +30,11 @@ import {
   getAuditOperation,
   findUndoRecordForOperation
 } from './syncAudit.js';
-import { advanceBaselineSafe } from './syncSnapshot.js';
+import {
+  advanceBaselineSafe,
+  normalizeSnapshotFieldValue,
+  getHashPayloadForField
+} from './syncSnapshot.js';
 import {
   getInventoryItemBySku,
   getInventoryOffersBySku,
@@ -640,9 +644,35 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
   };
 }
 
+function snapshotValuesDiffer(field, a, b) {
+  const normA = getHashPayloadForField(field, normalizeSnapshotFieldValue(field, a));
+  const normB = getHashPayloadForField(field, normalizeSnapshotFieldValue(field, b));
+  return canonicalizeJson(normA) !== canonicalizeJson(normB);
+}
+
+function sanitizeImplicitAspectsPatch(rawAspects) {
+  if (!rawAspects || typeof rawAspects !== 'object' || Array.isArray(rawAspects)) return null;
+  const out = {};
+  for (const [rawName, rawValue] of Object.entries(rawAspects)) {
+    const name = String(rawName || '').trim();
+    if (!name) continue;
+    const rawList = Array.isArray(rawValue) ? rawValue : [rawValue];
+    const values = [];
+    for (const entry of rawList) {
+      if (entry === null || entry === undefined) continue;
+      const clean = String(entry).trim();
+      if (clean && !values.includes(clean)) values.push(clean);
+    }
+    if (values.length > 0) out[name] = values.slice(0, MAX_ASPECT_VALUES_PER_NAME);
+  }
+  return Object.keys(out).length > 0 ? out : null;
+}
+
 /**
  * Builds the read-only PUSH preview diff (Outpost -> eBay).
  * Preserves revise-item diff semantics (`description_replace`, `aspects` merge, 4000-char guard, weight drop).
+ * When `patch` is empty (e.g. opened from Reconcile Queue "Push Diff"), compares current normalized
+ * Outpost state against live eBay so the modal matches Reconcile instead of showing 0 fields.
  * Push-protected fields (price, quantity, shipping, photos) default UNCHECKED unless explicitly included.
  */
 export async function buildPushPreview({
@@ -661,30 +691,52 @@ export async function buildPushPreview({
   const dupCheck = await checkDuplicateItemConflicts(env.DB, userId, item);
   const effectiveFloor = resolveItemEffectiveFloor(item);
 
-  const hasTitle = patch.title !== undefined;
-  const hasDescription = patch.description !== undefined;
+  const isImplicitCompare = !patch || Object.keys(patch).length === 0;
+  const implicitTitle = isImplicitCompare && outpostState.title
+    ? String(outpostState.title).trim()
+    : undefined;
+  const implicitDescription = isImplicitCompare && String(outpostState.description || '').trim().length > 0
+    ? String(outpostState.description)
+    : undefined;
+  const implicitAspects = isImplicitCompare ? sanitizeImplicitAspectsPatch(outpostState.aspects) : null;
+  const implicitPrice = isImplicitCompare && Number.isFinite(Number(outpostState.current_list_price)) && Number(outpostState.current_list_price) > 0
+    ? Number(outpostState.current_list_price)
+    : undefined;
+  const implicitQty = isImplicitCompare && Number.isInteger(Number(outpostState.quantity)) && Number(outpostState.quantity) >= 0
+    ? Number(outpostState.quantity)
+    : undefined;
+  const implicitPhotos = isImplicitCompare && Array.isArray(outpostState.image_urls) && outpostState.image_urls.length > 0
+    ? outpostState.image_urls
+    : undefined;
+
+  const hasTitle = patch.title !== undefined || (implicitTitle !== undefined && snapshotValuesDiffer('title', implicitTitle, ebayState.title));
+  const hasDescription = patch.description !== undefined || (implicitDescription !== undefined && snapshotValuesDiffer('description', implicitDescription, ebayState.description));
   const hasDescriptionReplace = patch.description_replace !== undefined;
-  const hasAspects = patch.aspects !== undefined;
-  const hasPrice = patch.current_list_price !== undefined || patch.price !== undefined;
-  const hasQuantity = patch.quantity !== undefined;
-  const hasPhotos = patch.image_urls !== undefined;
+  const hasAspects = patch.aspects !== undefined || Boolean(implicitAspects);
+  const hasPrice = patch.current_list_price !== undefined || patch.price !== undefined || (implicitPrice !== undefined && snapshotValuesDiffer('current_list_price', implicitPrice, ebayState.current_list_price));
+  const hasQuantity = patch.quantity !== undefined || (implicitQty !== undefined && snapshotValuesDiffer('quantity', implicitQty, ebayState.quantity));
+  const hasPhotos = patch.image_urls !== undefined || (implicitPhotos !== undefined && snapshotValuesDiffer('image_urls', implicitPhotos, ebayState.image_urls));
 
   const liveTitle = String(liveInventory?.product?.title || '').trim();
-  const requestedTitle = hasTitle ? String(patch.title || '').trim() : liveTitle;
+  const requestedTitle = hasTitle ? String(patch.title !== undefined ? patch.title : implicitTitle).trim() : liveTitle;
 
   const liveDescription = String(liveOffer?.listingDescription || liveInventory?.product?.description || '');
   let nextDescription = liveDescription;
   let descriptionMatches = [];
   const warnings = [];
   if (hasDescription) {
-    nextDescription = String(patch.description ?? '');
+    nextDescription = String(patch.description !== undefined ? patch.description : implicitDescription);
   } else if (hasDescriptionReplace && Array.isArray(patch.description_replace)) {
     const applied = applyDescriptionReplace(liveDescription, patch.description_replace);
     nextDescription = applied.nextDescription;
     descriptionMatches = applied.matches;
     warnings.push(...applied.warnings);
   }
-  const descriptionChanged = (hasDescription || hasDescriptionReplace) && nextDescription !== liveDescription;
+  const descriptionChanged = (hasDescription || hasDescriptionReplace) && (
+    isImplicitCompare
+      ? snapshotValuesDiffer('description', nextDescription, liveDescription)
+      : nextDescription !== liveDescription
+  );
   const inventoryDescriptionSkipped = descriptionChanged && nextDescription.length > INVENTORY_DESCRIPTION_MAX_CHARS;
   const liveWeight = liveInventory?.packageWeightAndSize?.weight;
   const inventoryWeightDropped = Boolean(liveWeight) && !(Number(liveWeight.value) > 0);
@@ -697,19 +749,22 @@ export async function buildPushPreview({
   let mergedAspects = liveAspects;
   let aspectsDiff = { added: [], updated: [], unchanged_names: Object.keys(liveAspects).length };
   let aspectsChanged = false;
-  if (hasAspects && patch.aspects) {
-    const merged = mergeAspects(liveAspects, patch.aspects);
+  const aspectsInput = patch.aspects !== undefined ? patch.aspects : implicitAspects;
+  if (hasAspects && aspectsInput) {
+    const merged = mergeAspects(liveAspects, aspectsInput);
     mergedAspects = merged.mergedAspects;
     aspectsDiff = { added: merged.added, updated: merged.updated, unchanged_names: merged.unchanged };
-    aspectsChanged = canonicalAspectsJson(mergedAspects) !== canonicalAspectsJson(liveAspects);
+    aspectsChanged = isImplicitCompare
+      ? snapshotValuesDiffer('aspects', mergedAspects, liveAspects)
+      : canonicalAspectsJson(mergedAspects) !== canonicalAspectsJson(liveAspects);
   }
 
   const requestedPrice = hasPrice
-    ? Number(patch.current_list_price !== undefined ? patch.current_list_price : patch.price)
+    ? Number(patch.current_list_price !== undefined ? patch.current_list_price : (patch.price !== undefined ? patch.price : implicitPrice))
     : ebayState.current_list_price;
-  const requestedQty = hasQuantity ? Number(patch.quantity) : ebayState.quantity;
-  const requestedPhotos = hasPhotos && Array.isArray(patch.image_urls)
-    ? Array.from(new Set(patch.image_urls.map(u => normalizeHttps(u) || String(u || '').trim()).filter(Boolean)))
+  const requestedQty = hasQuantity ? Number(patch.quantity !== undefined ? patch.quantity : implicitQty) : ebayState.quantity;
+  const requestedPhotos = hasPhotos && Array.isArray(patch.image_urls !== undefined ? patch.image_urls : implicitPhotos)
+    ? Array.from(new Set((patch.image_urls !== undefined ? patch.image_urls : implicitPhotos).map(u => normalizeHttps(u) || String(u || '').trim()).filter(Boolean)))
     : ebayState.image_urls;
 
   const explicitSelectedSet = Array.isArray(selectedFields)
@@ -720,6 +775,9 @@ export async function buildPushPreview({
   const allRiskFlags = [];
 
   // Title
+  const titleDiffers = isImplicitCompare
+    ? (hasTitle && snapshotValuesDiffer('title', requestedTitle, liveTitle))
+    : (hasTitle && requestedTitle !== liveTitle);
   const titleRisk = evaluateFieldRiskFlags('title', {
     outpostValue: hasTitle ? requestedTitle : outpostState.title,
     ebayValue: liveTitle,
@@ -729,18 +787,20 @@ export async function buildPushPreview({
     field: 'title',
     outpost_value: hasTitle ? requestedTitle : outpostState.title,
     ebay_value: liveTitle,
-    proposed_value: requestedTitle,
-    winning_side: (hasTitle && requestedTitle !== liveTitle) ? 'outpost' : 'none',
+    proposed_value: titleDiffers ? requestedTitle : liveTitle,
+    winning_side: titleDiffers ? 'outpost' : 'none',
     direction: 'push',
     risk_flags: titleRisk,
-    default_selected: hasTitle && requestedTitle !== liveTitle && (!explicitSelectedSet || explicitSelectedSet.has('title'))
+    default_selected: titleDiffers && (!explicitSelectedSet || explicitSelectedSet.has('title'))
   });
+  if (isImplicitCompare && !titleDiffers) titleDiff.changed = false;
   fields.push(titleDiff);
   allRiskFlags.push(...titleRisk);
 
   // Description
-  if (hasDescription || hasDescriptionReplace || !valuesEqual(outpostState.description, liveDescription)) {
-    fields.push(makeDiffField({
+  const descRawDiffers = snapshotValuesDiffer('description', outpostState.description, liveDescription);
+  if (hasDescription || hasDescriptionReplace || descRawDiffers) {
+    const descField = makeDiffField({
       field: 'description',
       outpost_value: hasDescription || hasDescriptionReplace ? nextDescription : outpostState.description,
       ebay_value: liveDescription,
@@ -754,11 +814,13 @@ export async function buildPushPreview({
         description_matches: descriptionMatches,
         inventory_description_skipped: inventoryDescriptionSkipped
       }
-    }));
+    });
+    if (isImplicitCompare && !descriptionChanged) descField.changed = false;
+    fields.push(descField);
   }
 
   // Aspects
-  fields.push(makeDiffField({
+  const aspectsField = makeDiffField({
     field: 'aspects',
     outpost_value: hasAspects ? mergedAspects : outpostState.aspects,
     ebay_value: liveAspects,
@@ -767,9 +829,14 @@ export async function buildPushPreview({
     direction: 'push',
     default_selected: aspectsChanged && (!explicitSelectedSet || explicitSelectedSet.has('aspects')),
     meta: aspectsDiff
-  }));
+  });
+  if (isImplicitCompare && !aspectsChanged) aspectsField.changed = false;
+  fields.push(aspectsField);
 
   // Push-protected fields (always visible in diff; default UNCHECKED unless explicitly passed in selectedFields or patch)
+  const priceDiffers = hasPrice && (isImplicitCompare
+    ? snapshotValuesDiffer('current_list_price', requestedPrice, ebayState.current_list_price)
+    : !valuesEqual(requestedPrice, ebayState.current_list_price));
   const priceRisk = evaluateFieldRiskFlags('current_list_price', {
     outpostValue: hasPrice ? requestedPrice : outpostState.current_list_price,
     ebayValue: ebayState.current_list_price,
@@ -781,13 +848,16 @@ export async function buildPushPreview({
     field: 'current_list_price',
     outpost_value: hasPrice ? requestedPrice : outpostState.current_list_price,
     ebay_value: ebayState.current_list_price,
-    proposed_value: hasPrice ? requestedPrice : ebayState.current_list_price,
-    winning_side: (hasPrice && !valuesEqual(requestedPrice, ebayState.current_list_price)) ? 'outpost' : 'none',
+    proposed_value: priceDiffers ? requestedPrice : ebayState.current_list_price,
+    winning_side: priceDiffers ? 'outpost' : 'none',
     direction: 'push',
     risk_flags: priceRisk,
-    default_selected: Boolean(hasPrice && explicitSelectedSet?.has('current_list_price') && !valuesEqual(requestedPrice, ebayState.current_list_price))
+    default_selected: Boolean(priceDiffers && explicitSelectedSet?.has('current_list_price'))
   }));
 
+  const qtyDiffers = hasQuantity && (isImplicitCompare
+    ? snapshotValuesDiffer('quantity', requestedQty, ebayState.quantity)
+    : !valuesEqual(requestedQty, ebayState.quantity));
   const qtyRisk = evaluateFieldRiskFlags('quantity', {
     outpostValue: hasQuantity ? requestedQty : outpostState.quantity,
     ebayValue: ebayState.quantity,
@@ -798,11 +868,11 @@ export async function buildPushPreview({
     field: 'quantity',
     outpost_value: hasQuantity ? requestedQty : outpostState.quantity,
     ebay_value: ebayState.quantity,
-    proposed_value: hasQuantity ? requestedQty : ebayState.quantity,
-    winning_side: (hasQuantity && !valuesEqual(requestedQty, ebayState.quantity)) ? 'outpost' : 'none',
+    proposed_value: qtyDiffers ? requestedQty : ebayState.quantity,
+    winning_side: qtyDiffers ? 'outpost' : 'none',
     direction: 'push',
     risk_flags: qtyRisk,
-    default_selected: Boolean(hasQuantity && explicitSelectedSet?.has('quantity') && !valuesEqual(requestedQty, ebayState.quantity))
+    default_selected: Boolean(qtyDiffers && explicitSelectedSet?.has('quantity'))
   }));
 
   fields.push(makeDiffField({
@@ -815,6 +885,9 @@ export async function buildPushPreview({
     default_selected: false
   }));
 
+  const photosDiffers = hasPhotos && (isImplicitCompare
+    ? snapshotValuesDiffer('image_urls', requestedPhotos, ebayState.image_urls)
+    : !valuesEqual(requestedPhotos, ebayState.image_urls));
   const photoRisk = evaluateFieldRiskFlags('image_urls', {
     outpostValue: hasPhotos ? requestedPhotos : outpostState.image_urls,
     ebayValue: ebayState.image_urls,
@@ -825,11 +898,11 @@ export async function buildPushPreview({
     field: 'image_urls',
     outpost_value: hasPhotos ? requestedPhotos : outpostState.image_urls,
     ebay_value: ebayState.image_urls,
-    proposed_value: hasPhotos ? requestedPhotos : ebayState.image_urls,
-    winning_side: (hasPhotos && !valuesEqual(requestedPhotos, ebayState.image_urls)) ? 'outpost' : 'none',
+    proposed_value: photosDiffers ? requestedPhotos : ebayState.image_urls,
+    winning_side: photosDiffers ? 'outpost' : 'none',
     direction: 'push',
     risk_flags: photoRisk,
-    default_selected: Boolean(hasPhotos && explicitSelectedSet?.has('image_urls') && !valuesEqual(requestedPhotos, ebayState.image_urls))
+    default_selected: Boolean(photosDiffers && explicitSelectedSet?.has('image_urls'))
   }));
 
   const changedFields = fields.filter(f => f.changed);
@@ -849,13 +922,22 @@ export async function buildPushPreview({
   const { outpostHash, ebayHash } = await computeSideHashes(outpostState, ebayState);
 
   const canonicalPatch = {};
-  if (hasTitle) canonicalPatch.title = requestedTitle;
-  if (hasDescription) canonicalPatch.description = nextDescription;
-  if (hasDescriptionReplace) canonicalPatch.description_replace = patch.description_replace;
-  if (hasAspects) canonicalPatch.aspects = patch.aspects;
-  if (hasPrice) canonicalPatch.current_list_price = requestedPrice;
-  if (hasQuantity) canonicalPatch.quantity = requestedQty;
-  if (hasPhotos) canonicalPatch.image_urls = requestedPhotos;
+  if (isImplicitCompare) {
+    if (selectedForApply.includes('title') && titleDiffers) canonicalPatch.title = requestedTitle;
+    if (selectedForApply.includes('description') && descriptionChanged) canonicalPatch.description = nextDescription;
+    if (selectedForApply.includes('aspects') && aspectsChanged && implicitAspects) canonicalPatch.aspects = implicitAspects;
+    if (selectedForApply.includes('current_list_price') && priceDiffers) canonicalPatch.current_list_price = requestedPrice;
+    if (selectedForApply.includes('quantity') && qtyDiffers) canonicalPatch.quantity = requestedQty;
+    if (selectedForApply.includes('image_urls') && photosDiffers) canonicalPatch.image_urls = requestedPhotos;
+  } else {
+    if (hasTitle) canonicalPatch.title = requestedTitle;
+    if (hasDescription) canonicalPatch.description = nextDescription;
+    if (hasDescriptionReplace) canonicalPatch.description_replace = patch.description_replace;
+    if (hasAspects) canonicalPatch.aspects = patch.aspects;
+    if (hasPrice) canonicalPatch.current_list_price = requestedPrice;
+    if (hasQuantity) canonicalPatch.quantity = requestedQty;
+    if (hasPhotos) canonicalPatch.image_urls = requestedPhotos;
+  }
 
   const payloadHash = await sha256Hex({
     direction: 'push',
@@ -918,6 +1000,7 @@ export async function buildPushPreview({
     changed_fields: changedFields,
     unchanged_fields: fields.filter(f => !f.changed),
     selected_fields_default: selectedForApply,
+    proposed_patch: Object.keys(canonicalPatch).length > 0 ? canonicalPatch : null,
     revise_diff: reviseDiff,
     description_matches: descriptionMatches,
     warnings,

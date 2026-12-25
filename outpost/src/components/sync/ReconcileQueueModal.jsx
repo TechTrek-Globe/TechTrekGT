@@ -497,7 +497,8 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied }) {
           item={diffTarget.item}
           direction={diffTarget.direction}
           reconcileRunId={run?.id || null}
-          onDismissed={async () => {
+          onDismissed={async (res) => {
+            if (res?.message) setResultsBanner(res.message);
             await loadLatest();
           }}
           onClose={() => setDiffTarget(null)}

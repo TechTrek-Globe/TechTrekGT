@@ -816,11 +816,28 @@ export async function onRequestDismissFields(context) {
       : threeWay.fields.filter(f => f.outcome !== 'no_changes').map(f => f.field);
 
     if (targetFields.length === 0) {
+      if (runId) {
+        await env.DB.prepare(`
+          UPDATE sync_reconcile_items
+          SET outcome = 'no_changes',
+              field_summary_json = ?,
+              apply_status = 'no_changes',
+              updated_at = datetime('now')
+          WHERE run_id = ? AND item_id = ? AND user_id = ?
+        `).bind(
+          JSON.stringify(threeWay.field_summary),
+          runId,
+          itemId,
+          payload.userId
+        ).run();
+        await recalcRunCounts(env.DB, payload.userId, runId);
+      }
       return ok({
         success: true,
         no_changes: true,
         dismissed_fields: [],
-        message: 'No changed fields to dismiss.'
+        remaining_outcome: threeWay.outcome,
+        message: 'Already in sync: stale reconcile row cleared.'
       });
     }
 

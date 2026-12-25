@@ -505,18 +505,16 @@ export async function compareThreeWay(snapshotRow, item, outpostState, ebayState
 
     if (!oMoved && !eMoved) {
       fieldOutcome = 'no_changes';
+    } else if (oHash === eHash) {
+      // One side backfilled/updated to match the other, or both moved to the same value
+      fieldOutcome = 'no_changes';
+      converged = true;
     } else if (eMoved && !oMoved) {
       fieldOutcome = 'pull_available';
     } else if (oMoved && !eMoved) {
       fieldOutcome = PUSHABLE_SNAPSHOT_FIELDS.has(field) ? 'push_available' : 'no_changes';
     } else {
-      // Both moved: check if both converged to the same effective value
-      if (oHash === eHash) {
-        fieldOutcome = 'no_changes';
-        converged = true;
-      } else {
-        fieldOutcome = 'conflict';
-      }
+      fieldOutcome = 'conflict';
     }
 
     if (fieldOutcome === 'pull_available') pullFields.push(field);

@@ -4,7 +4,7 @@ import {
   X, AlertTriangle, ShieldCheck, ArrowDownLeft, ArrowUpRight,
   ChevronDown, ChevronRight, Loader2, CheckCircle2, Lock, EyeOff
 } from 'lucide-react';
-import { previewEbaySync, applyEbaySync, dismissReconcileFields } from '../../utils/auctionApi';
+import { previewEbaySync, applyEbaySync, dismissReconcileFields, updateReconcileItemStatus } from '../../utils/auctionApi';
 import { DiffFieldView } from './DiffFieldView';
 
 function formatSummaryValue(val) {
@@ -45,6 +45,7 @@ export function SyncDiffModal({
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
   const [dismissingField, setDismissingField] = useState('');
+  const [dismissingAll, setDismissingAll] = useState(false);
   const [error, setError] = useState('');
   const [staleNotice, setStaleNotice] = useState('');
   const [dismissNotice, setDismissNotice] = useState('');
@@ -166,6 +167,32 @@ export function SyncDiffModal({
     }
   };
 
+  const handleMarkSynced = async () => {
+    if (!item?.id || !reconcileRunId) return;
+    setDismissingAll(true);
+    setError('');
+    setDismissNotice('');
+    try {
+      const res = await dismissReconcileFields({
+        run_id: reconcileRunId,
+        item_id: item.id
+      });
+      if (res?.no_changes) {
+        await updateReconcileItemStatus({
+          run_id: reconcileRunId,
+          item_id: item.id,
+          apply_status: 'no_changes'
+        }).catch(() => {});
+      }
+      onDismissed?.(res);
+      onClose?.();
+    } catch (e) {
+      setError(e?.message || 'Failed to mark row synced.');
+    } finally {
+      setDismissingAll(false);
+    }
+  };
+
   const handleApply = async () => {
     if (!preview?.preview_token || count === 0 || blockedByDup) return;
     setApplying(true);
@@ -173,17 +200,48 @@ export function SyncDiffModal({
     setStaleNotice('');
     try {
       let tokenToUse = preview.preview_token;
+      const effectivePatch = (pushPatch && !isPull)
+        ? pushPatch
+        : (!isPull && preview.proposed_patch ? preview.proposed_patch : undefined);
       const defaultSorted = [...(preview.selected_fields_default || [])].sort().join(',');
       const currentSorted = [...selectedFields].sort().join(',');
       if (defaultSorted !== currentSorted) {
+        const patchForSelection = (pushPatch && !isPull)
+          ? pushPatch
+          : (!isPull ? (() => {
+            const next = {};
+            for (const f of changedFields) {
+              if (!selectedFields.includes(f.field)) continue;
+              if (f.field === 'aspects') {
+                if (f.outpost_value && typeof f.outpost_value === 'object') next.aspects = f.outpost_value;
+              } else if (f.proposed_value !== null && f.proposed_value !== undefined) {
+                next[f.field] = f.proposed_value;
+              }
+            }
+            return Object.keys(next).length > 0 ? next : undefined;
+          })() : undefined);
         const refreshed = await previewEbaySync({
           item_id: item.id,
           direction,
           selected_fields: selectedFields,
-          ...(pushPatch && !isPull ? { patch: pushPatch } : {})
+          ...(patchForSelection ? { patch: patchForSelection } : {})
         });
         tokenToUse = refreshed.preview_token;
         setPreview(refreshed);
+        const refreshedPatch = (pushPatch && !isPull)
+          ? pushPatch
+          : (!isPull && refreshed.proposed_patch ? refreshed.proposed_patch : patchForSelection);
+        const res = await applyEbaySync({
+          item_id: item.id,
+          direction,
+          preview_token: tokenToUse,
+          selected_fields: selectedFields,
+          idempotency_key: idemKey,
+          ...(refreshedPatch ? { patch: refreshedPatch } : {})
+        });
+        onApplied?.(res);
+        onClose?.();
+        return;
       }
 
       const res = await applyEbaySync({
@@ -192,7 +250,7 @@ export function SyncDiffModal({
         preview_token: tokenToUse,
         selected_fields: selectedFields,
         idempotency_key: idemKey,
-        ...(pushPatch && !isPull ? { patch: pushPatch } : {})
+        ...(effectivePatch ? { patch: effectivePatch } : {})
       });
       onApplied?.(res);
       onClose?.();
@@ -319,9 +377,15 @@ export function SyncDiffModal({
                   Changed Fields ({changedFields.length})
                 </div>
                 {changedFields.length === 0 ? (
-                  <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 flex items-center gap-2">
-                    <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
-                    <span>No field differences detected between Outpost and live eBay.</span>
+                  <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 flex items-start gap-2">
+                    <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <div className="font-semibold text-emerald-100">Already in sync with live eBay.</div>
+                      <div className="text-[11px] text-emerald-200/90">
+                        No field differences detected after normalization.
+                        {reconcileRunId ? ' Use "Already in sync - Mark synced" below to clear this stale reconcile row.' : ''}
+                      </div>
+                    </div>
                   </div>
                 ) : (
                   <div className="space-y-2.5">
@@ -493,24 +557,43 @@ export function SyncDiffModal({
           <button
             type="button"
             onClick={onClose}
-            disabled={applying}
+            disabled={applying || dismissingAll}
             className="w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-semibold text-slate-100 bg-slate-800 hover:bg-slate-700 border border-slate-600 cursor-pointer"
           >
-            Cancel (writes nothing)
+            {changedFields.length === 0 && !loading && preview ? 'Close' : 'Cancel (writes nothing)'}
           </button>
-          <button
-            type="button"
-            disabled={loading || applying || !preview || blockedByDup || count === 0}
-            onClick={handleApply}
-            className={`w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer ${
-              isPull
-                ? 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
-                : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
-            }`}
-          >
-            {applying && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-            <span>{applying ? 'Applying...' : applyLabel}</span>
-          </button>
+          {!loading && preview && changedFields.length === 0 && !blockedByDup ? (
+            reconcileRunId ? (
+              <button
+                type="button"
+                disabled={dismissingAll}
+                onClick={handleMarkSynced}
+                className="w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 disabled:opacity-50 cursor-pointer"
+              >
+                {dismissingAll ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                <span>{dismissingAll ? 'Clearing...' : 'Already in sync - Mark synced'}</span>
+              </button>
+            ) : (
+              <span className="w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 bg-emerald-500/15 text-emerald-200 border border-emerald-500/35">
+                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                <span>Already in sync (0 changes)</span>
+              </span>
+            )
+          ) : (
+            <button
+              type="button"
+              disabled={loading || applying || !preview || blockedByDup || count === 0}
+              onClick={handleApply}
+              className={`w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer ${
+                isPull
+                  ? 'bg-cyan-500 hover:bg-cyan-400 text-slate-950'
+                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
+              }`}
+            >
+              {applying && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{applying ? 'Applying...' : applyLabel}</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

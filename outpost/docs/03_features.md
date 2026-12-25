@@ -1859,3 +1859,8 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
 - **API v1 Client Paths & Cooldown Guard (`src/utils/auctionApi.js`, `functions/api/comps/pricing.js`)**:
   - Updated `refreshBatchComps` and `runAttentionDetection` to use `/api/v1/comps/refresh-batch` and `/api/v1/attention/run`.
   - Updated `runBoundedCompRefreshBatch` to apply the 5-minute `lastBatchRefreshByUser` cooldown strictly when `refreshed > 0` (preventing token errors or 100%-failed batches from locking out retries), include `success: true` on HTTP 200 payloads, and avoid redundant D1 `ebay_oauth_tokens` lookups inside the batch loop when `ownUsername` is explicitly `null`.
+
+## EditTabFinancials TDZ Initialization Fix [ACTION ID: MODAL-004]
+
+- **Root Cause**: In `src/components/edit/EditTabFinancials.jsx`, `const isRelistEligible = !isSold && ...` was evaluated at line 125 before `const isSold = form.status === 'Sold' || item?.status === 'Sold';` at line 205, throwing a Temporal Dead Zone `ReferenceError: Cannot access 'isSold' before initialization` (minified to `Cannot access 'I' before initialization` in the shared modal chunk) when clicking an item title to open `EditItemModal`.
+- **Fix & Guard**: Relocated `isRelistEligible` immediately below `const isSold` and `const isEbaySynced` so all derived listing-state flags initialize in dependency order. Added `tests/edit-item-modal-tdz.test.js` to assert declaration ordering, zero em dashes, and clean React 19 SSR rendering of both `EditItemModal` and `EditTabFinancials` across `Available`, `Listed`, `Unsold`/`Ended`, and `Sold` item states.

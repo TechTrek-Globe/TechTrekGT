@@ -122,12 +122,6 @@ export function EditTabFinancials({
     }
   };
 
-  const isRelistEligible = !isSold && getEbayPublishAction({
-    ebay_listing_id: form.ebay_listing_id || item?.ebay_listing_id,
-    listing_status: form.listing_status || item?.listing_status,
-    status: form.status || item?.status
-  }).mode === 'republish';
-
   const handlePreviewMigration = async () => {
     if (!item?.id) return;
     setMigratePreviewLoading(true);
@@ -204,6 +198,11 @@ export function EditTabFinancials({
 
   const isSold = form.status === 'Sold' || item?.status === 'Sold';
   const isEbaySynced = Boolean(form.ebay_listing_id);
+  const isRelistEligible = !isSold && getEbayPublishAction({
+    ebay_listing_id: form.ebay_listing_id || item?.ebay_listing_id,
+    listing_status: form.listing_status || item?.listing_status,
+    status: form.status || item?.status
+  }).mode === 'republish';
 
   // Derived financial variables
   const sellPrice = parseFloat(form.current_list_price) || 0;

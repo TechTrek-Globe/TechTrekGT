@@ -35,8 +35,8 @@ The serverless backend executes as an ECMAScript Module (ESM) Worker inside the 
 - Worker Configuration:
   - Compatibility Date: 2026-08-01 with nodejs_compat flag enabled.
   - Observability: Edge logging enabled.
-  - Environment Variables: ENVIRONMENT set to production.
-  - Production Secrets: JWT_SECRET (shared SSO signing key), CODE_HMAC_SECRET (HMAC key for OTP verification), SYNC_UNLOCK_CODE (cloud vault passcode), RESEND_API_KEY (transactional email), and TURNSTILE_SECRET_KEY (bot mitigation).
+  - Environment Variables: ENVIRONMENT set to production, MAIL_FROM set to noreply@techtrekgt.com (with SEND_EMAIL Workers Email Routing binding).
+  - Production Secrets: JWT_SECRET (shared SSO signing key), CODE_HMAC_SECRET (HMAC key for OTP verification), SYNC_UNLOCK_CODE (cloud vault passcode), RESEND_API_KEY (transactional email), TURNSTILE_SECRET_KEY (bot mitigation), MUSE_API_KEY (dedicated programmatic API key for Muse read/write access), and MUSE_OWNER_USER_ID (owner user ID in finance-os-db scoped to Muse API calls).
 - Static Asset Pipeline:
   - Binding: ASSETS mapped to ./dist/client.
   - Asset Handling: run_worker_first: true ensures API requests and route guards are evaluated before serving static single-page assets.
@@ -61,6 +61,7 @@ API routes are registered in a centralized dispatch table (ROUTES) mapping HTTP 
 - POST /api/sync/backup: Compare-And-Swap (CAS) cloud backup persistence with JSON payload schema validation, byte tracking, and snapshot versioning.
 - GET /api/sync/restore: Retrieves active user budget document with conditional HTTP 304 ETag support.
 - GET /api/sync/versions: Lists up to 10 stored historical backup snapshots.
+- POST /api/sync/delta: Targeted atomic matrix cell delta sync against finance_daily_matrix (FIX-31).
 - POST /api/sync/restore-version: Atomic rollback to a selected historical snapshot.
 
 ### 4.2 Authentication & Session Lifecycle Endpoints
@@ -82,7 +83,16 @@ API routes are registered in a centralized dispatch table (ROUTES) mapping HTTP 
 
 - GET /api/admin/stats: Administrative usage telemetry, user counts, and backup statistics with pagination guards.
 - POST /api/admin/user-status: Updates user active or suspended status, automatically invalidating active sessions.
+- POST /api/admin/user-verify: Manually verifies user email (email_verified = 1) with session cache invalidation.
+- POST /api/admin/user-delete: Permanently deletes a user account with atomic cascading cleanup across domain tables.
+- POST /api/admin/ledger-membership: Associates an unaffiliated account with a Finance ledger at a specified role (viewer, editor, admin).
+- POST /api/admin/ledger-membership/remove: Disconnects a collaborator from a Finance ledger.
 - POST /api/admin/user/:id/status: Parameterized endpoint updating targeted user account standing.
+
+### 4.4 Shared Ledger Collaboration & MUSE API v1 Endpoints
+
+- /api/finance/ledgers* and /api/finance/invites/*: Multi-user ledger listing, access checks, email invitations, SHA-256 token verification, atomic invite claims, and share role management.
+- MUSE API v1 (/finance/api/*, Schema V11): 10 read endpoints (health, dashboard, accounts, ledger, transactions, transaction detail, bills, loan amortization, reconcile, audit) and 5 idempotent CAS write endpoints (create/patch/void transactions, create/patch ledger entries) authenticated via WeakMap MUSE_API_KEY bridge. /api/admin/* and /api/auth/* remain strictly cookie-only.
 
 ## 5. Database Infrastructure & Persistence Bindings
 

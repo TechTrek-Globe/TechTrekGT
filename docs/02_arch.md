@@ -32,7 +32,7 @@ export default {
 
 Runtime settings across all Workers include:
 - Compatibility Flag: nodejs_compat enabled to support Node.js standard libraries (such as crypto and buffer).
-- Compatibility Date: Anchored to modern edge runtimes (2026-08-01 or 2024-09-23).
+- Compatibility Date: Anchored to modern edge runtimes (2026-08-01 across all 6 Workers).
 - Observability: Configured with observability: { enabled: true } to stream request metrics, status codes, and exceptions directly to Cloudflare Workers Logs.
 
 ## 2. Central Gateway Routing and Service Communication

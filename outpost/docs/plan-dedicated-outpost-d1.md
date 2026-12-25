@@ -180,7 +180,7 @@ During the audit, we also checked [landing/wrangler.jsonc](file:///e:/TechTrekGT
 - If `techtrek-landing` continues to handle eBay OAuth callbacks or finances proxies for Outpost, `landing/wrangler.jsonc` should either:
   - Bind `outpost-db` (e.g., as `DB` if Landing only uses D1 for Outpost's eBay gateway tables, or as a secondary D1 binding `OUTPOST_DB`), **OR**
   - Outpost's `ebayOAuth` / `ebayFinances` routes should use `outpost-db`.
-  - *(Verified: in `landing/src/gateway/`, `env.DB` is ONLY used by `ebayOAuth.js`, `ebayWebhook.js`, `ebayFinances.js`, and `ebayListings.js` — no other Landing gateway files use `env.DB`! Thus updating `landing/wrangler.jsonc` `d1_databases` to `outpost-db` or binding `outpost-db` keeps eBay OAuth & Webhooks 100% synchronized with Outpost without any code changes).*
+  - *(Verified: in `landing/src/gateway/`, `env.DB` is ONLY used by `ebayOAuth.js`, `ebayWebhook.js`, `ebayFinances.js`, and `ebayListings.js` - no other Landing gateway files use `env.DB`! Thus updating `landing/wrangler.jsonc` `d1_databases` to `outpost-db` or binding `outpost-db` keeps eBay OAuth & Webhooks 100% synchronized with Outpost without any code changes).*
 
 ### 4.5 Distributed Documentation Files (`01_identity.md` - `04_state.md`)
 Per the Workspace Documentation Sync Mandate, the following documentation files will be updated upon implementation completion:

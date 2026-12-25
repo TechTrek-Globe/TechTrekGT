@@ -66,11 +66,11 @@ export function cleanItemName(title) {
   cleaned = cleaned.replace(/(?:\s*\$?\d+(?:,\d{3})*(?:\.\d{2})?){1,4}\s*$/gi, '');
 
   // 2. Strip trailing orphaned prepositions/connectors left behind e.g. "Box of", "Jersey for", "-"
-  cleaned = cleaned.replace(/\s+(?:of|for|at|with|and|[-–—:])\s*$/gi, '');
+  cleaned = cleaned.replace(/\s+(?:of|for|at|with|and|[-–\u2014:])\s*$/gi, '');
 
   // 3. Strip leading Item # or Lot # prefixes e.g. "Item #3931984", "Lot #1234", "3931984 - ", "#3931984"
-  cleaned = cleaned.replace(/^(?:item\s*#?|lot\s*#?|#)\s*\d{4,12}(?:\s*[-–—:]\s*|\s+)?/gi, '');
-  cleaned = cleaned.replace(/^\d{5,12}\s*[-–—:]\s*/g, '');
+  cleaned = cleaned.replace(/^(?:item\s*#?|lot\s*#?|#)\s*\d{4,12}(?:\s*[-–\u2014:]\s*|\s+)?/gi, '');
+  cleaned = cleaned.replace(/^\d{5,12}\s*[-–\u2014:]\s*/g, '');
   cleaned = cleaned.replace(/^\d{5,12}\s+(?=[A-Za-z])/g, '');
 
   // 4. Strip standalone non-year 5-12 digit numbers trailing at the end (unless 4-digit year like 1996, 2024)
@@ -167,8 +167,8 @@ export function cleanAthleteName(athlete) {
   let cleaned = athlete.trim();
 
   // Strip leading Item #, Lot #, or standalone 4-12 digit numbers (e.g. "3931984 Raul Rosas Jr." -> "Raul Rosas Jr.")
-  cleaned = cleaned.replace(/^(?:item\s*#?|lot\s*#?|#)\s*\d{4,12}(?:\s*[-–—:]\s*|\s+)?/gi, '');
-  cleaned = cleaned.replace(/^\d{5,12}\s*[-–—:]\s*/g, '');
+  cleaned = cleaned.replace(/^(?:item\s*#?|lot\s*#?|#)\s*\d{4,12}(?:\s*[-–\u2014:]\s*|\s+)?/gi, '');
+  cleaned = cleaned.replace(/^\d{5,12}\s*[-–\u2014:]\s*/g, '');
   cleaned = cleaned.replace(/^\d{5,12}\s+/g, '');
 
   return cleaned.trim() || athlete.trim();
@@ -205,8 +205,8 @@ export function cleanItemDescription(itemName, athletePerson, authenticator) {
   desc = desc.replace(/\b(?:COA|LOA)\b/gi, '');
 
   // Strip leading/trailing hyphens, colons, or orphaned punctuation
-  desc = desc.replace(/^[\s\-–—:]+/g, '');
-  desc = desc.replace(/[\s\-–—:]+$/g, '');
+  desc = desc.replace(/^[\s\-–\u2014:]+/g, '');
+  desc = desc.replace(/[\s\-–\u2014:]+$/g, '');
 
   return desc.replace(/\s+/g, ' ').trim() || cleanItemName(itemName);
 }
@@ -270,7 +270,7 @@ export function extractMetadataFromTitle(title) {
   else if (/\b(music|band|rock|guitar|singer)\b/i.test(t)) result.sport_genre = 'Music';
 
   // 4. Athlete / Person extraction (e.g. "Shawn Kemp Signed ...", "Mark Henn Signed ...")
-  const personMatch = t.match(/^([^—–\(\)"]+?)\s+(?:Signed|Autographed|Auto'd|Inscribed|Signed & Inscribed)\b/i);
+  const personMatch = t.match(/^([^\u2014–\(\)"]+?)\s+(?:Signed|Autographed|Auto'd|Inscribed|Signed & Inscribed)\b/i);
   if (personMatch) {
     const rawPerson = cleanAthleteName(personMatch[1]);
     if (rawPerson.length > 1 && rawPerson.length < 50 && !/^(official|authentic|vintage|rare|lot of)/i.test(rawPerson)) {

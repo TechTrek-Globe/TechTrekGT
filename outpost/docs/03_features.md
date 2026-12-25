@@ -2001,3 +2001,13 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
 - Updated `src/components/operations/ReturnReconcilePreviewModal.jsx` line 96 to format `case_type`/`case_status` via `formatCaseBadgeLabel` from `src/utils/orderFormatting.js`.
 - Added descriptive `aria-label` (and `title`) attributes to icon-only toolbar and row buttons in `InventoryCommandBar.jsx`, `InventoryHubView.jsx`, `InventoryGridRow.jsx`, `SalesLogView.jsx`, and `DashboardView.jsx`.
 - Upgraded dark-mode muted micro-labels from `text-slate-500`/`text-slate-600` and low-opacity tint text (`text-*-500/70`) to readable `text-slate-400`/`text-slate-300` and `text-*-300` across all touched views.
+
+## Static Lint Promotion [ACTION ID: LINT-002]
+- Promoted 5 zero-dependency static checks into `scripts/lint-outpost.mjs` (exported helpers verified by `tests/lint-outpost.test.js`):
+  1. Repo-wide literal U+2014 scan across all `.js`, `.jsx`, `.mjs`, and `.md` files under `src/`, `functions/`, `scripts/`, and `docs/` (excluding `node_modules/`, `dist/`, `.wrangler/`, `.git/`, allowing escaped `\u2014`).
+  2. D1 `INSERT OR REPLACE INTO outpost_sync_settings` guard in `functions/` requiring differential `ON CONFLICT DO UPDATE`.
+  3. Plaintext secret/credential copy guard in `src/` catching `password Outpost` and hardcoded `Bearer ` / `MUSE_API_KEY` literals (plus `password Outpost` in `functions/`).
+  4. Attention title guard in `functions/utils/attentionEngine.js` failing if `"Priced at"` interpolates `item_landed`.
+  5. JSX missing-space copy guard in `src/**/*.jsx` catching `}items` / `}item` without an intervening space.
+- Escaped 8 literal U+2014 regex characters to `\u2014` in `src/utils/spreadsheetParser.js` and replaced the prose em dash in `docs/plan-dedicated-outpost-d1.md` line 183 with a hyphen.
+- Removed promoted static clauses from `docs/agent-failures.md`, retaining unpromoted runtime/behavioral entries.

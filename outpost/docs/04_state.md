@@ -1011,3 +1011,12 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
     - `375x812`: `scrollWidth=375`, `innerWidth=375`, `overflow=false`
     - `consoleErrors: []`, `pageErrors: []`
 - **Failure log**: Appended 3 one-line root-cause entries to `docs/agent-failures.md` for `#11`, `#12`, and `#15`.
+
+## Static Lint Promotion State [ACTION ID: LINT-002]
+
+- **Zero D1 schema migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **Promoted checks (`scripts/lint-outpost.mjs`)**: Added exported pure guards for repo-wide literal U+2014, `INSERT OR REPLACE INTO outpost_sync_settings`, plaintext secret/credential literals (`password Outpost`, hardcoded `Bearer ` / `MUSE_API_KEY`), `"Priced at"` interpolating `item_landed` in `functions/utils/attentionEngine.js`, and JSX `}items` / `}item` missing-space copy in `src/**/*.jsx`.
+- **Unit tests**: Added `tests/lint-outpost.test.js` covering failing and clean fixture strings for all 5 promoted rules.
+- **Unblocking edits**: Escaped 8 literal U+2014 regex characters to `\u2014` in `src/utils/spreadsheetParser.js` (lines 69, 72, 73, 170, 171, 208, 209, 273) and replaced literal U+2014 on `docs/plan-dedicated-outpost-d1.md` line 183 with `-`.
+- **Failure log**: Removed promoted static clauses from `docs/agent-failures.md` (`Tranche 1 #9`, `Tranche 2 #5`, `Tranche 3 #15`).
+- **Deploy**: Not deployed (regex escape is behavior-identical; dev tooling and docs only).

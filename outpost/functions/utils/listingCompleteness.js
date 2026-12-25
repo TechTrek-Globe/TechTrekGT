@@ -181,7 +181,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
     const max = 15;
     let earned = 0;
     const deductions = [];
-    const ebayTitle = String(attrs.ebay_title || '').trim();
+    const ebayTitle = String(attrs.ebay_title || item?.ebay_title || '').trim();
     if (!ebayTitle) {
       deductions.push({
         code: 'missing_ebay_title',
@@ -218,7 +218,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
     const max = 10;
     let earned = 0;
     const deductions = [];
-    const plainDesc = stripHtml(attrs.ebay_description || '');
+    const plainDesc = stripHtml(attrs.ebay_description || item?.ebay_description || '');
     if (plainDesc.length >= 200) {
       earned = 10;
     } else if (plainDesc.length >= 1) {
@@ -246,9 +246,9 @@ export function computeListingCompleteness(item = {}, options = {}) {
     const max = 20;
     let earned = 0;
     const deductions = [];
-    const categoryId = String(attrs.category_id || '').trim();
-    const aspects = parseJsonObject(attrs.ebay_aspects);
-    const requiredList = parseJsonArray(attrs.ebay_aspects_required)
+    const categoryId = String(attrs.category_id || item?.category_id || '').trim();
+    const aspects = parseJsonObject(attrs.ebay_aspects || item?.ebay_aspects);
+    const requiredList = parseJsonArray(attrs.ebay_aspects_required || item?.ebay_aspects_required)
       .map(r => String(r || '').trim())
       .filter(Boolean);
 
@@ -296,10 +296,12 @@ export function computeListingCompleteness(item = {}, options = {}) {
       deductions.push({
         code: 'required_aspects_unknown',
         points: 5,
-        message: 'Required item specifics list has not been loaded for this category yet.',
+        message: totalFilled > 0
+          ? 'Item specifics are populated, but the category required specifics list has not been loaded yet.'
+          : 'Required item specifics list has not been loaded for this category yet.',
         fix: { tab: 'details', action: 'edit_aspects' }
       });
-    } else {
+    } else if (totalFilled === 0) {
       deductions.push({
         code: 'missing_required_aspects',
         points: 10,
@@ -366,7 +368,8 @@ export function computeListingCompleteness(item = {}, options = {}) {
           code: 'missing_condition_descriptors',
           points: 4,
           message: `Missing required condition descriptor(s): ${missingDesc.join(', ')}.`,
-          fix: { tab: 'details', action: 'edit_condition' }
+          fix: { tab: 'details', action: 'edit_condition' },
+          missing_descriptors: missingDesc
         });
       }
     }
@@ -607,9 +610,32 @@ export function computeListingCompleteness(item = {}, options = {}) {
  * Edge case #1: Only flags photos < 4 when a multi-photo source exists
  * ('ebay_snapshot' or 'outpost_attributes'). Never flags 'outpost_primary_only' or 'none'.
  */
-export function getNonOverlappingSpecificsIssues(completeness) {
-  if (!completeness || !Array.isArray(completeness.categories)) return [];
-  const issues = [];
+export function getNonOverlappingSpecificsDetails(completeness) {
+  const empty = {
+    missing_codes: [],
+    missing_fields: [],
+    missing_required_aspects: [],
+    missing_condition_descriptors: [],
+    missing_messages: [],
+    has_category_id: false,
+    filled_aspects: 0,
+    required_aspects_total: 0,
+    required_aspects_known: false
+  };
+  if (!completeness || !Array.isArray(completeness.categories)) return empty;
+
+  const missing_codes = [];
+  const missing_fields = [];
+  const missing_required_aspects = [];
+  const missing_condition_descriptors = [];
+  const missing_messages = [];
+
+  const catSpec = completeness.categories.find(c => c.key === 'category_specifics');
+  const has_category_id = Boolean(catSpec?.meta?.has_category_id);
+  const filled_aspects = Number(catSpec?.meta?.filled_aspects || 0);
+  const required_aspects_total = Number(catSpec?.meta?.required_aspects_total || 0);
+  const required_aspects_known = required_aspects_total > 0;
+
   const photoSource = completeness.photo_source || 'none';
   const photoCount = Number(completeness.photo_count || 0);
 
@@ -617,22 +643,68 @@ export function getNonOverlappingSpecificsIssues(completeness) {
     (photoSource === 'ebay_snapshot' || photoSource === 'outpost_attributes') &&
     photoCount < 4
   ) {
-    issues.push('photos_under_4');
+    missing_codes.push('photos_under_4');
+    missing_fields.push(`photos (${photoCount}/4 min)`);
+    missing_messages.push(`${photoCount} photo(s) recorded (at least 4 recommended).`);
   }
 
   for (const cat of completeness.categories) {
     for (const d of cat.deductions || []) {
-      if (
-        d.code === 'description_short' ||
-        d.code === 'missing_category_id' ||
-        d.code === 'missing_required_aspects' ||
-        d.code === 'missing_condition' ||
-        d.code === 'missing_condition_descriptors'
-      ) {
-        issues.push(d.code);
+      if (d.code === 'description_short') {
+        missing_codes.push(d.code);
+        missing_fields.push('ebay_description');
+        if (d.message) missing_messages.push(d.message);
+      } else if (d.code === 'missing_category_id') {
+        missing_codes.push(d.code);
+        missing_fields.push('category_id');
+        if (d.message) missing_messages.push(d.message);
+      } else if (d.code === 'missing_required_aspects') {
+        missing_codes.push(d.code);
+        const aspectNames = Array.isArray(d.missing_aspects)
+          ? d.missing_aspects.filter(Boolean)
+          : (Array.isArray(cat?.meta?.missing_required_aspects) ? cat.meta.missing_required_aspects.filter(Boolean) : []);
+        if (aspectNames.length > 0) {
+          for (const name of aspectNames) {
+            if (!missing_required_aspects.includes(name)) missing_required_aspects.push(name);
+            missing_fields.push(`required_aspect:${name}`);
+          }
+        } else {
+          missing_fields.push('ebay_aspects');
+        }
+        if (d.message) missing_messages.push(d.message);
+      } else if (d.code === 'missing_condition') {
+        missing_codes.push(d.code);
+        missing_fields.push('condition');
+        if (d.message) missing_messages.push(d.message);
+      } else if (d.code === 'missing_condition_descriptors') {
+        missing_codes.push(d.code);
+        const descIds = Array.isArray(d.missing_descriptors) ? d.missing_descriptors.filter(Boolean) : [];
+        if (descIds.length > 0) {
+          for (const id of descIds) {
+            if (!missing_condition_descriptors.includes(id)) missing_condition_descriptors.push(id);
+            missing_fields.push(`condition_descriptor:${id}`);
+          }
+        } else {
+          missing_fields.push('condition_descriptors');
+        }
+        if (d.message) missing_messages.push(d.message);
       }
     }
   }
 
-  return issues;
+  return {
+    missing_codes,
+    missing_fields,
+    missing_required_aspects,
+    missing_condition_descriptors,
+    missing_messages,
+    has_category_id,
+    filled_aspects,
+    required_aspects_total,
+    required_aspects_known
+  };
+}
+
+export function getNonOverlappingSpecificsIssues(completeness) {
+  return getNonOverlappingSpecificsDetails(completeness).missing_codes;
 }

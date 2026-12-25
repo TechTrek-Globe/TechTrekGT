@@ -112,7 +112,14 @@ export async function onRequestGet(context) {
             color: unpackedItem.color || parsed.color || parsed.colorway || null,
             auth_type: unpackedItem.auth_type || parsed.auth_type || null,
             cert_verified: Boolean(unpackedItem.cert_verified || parsed.cert_verified),
-            cert_verified_at: unpackedItem.cert_verified_at || parsed.cert_verified_at || null
+            cert_verified_at: unpackedItem.cert_verified_at || parsed.cert_verified_at || null,
+            ebay_title: unpackedItem.ebay_title ?? parsed.ebay_title ?? null,
+            ebay_description: unpackedItem.ebay_description ?? parsed.ebay_description ?? null,
+            ebay_aspects: unpackedItem.ebay_aspects ?? parsed.ebay_aspects ?? null,
+            category_id: unpackedItem.category_id ?? parsed.category_id ?? null,
+            category_path: unpackedItem.category_path ?? parsed.category_path ?? null,
+            ebay_aspects_required: unpackedItem.ebay_aspects_required ?? parsed.ebay_aspects_required ?? null,
+            ebay_aspects_schema_v: unpackedItem.ebay_aspects_schema_v ?? parsed.ebay_aspects_schema_v ?? null
           };
         }
       } catch (_) {}
@@ -647,6 +654,84 @@ export async function onRequestPut(context) {
         ? String(body.ebay_description)
         : null;
     }
+    if (body.category_id !== undefined) {
+      nextAttrs.category_id = body.category_id != null && String(body.category_id).trim()
+        ? String(body.category_id).trim()
+        : null;
+    }
+    if (body.category_path !== undefined) {
+      nextAttrs.category_path = body.category_path != null && String(body.category_path).trim()
+        ? String(body.category_path).trim()
+        : null;
+    }
+    if (body.ebay_aspects !== undefined) {
+      if (body.ebay_aspects === null || body.ebay_aspects === '') {
+        nextAttrs.ebay_aspects = null;
+      } else if (typeof body.ebay_aspects === 'object' && !Array.isArray(body.ebay_aspects)) {
+        nextAttrs.ebay_aspects = body.ebay_aspects;
+      } else {
+        return err('ebay_aspects must be a JSON object or null', 400);
+      }
+    }
+    if (body.ebay_aspects_required !== undefined) {
+      if (body.ebay_aspects_required === null) {
+        nextAttrs.ebay_aspects_required = null;
+      } else if (Array.isArray(body.ebay_aspects_required)) {
+        nextAttrs.ebay_aspects_required = body.ebay_aspects_required
+          .map(v => String(v ?? '').trim())
+          .filter(Boolean);
+      } else {
+        return err('ebay_aspects_required must be an array of strings or null', 400);
+      }
+    }
+    if (body.ebay_aspects_schema_v !== undefined) {
+      if (body.ebay_aspects_schema_v === null || body.ebay_aspects_schema_v === '') {
+        nextAttrs.ebay_aspects_schema_v = null;
+      } else if (typeof body.ebay_aspects_schema_v === 'string' || typeof body.ebay_aspects_schema_v === 'number') {
+        nextAttrs.ebay_aspects_schema_v = body.ebay_aspects_schema_v;
+      } else {
+        return err('ebay_aspects_schema_v must be a string, number, or null', 400);
+      }
+    }
+    if (body.shipping_policy !== undefined) {
+      nextAttrs.shipping_policy = body.shipping_policy != null && String(body.shipping_policy).trim()
+        ? String(body.shipping_policy).trim()
+        : null;
+    }
+    if (body.return_policy !== undefined) {
+      nextAttrs.return_policy = body.return_policy != null && String(body.return_policy).trim()
+        ? String(body.return_policy).trim()
+        : null;
+    }
+    if (body.channel_meta !== undefined) {
+      if (body.channel_meta === null) {
+        nextAttrs.channel_meta = null;
+      } else if (typeof body.channel_meta === 'object' && !Array.isArray(body.channel_meta)) {
+        nextAttrs.channel_meta = body.channel_meta;
+      } else {
+        return err('channel_meta must be a JSON object or null', 400);
+      }
+    }
+    if (body.condition_descriptors !== undefined) {
+      if (body.condition_descriptors === null) {
+        nextAttrs.condition_descriptors = null;
+      } else if (typeof body.condition_descriptors === 'object') {
+        nextAttrs.condition_descriptors = body.condition_descriptors;
+      } else {
+        return err('condition_descriptors must be a JSON object, array, or null', 400);
+      }
+    }
+    if (body.condition_descriptor_required_ids !== undefined) {
+      if (body.condition_descriptor_required_ids === null) {
+        nextAttrs.condition_descriptor_required_ids = null;
+      } else if (Array.isArray(body.condition_descriptor_required_ids)) {
+        nextAttrs.condition_descriptor_required_ids = body.condition_descriptor_required_ids
+          .map(v => String(v ?? '').trim())
+          .filter(Boolean);
+      } else {
+        return err('condition_descriptor_required_ids must be an array of strings or null', 400);
+      }
+    }
     if (body.ai_middle_section !== undefined) {
       nextAttrs.ai_middle_section = body.ai_middle_section ? String(body.ai_middle_section).trim() : null;
     }
@@ -707,6 +792,22 @@ export async function onRequestPut(context) {
           }
         } else if (key === 'cert_verified_at') {
           nextAttrs.cert_verified_at = val ? String(val) : null;
+        } else if (key === 'ebay_aspects') {
+          if (val === null || val === '') {
+            nextAttrs.ebay_aspects = null;
+          } else if (typeof val === 'object' && !Array.isArray(val)) {
+            nextAttrs.ebay_aspects = val;
+          } else {
+            return err('ebay_aspects must be a JSON object or null', 400);
+          }
+        } else if (key === 'ebay_aspects_required') {
+          if (val === null) {
+            nextAttrs.ebay_aspects_required = null;
+          } else if (Array.isArray(val)) {
+            nextAttrs.ebay_aspects_required = val.map(v => String(v ?? '').trim()).filter(Boolean);
+          } else {
+            return err('ebay_aspects_required must be an array of strings or null', 400);
+          }
         } else {
           nextAttrs[key] = val;
         }

@@ -104,12 +104,20 @@ export async function onRequestGet(context) {
 
     const cleanedItems = (rows.results || []).map(rawRow => {
       const { _inv_json, _sale_json, _recon_json, ...row } = rawRow;
+      const parsedAttrs = parseJsonSafe(row.attributes);
       const effType = row.item_type || resolveItemType(row.category, row.item_name, Boolean(row.is_vinescout));
       return {
         ...row,
         ...parseJsonSafe(_inv_json),
         ...parseJsonSafe(_sale_json),
         ...parseJsonSafe(_recon_json),
+        ebay_title: row.ebay_title ?? parsedAttrs.ebay_title ?? null,
+        ebay_description: row.ebay_description ?? parsedAttrs.ebay_description ?? null,
+        ebay_aspects: row.ebay_aspects ?? parsedAttrs.ebay_aspects ?? null,
+        category_id: row.category_id ?? parsedAttrs.category_id ?? null,
+        category_path: row.category_path ?? parsedAttrs.category_path ?? null,
+        ebay_aspects_required: row.ebay_aspects_required ?? parsedAttrs.ebay_aspects_required ?? null,
+        ebay_aspects_schema_v: row.ebay_aspects_schema_v ?? parsedAttrs.ebay_aspects_schema_v ?? null,
         est_shipping_cost: enforceMinShippingCost(
           row.est_shipping_cost,
           getSmartShippingDefault(effType, row.category, row.framing_status).est_shipping_cost
@@ -288,6 +296,97 @@ export async function onRequestPost(context) {
     if (body.etv !== undefined) nextAttrs.etv = body.etv !== '' && body.etv != null ? Number(body.etv) : null;
     if (body.tax_cost !== undefined) nextAttrs.tax_cost = body.tax_cost !== '' && body.tax_cost != null ? Number(body.tax_cost) : null;
     if (body.is_vinescout !== undefined) nextAttrs.is_vinescout = Boolean(body.is_vinescout);
+    if (body.ebay_title !== undefined) {
+      nextAttrs.ebay_title = body.ebay_title ? String(body.ebay_title).trim() : null;
+    }
+    if (body.ebay_description !== undefined) {
+      nextAttrs.ebay_description = body.ebay_description != null && String(body.ebay_description).length > 0
+        ? String(body.ebay_description)
+        : null;
+    }
+    if (body.category_id !== undefined) {
+      nextAttrs.category_id = body.category_id != null && String(body.category_id).trim()
+        ? String(body.category_id).trim()
+        : null;
+    }
+    if (body.category_path !== undefined) {
+      nextAttrs.category_path = body.category_path != null && String(body.category_path).trim()
+        ? String(body.category_path).trim()
+        : null;
+    }
+    if (body.ebay_aspects !== undefined) {
+      if (body.ebay_aspects === null || body.ebay_aspects === '') {
+        nextAttrs.ebay_aspects = null;
+      } else if (typeof body.ebay_aspects === 'object' && !Array.isArray(body.ebay_aspects)) {
+        nextAttrs.ebay_aspects = body.ebay_aspects;
+      } else {
+        return err('ebay_aspects must be a JSON object or null', 400);
+      }
+    } else if (nextAttrs.ebay_aspects !== undefined && nextAttrs.ebay_aspects !== null && nextAttrs.ebay_aspects !== '') {
+      if (typeof nextAttrs.ebay_aspects !== 'object' || Array.isArray(nextAttrs.ebay_aspects)) {
+        return err('ebay_aspects must be a JSON object or null', 400);
+      }
+    }
+    if (body.ebay_aspects_required !== undefined) {
+      if (body.ebay_aspects_required === null) {
+        nextAttrs.ebay_aspects_required = null;
+      } else if (Array.isArray(body.ebay_aspects_required)) {
+        nextAttrs.ebay_aspects_required = body.ebay_aspects_required.map(v => String(v ?? '').trim()).filter(Boolean);
+      } else {
+        return err('ebay_aspects_required must be an array of strings or null', 400);
+      }
+    } else if (nextAttrs.ebay_aspects_required !== undefined && nextAttrs.ebay_aspects_required !== null) {
+      if (!Array.isArray(nextAttrs.ebay_aspects_required)) {
+        return err('ebay_aspects_required must be an array of strings or null', 400);
+      }
+      nextAttrs.ebay_aspects_required = nextAttrs.ebay_aspects_required.map(v => String(v ?? '').trim()).filter(Boolean);
+    }
+    if (body.ebay_aspects_schema_v !== undefined) {
+      if (body.ebay_aspects_schema_v === null || body.ebay_aspects_schema_v === '') {
+        nextAttrs.ebay_aspects_schema_v = null;
+      } else if (typeof body.ebay_aspects_schema_v === 'string' || typeof body.ebay_aspects_schema_v === 'number') {
+        nextAttrs.ebay_aspects_schema_v = body.ebay_aspects_schema_v;
+      } else {
+        return err('ebay_aspects_schema_v must be a string, number, or null', 400);
+      }
+    }
+    if (body.shipping_policy !== undefined) {
+      nextAttrs.shipping_policy = body.shipping_policy != null && String(body.shipping_policy).trim()
+        ? String(body.shipping_policy).trim()
+        : null;
+    }
+    if (body.return_policy !== undefined) {
+      nextAttrs.return_policy = body.return_policy != null && String(body.return_policy).trim()
+        ? String(body.return_policy).trim()
+        : null;
+    }
+    if (body.channel_meta !== undefined) {
+      if (body.channel_meta === null) {
+        nextAttrs.channel_meta = null;
+      } else if (typeof body.channel_meta === 'object' && !Array.isArray(body.channel_meta)) {
+        nextAttrs.channel_meta = body.channel_meta;
+      } else {
+        return err('channel_meta must be a JSON object or null', 400);
+      }
+    }
+    if (body.condition_descriptors !== undefined) {
+      if (body.condition_descriptors === null) {
+        nextAttrs.condition_descriptors = null;
+      } else if (typeof body.condition_descriptors === 'object') {
+        nextAttrs.condition_descriptors = body.condition_descriptors;
+      } else {
+        return err('condition_descriptors must be a JSON object, array, or null', 400);
+      }
+    }
+    if (body.condition_descriptor_required_ids !== undefined) {
+      if (body.condition_descriptor_required_ids === null) {
+        nextAttrs.condition_descriptor_required_ids = null;
+      } else if (Array.isArray(body.condition_descriptor_required_ids)) {
+        nextAttrs.condition_descriptor_required_ids = body.condition_descriptor_required_ids.map(v => String(v ?? '').trim()).filter(Boolean);
+      } else {
+        return err('condition_descriptor_required_ids must be an array of strings or null', 400);
+      }
+    }
     if (body.cert_verified !== undefined) {
       nextAttrs.cert_verified = Boolean(body.cert_verified);
       if (nextAttrs.cert_verified && !nextAttrs.cert_verified_at) nextAttrs.cert_verified_at = new Date().toISOString();

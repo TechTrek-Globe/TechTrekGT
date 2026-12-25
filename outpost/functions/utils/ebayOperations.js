@@ -712,7 +712,7 @@ export async function pullEbayOperations(env, userId, options = {}) {
   }
 
   const [salesRes, itemsRes, existingFulfillRes, existingReconRes, existingSnapRes] = await db.batch([
-    db.prepare('SELECT id, item_id, ebay_order_id, ebay_order_id_legacy, gross_sale_price, platform_fees_amt, promoted_listing_fee, actual_shipping_cost, buyer_shipping_paid, true_total_cost, fee_reconciled_at, platform FROM auction_sales WHERE user_id = ?').bind(userId),
+    db.prepare('SELECT id, item_id, ebay_order_id, ebay_order_id_legacy, sale_date, gross_sale_price, platform_fees_amt, promoted_listing_fee, actual_shipping_cost, buyer_shipping_paid, true_total_cost, fee_reconciled_at, platform FROM auction_sales WHERE user_id = ?').bind(userId),
     db.prepare('SELECT id, sku, ebay_listing_id, ebay_inventory_sku, item_name FROM auction_items WHERE user_id = ?').bind(userId),
     db.prepare('SELECT DISTINCT ebay_order_id FROM ebay_order_fulfillments WHERE user_id = ?').bind(userId),
     db.prepare('SELECT id, sale_id, ebay_order_id FROM ebay_fee_reconciliations WHERE user_id = ?').bind(userId),
@@ -795,7 +795,7 @@ export async function pullEbayOperations(env, userId, options = {}) {
   const pillarStatus = {
     orders: { ok: false, count: 0, error: null },
     tracking: { ok: true, count: 0, fetched: 0, skipped_cached: 0, error: null },
-    finances_transactions: { ok: false, count: 0, staged_sales: 0, error: null },
+    finances_transactions: { ok: false, count: 0, staged_sales: 0, skipped_partial_window: 0, skipped_partial_window_orders: [], error: null },
     payouts: { ok: false, count: 0, error: null },
     funds_summary: { ok: false, error: null },
     post_order_returns: { ok: false, capability: prevCaps.post_order_returns || 'not_probed', count: 0, status: null, error: null }
@@ -995,10 +995,39 @@ export async function pullEbayOperations(env, userId, options = {}) {
       }
     }
 
-    // Stage fee reconciliations + idempotent ebay_reconciliation_fee_lines WITHOUT overwriting auction_sales
+    // Stage fee reconciliations + idempotent ebay_reconciliation_fee_lines WITHOUT overwriting auction_sales.
+    // Guard: ONLY in default rolling-window pulls (never targeted sale_ids or explicit historical from/to),
+    // skip overwriting an already-reconciled sale when:
+    //   (a) sale_date < financesWindowStartYmd, OR
+    //   (b) incoming rolling-window aggregation has final_value_fee === 0 while recorded platform_fees_amt > 0
+    //       (partial-window symptom where a later ad/label fee is in-window but the SALE txn aged out or truncated).
+    const isRollingWindowPull = !explicitFrom;
+    const financesWindowStartYmd = explicitFrom
+      ? explicitFrom
+      : new Date(Date.now() - financesSinceDays * 86400000).toISOString().slice(0, 10);
     for (const [oid, orderTxns] of txnsByOrderId.entries()) {
       const matchSale = sales.find(s => s.ebay_order_id && ebayOrderIdsEquivalent(s.ebay_order_id, oid));
       if (!matchSale) continue;
+
+      if (isRollingWindowPull && matchSale.fee_reconciled_at) {
+        const saleDateYmd = String(matchSale.sale_date || '').trim().slice(0, 10);
+        const predatesWindow = ISO_DATE_ONLY_RE.test(saleDateYmd) && saleDateYmd < financesWindowStartYmd;
+        const incomingSummary = summarizeOrderFinancesTransactions(oid, orderTxns);
+        const recordedPlatformFees = round2(Number(matchSale.platform_fees_amt || 0));
+        const isZeroFvfPartialWindow = incomingSummary.final_value_fee === 0 && recordedPlatformFees > 0;
+        if (predatesWindow || isZeroFvfPartialWindow) {
+          pillarStatus.finances_transactions.skipped_partial_window = (pillarStatus.finances_transactions.skipped_partial_window || 0) + 1;
+          pillarStatus.finances_transactions.skipped_partial_window_orders.push({
+            sale_id: matchSale.id,
+            ebay_order_id: oid,
+            sale_date: saleDateYmd || null,
+            reason: predatesWindow ? 'sale_date_before_window' : 'zero_final_value_fee_partial_window',
+            incoming_final_value_fee: incomingSummary.final_value_fee,
+            recorded_platform_fees_amt: recordedPlatformFees
+          });
+          continue;
+        }
+      }
 
       const built = buildReconUpsertStatements(db, userId, matchSale, oid, orderTxns, existingReconBySaleId);
       if (!built) continue;
@@ -1218,6 +1247,7 @@ export async function pullEbayOperations(env, userId, options = {}) {
         tracking_fetched: pillarStatus.tracking.fetched,
         transactions: pillarStatus.finances_transactions.count,
         staged_sales: pillarStatus.finances_transactions.staged_sales,
+        skipped_partial_window: pillarStatus.finances_transactions.skipped_partial_window || 0,
         payouts: pillarStatus.payouts.count,
         post_order_returns: pillarStatus.post_order_returns.capability,
         subrequest_count: subrequestCount
@@ -1257,8 +1287,31 @@ export async function pullEbayOperations(env, userId, options = {}) {
   };
 }
 
-function isSaleFeeDrifted(sale) {
-  if (!sale) return false;
+export function isZeroTransactionOrEmptyRecon(row) {
+  if (!row) return false;
+  const raw = safeJsonParse(row.finances_api_raw, null);
+  if (raw && raw.transaction_count !== undefined && Number(raw.transaction_count) === 0) {
+    return true;
+  }
+  const stagedFvf = round2(Number(row.final_value_fee || 0));
+  const stagedReg = round2(Number(row.regulatory_fee || 0));
+  const stagedAd = round2(Number(row.fr_promoted_listing_fee ?? 0));
+  const stagedProc = round2(Number(row.fr_payment_processing_fee ?? 0));
+  const stagedLabel = round2(Number(row.shipping_label_cost || 0));
+  const stagedTotal = round2(Number(row.total_ebay_fees || 0));
+  const allStagedZero = stagedFvf === 0 && stagedReg === 0 && stagedAd === 0 && stagedProc === 0 && stagedLabel === 0 && stagedTotal === 0;
+  if (allStagedZero) {
+    const hasReconciledOrRecorded = Boolean(row.fee_reconciled_at) ||
+      round2(Number(row.platform_fees_amt || 0)) > 0 ||
+      round2(Number(row.actual_shipping_cost || 0)) > 0 ||
+      round2(Number(row.payment_processing_amt || 0)) > 0;
+    if (hasReconciledOrRecorded) return true;
+  }
+  return false;
+}
+
+export function isSaleFeeDrifted(sale) {
+  if (!sale || isZeroTransactionOrEmptyRecon(sale)) return false;
   const fvf = Number(sale.final_value_fee || 0);
   const reg = Number(sale.regulatory_fee || 0);
   const shipLabel = Number(sale.shipping_label_cost || 0);
@@ -1277,8 +1330,11 @@ export async function getOperationsSummary(db, userId, nowMs = Date.now()) {
     db.prepare('SELECT case_status, requires_action, local_reconciled_at, case_type FROM ebay_post_order_cases WHERE user_id = ?').bind(userId),
     db.prepare('SELECT * FROM ebay_funds_snapshots WHERE user_id = ?').bind(userId),
     db.prepare(`
-      SELECT s.id, s.platform, s.sale_date, s.platform_fees_amt, s.actual_shipping_cost, s.fee_reconciled_at,
-             fr.id AS recon_id, fr.final_value_fee, fr.regulatory_fee, fr.shipping_label_cost
+      SELECT s.id, s.platform, s.sale_date, s.platform_fees_amt, s.payment_processing_amt, s.actual_shipping_cost, s.fee_reconciled_at,
+             fr.id AS recon_id, fr.final_value_fee, fr.regulatory_fee, fr.shipping_label_cost,
+             fr.promoted_listing_fee AS fr_promoted_listing_fee,
+             fr.payment_processing_fee AS fr_payment_processing_fee,
+             fr.total_ebay_fees, fr.finances_api_raw
       FROM auction_sales s
       LEFT JOIN ebay_fee_reconciliations fr ON fr.sale_id = s.id AND fr.user_id = s.user_id
       WHERE s.user_id = ? AND LOWER(s.platform) LIKE '%ebay%'
@@ -1595,7 +1651,8 @@ export async function getOperationsPayoutsAndFees(db, userId) {
              i.item_name, i.sku,
              fr.id AS recon_id, fr.final_value_fee, fr.promoted_listing_fee AS fr_promoted_listing_fee,
              fr.shipping_label_cost, fr.payment_processing_fee AS fr_payment_processing_fee,
-             fr.regulatory_fee, fr.total_ebay_fees, fr.estimated_fees, fr.fee_delta, fr.reconciled_net_profit
+             fr.regulatory_fee, fr.total_ebay_fees, fr.estimated_fees, fr.fee_delta, fr.reconciled_net_profit,
+             fr.finances_api_raw
       FROM auction_sales s
       JOIN auction_items i ON i.id = s.item_id AND i.user_id = s.user_id
       LEFT JOIN ebay_fee_reconciliations fr ON fr.sale_id = s.id AND fr.user_id = s.user_id
@@ -1724,13 +1781,14 @@ function buildFeeReconcileCandidate(row) {
   };
 }
 
-async function loadFeeReconcileCandidates(db, userId, saleIds = null) {
+async function loadFeeReconcileCandidatesWithMeta(db, userId, saleIds = null) {
   const res = await db.prepare(`
     SELECT s.*, i.item_name, i.sku,
            fr.id AS recon_id, fr.ebay_order_id AS fr_order_id,
            fr.final_value_fee, fr.promoted_listing_fee AS fr_promoted_listing_fee,
            fr.shipping_label_cost, fr.payment_processing_fee AS fr_payment_processing_fee,
-           fr.regulatory_fee, fr.reconciled_at AS fr_reconciled_at
+           fr.regulatory_fee, fr.total_ebay_fees, fr.finances_api_raw,
+           fr.reconciled_at AS fr_reconciled_at
     FROM auction_sales s
     JOIN auction_items i ON i.id = s.item_id AND i.user_id = s.user_id
     JOIN ebay_fee_reconciliations fr ON fr.sale_id = s.id AND fr.user_id = s.user_id
@@ -1739,11 +1797,30 @@ async function loadFeeReconcileCandidates(db, userId, saleIds = null) {
   `).bind(userId).all();
 
   const idSet = Array.isArray(saleIds) && saleIds.length > 0 ? new Set(saleIds.map(String)) : null;
+  const skippedZeroTxn = [];
   const rows = (res?.results || []).filter(r => {
-    if (idSet) return idSet.has(r.id);
+    if (idSet && !idSet.has(r.id)) return false;
+    if (isZeroTransactionOrEmptyRecon(r)) {
+      skippedZeroTxn.push({
+        sale_id: r.id,
+        ebay_order_id: r.ebay_order_id || r.fr_order_id || null,
+        sale_date: r.sale_date || null,
+        reason: 'no_finances_transactions_in_window'
+      });
+      return false;
+    }
+    if (idSet) return true;
     return isSaleFeeDrifted(r);
   });
-  return rows.map(buildFeeReconcileCandidate);
+  return {
+    candidates: rows.map(buildFeeReconcileCandidate),
+    skipped_zero_transaction_sales: skippedZeroTxn
+  };
+}
+
+async function loadFeeReconcileCandidates(db, userId, saleIds = null) {
+  const { candidates } = await loadFeeReconcileCandidatesWithMeta(db, userId, saleIds);
+  return candidates;
 }
 
 export async function previewFeeReconciliation(env, userId, actor, { sale_ids, refresh_finances, from, to } = {}) {
@@ -1787,7 +1864,7 @@ export async function previewFeeReconciliation(env, userId, actor, { sale_ids, r
     }
   }
 
-  const candidates = await loadFeeReconcileCandidates(db, userId, normalizedSaleIds);
+  const { candidates, skipped_zero_transaction_sales } = await loadFeeReconcileCandidatesWithMeta(db, userId, normalizedSaleIds);
   const selectedIds = candidates.map(c => c.sale_id).sort();
   const stateHash = await sha256Hex(candidates.map(c => ({ sale_id: c.sale_id, before: c.before, after: c.after })));
   const preview_token = await createPreviewToken(env, {
@@ -1806,6 +1883,7 @@ export async function previewFeeReconciliation(env, userId, actor, { sale_ids, r
     count: candidates.length,
     total_profit_delta: round2(candidates.reduce((acc, c) => acc + c.profit_delta, 0)),
     candidates,
+    skipped_zero_transaction_sales,
     ...(financesRefresh ? { finances_refresh: financesRefresh } : {}),
     note: 'Preview only. Zero auction_sales rows were modified.'
   };

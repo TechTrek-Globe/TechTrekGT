@@ -17,7 +17,7 @@ import { stampPipelineFreshness } from './syncLogger.js';
 import { normalizeAuthenticatorForSnapshot, normalizeListingStatusForSnapshot } from './syncSnapshot.js';
 import { parseAttributesObject, buildEbayComparableState } from './syncPreview.js';
 import { toIsoUtc, parseUtcDate } from '../../src/utils/dateFormat.js';
-import { computeListingCompleteness, resolveItemPhotoInfo, getNonOverlappingSpecificsIssues } from './listingCompleteness.js';
+import { computeListingCompleteness, resolveItemPhotoInfo, getNonOverlappingSpecificsDetails } from './listingCompleteness.js';
 import { findDuplicatePrimaryPhotos } from './photoVerification.js';
 import { evaluatePricingGuidance } from './pricingComps.js';
 import { COMP_STALE_RULE_MIN_PRICE, COMP_STALE_DAYS } from './constants.js';
@@ -1353,18 +1353,34 @@ export function evaluateAttentionRules({
     }
   }
 
-  // Empty Outpost description while eBay has one (requires canonical fetch)
-  if (mode === 'full' && hasCanonical) {
+  // Empty Outpost description while eBay has one (canonical fetch in full mode, persisted snapshot in d1_only mode)
+  const shouldCheckDescFull = mode === 'full' && hasCanonical;
+  const shouldCheckDescD1Snapshot = mode === 'd1_only' && Array.isArray(syncSnapshots) && syncSnapshots.length > 0;
+  if (shouldCheckDescFull || shouldCheckDescD1Snapshot) {
     evaluatedRules.add(ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT);
+    const descSnapByItem = new Map();
+    if (shouldCheckDescD1Snapshot) {
+      for (const ss of syncSnapshots) {
+        if (ss?.item_id && !descSnapByItem.has(ss.item_id)) {
+          descSnapByItem.set(ss.item_id, safeJsonParse(ss.ebay_snapshot_json, null));
+        }
+      }
+    }
     const descRows = [];
     for (const it of listedItems) {
       const attrs = parseAttributesObject(it.attributes).value || {};
-      const outpostDesc = String(attrs.ebay_description || '').trim();
+      const outpostDesc = String(attrs.ebay_description || it.ebay_description || '').trim();
       if (outpostDesc) continue;
-      const rawRec = getLiveRecordForItem(lookup, it);
-      if (!rawRec || (!rawRec.liveInventory && !rawRec.liveOffer)) continue;
-      const ebayState = buildEbayComparableState(rawRec.liveInventory, rawRec.liveOffer, rawRec.activeListing);
-      const ebayDesc = String(ebayState.description || '').trim();
+      let ebayDesc = '';
+      if (shouldCheckDescFull) {
+        const rawRec = getLiveRecordForItem(lookup, it);
+        if (!rawRec || (!rawRec.liveInventory && !rawRec.liveOffer)) continue;
+        const ebayState = buildEbayComparableState(rawRec.liveInventory, rawRec.liveOffer, rawRec.activeListing);
+        ebayDesc = String(ebayState.description || '').trim();
+      } else {
+        const snap = descSnapByItem.get(it.id);
+        ebayDesc = String(snap?.description || '').trim();
+      }
       if (ebayDesc) {
         descRows.push({
           item_id: it.id,
@@ -1746,8 +1762,8 @@ export function evaluateAttentionRules({
       if (it.bundle_parent_id) continue;
       const photoInfo = resolveItemPhotoInfo(it, syncSnapByItem.get(it.id) || null);
       const comp = computeListingCompleteness(it, { ...photoInfo, nowIso: new Date(nowMs).toISOString().replace(/\.000Z$/, 'Z') });
-      const issues = getNonOverlappingSpecificsIssues(comp);
-      if (issues.length > 0) {
+      const details = getNonOverlappingSpecificsDetails(comp);
+      if (details.missing_codes.length > 0) {
         specificsRows.push({
           item_id: it.id,
           sku: it.sku || null,
@@ -1756,7 +1772,15 @@ export function evaluateAttentionRules({
           grade: comp.grade,
           photo_count: comp.photo_count,
           photo_source: comp.photo_source,
-          missing_codes: issues
+          has_category_id: details.has_category_id,
+          filled_aspects: details.filled_aspects,
+          required_aspects_total: details.required_aspects_total,
+          required_aspects_known: details.required_aspects_known,
+          missing_codes: details.missing_codes,
+          missing_fields: details.missing_fields,
+          missing_required_aspects: details.missing_required_aspects,
+          missing_condition_descriptors: details.missing_condition_descriptors,
+          missing_details: details.missing_messages
         });
       }
     }
@@ -2875,6 +2899,168 @@ export async function runAttentionDetection(env, userId, options = {}) {
       })
     );
     itemsAutoResolved++;
+  }
+
+  // Fallback prune for d1_only when syncSnapshots is empty: clear only items whose
+  // ebay_description is now verifiably non-empty in D1; never resolve still-empty items.
+  if (mode === 'd1_only' && !evaluatedRules.has(ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT)) {
+    const itemsByIdForDesc = new Map();
+    for (const it of items) {
+      if (it?.id) itemsByIdForDesc.set(it.id, it);
+    }
+    const hasOutpostDescription = (it) => {
+      if (!it) return false;
+      const attrs = parseAttributesObject(it.attributes).value || {};
+      return String(attrs.ebay_description || it.ebay_description || '').trim().length > 0;
+    };
+    for (const existing of existingRows) {
+      if (existing.rule !== ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT) continue;
+      if (existing.status !== 'open' && existing.status !== 'snoozed') continue;
+
+      const prevEvidence = safeJsonParse(existing.evidence_json, {});
+      if (String(existing.fingerprint || '').startsWith('group:') && Array.isArray(prevEvidence.items)) {
+        const clearedMembers = [];
+        const remaining = [];
+        for (const m of prevEvidence.items) {
+          const it = m?.item_id ? itemsByIdForDesc.get(m.item_id) : null;
+          if (hasOutpostDescription(it)) clearedMembers.push(m);
+          else remaining.push(m);
+        }
+        if (clearedMembers.length === 0) continue;
+
+        if (remaining.length === 0) {
+          const resEvidence = {
+            run_id: runId,
+            trigger,
+            rule: existing.rule,
+            fingerprint: existing.fingerprint,
+            cleared_reason: `All items now have an Outpost ebay_description (d1_only fallback prune, run ${runId}).`,
+            resolved_at: new Date(nowMs).toISOString().replace(/\.000Z$/, 'Z')
+          };
+          stmts.push(
+            db.prepare(`
+              UPDATE attention_items
+              SET status = 'resolved',
+                  snoozed_until = NULL,
+                  resolved_at = datetime('now'),
+                  resolution_evidence = ?,
+                  updated_at = datetime('now')
+              WHERE id = ? AND user_id = ?
+            `).bind(JSON.stringify(resEvidence), existing.id, userId)
+          );
+          stmts.push(
+            buildAuditStatement(db, {
+              operation_id: createOperationId('attres'),
+              phase: 'single',
+              user_id: userId,
+              item_id: null,
+              actor,
+              operation: SYNC_OPERATIONS.ATTENTION_AUTO_RESOLVED,
+              direction: 'local_only',
+              route: `attention:${trigger}`,
+              changes: [{ field: 'status', before: existing.status, after: 'resolved' }],
+              result: 'applied',
+              reversible: false,
+              irreversible_reason: 'Automatic resolution when Outpost descriptions are populated.',
+              notes: resEvidence.cleared_reason
+            })
+          );
+          itemsAutoResolved++;
+        } else {
+          const updatedEvidence = {
+            ...prevEvidence,
+            count: remaining.length,
+            items: remaining,
+            last_member_cleared: {
+              run_id: runId,
+              rule: existing.rule,
+              previous_count: prevEvidence.items.length,
+              new_count: remaining.length,
+              cleared_members: clearedMembers.map(m => ({
+                item_id: m.item_id,
+                sku: m.sku || null,
+                item_name: m.item_name || null
+              })),
+              cleared_at: new Date(nowMs).toISOString().replace(/\.000Z$/, 'Z')
+            }
+          };
+          const nextTitle = `${remaining.length} Listed item(s) have empty Outpost description while eBay has one`;
+          stmts.push(
+            db.prepare(`
+              UPDATE attention_items
+              SET title = ?,
+                  evidence_json = ?,
+                  updated_at = datetime('now')
+              WHERE id = ? AND user_id = ?
+            `).bind(nextTitle, JSON.stringify(updatedEvidence), existing.id, userId)
+          );
+          stmts.push(
+            buildAuditStatement(db, {
+              operation_id: createOperationId('attclr'),
+              phase: 'single',
+              user_id: userId,
+              item_id: clearedMembers.length === 1 ? clearedMembers[0].item_id : null,
+              sku_snapshot: clearedMembers.length === 1 ? (clearedMembers[0].sku || null) : null,
+              title_snapshot: clearedMembers.length === 1 ? (clearedMembers[0].item_name || null) : `${clearedMembers.length} cleared`,
+              actor,
+              operation: SYNC_OPERATIONS.ATTENTION_MEMBER_CLEARED,
+              direction: 'local_only',
+              route: `attention:${trigger}`,
+              changes: [{
+                field: existing.rule,
+                before: { count: prevEvidence.items.length },
+                after: { count: remaining.length, cleared: updatedEvidence.last_member_cleared.cleared_members }
+              }],
+              result: 'applied',
+              reversible: false,
+              irreversible_reason: 'Recorded when members clear out of a grouped Attention rule.',
+              notes: `Cleared ${clearedMembers.length} item(s) from ${existing.rule} (${prevEvidence.items.length} -> ${remaining.length}).`
+            })
+          );
+          itemsUpdated++;
+        }
+      } else if (existing.item_id) {
+        const it = itemsByIdForDesc.get(existing.item_id);
+        if (!hasOutpostDescription(it)) continue;
+        const resEvidence = {
+          run_id: runId,
+          trigger,
+          rule: existing.rule,
+          fingerprint: existing.fingerprint,
+          cleared_reason: `Outpost ebay_description populated (d1_only fallback prune, run ${runId}).`,
+          resolved_at: new Date(nowMs).toISOString().replace(/\.000Z$/, 'Z')
+        };
+        stmts.push(
+          db.prepare(`
+            UPDATE attention_items
+            SET status = 'resolved',
+                snoozed_until = NULL,
+                resolved_at = datetime('now'),
+                resolution_evidence = ?,
+                updated_at = datetime('now')
+            WHERE id = ? AND user_id = ?
+          `).bind(JSON.stringify(resEvidence), existing.id, userId)
+        );
+        stmts.push(
+          buildAuditStatement(db, {
+            operation_id: createOperationId('attres'),
+            phase: 'single',
+            user_id: userId,
+            item_id: existing.item_id,
+            actor,
+            operation: SYNC_OPERATIONS.ATTENTION_AUTO_RESOLVED,
+            direction: 'local_only',
+            route: `attention:${trigger}`,
+            changes: [{ field: 'status', before: existing.status, after: 'resolved' }],
+            result: 'applied',
+            reversible: false,
+            irreversible_reason: 'Automatic resolution when Outpost description is populated.',
+            notes: resEvidence.cleared_reason
+          })
+        );
+        itemsAutoResolved++;
+      }
+    }
   }
 
   // Persist detection_runs telemetry row

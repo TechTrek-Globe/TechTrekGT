@@ -89,7 +89,11 @@ export async function executeSyncAllPipeline(env, userId, options = {}) {
       orders: opsRes?.pillar_status?.orders?.count ?? 0,
       tracking_fetched: opsRes?.pillar_status?.tracking?.fetched ?? 0,
       transactions: opsRes?.pillar_status?.finances_transactions?.count ?? 0,
-      payouts: opsRes?.pillar_status?.payouts?.count ?? 0
+      staged_sales: opsRes?.pillar_status?.finances_transactions?.staged_sales ?? 0,
+      skipped_partial_window: opsRes?.pillar_status?.finances_transactions?.skipped_partial_window ?? 0,
+      skipped_partial_window_orders: opsRes?.pillar_status?.finances_transactions?.skipped_partial_window_orders ?? [],
+      payouts: opsRes?.pillar_status?.payouts?.count ?? 0,
+      pillar_status: opsRes?.pillar_status || null
     };
   } catch (e) {
     steps.operations_pull = {
@@ -176,6 +180,7 @@ export async function executeSyncAllPipeline(env, userId, options = {}) {
         total_subrequests: subrequestsUsed,
         listing_pull: steps.listing_pull.status,
         operations_pull: steps.operations_pull.status,
+        skipped_partial_window: steps.operations_pull.skipped_partial_window ?? 0,
         reconcile: steps.reconcile.status,
         attention: steps.attention.status
       }

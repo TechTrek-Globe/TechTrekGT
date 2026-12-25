@@ -381,6 +381,9 @@ describe('eBay Inventory API Relist & Sync All + 30m Cron Pipeline', () => {
     const syncBody = await syncAllRes.json();
     assert.equal(syncBody.success, true);
     assert.ok(syncBody.total_subrequests < 50, `Expected < 50 subrequests, got ${syncBody.total_subrequests}`);
+    assert.equal(syncBody.steps.operations_pull.skipped_partial_window, 0);
+    assert.ok(Array.isArray(syncBody.steps.operations_pull.skipped_partial_window_orders));
+    assert.ok(syncBody.steps.operations_pull.pillar_status?.finances_transactions);
     assert.ok(syncBody.freshness.last_listing_pull_at);
     assert.ok(syncBody.freshness.last_operations_pull_at);
     assert.ok(syncBody.freshness.last_reconcile_at);

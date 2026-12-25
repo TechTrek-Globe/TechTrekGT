@@ -11,7 +11,7 @@ export const EVIDENCE_SKIP_KEYS = new Set([
   'items', 'pair', 'clears_when', 'grouped', 'bulk_edit_supported',
   'candidate_only', 'never_auto_merge', 'dismiss_snapshot',
   'last_member_cleared', 'source', 'safeguard', 'mode', 'image_url', 'deep_link',
-  'tab', 'summary'
+  'tab', 'summary', 'count', 'threshold_days'
 ]);
 
 export const EVIDENCE_HUMAN_ORDER = [
@@ -118,10 +118,21 @@ function evidenceSortRank(key) {
   return 500;
 }
 
-export function formatEvidenceEntries(evidence) {
+export function getEbayItemUrl(ebayListingId) {
+  const id = String(ebayListingId ?? '').trim();
+  if (!/^\d{8,15}$/.test(id)) return null;
+  return `https://www.ebay.com/itm/${id}`;
+}
+
+export function formatEvidenceEntries(evidence, options = {}) {
   if (!evidence || typeof evidence !== 'object') return [];
+  const skipHeaderDuplicates = Boolean(options?.skipHeaderDuplicates);
   return Object.entries(evidence)
-    .filter(([k, v]) => !EVIDENCE_SKIP_KEYS.has(k) && v !== null && v !== undefined && v !== '' && typeof v !== 'object')
+    .filter(([k, v]) => {
+      if (EVIDENCE_SKIP_KEYS.has(k)) return false;
+      if (skipHeaderDuplicates && (k === 'sku' || k === 'item_name')) return false;
+      return v !== null && v !== undefined && v !== '' && typeof v !== 'object';
+    })
     .sort(([a], [b]) => evidenceSortRank(a) - evidenceSortRank(b))
     .slice(0, 14)
     .map(([k, v]) => {

@@ -1834,3 +1834,19 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
 - **Listing Specifics Diagnostics & Evidence (`functions/utils/listingCompleteness.js`, `functions/utils/attentionEngine.js`)**:
   - `computeListingCompleteness` avoids emitting `missing_required_aspects` when `category_id` is unset but `ebay_aspects` is non-empty, clarifies `required_aspects_unknown` copy when specifics are populated without a loaded category required list, and attaches `missing_descriptors` to `missing_condition_descriptors` deductions.
   - Added `getNonOverlappingSpecificsDetails(completeness)` (reused by `getNonOverlappingSpecificsIssues`); `listing_specifics_incomplete` Attention `evidence.items[]` now includes `has_category_id`, `filled_aspects`, `required_aspects_total`, `required_aspects_known`, `missing_fields`, `missing_required_aspects`, `missing_condition_descriptors`, and `missing_details` alongside `missing_codes`.
+
+## Compact Attention Queue Cards, Item Thumbnails & eBay SKU Hyperlinks [ACTION ID: ATT-005 / UI-015]
+
+- **Snapshot-Aware Evidence Enrichment (`functions/utils/attentionEngine.js`)**:
+  - Exported `resolvePrimaryImageUrl(item, snapshotJson)` with fallback to `ebay_sync_snapshots.ebay_snapshot_json.image_urls` (`cover`, `ordered[0]`, `set[0]`, or array index `0`), reconstructing `ebayimg:/images/g/<ID>` identity tokens via `reconstructEbayDisplayUrl`.
+  - Populated `image_url` and nullable `ebay_listing_id` across all grouped `evidence.items[]` rules (`missing_package_weight_dims`, `missing_storage_location`, `aging_listed_180d`, `aging_listed_90d`, `comp_snapshot_stale`, `listing_specifics_incomplete`, `missing_cert_on_signed`, `missing_ebay_title`, `outpost_description_empty_ebay_present`, `price_above_market`, `price_below_market`, `photo_url_broken`, `photo_ebay_parity_drift`, `photo_duplicate_across_items`, `fb_listing_stale_needs_renew`, and exact duplicates), single-item rules, and `duplicate_fuzzy_candidate` pair entries.
+  - Added read-only in-memory backfill in `getAttentionQueue` (with `no such table` safety around `ebay_sync_snapshots`) so existing stored alerts render thumbnails and SKU links immediately prior to the next detection run. Zero D1 writes on GET, zero rule ID/fingerprint changes.
+- **Helpers & Redundant-Key Filtering (`src/utils/attentionHelpers.js`)**:
+  - Added `count` and `threshold_days` to `EVIDENCE_SKIP_KEYS`, and added optional `{ skipHeaderDuplicates: true }` on `formatEvidenceEntries` to omit `sku` and `item_name` when already displayed in single-item card headers (backwards-compatible with single-arg calls).
+  - Exported `getEbayItemUrl(ebayListingId)` validating `/^\d{8,15}$/` and returning `https://www.ebay.com/itm/<id>` or `null`.
+- **Compact Card Layout (`src/components/AttentionView.jsx`)**:
+  - Reduced vertical padding/gaps across the queue list (`space-y-2`), cards (`p-2.5 sm:p-3 rounded-xl space-y-1.5`), action buttons (`px-2 py-1 rounded-md`), and expanded table cells (`py-1.5 px-2.5`).
+  - Consolidated severity badge, rule pill, `Seen Nx`, and muted `First` / `Last` timestamps into one meta line; added `min-w-[220px]` on the left header column so narrow mobile viewports (`375px`) wrap action buttons below cleanly without crushing headings.
+  - Replaced the tall boxed evidence grid with compact inline key-value chips (omitting empty evidence panels completely).
+  - Combined `Clears when` and the `Show/Hide N affected item(s)` toggle into a single-row footer bar.
+  - Rendered lazy-loaded thumbnails with `<Package />` fallback (`w-10 h-10` on single-item card headers, `w-8 h-8` next to item titles in expanded affected-item rows and fuzzy pair cards) and `AttentionSkuLink` amber external links (`target="_blank" rel="noopener noreferrer"` with subtle external-link icon, plain amber text when `ebay_listing_id` is absent/invalid). All existing action buttons preserved.

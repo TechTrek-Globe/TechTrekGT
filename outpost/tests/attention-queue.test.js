@@ -6,8 +6,13 @@ import {
   evaluateAttentionRules,
   wakeExpiredSnoozes,
   runAttentionDetection,
-  getAttentionQueue
+  getAttentionQueue,
+  resolvePrimaryImageUrl
 } from '../functions/utils/attentionEngine.js';
+import {
+  formatEvidenceEntries,
+  getEbayItemUrl
+} from '../src/utils/attentionHelpers.js';
 import {
   onRequestGet as attentionGet,
   onRequestDismiss as attentionDismiss,
@@ -695,10 +700,129 @@ describe('Recommendation #2: Unified Attention Queue & Audit Fix', () => {
     assert.equal(queue.items[0].occurrence_count, 3);
   });
 
+  it('resolves snapshot fallback images and populates image_url and ebay_listing_id across grouped and single rules', () => {
+    // 1. resolvePrimaryImageUrl snapshot fallback variants
+    assert.equal(
+      resolvePrimaryImageUrl({ id: 'a' }, JSON.stringify({ image_urls: { cover: 'ebayimg:/images/g/ABC123xyz' } })),
+      'https://i.ebayimg.com/images/g/ABC123xyz/s-l1600.jpg'
+    );
+    assert.equal(
+      resolvePrimaryImageUrl({ id: 'b' }, { image_urls: { ordered: ['https://i.ebayimg.com/images/g/ORD/s-l1600.jpg'] } }),
+      'https://i.ebayimg.com/images/g/ORD/s-l1600.jpg'
+    );
+    assert.equal(
+      resolvePrimaryImageUrl({ id: 'c' }, { image_urls: ['http://i.ebayimg.com/images/g/ARR/s-l800.jpg'] }),
+      'https://i.ebayimg.com/images/g/ARR/s-l800.jpg'
+    );
+    assert.equal(
+      resolvePrimaryImageUrl({ id: 'd', image_url: 'https://i.ebayimg.com/images/g/DIRECT/s-l500.jpg' }, { image_urls: ['https://i.ebayimg.com/images/g/SNAP/s-l500.jpg'] }),
+      'https://i.ebayimg.com/images/g/DIRECT/s-l500.jpg'
+    );
+
+    // 2. All grouped rules + representative single-item rules emit image_url and ebay_listing_id
+    const items = [
+      {
+        id: 'it-180', user_id: 'u1', sku: 'OP-180', item_name: 'Aged 180 Item', status: 'Listed',
+        ebay_listing_id: '336700000180', date_listed: '2026-04-01', current_list_price: 45,
+        true_total_cost: 20, unit_price: 20, authenticator: 'JSA', cert_number: '', cert_verified: 0,
+        attributes: JSON.stringify({ ebay_description: 'Short desc' })
+      },
+      {
+        id: 'it-90', user_id: 'u1', sku: 'OP-090', item_name: 'Aged 90 Item', status: 'Listed',
+        ebay_listing_id: '336700000090', date_listed: '2026-08-15', current_list_price: 30,
+        true_total_cost: 25, unit_price: 25, floor_price: 40, storage_location: '',
+        image_url: 'https://i.ebayimg.com/images/g/IMG90/s-l500.jpg',
+        attributes: '{}'
+      },
+      {
+        id: 'it-unlisted', user_id: 'u1', sku: 'OP-UNL', item_name: 'No Listing ID Item', status: 'Listed',
+        ebay_listing_id: null, date_listed: '2026-12-01', current_list_price: 28,
+        true_total_cost: 10, unit_price: 10, image_url: 'https://i.ebayimg.com/images/g/UNL/s-l500.jpg',
+        attributes: '{}'
+      }
+    ];
+    const syncSnapshots = [
+      {
+        item_id: 'it-180',
+        ebay_snapshot_json: JSON.stringify({
+          image_urls: { cover: 'ebayimg:/images/g/SNAP180', ordered: ['ebayimg:/images/g/SNAP180'] },
+          description: '<p>Full eBay description</p>'
+        })
+      }
+    ];
+
+    const { findings } = evaluateAttentionRules({
+      items,
+      syncSnapshots,
+      compSnapshots: [],
+      compsTablesAvailable: true,
+      mode: 'd1_only',
+      nowMs: NOW
+    });
+
+    const groupedRules = [
+      ATTENTION_RULES.MISSING_PACKAGE_WEIGHT_DIMS,
+      ATTENTION_RULES.MISSING_STORAGE_LOCATION,
+      ATTENTION_RULES.AGING_LISTED_180D,
+      ATTENTION_RULES.AGING_LISTED_90D,
+      ATTENTION_RULES.COMP_SNAPSHOT_STALE,
+      ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE
+    ];
+    for (const r of groupedRules) {
+      const f = findings.find(x => x.rule === r);
+      assert.ok(f, `expected finding for ${r}`);
+      assert.ok(Array.isArray(f.evidence.items) && f.evidence.items.length > 0, `${r} must have items[]`);
+      for (const row of f.evidence.items) {
+        assert.ok('image_url' in row, `${r} item must include image_url key`);
+        assert.ok('ebay_listing_id' in row, `${r} item must include ebay_listing_id key`);
+        if (row.item_id === 'it-180') {
+          assert.equal(row.image_url, 'https://i.ebayimg.com/images/g/SNAP180/s-l1600.jpg');
+          assert.equal(row.ebay_listing_id, '336700000180');
+        }
+        if (row.item_id === 'it-90') {
+          assert.equal(row.image_url, 'https://i.ebayimg.com/images/g/IMG90/s-l500.jpg');
+          assert.equal(row.ebay_listing_id, '336700000090');
+        }
+        if (row.item_id === 'it-unlisted') {
+          assert.equal(row.ebay_listing_id, null);
+        }
+      }
+    }
+
+    const pbf = findings.find(x => x.rule === ATTENTION_RULES.PRICE_BELOW_FLOOR);
+    assert.ok(pbf);
+    assert.equal(pbf.evidence.image_url, 'https://i.ebayimg.com/images/g/IMG90/s-l500.jpg');
+    assert.equal(pbf.evidence.ebay_listing_id, '336700000090');
+
+    // 3. attentionHelpers: redundant key filtering and eBay SKU link URL validation
+    const agedEntries = formatEvidenceEntries({
+      grouped: true,
+      threshold_days: 180,
+      count: 6,
+      items: [],
+      clears_when: 'Review'
+    });
+    assert.deepEqual(agedEntries, [], 'threshold_days and count must be omitted');
+
+    const singleWithHeader = formatEvidenceEntries(
+      { sku: 'OP-090', item_name: 'Aged 90 Item', price: 30, floor: 40, threshold_days: 90, count: 1 },
+      { skipHeaderDuplicates: true }
+    );
+    assert.deepEqual(singleWithHeader.map(e => e.key), ['price', 'floor']);
+
+    assert.equal(getEbayItemUrl('336700000180'), 'https://www.ebay.com/itm/336700000180');
+    assert.equal(getEbayItemUrl('  336700000180  '), 'https://www.ebay.com/itm/336700000180');
+    assert.equal(getEbayItemUrl(null), null);
+    assert.equal(getEbayItemUrl(''), null);
+    assert.equal(getEbayItemUrl('not-an-id'), null);
+    assert.equal(getEbayItemUrl('123'), null);
+  });
+
   it('contains zero em dashes across all Recommendation #2 files', () => {
     const files = [
       'functions/utils/attentionEngine.js',
       'functions/api/attention.js',
+      'src/utils/attentionHelpers.js',
       'src/components/AttentionView.jsx'
     ];
     for (const f of files) {

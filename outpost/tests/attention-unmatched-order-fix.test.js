@@ -8,7 +8,8 @@ import { fileURLToPath } from 'node:url';
 import {
   ATTENTION_RULES,
   evaluateAttentionRules,
-  runAttentionDetection
+  runAttentionDetection,
+  getAttentionQueue
 } from '../functions/utils/attentionEngine.js';
 import { onRequestPost as itemPost } from '../functions/api/items/index.js';
 import { onRequestPost as salePost } from '../functions/api/sales/index.js';
@@ -365,6 +366,35 @@ describe('Attention Plain-English Copy & Unmatched eBay Order Fix Workflow', () 
         db._raw.prepare("SELECT COUNT(*) AS c FROM attention_items WHERE user_id = ? AND rule = 'unmatched_ebay_order' AND status = 'open'").get(USER_ID).c,
         0
       );
+    });
+
+    it('getAttentionQueue backfills missing image_url and ebay_listing_id on stored grouped items via ebay_sync_snapshots', async () => {
+      db._raw.prepare(`
+        INSERT INTO auction_items (id, user_id, invoice_id, item_name, sku, status, ebay_listing_id, unit_price, true_total_cost)
+        VALUES ('item-snap-1', ?, 'inv-1', 'Snapshot Fallback Item', 'OP-SNAP-001', 'Listed', '336712345678', 15, 15)
+      `).run(USER_ID);
+      db._raw.prepare(`
+        INSERT INTO ebay_sync_snapshots (id, user_id, item_id, ebay_listing_id, ebay_snapshot_json, outpost_hash, ebay_hash)
+        VALUES ('snap-1', ?, 'item-snap-1', '336712345678', ?, 'hash-op-1', 'hash-eb-1')
+      `).run(USER_ID, JSON.stringify({ image_urls: { cover: 'ebayimg:/images/g/SNAPBACK' } }));
+      db._raw.prepare(`
+        INSERT INTO attention_items (
+          id, user_id, rule, severity, fingerprint, item_id, title, evidence_json, status, first_seen_at, last_seen_at, occurrence_count
+        ) VALUES (
+          'att-grp-1', ?, 'missing_storage_location', 'info', 'group:missing_storage_location', NULL,
+          '1 Listed item(s) missing storage location', ?, 'open', datetime('now'), datetime('now'), 1
+        )
+      `).run(USER_ID, JSON.stringify({
+        grouped: true,
+        count: 1,
+        items: [{ item_id: 'item-snap-1', sku: 'OP-SNAP-001', item_name: 'Snapshot Fallback Item' }]
+      }));
+
+      const queue = await getAttentionQueue(db, USER_ID, { status: 'open' });
+      const grp = queue.items.find(i => i.id === 'att-grp-1');
+      assert.ok(grp);
+      assert.equal(grp.evidence.items[0].ebay_listing_id, '336712345678');
+      assert.equal(grp.evidence.items[0].image_url, 'https://i.ebayimg.com/images/g/SNAPBACK/s-l1600.jpg');
     });
   });
 

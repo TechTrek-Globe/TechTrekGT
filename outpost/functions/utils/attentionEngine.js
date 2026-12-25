@@ -18,7 +18,7 @@ import { normalizeAuthenticatorForSnapshot, normalizeListingStatusForSnapshot } 
 import { parseAttributesObject, buildEbayComparableState } from './syncPreview.js';
 import { toIsoUtc, parseUtcDate } from '../../src/utils/dateFormat.js';
 import { computeListingCompleteness, resolveItemPhotoInfo, getNonOverlappingSpecificsDetails } from './listingCompleteness.js';
-import { findDuplicatePrimaryPhotos } from './photoVerification.js';
+import { findDuplicatePrimaryPhotos, reconstructEbayDisplayUrl } from './photoVerification.js';
 import { evaluatePricingGuidance } from './pricingComps.js';
 import { COMP_STALE_RULE_MIN_PRICE, COMP_STALE_DAYS } from './constants.js';
 import {
@@ -230,8 +230,34 @@ function normalizeImageUrl(raw) {
   return /^https:\/\//i.test(trimmed) ? trimmed : null;
 }
 
-function resolvePrimaryImageUrl(item) {
-  if (!item || typeof item !== 'object') return null;
+function extractSnapshotPrimaryImage(snapshotJson) {
+  const snap = safeJsonParse(snapshotJson, null);
+  const field = snap?.image_urls;
+  if (!field) return null;
+  let candidate = null;
+  if (Array.isArray(field)) {
+    candidate = field.find(u => typeof u === 'string' && u.trim() !== '') || null;
+  } else if (typeof field === 'object') {
+    if (typeof field.cover === 'string' && field.cover.trim() !== '') {
+      candidate = field.cover;
+    } else if (Array.isArray(field.ordered)) {
+      candidate = field.ordered.find(u => typeof u === 'string' && u.trim() !== '') || null;
+    } else if (Array.isArray(field.set)) {
+      candidate = field.set.find(u => typeof u === 'string' && u.trim() !== '') || null;
+    }
+  }
+  if (!candidate) return null;
+  const trimmed = candidate.trim();
+  if (trimmed.startsWith('ebayimg:/images/g/')) {
+    return reconstructEbayDisplayUrl(trimmed);
+  }
+  return trimmed;
+}
+
+export function resolvePrimaryImageUrl(item, snapshotJson = null) {
+  if (!item || typeof item !== 'object') {
+    return snapshotJson ? normalizeImageUrl(extractSnapshotPrimaryImage(snapshotJson)) : null;
+  }
   let raw = item.image_url || item.ebay_image_url || null;
   if (!raw && item.attributes) {
     const attrs = parseAttributesObject(item.attributes).value || {};
@@ -252,6 +278,9 @@ function resolvePrimaryImageUrl(item) {
     const m = String(item.notes).match(/Image:\s*(https?:\/\/[^\s\n\r|]+)/i) ||
       String(item.notes).match(/(https?:\/\/(?:m\.media-amazon\.com|i\.ebayimg\.com)[^\s\n\r|]+)/i);
     if (m && m[1]) raw = m[1];
+  }
+  if (!raw && snapshotJson) {
+    raw = extractSnapshotPrimaryImage(snapshotJson);
   }
   return normalizeImageUrl(raw);
 }
@@ -427,6 +456,18 @@ export function evaluateAttentionRules({
   for (const it of items) {
     if (it?.id) itemsById.set(it.id, it);
   }
+  const itemSnapRawById = new Map();
+  if (Array.isArray(syncSnapshots)) {
+    for (const ss of syncSnapshots) {
+      if (ss?.item_id && ss?.ebay_snapshot_json && !itemSnapRawById.has(ss.item_id)) {
+        itemSnapRawById.set(ss.item_id, ss.ebay_snapshot_json);
+      }
+    }
+  }
+  const getItemImageUrl = (item) => {
+    if (!item || !item.id) return resolvePrimaryImageUrl(item, null);
+    return resolvePrimaryImageUrl(item, itemSnapRawById.get(item.id) || null);
+  };
 
   const lookup = hasCanonical ? buildCanonicalLookup(canonical) : null;
   const listedItems = items.filter(it => it.status === 'Listed');
@@ -620,11 +661,12 @@ export function evaluateAttentionRules({
     for (const [lid, listing] of liveActiveByListingId.entries()) {
       const qty = Number(listing.quantity ?? 0);
       if (qty === 0) {
+        const matchedItem = outpostByListingId.get(lid) || null;
         pushFinding({
           rule: ATTENTION_RULES.EBAY_ACTIVE_ZERO_QTY,
           severity: 'critical',
           fingerprint: `item:${ATTENTION_RULES.EBAY_ACTIVE_ZERO_QTY}:${lid}`,
-          item_id: outpostByListingId.get(lid)?.id || null,
+          item_id: matchedItem?.id || null,
           title: `eBay listing #${lid} is Active with quantity 0`,
           evidence: {
             ebay_listing_id: lid,
@@ -633,6 +675,7 @@ export function evaluateAttentionRules({
             ebay_price: listing.price != null ? Number(listing.price) : null,
             ebay_status: listing.status || null,
             quantity: qty,
+            image_url: matchedItem ? getItemImageUrl(matchedItem) : normalizeImageUrl(listing.image_url || null),
             safeguard: 'Review only. Never invent a sale, price, or date.',
             clears_when: 'Listing quantity becomes > 0 or listing ends on eBay.'
           }
@@ -679,6 +722,7 @@ export function evaluateAttentionRules({
             ebay_status: activeFallback?.status || 'NOT_FOUND',
             ebay_title: activeFallback?.title || null,
             ebay_price: activeFallback?.price != null ? Number(activeFallback.price) : null,
+            image_url: getItemImageUrl(it),
             safeguard: 'Review only. Confirm real sale data or ended status before changing.',
             clears_when: 'Listing returns to Active on eBay or Outpost status is updated after review.'
           }
@@ -709,6 +753,7 @@ export function evaluateAttentionRules({
             sale_date: sale?.sale_date || it.date_sold || null,
             gross_sale_price: sale?.gross_sale_price ?? it.actual_sell_price ?? null,
             ebay_order_id: sale?.ebay_order_id || null,
+            image_url: getItemImageUrl(it),
             safeguard: 'Double-sell risk. Review on eBay Seller Hub immediately.',
             clears_when: 'Listing is ended on eBay or Outpost status is corrected.'
           }
@@ -731,6 +776,7 @@ export function evaluateAttentionRules({
             sale_date: sale?.sale_date || it.date_sold || null,
             gross_sale_price: sale?.gross_sale_price ?? it.actual_sell_price ?? null,
             ebay_order_id: sale?.ebay_order_id || null,
+            image_url: getItemImageUrl(it),
             live_ebay_active: false,
             record_class: sale?.ebay_order_id ? 'order_backed_stale_status' : 'unlinked_sale_stale_status',
             clears_when: 'Verify the listing is not live on eBay, then update its eBay listing status in Outpost to Sold or Ended.'
@@ -770,6 +816,7 @@ export function evaluateAttentionRules({
             ebay_authenticator: ebayAuthRaw || null,
             cert_diff: certDiff,
             auth_diff: authDiff,
+            image_url: getItemImageUrl(it),
             source: 'reconcile',
             safeguard: 'Review only. Verify physical hologram before editing either side.',
             clears_when: 'Outpost and eBay aspects agree on normalized authenticator and cert number.'
@@ -808,6 +855,7 @@ export function evaluateAttentionRules({
             ebay_cert: certField?.ebay_value ?? null,
             outpost_authenticator: authField?.outpost_value ?? null,
             ebay_authenticator: authField?.ebay_value ?? null,
+            image_url: itemsById.has(ri.item_id) ? getItemImageUrl(itemsById.get(ri.item_id)) : null,
             source: 'reconcile',
             safeguard: 'Review only. Verify physical hologram before editing either side.',
             clears_when: 'Outpost and eBay aspects agree on normalized authenticator and cert number.'
@@ -835,6 +883,7 @@ export function evaluateAttentionRules({
           status: it.status,
           listing_status: it.listing_status,
           ebay_listing_id: it.ebay_listing_id || null,
+          image_url: getItemImageUrl(it),
           clears_when: 'Update the item status or eBay listing status so they match.'
         }
       });
@@ -852,6 +901,7 @@ export function evaluateAttentionRules({
           status: it.status,
           listing_status: it.listing_status || null,
           ebay_listing_id: it.ebay_listing_id,
+          image_url: getItemImageUrl(it),
           clears_when: 'Change the item status to Listed, or clear the stale eBay Listing ID.'
         }
       });
@@ -903,6 +953,7 @@ export function evaluateAttentionRules({
               item_name: x.item_name || null,
               status: x.status,
               ebay_listing_id: x.ebay_listing_id || null,
+              image_url: getItemImageUrl(x),
               cert_number: x.cert_number || null
             })),
             clears_when: `Ensure fewer than 2 items share ${fieldLabel} "${val}".`
@@ -994,6 +1045,7 @@ export function evaluateAttentionRules({
                   authenticator: first.authenticator || null,
                   cert_number: first.cert_number || null,
                   ebay_listing_id: first.ebay_listing_id || null,
+                  image_url: getItemImageUrl(first),
                   current_list_price: first.current_list_price != null ? Number(first.current_list_price) : null
                 },
                 {
@@ -1004,6 +1056,7 @@ export function evaluateAttentionRules({
                   authenticator: second.authenticator || null,
                   cert_number: second.cert_number || null,
                   ebay_listing_id: second.ebay_listing_id || null,
+                  image_url: getItemImageUrl(second),
                   current_list_price: second.current_list_price != null ? Number(second.current_list_price) : null
                 }
               ],
@@ -1055,6 +1108,7 @@ export function evaluateAttentionRules({
             listing_status: it.listing_status || null,
             current_list_price: it.current_list_price != null ? Number(it.current_list_price) : 0,
             ebay_listing_id: lid || null,
+            image_url: getItemImageUrl(it),
             missing_fields: missing,
             migrate_eligible: onlyOfferMissing,
             browse_verified: browseVerified,
@@ -1090,6 +1144,8 @@ export function evaluateAttentionRules({
           evidence: {
             sku: it.sku || null,
             item_name: it.item_name || null,
+            ebay_listing_id: it.ebay_listing_id || null,
+            image_url: getItemImageUrl(it),
             authenticator: it.authenticator || null,
             cert_number: cert,
             cert_verified: false,
@@ -1115,6 +1171,8 @@ export function evaluateAttentionRules({
             sku: it.sku || null,
             item_name: it.item_name || null,
             status: it.status,
+            ebay_listing_id: it.ebay_listing_id || null,
+            image_url: getItemImageUrl(it),
             current_list_price: Number.isFinite(price) ? price : null,
             floor_price: floor,
             clears_when: 'Set a list price above $0.00.'
@@ -1133,6 +1191,7 @@ export function evaluateAttentionRules({
             item_name: it.item_name || null,
             status: it.status,
             ebay_listing_id: it.ebay_listing_id || null,
+            image_url: getItemImageUrl(it),
             price,
             floor,
             shortfall,
@@ -1168,6 +1227,8 @@ export function evaluateAttentionRules({
           item_id: it.id,
           sku: it.sku || null,
           item_name: it.item_name || null,
+          ebay_listing_id: it.ebay_listing_id || null,
+          image_url: getItemImageUrl(it),
           missing_weight: !(weight > 0),
           missing_dimensions: !hasDims
         });
@@ -1176,7 +1237,9 @@ export function evaluateAttentionRules({
         missingStorageRows.push({
           item_id: it.id,
           sku: it.sku || null,
-          item_name: it.item_name || null
+          item_name: it.item_name || null,
+          ebay_listing_id: it.ebay_listing_id || null,
+          image_url: getItemImageUrl(it)
         });
       }
       const daysListed = daysSince(it.date_listed || it.created_at, nowMs);
@@ -1184,6 +1247,8 @@ export function evaluateAttentionRules({
         item_id: it.id,
         sku: it.sku || null,
         item_name: it.item_name || null,
+        ebay_listing_id: it.ebay_listing_id || null,
+        image_url: getItemImageUrl(it),
         days_listed: daysListed,
         price: it.current_list_price != null ? Number(it.current_list_price) : null,
         floor: resolveItemEffectiveFloor(it),
@@ -1203,6 +1268,8 @@ export function evaluateAttentionRules({
           item_id: it.id,
           sku: it.sku || null,
           item_name: it.item_name || null,
+          ebay_listing_id: it.ebay_listing_id || null,
+          image_url: getItemImageUrl(it),
           authenticator: authStr
         });
       }
@@ -1212,7 +1279,8 @@ export function evaluateAttentionRules({
           item_id: it.id,
           sku: it.sku || null,
           item_name: it.item_name || null,
-          ebay_listing_id: it.ebay_listing_id || null
+          ebay_listing_id: it.ebay_listing_id || null,
+          image_url: getItemImageUrl(it)
         });
       }
     }
@@ -1387,6 +1455,7 @@ export function evaluateAttentionRules({
           sku: it.sku || null,
           item_name: it.item_name || null,
           ebay_listing_id: it.ebay_listing_id || null,
+          image_url: getItemImageUrl(it),
           ebay_description_length: ebayDesc.length
         });
       }
@@ -1472,6 +1541,9 @@ export function evaluateAttentionRules({
       if (isPaid && !isCanceled && (fStatus === 'NOT_STARTED' || fStatus === 'IN_PROGRESS')) {
         const dueDate = o.ship_by_date ? parseUtcDate(o.ship_by_date) : null;
         if (dueDate) {
+          const linkedOrderItem = o.item_id ? itemsById.get(o.item_id) || null : null;
+          const orderListingId = o.ebay_listing_id || linkedOrderItem?.ebay_listing_id || null;
+          const orderImageUrl = linkedOrderItem ? getItemImageUrl(linkedOrderItem) : null;
           const diffMs = dueDate.getTime() - nowMs;
           if (diffMs < 0) {
             pushFinding({
@@ -1482,7 +1554,9 @@ export function evaluateAttentionRules({
               title: `Order ${oid} ship-by deadline overdue`,
               evidence: {
                 ebay_order_id: oid,
-                sku: o.sku || null,
+                ebay_listing_id: orderListingId,
+                image_url: orderImageUrl,
+                sku: o.sku || linkedOrderItem?.sku || null,
                 buyer_handle: o.buyer_handle || null,
                 ship_by_date: toIsoUtc(o.ship_by_date),
                 hours_overdue: Math.round(Math.abs(diffMs) / 3600000 * 10) / 10,
@@ -1499,7 +1573,9 @@ export function evaluateAttentionRules({
               title: `Order ${oid} ship-by deadline within 24h`,
               evidence: {
                 ebay_order_id: oid,
-                sku: o.sku || null,
+                ebay_listing_id: orderListingId,
+                image_url: orderImageUrl,
+                sku: o.sku || linkedOrderItem?.sku || null,
                 buyer_handle: o.buyer_handle || null,
                 ship_by_date: toIsoUtc(o.ship_by_date),
                 hours_remaining: Math.round((diffMs / 3600000) * 10) / 10,
@@ -1515,6 +1591,7 @@ export function evaluateAttentionRules({
         const refDate = o.ship_by_date || o.order_created_at;
         const refAgeDays = refDate ? daysSince(refDate, nowMs) : 0;
         if (refAgeDays <= 30) {
+          const linkedOrderItem = o.item_id ? itemsById.get(o.item_id) || null : null;
           pushFinding({
             rule: ATTENTION_RULES.ORDER_SHIPPED_MISSING_TRACKING,
             severity: 'warning',
@@ -1523,7 +1600,9 @@ export function evaluateAttentionRules({
             title: `Shipped order ${oid} missing tracking number`,
             evidence: {
               ebay_order_id: oid,
-              sku: o.sku || null,
+              ebay_listing_id: o.ebay_listing_id || linkedOrderItem?.ebay_listing_id || null,
+              image_url: linkedOrderItem ? getItemImageUrl(linkedOrderItem) : null,
+              sku: o.sku || linkedOrderItem?.sku || null,
               order_fulfillment_status: fStatus,
               tab: 'shipping',
               clears_when: 'Tracking number is added and pulled into Outpost.'
@@ -1559,7 +1638,7 @@ export function evaluateAttentionRules({
               order_created_at: orderCreatedIso,
               ebay_listing_id: o.ebay_listing_id || linkedItem?.ebay_listing_id || null,
               ebay_order_id: oid,
-              image_url: linkedItem ? resolvePrimaryImageUrl(linkedItem) : null,
+              image_url: linkedItem ? getItemImageUrl(linkedItem) : null,
               tab: 'shipping',
               clears_when: 'Clears automatically once this order is linked to a sale in your Sales Log.'
             }
@@ -1571,6 +1650,7 @@ export function evaluateAttentionRules({
         const hasReconciledCase = opsCases.some(c => c.ebay_order_id === oid && Boolean(c.local_reconciled_at));
         if (!hasReconciledCase && !refundFlaggedOrders.has(oid)) {
           refundFlaggedOrders.add(oid);
+          const linkedOrderItem = o.item_id ? itemsById.get(o.item_id) || null : null;
           pushFinding({
             rule: ATTENTION_RULES.REFUND_NOT_REFLECTED_IN_OUTPOST,
             severity: 'warning',
@@ -1579,6 +1659,8 @@ export function evaluateAttentionRules({
             title: `Order ${oid} refunded ($${Number(o.refund_total_amount).toFixed(2)}) but sale still active`,
             evidence: {
               ebay_order_id: oid,
+              ebay_listing_id: o.ebay_listing_id || linkedOrderItem?.ebay_listing_id || null,
+              image_url: linkedOrderItem ? getItemImageUrl(linkedOrderItem) : null,
               sale_id: o.sale_id,
               refund_amount: Number(o.refund_total_amount || 0),
               tab: 'returns',
@@ -1611,9 +1693,10 @@ export function evaluateAttentionRules({
             case_status: cStatus,
             response_due_at: c.response_due_at ? toIsoUtc(c.response_due_at) : null,
             ebay_order_id: c.ebay_order_id || null,
+            ebay_listing_id: linkedItem?.ebay_listing_id || null,
             case_source: c.case_source,
             case_id: c.id,
-            image_url: linkedItem ? resolvePrimaryImageUrl(linkedItem) : null,
+            image_url: linkedItem ? getItemImageUrl(linkedItem) : null,
             tab: 'returns',
             clears_when: 'Resolve the case in eBay Seller Hub or mark reconciled locally.'
           }
@@ -1630,6 +1713,7 @@ export function evaluateAttentionRules({
         !refundFlaggedOrders.has(oid)
       ) {
         refundFlaggedOrders.add(oid);
+        const linkedCaseItem = c.item_id ? itemsById.get(c.item_id) || null : null;
         pushFinding({
           rule: ATTENTION_RULES.REFUND_NOT_REFLECTED_IN_OUTPOST,
           severity: 'warning',
@@ -1639,6 +1723,8 @@ export function evaluateAttentionRules({
           evidence: {
             case_id: c.id,
             ebay_order_id: oid,
+            ebay_listing_id: linkedCaseItem?.ebay_listing_id || null,
+            image_url: linkedCaseItem ? getItemImageUrl(linkedCaseItem) : null,
             sale_id: c.sale_id,
             refund_amount: Number(c.refund_amount || 0),
             tab: 'returns',
@@ -1656,6 +1742,7 @@ export function evaluateAttentionRules({
       if (!expDate) continue;
       const diffMs = expDate.getTime() - nowMs;
       if (diffMs <= 12 * 3600000) {
+        const linkedOfferItem = ofr.item_id ? itemsById.get(ofr.item_id) || null : null;
         pushFinding({
           rule: ATTENTION_RULES.OFFER_EXPIRING_SOON,
           severity: 'warning',
@@ -1664,7 +1751,8 @@ export function evaluateAttentionRules({
           title: `Buyer offer ($${Number(ofr.offer_price || 0).toFixed(2)}) ${diffMs < 0 ? 'past expiration' : 'expiring within 12h'}`,
           evidence: {
             offer_id: ofr.id,
-            ebay_listing_id: ofr.ebay_listing_id || null,
+            ebay_listing_id: ofr.ebay_listing_id || linkedOfferItem?.ebay_listing_id || null,
+            image_url: linkedOfferItem ? getItemImageUrl(linkedOfferItem) : null,
             buyer_handle: ofr.buyer_handle || null,
             offer_price: Number(ofr.offer_price || 0),
             expires_at: toIsoUtc(ofr.expires_at),
@@ -1693,7 +1781,7 @@ export function evaluateAttentionRules({
         ebay_listing_id: linkedItem?.ebay_listing_id || null,
         ebay_order_id: s.ebay_order_id || null,
         sale_id: s.id,
-        image_url: linkedItem ? resolvePrimaryImageUrl(linkedItem) : null,
+        image_url: linkedItem ? getItemImageUrl(linkedItem) : null,
         tab: 'fees'
       };
       const rec = reconBySaleId.get(s.id);
@@ -1768,6 +1856,8 @@ export function evaluateAttentionRules({
           item_id: it.id,
           sku: it.sku || null,
           item_name: it.item_name || null,
+          ebay_listing_id: it.ebay_listing_id || null,
+          image_url: getItemImageUrl(it),
           score: comp.score,
           grade: comp.grade,
           photo_count: comp.photo_count,
@@ -1841,6 +1931,8 @@ export function evaluateAttentionRules({
             item_id: it.id,
             sku: it.sku || null,
             item_name: it.item_name || null,
+            ebay_listing_id: it.ebay_listing_id || null,
+            image_url: getItemImageUrl(it),
             current_list_price: price,
             last_fetched_at: snap?.fetched_at || null,
             days_stale: Number.isFinite(snapAgeDays) ? snapAgeDays : null
@@ -1855,6 +1947,8 @@ export function evaluateAttentionRules({
           item_id: it.id,
           sku: it.sku || null,
           item_name: it.item_name || null,
+          ebay_listing_id: it.ebay_listing_id || null,
+          image_url: getItemImageUrl(it),
           price: g.item_price,
           item_landed: g.item_landed,
           benchmark: g.benchmark,
@@ -1977,7 +2071,10 @@ export function evaluateAttentionRules({
         evidence: {
           photo_identity: grp.identity,
           count: grp.items.length,
-          items: grp.items,
+          items: grp.items.map(m => ({
+            ...m,
+            image_url: m.primary_url || (m.item_id ? getItemImageUrl(itemsById.get(m.item_id)) : null)
+          })),
           clears_when: 'Ensure fewer than 2 active non-bundle items share this primary photo.'
         }
       });
@@ -2012,6 +2109,8 @@ export function evaluateAttentionRules({
             item_id: it.id,
             sku: it.sku || null,
             item_name: it.item_name || null,
+            ebay_listing_id: it.ebay_listing_id || null,
+            image_url: getItemImageUrl(it),
             status: it.status,
             health_status: vr.health_status,
             broken_url_count: Number(vr.broken_url_count || 0),
@@ -2031,6 +2130,8 @@ export function evaluateAttentionRules({
             item_id: it.id,
             sku: it.sku || null,
             item_name: it.item_name || null,
+            ebay_listing_id: it.ebay_listing_id || null,
+            image_url: getItemImageUrl(it),
             parity_status: vr.parity_status,
             outpost_photo_count: Number(vr.outpost_photo_count || 0),
             ebay_photo_count: Number(vr.ebay_photo_count || 0),
@@ -2049,6 +2150,8 @@ export function evaluateAttentionRules({
               item_id: it.id,
               sku: it.sku || null,
               item_name: it.item_name || null,
+              ebay_listing_id: it.ebay_listing_id || null,
+              image_url: getItemImageUrl(it),
               record_cert_number: it.cert_number || null,
               observed_cert_number: vr.observed_cert_number || null,
               review_notes: vr.review_notes || null,
@@ -2175,6 +2278,7 @@ export function evaluateAttentionRules({
             sale_platform: sale?.platform || null,
             sale_date: sale?.sale_date || it.date_sold || null,
             ebay_listing_id: it.ebay_listing_id || null,
+            image_url: getItemImageUrl(it),
             deep_link: { type: 'facebook_channel', item_id: it.id, tab: 'facebook', listing_url: fb.listing_url || null },
             safeguard: 'Double-sell risk. Remove or mark Sold on Facebook Marketplace immediately.',
             clears_when: 'Facebook channel status changes to ended or sold.'
@@ -2205,6 +2309,7 @@ export function evaluateAttentionRules({
             fb_sold_price: fb.sold_price != null ? Number(fb.sold_price) : null,
             ebay_listing_id: it.ebay_listing_id,
             ebay_listing_status: it.listing_status,
+            image_url: getItemImageUrl(it),
             ebay_url: `https://www.ebay.com/itm/${it.ebay_listing_id}`,
             deep_link: { type: 'facebook_channel', item_id: it.id, tab: 'facebook', ebay_listing_id: it.ebay_listing_id },
             safeguard: 'Double-sell risk. Review and end the eBay listing manually in Seller Hub (never auto-ended).',
@@ -2227,6 +2332,8 @@ export function evaluateAttentionRules({
             evidence: {
               sku: it.sku || null,
               item_name: it.item_name || null,
+              ebay_listing_id: it.ebay_listing_id || null,
+              image_url: getItemImageUrl(it),
               delivery_mode: fb.delivery_mode,
               fb_list_price: fbPrice,
               fb_floor_price: fbFloor,
@@ -2245,6 +2352,8 @@ export function evaluateAttentionRules({
           item_id: it.id,
           sku: it.sku || null,
           item_name: it.item_name || null,
+          ebay_listing_id: it.ebay_listing_id || null,
+          image_url: getItemImageUrl(it),
           fb_list_price: fb.list_price != null ? Number(fb.list_price) : null,
           fb_listing_url: fb.listing_url || null,
           last_renewed_at: refDate || null,
@@ -3144,6 +3253,44 @@ export async function getAttentionQueue(db, userId, filters = {}) {
   const metaMap = new Map();
   for (const m of (itemsMetaRes?.results || [])) metaMap.set(m.id, m);
 
+  const snapMap = new Map();
+  try {
+    const snapRes = await db.prepare(
+      'SELECT item_id, ebay_snapshot_json FROM ebay_sync_snapshots WHERE user_id = ?'
+    ).bind(userId).all();
+    for (const ss of (snapRes?.results || [])) {
+      if (ss?.item_id && ss?.ebay_snapshot_json && !snapMap.has(ss.item_id)) {
+        snapMap.set(ss.item_id, ss.ebay_snapshot_json);
+      }
+    }
+  } catch (snapErr) {
+    if (!String(snapErr?.message || '').includes('no such table')) {
+      throw snapErr;
+    }
+  }
+
+  const resolveMetaImage = (itemId) => {
+    if (!itemId) return null;
+    const m = metaMap.get(itemId);
+    const snap = snapMap.get(itemId) || null;
+    return m ? resolvePrimaryImageUrl(m, snap) : resolvePrimaryImageUrl(null, snap);
+  };
+
+  const hydrateItemEntry = (entry) => {
+    if (!entry || typeof entry !== 'object') return entry;
+    const entryMeta = entry.item_id ? metaMap.get(entry.item_id) : null;
+    const nextImage = entry.image_url || entry.primary_url || (entry.item_id ? resolveMetaImage(entry.item_id) : null);
+    const nextListingId = entry.ebay_listing_id || entryMeta?.ebay_listing_id || null;
+    if (nextImage === (entry.image_url ?? null) && nextListingId === (entry.ebay_listing_id ?? null)) {
+      return entry;
+    }
+    return {
+      ...entry,
+      image_url: nextImage,
+      ebay_listing_id: nextListingId
+    };
+  };
+
   const counts = {
     open_total: 0,
     critical: 0,
@@ -3192,10 +3339,27 @@ export async function getAttentionQueue(db, userId, filters = {}) {
     .filter(r => !itemIdFilter || r.item_id === itemIdFilter)
     .map(r => {
       const meta = r.item_id ? metaMap.get(r.item_id) : null;
+      const evidence = safeJsonParse(r.evidence_json, {});
+      const topImageUrl = meta
+        ? resolvePrimaryImageUrl(meta, snapMap.get(meta.id) || null)
+        : (evidence.image_url || null);
+      const topListingId = meta?.ebay_listing_id || evidence.ebay_listing_id || null;
+      if (r.item_id && !evidence.image_url && topImageUrl) {
+        evidence.image_url = topImageUrl;
+      }
+      if (r.item_id && !evidence.ebay_listing_id && topListingId) {
+        evidence.ebay_listing_id = topListingId;
+      }
+      if (Array.isArray(evidence.items)) {
+        evidence.items = evidence.items.map(hydrateItemEntry);
+      }
+      if (Array.isArray(evidence.pair)) {
+        evidence.pair = evidence.pair.map(hydrateItemEntry);
+      }
       return {
         ...r,
         rule_label: RULE_LABELS[r.rule] || r.rule,
-        evidence: safeJsonParse(r.evidence_json, {}),
+        evidence,
         resolution_evidence: r.resolution_evidence ? safeJsonParse(r.resolution_evidence, null) : null,
         first_seen_at: toIsoUtc(r.first_seen_at),
         last_seen_at: toIsoUtc(r.last_seen_at),
@@ -3205,8 +3369,8 @@ export async function getAttentionQueue(db, userId, filters = {}) {
         updated_at: toIsoUtc(r.updated_at),
         sku: meta?.sku || null,
         item_name: meta?.item_name || null,
-        ebay_listing_id: meta?.ebay_listing_id || null,
-        image_url: meta ? resolvePrimaryImageUrl(meta) : null
+        ebay_listing_id: topListingId,
+        image_url: topImageUrl
       };
     });
 

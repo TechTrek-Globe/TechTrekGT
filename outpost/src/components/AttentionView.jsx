@@ -18,7 +18,7 @@ import {
 } from '../utils/auctionApi';
 import { formatEasternDateTime } from '../utils/dateFormat';
 import { fmtCurrency } from '../utils/formulaPreview';
-import { formatEvidenceEntries } from '../utils/attentionHelpers';
+import { formatEvidenceEntries, getEbayItemUrl } from '../utils/attentionHelpers';
 import { useInventory } from '../context/InventoryContext';
 import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
 import { ReviewPriceChangeModal } from './comps/ReviewPriceChangeModal';
@@ -70,12 +70,17 @@ function readInitialFilterParams() {
   };
 }
 
-function AttentionItemThumbnail({ src, alt }) {
+function AttentionItemThumbnail({ src, alt, size = 'sm' }) {
   const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+  const sizeCls = size === 'md' ? 'w-10 h-10' : 'w-8 h-8';
+  const iconCls = size === 'md' ? 'w-4 h-4' : 'w-3.5 h-3.5';
   if (!src || failed) {
     return (
-      <div className="w-8 h-8 rounded-lg border border-slate-700/70 bg-slate-900/90 flex items-center justify-center flex-shrink-0">
-        <Package className="w-4 h-4 text-slate-500" />
+      <div className={`${sizeCls} rounded object-cover border border-slate-700 bg-slate-900/90 flex items-center justify-center shrink-0`}>
+        <Package className={`${iconCls} text-slate-500`} />
       </div>
     );
   }
@@ -85,8 +90,33 @@ function AttentionItemThumbnail({ src, alt }) {
       alt={alt || 'Item thumbnail'}
       loading="lazy"
       onError={() => setFailed(true)}
-      className="w-8 h-8 rounded-lg object-cover border border-slate-700/70 bg-slate-900/90 flex-shrink-0"
+      className={`${sizeCls} rounded object-cover border border-slate-700 bg-slate-900/90 shrink-0`}
     />
+  );
+}
+
+function AttentionSkuLink({ sku, fallbackId, ebayListingId, className = '' }) {
+  const label = sku || fallbackId || '';
+  if (!label) return null;
+  const url = getEbayItemUrl(ebayListingId);
+  if (!url) {
+    return (
+      <span className={`font-mono font-bold text-amber-300 whitespace-nowrap ${className}`}>
+        {label}
+      </span>
+    );
+  }
+  return (
+    <a
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      title={`Open eBay listing #${String(ebayListingId).trim()}`}
+      className={`font-mono font-bold text-amber-300 hover:text-amber-200 hover:underline inline-flex items-center gap-0.5 whitespace-nowrap ${className}`}
+    >
+      <span>{label}</span>
+      <ExternalLink className="w-2.5 h-2.5 opacity-75 shrink-0" />
+    </a>
   );
 }
 
@@ -555,83 +585,87 @@ export function AttentionView({ onNavigate }) {
           </p>
         </div>
       ) : (
-        <div className="space-y-3">
+        <div className="space-y-2">
           {items.map(item => {
             const st = SEVERITY_STYLES[item.severity] || SEVERITY_STYLES.info;
             const SevIcon = st.icon;
             const ev = item.evidence || {};
             const isGrouped = Boolean(ev.grouped && Array.isArray(ev.items));
             const isFuzzy = Boolean(ev.candidate_only && Array.isArray(ev.pair));
+            const isSingleItem = Boolean(item.item_id && !isGrouped && !isFuzzy);
             const isExpanded = Boolean(expandedIds[item.id]);
-            const evidenceEntries = formatEvidenceEntries(ev);
+            const evidenceEntries = formatEvidenceEntries(ev, { skipHeaderDuplicates: isSingleItem });
+            const singleItemSku = ev.sku || item.sku;
+            const singleItemName = ev.item_name || item.item_name;
+            const singleItemListingId = ev.ebay_listing_id || item.ebay_listing_id;
 
             return (
               <div
                 key={item.id}
                 data-attention-rule={item.rule}
-                className={`p-3.5 sm:p-4 rounded-2xl bg-slate-900/75 border ${st.border} space-y-3 min-w-0`}
+                className={`p-2.5 sm:p-3 rounded-xl bg-slate-900/75 border ${st.border} space-y-1.5 min-w-0`}
               >
                 <div className="flex flex-wrap items-start justify-between gap-2 min-w-0">
-                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                    <SevIcon className={`w-4 h-4 mt-0.5 flex-shrink-0 ${st.iconCls}`} />
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className={`px-2 py-0.5 rounded border text-[10px] font-bold uppercase ${st.badge}`}>
+                  <div className="flex items-start gap-2 min-w-[220px] flex-1 max-w-full">
+                    {isSingleItem ? (
+                      <AttentionItemThumbnail
+                        src={ev.image_url || item.image_url || null}
+                        alt={singleItemName || singleItemSku || 'Item'}
+                        size="md"
+                      />
+                    ) : (
+                      <SevIcon className={`w-4 h-4 mt-0.5 shrink-0 ${st.iconCls}`} />
+                    )}
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                        <span className={`px-1.5 py-0 rounded border text-[9.5px] font-bold uppercase leading-4 ${st.badge}`}>
                           {item.severity}
                         </span>
-                        <span className="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-semibold text-slate-200">
+                        <span className="px-1.5 py-0 rounded bg-slate-800 border border-slate-700 text-[9.5px] font-semibold text-slate-200 leading-4">
                           {item.rule_label}
                         </span>
                         {isFuzzy && (
-                          <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-bold text-amber-200">
+                          <span className="px-1.5 py-0 rounded bg-amber-500/15 border border-amber-500/35 text-[9.5px] font-bold text-amber-200 leading-4">
                             Candidate only (never auto-merged)
                           </span>
                         )}
                         <span className="text-[10px] font-mono text-slate-400">
                           Seen {item.occurrence_count}x
                         </span>
-                      </div>
-                      <h3 className="text-sm font-bold text-white break-words">{item.title}</h3>
-                      {(ev.summary || item.rule === 'unmatched_ebay_order') && (
-                        <p className="text-xs text-slate-200 leading-relaxed break-words">
-                          {ev.summary || 'eBay shows this order was paid, but no matching sale is recorded in your Outpost Sales Log yet.'}
-                        </p>
-                      )}
-                      {item.item_id && !isGrouped && !isFuzzy && (
-                        <div className="flex items-center gap-2 pt-0.5 min-w-0">
-                          <AttentionItemThumbnail
-                            src={ev.image_url || item.image_url || null}
-                            alt={ev.item_name || item.item_name || item.sku || 'Item'}
-                          />
-                          <div className="min-w-0 flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-xs">
-                            {(ev.sku || item.sku) && (
-                              <span className="font-mono font-bold text-amber-300 whitespace-nowrap">
-                                {ev.sku || item.sku}
-                              </span>
-                            )}
-                            {(ev.item_name || item.item_name) && (
-                              <span className="text-slate-200 font-medium break-words">
-                                {ev.item_name || item.item_name}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-                      )}
-                      <div className="text-[11px] text-slate-300 flex flex-wrap gap-x-3 gap-y-0.5">
-                        <span>First seen: {formatEasternDateTime(item.first_seen_at)}</span>
-                        <span>Last seen: {formatEasternDateTime(item.last_seen_at)}</span>
+                        <span className="text-[10px] text-slate-400">
+                          First: {formatEasternDateTime(item.first_seen_at)} | Last: {formatEasternDateTime(item.last_seen_at)}
+                        </span>
                         {item.status === 'snoozed' && item.snoozed_until && (
-                          <span className="text-amber-200 flex items-center gap-1">
-                            <Clock className="w-3 h-3" /> Wakes: {formatEasternDateTime(item.snoozed_until)}
+                          <span className="text-[10px] text-amber-200 inline-flex items-center gap-1">
+                            <Clock className="w-2.5 h-2.5" /> Wakes: {formatEasternDateTime(item.snoozed_until)}
                           </span>
                         )}
                       </div>
+                      <h3 className="text-[13px] font-bold text-white leading-snug break-words">{item.title}</h3>
+                      {isSingleItem && (singleItemSku || singleItemName) && (
+                        <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 text-[11px] min-w-0">
+                          <AttentionSkuLink
+                            sku={singleItemSku}
+                            ebayListingId={singleItemListingId}
+                          />
+                          {singleItemName && (
+                            <span className="text-slate-300 font-medium break-words">
+                              {singleItemName}
+                            </span>
+                          )}
+                        </div>
+                      )}
+                      {(ev.summary || item.rule === 'unmatched_ebay_order') && (
+                        <p className="text-[11px] text-slate-300 leading-snug break-words">
+                          {ev.summary || 'eBay shows this order was paid, but no matching sale is recorded in your Outpost Sales Log yet.'}
+                        </p>
+                      )}
                     </div>
                   </div>
 
                   {/* Actions */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    {item.item_id && !isGrouped && !isFuzzy && (
+                  <div className="flex flex-wrap items-center gap-1 shrink-0 max-w-full">
+                    {isSingleItem && (
                       <button
                         type="button"
                         onClick={() => {
@@ -645,7 +679,7 @@ export function AttentionView({ onNavigate }) {
                             handleOpenItem(item.item_id, item.sku);
                           }
                         }}
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 flex items-center gap-1 cursor-pointer"
+                        className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 flex items-center gap-1 cursor-pointer"
                       >
                         <ExternalLink className="w-3 h-3" /> Open Item
                       </button>
@@ -655,7 +689,7 @@ export function AttentionView({ onNavigate }) {
                         href={ev.fb_listing_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border border-sky-500/35 flex items-center gap-1"
+                        className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-sky-500/15 hover:bg-sky-500/25 text-sky-200 border border-sky-500/35 flex items-center gap-1"
                       >
                         <ExternalLink className="w-3 h-3" /> Open FB Post
                       </a>
@@ -665,7 +699,7 @@ export function AttentionView({ onNavigate }) {
                         href={ev.ebay_url}
                         target="_blank"
                         rel="noopener noreferrer"
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/35 flex items-center gap-1"
+                        className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-rose-500/15 hover:bg-rose-500/25 text-rose-200 border border-rose-500/35 flex items-center gap-1"
                       >
                         <ExternalLink className="w-3 h-3" /> Review eBay Listing
                       </a>
@@ -679,7 +713,7 @@ export function AttentionView({ onNavigate }) {
                           item_name: ev.item_name || item.title,
                           suggested_price: ev.deep_link.suggested_price
                         })}
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/35 flex items-center gap-1 cursor-pointer"
+                        className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/35 flex items-center gap-1 cursor-pointer"
                       >
                         <CheckCircle2 className="w-3 h-3" /> Review price change
                       </button>
@@ -704,7 +738,7 @@ export function AttentionView({ onNavigate }) {
                             setCheckingPhotosBatch(false);
                           }
                         }}
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                        className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 flex items-center gap-1 disabled:opacity-50 cursor-pointer"
                       >
                         {checkingPhotosBatch ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
                         Check Photo Health (Max 10)
@@ -714,7 +748,7 @@ export function AttentionView({ onNavigate }) {
                       <button
                         type="button"
                         onClick={(e) => openMigrateModal(item, e.currentTarget)}
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 flex items-center gap-1 cursor-pointer"
+                        className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 flex items-center gap-1 cursor-pointer"
                       >
                         <ExternalLink className="w-3 h-3" /> Migrate to Inventory API
                       </button>
@@ -739,7 +773,7 @@ export function AttentionView({ onNavigate }) {
                             setRefreshingComps(false);
                           }
                         }}
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+                        className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 flex items-center gap-1 disabled:opacity-50 cursor-pointer"
                       >
                         {refreshingComps ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
                         Refresh market comps
@@ -749,7 +783,7 @@ export function AttentionView({ onNavigate }) {
                       <button
                         type="button"
                         onClick={() => setReconcileOpen(true)}
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/35 flex items-center gap-1 cursor-pointer"
+                        className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/35 flex items-center gap-1 cursor-pointer"
                       >
                         <GitCompare className="w-3 h-3" /> Review Diff
                       </button>
@@ -761,7 +795,7 @@ export function AttentionView({ onNavigate }) {
                           fixOrderTriggerRef.current = e.currentTarget;
                           setFixOrderTarget(item);
                         }}
-                        className="px-3 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer shadow-sm"
+                        className="px-2.5 py-1 rounded-md text-[11px] leading-tight font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer shadow-sm"
                       >
                         <Wrench className="w-3 h-3" /> Fix: Record / Link Sale
                       </button>
@@ -770,7 +804,7 @@ export function AttentionView({ onNavigate }) {
                       <button
                         type="button"
                         onClick={() => onNavigate?.(`sales?tab=${ev.tab}`)}
-                        className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold flex items-center gap-1 cursor-pointer border ${
+                        className={`px-2 py-1 rounded-md text-[11px] leading-tight font-semibold flex items-center gap-1 cursor-pointer border ${
                           item.rule === 'unmatched_ebay_order'
                             ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
                             : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-500/35'
@@ -783,7 +817,7 @@ export function AttentionView({ onNavigate }) {
                       <button
                         type="button"
                         onClick={() => handleBulkEditDeepLink(ev.items)}
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/35 flex items-center gap-1 cursor-pointer"
+                        className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/35 flex items-center gap-1 cursor-pointer"
                       >
                         <Layers className="w-3 h-3" /> Bulk Edit
                       </button>
@@ -793,21 +827,21 @@ export function AttentionView({ onNavigate }) {
                         <button
                           type="button"
                           onClick={(e) => openDismissModal(item, e.currentTarget)}
-                          className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1 cursor-pointer"
+                          className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1 cursor-pointer"
                         >
                           <EyeOff className="w-3 h-3" /> Dismiss
                         </button>
                         <button
                           type="button"
                           onClick={() => handleSnooze(item, 7)}
-                          className="px-2 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-amber-200 border border-slate-700 cursor-pointer"
+                          className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-slate-800 hover:bg-slate-700 text-amber-200 border border-slate-700 cursor-pointer"
                         >
                           Snooze 7d
                         </button>
                         <button
                           type="button"
                           onClick={() => handleSnooze(item, 30)}
-                          className="px-2 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-amber-200 border border-slate-700 cursor-pointer"
+                          className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-slate-800 hover:bg-slate-700 text-amber-200 border border-slate-700 cursor-pointer"
                         >
                           Snooze 30d
                         </button>
@@ -817,7 +851,7 @@ export function AttentionView({ onNavigate }) {
                       <button
                         type="button"
                         onClick={() => handleReopen(item)}
-                        className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 flex items-center gap-1 cursor-pointer"
+                        className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 flex items-center gap-1 cursor-pointer"
                       >
                         <RotateCcw className="w-3 h-3" /> Reopen
                       </button>
@@ -825,44 +859,35 @@ export function AttentionView({ onNavigate }) {
                   </div>
                 </div>
 
-                {/* Evidence Key-Value Grid */}
+                {/* Compact Inline Evidence Chips */}
                 {evidenceEntries.length > 0 && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 p-2.5 rounded-xl bg-slate-950/60 border border-slate-800/80 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     {evidenceEntries.map(entry => (
-                      <div key={entry.label} className="min-w-0">
-                        <span className="text-slate-400 uppercase text-[9.5px] font-semibold block">{entry.label}</span>
-                        <span className="text-slate-100 font-mono break-words">{entry.value}</span>
-                      </div>
+                      <span
+                        key={entry.key}
+                        className="inline-flex items-baseline gap-1 px-1.5 py-0.5 rounded bg-slate-950/60 border border-slate-800/80 text-[10.5px] max-w-full"
+                      >
+                        <span className="text-slate-400 uppercase text-[9.5px] font-semibold shrink-0">{entry.label}:</span>
+                        <span className="text-slate-100 font-mono break-all sm:break-words">{entry.value}</span>
+                      </span>
                     ))}
                   </div>
                 )}
 
                 {ev.safeguard && (
-                  <p className="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/25 rounded-lg px-2.5 py-1.5">
+                  <p className="text-[10.5px] text-amber-200 bg-amber-500/10 border border-amber-500/25 rounded-md px-2 py-1 leading-snug">
                     {ev.safeguard}
                   </p>
                 )}
 
-                {ev.clears_when && (
-                  <p className="text-[11px] text-slate-300">
-                    {/^clears\b/i.test(String(ev.clears_when).trim()) ? (
-                      ev.clears_when
-                    ) : (
-                      <>
-                        <strong className="text-slate-200">Clears when:</strong> {ev.clears_when}
-                      </>
-                    )}
-                  </p>
-                )}
-
                 {item.status === 'dismissed' && item.dismissed_reason && (
-                  <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-700 text-[11px] text-slate-200">
+                  <div className="px-2 py-1.5 rounded-md bg-slate-950/70 border border-slate-700 text-[11px] text-slate-200">
                     <strong>Dismissed ({item.dismissed_by || 'unknown'}):</strong> {item.dismissed_reason}
                   </div>
                 )}
 
                 {item.status === 'resolved' && item.resolution_evidence && (
-                  <div className="p-2.5 rounded-lg bg-emerald-950/30 border border-emerald-500/30 text-[11px] text-emerald-100">
+                  <div className="px-2 py-1.5 rounded-md bg-emerald-950/30 border border-emerald-500/30 text-[11px] text-emerald-100">
                     <strong>Resolved {formatEasternDateTime(item.resolved_at)}:</strong>{' '}
                     {item.resolution_evidence.cleared_reason || 'Condition cleared.'}
                   </div>
@@ -870,38 +895,82 @@ export function AttentionView({ onNavigate }) {
 
                 {/* Side-by-Side Fuzzy Duplicate Candidate Comparison */}
                 {isFuzzy && (
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                     {ev.pair.map((p, idx) => (
-                      <div key={p.item_id || idx} className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1 text-[11px] min-w-0">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-mono font-bold text-amber-300">{p.sku || p.item_id}</span>
-                          <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-200 text-[10px]">{p.status}</span>
+                      <div key={p.item_id || idx} className="p-2 rounded-lg bg-slate-950/70 border border-slate-800 flex items-start gap-2 text-[11px] min-w-0">
+                        <AttentionItemThumbnail
+                          src={p.image_url || null}
+                          alt={p.item_name || p.sku || 'Candidate item'}
+                          size="sm"
+                        />
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center justify-between gap-1.5">
+                            <AttentionSkuLink
+                              sku={p.sku}
+                              fallbackId={p.item_id}
+                              ebayListingId={p.ebay_listing_id}
+                            />
+                            <span className="px-1.5 py-0 rounded bg-slate-800 text-slate-200 text-[9.5px] leading-4">{p.status}</span>
+                          </div>
+                          <div className="text-white font-semibold break-words leading-snug">{p.item_name}</div>
+                          <div className="text-slate-300 font-mono text-[10.5px] break-words">
+                            Auth: {p.authenticator || 'None'} | Cert: {p.cert_number || 'None'} | Price: {p.current_list_price != null ? fmtCurrency(p.current_list_price) : '--'}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenItem(p.item_id, p.sku)}
+                            className="text-cyan-300 hover:text-cyan-200 text-[10.5px] font-semibold underline cursor-pointer"
+                          >
+                            Open Item
+                          </button>
                         </div>
-                        <div className="text-white font-semibold break-words">{p.item_name}</div>
-                        <div className="text-slate-300 font-mono">
-                          Auth: {p.authenticator || 'None'} | Cert: {p.cert_number || 'None'} | Price: {p.current_list_price != null ? fmtCurrency(p.current_list_price) : '--'}
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => handleOpenItem(p.item_id, p.sku)}
-                          className="text-cyan-300 hover:text-cyan-200 text-[11px] font-semibold underline cursor-pointer"
-                        >
-                          Open Item
-                        </button>
                       </div>
                     ))}
                   </div>
                 )}
 
-                {/* Expandable Grouped Item Rows */}
+                {/* Compact Single-Row Footer (Clears when + Grouped Toggle) */}
+                {(ev.clears_when || isGrouped) && (
+                  <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 pt-0.5 text-[11px]">
+                    {ev.clears_when ? (
+                      <p className="text-slate-400 leading-snug min-w-0 flex-1 break-words">
+                        {/^clears\b/i.test(String(ev.clears_when).trim()) ? (
+                          ev.clears_when
+                        ) : (
+                          <>
+                            <strong className="text-slate-300">Clears when:</strong> {ev.clears_when}
+                          </>
+                        )}
+                      </p>
+                    ) : <span />}
+                    {isGrouped && (
+                      <button
+                        type="button"
+                        onClick={() => toggleExpand(item.id)}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 cursor-pointer shrink-0 whitespace-nowrap"
+                      >
+                        {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                        <span>{isExpanded ? 'Hide' : 'Show'} {ev.items.length} affected item(s)</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {/* Grouped Item Preview Chips (collapsed) & Table (expanded) */}
                 {isGrouped && (
-                  <div className="space-y-2">
+                  <div className="space-y-1.5">
                     {!isExpanded && ev.items.length > 0 && (
-                      <div className="text-[11px] text-slate-300 flex flex-wrap gap-x-2 gap-y-1">
+                      <div className="text-[10.5px] text-slate-300 flex flex-wrap gap-1">
                         {ev.items.slice(0, 5).map(row => (
-                          <span key={row.item_id} className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-slate-950/70 border border-slate-800 max-w-full">
-                            {row.sku && <span className="font-mono text-amber-300 whitespace-nowrap">{row.sku}</span>}
-                            <span className="truncate max-w-[200px] text-slate-200">{row.item_name || 'Untitled'}</span>
+                          <span key={row.item_id} className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-950/70 border border-slate-800 max-w-full">
+                            {row.sku && (
+                              <AttentionSkuLink
+                                sku={row.sku}
+                                ebayListingId={row.ebay_listing_id}
+                                className="text-[10.5px]"
+                              />
+                            )}
+                            <span className="truncate max-w-[180px] text-slate-200">{row.item_name || 'Untitled'}</span>
                           </span>
                         ))}
                         {ev.items.length > 5 && (
@@ -909,46 +978,53 @@ export function AttentionView({ onNavigate }) {
                         )}
                       </div>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => toggleExpand(item.id)}
-                      className="flex items-center gap-1.5 text-xs font-semibold text-cyan-300 hover:text-cyan-200 cursor-pointer"
-                    >
-                      {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-                      <span>{isExpanded ? 'Hide' : 'Show'} {ev.items.length} affected item(s)</span>
-                    </button>
                     {isExpanded && (
-                      <div className="overflow-x-auto rounded-xl border border-slate-800 bg-slate-950/70">
+                      <div className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950/70">
                         <table className="w-full text-left text-[11px]">
                           <thead className="bg-slate-900/90 text-slate-300 uppercase text-[10px]">
                             <tr>
-                              <th className="py-2 px-3">SKU</th>
-                              <th className="py-2 px-3">Item</th>
+                              <th className="py-1.5 px-2.5">SKU</th>
+                              <th className="py-1.5 px-2.5">Item</th>
                               {ev.items[0]?.days_listed !== undefined && (
                                 <>
-                                  <th className="py-2 px-3">Days Listed</th>
-                                  <th className="py-2 px-3">Price</th>
-                                  <th className="py-2 px-3">Floor</th>
-                                  <th className="py-2 px-3">30d Views</th>
+                                  <th className="py-1.5 px-2.5 whitespace-nowrap">Days Listed</th>
+                                  <th className="py-1.5 px-2.5">Price</th>
+                                  <th className="py-1.5 px-2.5">Floor</th>
+                                  <th className="py-1.5 px-2.5 whitespace-nowrap">30d Views</th>
                                 </>
                               )}
-                              <th className="py-2 px-3 text-right">Action</th>
+                              <th className="py-1.5 px-2.5 text-right">Action</th>
                             </tr>
                           </thead>
                           <tbody className="divide-y divide-slate-800/70">
                             {ev.items.map(row => (
                               <tr key={row.item_id} className="hover:bg-slate-900/50">
-                                <td className="py-2 px-3 font-mono text-amber-300 whitespace-nowrap">{row.sku || row.item_id}</td>
-                                <td className="py-2 px-3 text-slate-100 max-w-[260px] truncate">{row.item_name || 'Untitled'}</td>
+                                <td className="py-1.5 px-2.5 whitespace-nowrap">
+                                  <AttentionSkuLink
+                                    sku={row.sku}
+                                    fallbackId={row.item_id}
+                                    ebayListingId={row.ebay_listing_id}
+                                  />
+                                </td>
+                                <td className="py-1.5 px-2.5 text-slate-100 max-w-[300px]">
+                                  <div className="flex items-center gap-2 min-w-0">
+                                    <AttentionItemThumbnail
+                                      src={row.image_url || row.primary_url || null}
+                                      alt={row.item_name || row.sku || 'Item'}
+                                      size="sm"
+                                    />
+                                    <span className="truncate">{row.item_name || 'Untitled'}</span>
+                                  </div>
+                                </td>
                                 {ev.items[0]?.days_listed !== undefined && (
                                   <>
-                                    <td className="py-2 px-3 font-mono text-slate-200 whitespace-nowrap">{row.days_listed}d</td>
-                                    <td className="py-2 px-3 font-mono text-slate-200 whitespace-nowrap">{row.price != null ? fmtCurrency(row.price) : '--'}</td>
-                                    <td className="py-2 px-3 font-mono text-slate-200 whitespace-nowrap">{row.floor != null ? fmtCurrency(row.floor) : '--'}</td>
-                                    <td className="py-2 px-3 font-mono text-slate-200 whitespace-nowrap">{row.views_30d != null ? row.views_30d : '--'}</td>
+                                    <td className="py-1.5 px-2.5 font-mono text-slate-200 whitespace-nowrap">{row.days_listed}d</td>
+                                    <td className="py-1.5 px-2.5 font-mono text-slate-200 whitespace-nowrap">{row.price != null ? fmtCurrency(row.price) : '--'}</td>
+                                    <td className="py-1.5 px-2.5 font-mono text-slate-200 whitespace-nowrap">{row.floor != null ? fmtCurrency(row.floor) : '--'}</td>
+                                    <td className="py-1.5 px-2.5 font-mono text-slate-200 whitespace-nowrap">{row.views_30d != null ? row.views_30d : '--'}</td>
                                   </>
                                 )}
-                                <td className="py-2 px-3 text-right whitespace-nowrap">
+                                <td className="py-1.5 px-2.5 text-right whitespace-nowrap">
                                   <button
                                     type="button"
                                     onClick={() => handleOpenItem(row.item_id, row.sku)}

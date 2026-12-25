@@ -3,6 +3,19 @@ import { Bell, BellRing, Check, TrendingUp, TrendingDown, RefreshCw, AlertCircle
 import { apiFetch } from '../../utils/auctionApi';
 import { useInventory } from '../../context/InventoryContext';
 
+function isVisibleMarketAlert(alert) {
+  if (!alert || typeof alert !== 'object') return false;
+  if (String(alert.alert_type || '').trim().toUpperCase() === 'PENDING_SALE_MATCH') return false;
+  const oldVal = Number(alert.old_value);
+  const newVal = Number(alert.new_value);
+  const pct = Number(alert.percentage_change);
+  if (!Number.isFinite(oldVal) || !Number.isFinite(newVal) || !Number.isFinite(pct)) return false;
+  if (oldVal <= 0 || newVal <= 0) return false;
+  if (Math.abs(pct) < 0.01) return false;
+  if (Math.abs(newVal - oldVal) < 0.01) return false;
+  return true;
+}
+
 export function MarketAlertsPanel() {
   const [alerts, setAlerts] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -28,7 +41,7 @@ export function MarketAlertsPanel() {
     try {
       const data = await apiFetch('/api/market-alerts');
       if (reqId === fetchRequestIdRef.current && data?.alerts) {
-        setAlerts(data.alerts);
+        setAlerts(data.alerts.filter(isVisibleMarketAlert));
       }
     } catch (err) {
       if (reqId === fetchRequestIdRef.current) {
@@ -73,6 +86,8 @@ export function MarketAlertsPanel() {
     }
   };
 
+  const visibleAlerts = useMemo(() => alerts.filter(isVisibleMarketAlert), [alerts]);
+
   if (loading) return (
     <div className="glass-card-light rounded-2xl p-6 border border-slate-700/50 flex items-center justify-center min-h-[200px]">
       <RefreshCw className="w-6 h-6 text-slate-500 animate-spin" />
@@ -85,7 +100,7 @@ export function MarketAlertsPanel() {
         <div className="flex items-center gap-2.5">
           <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 font-black relative">
             <Bell className="w-4 h-4" />
-            {alerts.length > 0 && (
+            {visibleAlerts.length > 0 && (
               <span className="absolute -top-1 -right-1 w-2.5 h-2.5 bg-red-500 rounded-full animate-pulse border border-slate-900"></span>
             )}
           </div>
@@ -125,14 +140,14 @@ export function MarketAlertsPanel() {
           </div>
         )}
 
-        {alerts.length === 0 && healthAlerts.length === 0 ? (
+        {visibleAlerts.length === 0 && healthAlerts.length === 0 ? (
           <div className="h-full flex flex-col items-center justify-center text-center text-slate-500 py-8">
             <BellRing className="w-8 h-8 text-slate-700 mb-3" />
             <p className="text-sm font-semibold text-slate-400">No new alerts</p>
             <p className="text-[11px]">Your inventory pricing is aligned with recent comps.</p>
           </div>
         ) : (
-          alerts.map(alert => (
+          visibleAlerts.map(alert => (
             <div key={alert.id} className="p-3 bg-slate-900/80 rounded-xl border border-slate-800 flex flex-col gap-2 relative group hover:border-amber-500/30 transition-colors">
               <div className="flex justify-between items-start gap-2">
                 <div className="flex items-start gap-2 flex-1 min-w-0">

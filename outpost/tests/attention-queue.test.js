@@ -50,7 +50,7 @@ function createMockDb(seed = {}) {
     if (/^SELECT \* FROM auction_items WHERE id = \? AND user_id = \?$/i.test(q)) {
       return { results: tables.auction_items.filter(r => r.id === binds[0] && r.user_id === binds[1]).map(r => ({ ...r })) };
     }
-    if (/^SELECT id, sku, item_name, ebay_listing_id, status, listing_status(?:, image_url, attributes)? FROM auction_items WHERE user_id = \?$/i.test(q)) {
+    if (/^SELECT id, sku, item_name, ebay_listing_id, status, listing_status(?:, image_url, attributes(?:, current_list_price)?)? FROM auction_items WHERE user_id = \?$/i.test(q)) {
       return { results: tables.auction_items.filter(r => r.user_id === binds[0]).map(r => ({ ...r })) };
     }
     if (/^SELECT \* FROM auction_sales WHERE user_id = \?$/i.test(q)) {

@@ -2,6 +2,118 @@ import { requireAuth, withAuth, ok, err } from '../utils/guard.js';
 import { round2 } from '../utils/auction.js';
 import { buildNonVinePnlStatements, formatNonVinePnlSummary } from '../utils/nonVinePnl.js';
 import { readPipelineFreshness } from '../utils/syncLogger.js';
+import { normalizeAuthenticatorForSnapshot } from '../utils/syncSnapshot.js';
+
+const UNCATEGORIZED_LABEL = 'Uncategorized';
+const UNCERTIFIED_LABEL = 'Uncertified / Raw';
+
+/**
+ * Canonicalizes authenticator labels so NULL, empty, Raw, None, Uncertified,
+ * JSA, and James Spence variants collapse into a single dashboard bucket.
+ */
+export function canonicalizeDashboardAuthenticator(raw) {
+  if (raw === null || raw === undefined) return UNCERTIFIED_LABEL;
+  const cleaned = String(raw).replace(/#.*$/, '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return UNCERTIFIED_LABEL;
+  const lower = cleaned.toLowerCase();
+  if (
+    lower === 'none' ||
+    lower === 'raw' ||
+    lower === 'n/a' ||
+    lower === 'na' ||
+    lower === 'uncertified' ||
+    lower === 'unauthenticated' ||
+    lower === 'uncertified / raw' ||
+    lower === 'uncertified/raw' ||
+    lower === 'raw / uncertified' ||
+    lower === 'none / unauthenticated' ||
+    lower === 'none/unauthenticated'
+  ) {
+    return UNCERTIFIED_LABEL;
+  }
+  return normalizeAuthenticatorForSnapshot(cleaned) || cleaned;
+}
+
+export function aggregateDashboardAuthenticators(rows = []) {
+  const map = new Map();
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    const key = canonicalizeDashboardAuthenticator(r?.authenticator);
+    const existing = map.get(key) || { authenticator: key, count: 0, capital_tied_up: 0 };
+    existing.count += Number(r?.count || 0);
+    existing.capital_tied_up = round2(existing.capital_tied_up + (Number(r?.capital_tied_up) || 0));
+    map.set(key, existing);
+  }
+  return Array.from(map.values()).sort((a, b) => (b.count - a.count) || (b.capital_tied_up - a.capital_tied_up));
+}
+
+export function aggregateDashboardAttributionAuth(rows = []) {
+  const map = new Map();
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    const key = canonicalizeDashboardAuthenticator(r?.label);
+    const ic = Number(r?.item_count) || 0;
+    const sc = Number(r?.sold_count) || 0;
+    const np = Number(r?.net_profit) || 0;
+    const cost = Number(r?.sold_cost) || 0;
+    const days = Number(r?.avg_days_to_sell) || 0;
+    const existing = map.get(key) || {
+      label: key,
+      item_count: 0,
+      sold_count: 0,
+      net_profit: 0,
+      sold_cost: 0,
+      _weighted_days: 0
+    };
+    existing.item_count += ic;
+    existing.sold_count += sc;
+    existing.net_profit = round2(existing.net_profit + np);
+    existing.sold_cost = round2(existing.sold_cost + cost);
+    existing._weighted_days += days * sc;
+    map.set(key, existing);
+  }
+  return Array.from(map.values())
+    .map(e => ({
+      label: e.label,
+      item_count: e.item_count,
+      sold_count: e.sold_count,
+      sell_through_rate: e.item_count > 0 ? round2((e.sold_count / e.item_count) * 100) : 0,
+      net_profit: e.net_profit,
+      blended_roi: e.sold_cost > 0 ? e.net_profit / e.sold_cost : 0,
+      avg_days_to_sell: e.sold_count > 0 ? Math.round((e._weighted_days / e.sold_count) * 10) / 10 : 0
+    }))
+    .sort((a, b) => (b.net_profit - a.net_profit) || (b.item_count - a.item_count));
+}
+
+/**
+ * Normalizes blank/null category names, merges duplicates, and excludes
+ * blank-name $0.00 buckets (and $0.00 inactive-only buckets).
+ */
+export function normalizeDashboardCategories(rows = []) {
+  const map = new Map();
+  for (const r of (Array.isArray(rows) ? rows : [])) {
+    const rawCat = String(r?.category || '').trim();
+    const label = rawCat || UNCATEGORIZED_LABEL;
+    const existing = map.get(label) || {
+      category: label,
+      item_count: 0,
+      active_count: 0,
+      capital_tied_up: 0,
+      sold_count: 0
+    };
+    existing.item_count += Number(r?.item_count || 0);
+    existing.active_count += Number(r?.active_count || 0);
+    existing.capital_tied_up = round2(existing.capital_tied_up + (Number(r?.capital_tied_up) || 0));
+    existing.sold_count += Number(r?.sold_count || 0);
+    map.set(label, existing);
+  }
+  return Array.from(map.values())
+    .filter(c => {
+      const cap = round2(c.capital_tied_up);
+      if (c.category === UNCATEGORIZED_LABEL && cap <= 0) return false;
+      if (cap <= 0 && c.active_count === 0) return false;
+      return true;
+    })
+    .sort((a, b) => (b.capital_tied_up - a.capital_tied_up) || (b.item_count - a.item_count));
+}
 
 /**
  * GET /api/dashboard
@@ -80,25 +192,26 @@ export async function onRequestGet(context) {
       // 4. Category Breakdown (Active + All)
       db.prepare(`
         SELECT
-          category,
+          COALESCE(NULLIF(TRIM(category), ''), 'Uncategorized') as category,
           COUNT(*) as item_count,
+          SUM(CASE WHEN status IN ('Available', 'Listed') THEN 1 ELSE 0 END) as active_count,
           SUM(CASE WHEN status IN ('Available', 'Listed') THEN true_total_cost ELSE 0 END) as capital_tied_up,
           SUM(CASE WHEN status = 'Sold' THEN 1 ELSE 0 END) as sold_count
         FROM auction_items
         WHERE user_id = ? AND status != 'Returned'
-        GROUP BY category
+        GROUP BY COALESCE(NULLIF(TRIM(category), ''), 'Uncategorized')
         ORDER BY capital_tied_up DESC, item_count DESC
       `).bind(userId),
 
-      // 5. Authenticator Breakdown
+      // 5. Authenticator Breakdown (canonicalized further in JS)
       db.prepare(`
         SELECT
-          COALESCE(NULLIF(authenticator, ''), 'Uncertified / Raw') as authenticator,
+          COALESCE(NULLIF(TRIM(authenticator), ''), 'Uncertified / Raw') as authenticator,
           COUNT(*) as count,
           SUM(CASE WHEN status IN ('Available', 'Listed') THEN true_total_cost ELSE 0 END) as capital_tied_up
         FROM auction_items
         WHERE user_id = ? AND status != 'Returned'
-        GROUP BY authenticator
+        GROUP BY COALESCE(NULLIF(TRIM(authenticator), ''), 'Uncertified / Raw')
         ORDER BY count DESC
       `).bind(userId),
 
@@ -171,16 +284,17 @@ export async function onRequestGet(context) {
         LIMIT 5
       `).bind(userId),
 
-      // 10. Aging Decay Summary for Actively Listed Items
+      // 10. Aging Decay Summary for Actively Listed Items (aligned with reprice-candidates)
       db.prepare(`
         SELECT
-          SUM(CASE WHEN status = 'Listed' AND (julianday('now') - julianday(COALESCE(date_listed, created_at))) <= 30 THEN 1 ELSE 0 END) as fresh_count,
-          SUM(CASE WHEN status = 'Listed' AND (julianday('now') - julianday(COALESCE(date_listed, created_at))) > 30 AND (julianday('now') - julianday(COALESCE(date_listed, created_at))) <= 60 THEN 1 ELSE 0 END) as decay_10_count,
-          SUM(CASE WHEN status = 'Listed' AND (julianday('now') - julianday(COALESCE(date_listed, created_at))) > 60 AND (julianday('now') - julianday(COALESCE(date_listed, created_at))) <= 90 THEN 1 ELSE 0 END) as decay_20_count,
-          SUM(CASE WHEN status = 'Listed' AND (julianday('now') - julianday(COALESCE(date_listed, created_at))) > 90 THEN 1 ELSE 0 END) as liquidation_count,
-          SUM(CASE WHEN status = 'Listed' AND reprice_locked = 1 THEN 1 ELSE 0 END) as locked_count
+          SUM(CASE WHEN (julianday('now') - julianday(COALESCE(NULLIF(TRIM(date_listed), ''), created_at))) <= 30 THEN 1 ELSE 0 END) as fresh_count,
+          SUM(CASE WHEN (julianday('now') - julianday(COALESCE(NULLIF(TRIM(date_listed), ''), created_at))) > 30 AND (julianday('now') - julianday(COALESCE(NULLIF(TRIM(date_listed), ''), created_at))) <= 60 THEN 1 ELSE 0 END) as decay_10_count,
+          SUM(CASE WHEN (julianday('now') - julianday(COALESCE(NULLIF(TRIM(date_listed), ''), created_at))) > 60 AND (julianday('now') - julianday(COALESCE(NULLIF(TRIM(date_listed), ''), created_at))) <= 90 THEN 1 ELSE 0 END) as decay_20_count,
+          SUM(CASE WHEN (julianday('now') - julianday(COALESCE(NULLIF(TRIM(date_listed), ''), created_at))) > 90 THEN 1 ELSE 0 END) as liquidation_count,
+          SUM(CASE WHEN reprice_locked = 1 THEN 1 ELSE 0 END) as locked_count,
+          SUM(CASE WHEN reprice_locked = 1 AND (julianday('now') - julianday(COALESCE(NULLIF(TRIM(date_listed), ''), created_at))) > 30 THEN 1 ELSE 0 END) as locked_aged_count
         FROM auction_items
-        WHERE user_id = ?
+        WHERE user_id = ? AND status = 'Listed' AND bundle_parent_id IS NULL
       `).bind(userId),
 
       // 11. Stagnant Listed Items (top 5 oldest active listings needing attention)
@@ -289,10 +403,13 @@ export async function onRequestGet(context) {
     const totalNetProfit = salesStats?.total_net_profit || 0;
     const blendedRoi = totalSoldCost > 0 ? (totalNetProfit / totalSoldCost) : 0;
 
+    const freshCount = Number(agingRow?.fresh_count) || 0;
     const decay10 = Number(agingRow?.decay_10_count) || 0;
     const decay20 = Number(agingRow?.decay_20_count) || 0;
     const liquidation = Number(agingRow?.liquidation_count) || 0;
+    const lockedAged = Number(agingRow?.locked_aged_count) || 0;
     const agingCandidatesCount = decay10 + decay20 + liquidation;
+    const totalListedAged = freshCount + agingCandidatesCount;
 
     const availableCapital = Number(invStats?.available_capital) || 0;
     const listedCapital = Number(invStats?.listed_capital) || 0;
@@ -368,12 +485,16 @@ export async function onRequestGet(context) {
         total_capital_invested: invStats?.total_capital_invested || 0
       },
       aging_summary: {
-        fresh_count: Number(agingRow?.fresh_count) || 0,
+        fresh_count: freshCount,
         decay_10_count: decay10,
         decay_20_count: decay20,
         liquidation_count: liquidation,
         locked_count: Number(agingRow?.locked_count) || 0,
-        aging_candidates_count: agingCandidatesCount
+        locked_aged_count: lockedAged,
+        aging_candidates_count: agingCandidatesCount,
+        review_count: agingCandidatesCount,
+        unlocked_review_count: Math.max(0, agingCandidatesCount - lockedAged),
+        total_listed_aged: totalListedAged
       },
       stagnant_listings: stagnantListingsRes?.results || [],
       unlisted_queue: unlistedQueueRes?.results || [],
@@ -389,8 +510,8 @@ export async function onRequestGet(context) {
         blended_roi: blendedRoi,
         avg_days_to_sell: Math.round((salesStats?.avg_days_to_sell || 0) * 10) / 10
       },
-      categories: categoryRes?.results || [],
-      authenticators: authenticatorRes?.results || [],
+      categories: normalizeDashboardCategories(categoryRes?.results || []),
+      authenticators: aggregateDashboardAuthenticators(authenticatorRes?.results || []),
       platforms: platformSalesRes?.results || [],
       monthly_trend: monthlyTrendRes?.results || [],
       recent_sales: recentSalesRes?.results || [],
@@ -428,21 +549,7 @@ export async function onRequestGet(context) {
             avg_days_to_sell: Math.round((Number(r.avg_days_to_sell) || 0) * 10) / 10
           };
         }),
-        by_authenticator: (attrAuthRes?.results || []).map(r => {
-          const ic = Number(r.item_count) || 0;
-          const sc = Number(r.sold_count) || 0;
-          const np = round2(r.net_profit);
-          const cost = round2(r.sold_cost);
-          return {
-            label: r.label,
-            item_count: ic,
-            sold_count: sc,
-            sell_through_rate: ic > 0 ? round2((sc / ic) * 100) : 0,
-            net_profit: np,
-            blended_roi: cost > 0 ? np / cost : 0,
-            avg_days_to_sell: Math.round((Number(r.avg_days_to_sell) || 0) * 10) / 10
-          };
-        }),
+        by_authenticator: aggregateDashboardAttributionAuth(attrAuthRes?.results || []),
         by_source_vendor: (attrVendorRes?.results || []).map(r => {
           const ic = Number(r.item_count) || 0;
           const sc = Number(r.sold_count) || 0;

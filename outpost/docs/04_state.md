@@ -960,3 +960,35 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - Unauth `GET https://techtrekgt.com/outpost/api/ebay/reconcile-runs/latest?run_id=rec_test` -> `401`.
   - `GET https://techtrekgt.com/outpost/` -> `200`.
 - **Failure log**: Appended two root-cause entries to `docs/agent-failures.md`.
+
+## MUSE Audit Tranche 2 State (#5, #6, #7, #8, #10, #13, #14) [ACTION ID: AUDIT-T2]
+
+- **Zero D1 schema migrations / zero new routes**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **New pure shared helpers**: `src/utils/orderFormatting.js`, `src/utils/taxLedgerMath.js`, and `src/utils/imageFallback.js` (isolating client-safe formatting, footing, and fallback logic from Worker modules).
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`256 files syntax-checked, 0 errors`).
+  - `npm test`: PASS (`1,282 / 1,282` passing across `250` suites, `0` failures, `0` skipped, including `tests/audit-tranche-2-regressions.test.js`).
+  - `npm run build`: PASS (SSR `3.53s` / client `5.18s` standalone, `5.16s` deploy).
+  - `npx wrangler deploy --dry-run`: PASS (`2793.20 KiB / gzip: 597.85 KiB`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`1991fb6c-fc66-4ada-bfd4-7570eebcd2cf`**, superseding `fddae447-30ac-4e68-b165-71819ba478b5`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**:
+  - `GET https://techtrekgt.com/outpost/api/v1/version` -> `200` (`api_version: "1"`, `status: "ok"`).
+  - `GET https://techtrekgt.com/outpost/` -> `200` (SPA root `<div id="root"></div>` present).
+  - Unauth `GET https://techtrekgt.com/outpost/api/v1/dashboard` -> `401`.
+  - Unauth `GET https://techtrekgt.com/outpost/api/v1/market-alerts` -> `401`.
+  - Unauth `GET https://techtrekgt.com/outpost/api/v1/reports/tax?year=2026` -> `401`.
+- **Plan cleanup & failure log**: Deleted `docs/_plans/outpost-audit-tranche-2.md`; appended 7 one-line root-cause entries to `docs/agent-failures.md` for `#5`, `#6`, `#7`, `#8`, `#10`, `#13`, and `#14`.
+
+## MUSE Stage 2 HOLD Closure State (#5b, #7b, #14b) [ACTION ID: AUDIT-T2-HOLD]
+
+- **Zero D1 schema migrations / zero new routes**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`256 files syntax-checked, 0 errors`).
+  - `npm test`: PASS (`1,284 / 1,284` passing across `250` suites, `0` failures, `0` skipped, including updated `tests/attention-queue.test.js` mock regex for `current_list_price` and new `#5b`/`#7b`/`#14b` cases in `tests/audit-tranche-2-regressions.test.js`).
+  - `npm run build`: PASS (client `11.91s` standalone, `12.10s` deploy).
+  - `npx wrangler deploy --dry-run`: PASS (`2795.74 KiB / gzip: 598.66 KiB`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`dd5d9115-e6ba-4c86-a330-947d0d936979`**, superseding `1991fb6c-fc66-4ada-bfd4-7570eebcd2cf`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**:
+  - `GET https://techtrekgt.com/outpost/api/v1/version` -> `200` (`api_version: "1"`, `status: "ok"`).
+  - Unauth `GET https://techtrekgt.com/outpost/api/v1/attention` -> `401`.
+- **Failure log**: Appended two one-line entries to `docs/agent-failures.md` for `#5b` and `#7b`.

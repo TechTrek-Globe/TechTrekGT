@@ -328,13 +328,13 @@ export function buildLiveEbayDiffFields(snapshot, currentState = {}) {
  * Normalizes Gateway /api/ebay/comps output into summary metrics and samples
  * for the Live Comps & Margin drawer.
  */
-import { filterCompOutliers } from '../../functions/utils/pricingComps.js';
+import { filterCompOutliers, dedupeCompEntries } from '../../functions/utils/pricingComps.js';
 
 export function computeCompsSummary(data) {
   if (!data || typeof data !== 'object') return null;
 
-  const soldItems = Array.isArray(data.sold_comps) ? data.sold_comps : [];
-  const activeItems = Array.isArray(data.active_comps) ? data.active_comps : [];
+  const soldItems = dedupeCompEntries(Array.isArray(data.sold_comps) ? data.sold_comps : []);
+  const activeItems = dedupeCompEntries(Array.isArray(data.active_comps) ? data.active_comps : []);
 
   const toNum = (v) => {
     const n = Number(v);

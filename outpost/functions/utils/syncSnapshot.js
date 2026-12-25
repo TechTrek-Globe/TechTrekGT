@@ -117,7 +117,10 @@ export function normalizeAuthenticatorForSnapshot(raw) {
   const lower = s.toLowerCase();
   if (
     lower === 'jsa' ||
+    lower === 'jsa coa' ||
+    lower === 'jsa certified' ||
     lower === 'james spence' ||
+    lower === 'james spence coa' ||
     lower === 'james spence (jsa)' ||
     lower === 'james spence authentication' ||
     lower === 'james spence authentication (jsa)' ||
@@ -131,6 +134,7 @@ export function normalizeAuthenticatorForSnapshot(raw) {
     lower === 'bgs' ||
     lower === 'bvg' ||
     lower === 'beckett' ||
+    lower === 'beckett coa' ||
     lower === 'beckett (bas)' ||
     lower === 'beckett authentication' ||
     lower === 'beckett authentication (bas)' ||
@@ -145,7 +149,9 @@ export function normalizeAuthenticatorForSnapshot(raw) {
   }
   if (
     lower === 'psa' ||
+    lower === 'psa coa' ||
     lower === 'psa/dna' ||
+    lower === 'psa/dna coa' ||
     lower === 'psa dna' ||
     lower === 'psa/dna authentication' ||
     lower === 'psa/dna authentication services' ||

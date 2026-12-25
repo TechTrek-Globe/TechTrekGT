@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react';
 import {
   Camera, CheckCircle2, AlertTriangle, XCircle, ShieldAlert,
   RefreshCw, Loader2, ExternalLink, ImageOff, Save, Info
@@ -10,6 +10,7 @@ import {
 } from '../../utils/auctionApi';
 import { formatEasternDateTime } from '../../utils/dateFormat';
 import { getCertVerificationUrl } from '../../utils/certLookup';
+import { buildEbayImageFallbackUrls } from '../../utils/imageFallback';
 import { useInventory } from '../../context/InventoryContext';
 
 const CHECKLIST_ITEMS = [
@@ -58,15 +59,36 @@ const VISUAL_BUTTONS = [
 ];
 
 function ThumbTile({ url, label, badge }) {
+  const candidates = useMemo(() => buildEbayImageFallbackUrls(url), [url]);
+  const [candidateIdx, setCandidateIdx] = useState(0);
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setCandidateIdx(0);
+    setFailed(false);
+  }, [url]);
+
+  const activeUrl = candidates[candidateIdx] || null;
+
+  const advanceFallback = () => {
+    if (candidateIdx + 1 < candidates.length) {
+      setCandidateIdx(prev => prev + 1);
+    } else {
+      setFailed(true);
+    }
+  };
+
   return (
     <div className="relative rounded-lg overflow-hidden bg-slate-950 border border-slate-700/80 aspect-square min-w-0">
-      {url && !failed ? (
+      {activeUrl && !failed ? (
         <img
-          src={url}
+          src={activeUrl}
           alt={label || 'Listing photo'}
           loading="lazy"
-          onError={() => setFailed(true)}
+          onError={advanceFallback}
+          onLoad={(e) => {
+            if (e.currentTarget.naturalWidth === 0) advanceFallback();
+          }}
           className="w-full h-full object-cover"
         />
       ) : (

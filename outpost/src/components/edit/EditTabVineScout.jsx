@@ -4,6 +4,7 @@ import {
   Tag, Hash, Loader2, AlertCircle, Link, Search, RefreshCw, Layers
 } from 'lucide-react';
 import { fetchAmazonProduct, getVineScoutCatalog } from '../../utils/auctionApi';
+import { formatCurrencyInput, sanitizeNumericInputDisplay } from '../../utils/formulaPreview';
 
 function parseAmazonInput(input) {
   if (!input) return { asin: '', orderId: '' };
@@ -77,12 +78,13 @@ export function EditTabVineScout({ form, updateField, item }) {
     updateField('is_vinescout', true);
 
     if (vineItem.etv != null && vineItem.etv > 0) {
-      updateField('etv', String(vineItem.etv));
+      updateField('etv', formatCurrencyInput(vineItem.etv));
     }
     if (vineItem.tax_cost != null && vineItem.tax_cost > 0) {
-      updateField('tax_cost', String(Number(vineItem.tax_cost).toFixed(2)));
-      updateField('unit_price', String(Number(vineItem.tax_cost).toFixed(2)));
-      updateField('true_total_cost', String(Number(vineItem.tax_cost).toFixed(2)));
+      const taxFormatted = formatCurrencyInput(vineItem.tax_cost);
+      updateField('tax_cost', taxFormatted);
+      updateField('unit_price', taxFormatted);
+      updateField('true_total_cost', taxFormatted);
     }
 
     setFetchMsg(`Linked to Vine item: "${vineItem.item_name.slice(0, 50)}..." (ASIN: ${vineItem.asin || 'N/A'})`);
@@ -120,7 +122,7 @@ export function EditTabVineScout({ form, updateField, item }) {
         if (data && data.title) {
           setFetchMsg(`Successfully linked to Amazon product: "${data.title.slice(0, 65)}..."`);
           if (data.price && (!form.etv || form.etv === '0' || form.etv === '0.00')) {
-            updateField('etv', String(data.price));
+            updateField('etv', formatCurrencyInput(data.price));
           }
         } else {
           setFetchMsg(`Linked ASIN ${assignedAsin} and assigned to VineScout!`);
@@ -454,8 +456,12 @@ export function EditTabVineScout({ form, updateField, item }) {
                 type="number"
                 step="0.01"
                 min="0"
-                value={form.etv || ''}
+                value={sanitizeNumericInputDisplay(form.etv, 2, true)}
                 onChange={e => updateField('etv', e.target.value)}
+                onBlur={e => {
+                  const formatted = formatCurrencyInput(e.target.value);
+                  if (formatted !== String(form.etv ?? '')) updateField('etv', formatted);
+                }}
                 className="input-field pl-6 text-xs font-mono text-slate-200 font-semibold"
                 placeholder="0.00"
               />
@@ -485,8 +491,12 @@ export function EditTabVineScout({ form, updateField, item }) {
                 type="number"
                 step="0.01"
                 min="0"
-                value={form.tax_cost || ''}
+                value={sanitizeNumericInputDisplay(form.tax_cost, 2, true)}
                 onChange={e => updateField('tax_cost', e.target.value)}
+                onBlur={e => {
+                  const formatted = formatCurrencyInput(e.target.value);
+                  if (formatted !== String(form.tax_cost ?? '')) updateField('tax_cost', formatted);
+                }}
                 className="input-field pl-6 text-xs font-mono text-emerald-400 font-semibold"
                 placeholder="0.00"
               />

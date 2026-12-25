@@ -97,7 +97,35 @@ const emDashTargets = [
   path.join(ROOT, 'src/components/SettingsView.jsx'),
   path.join(ROOT, 'src/components/WebhookStatusCard.jsx'),
   path.join(ROOT, 'scripts/lint-outpost.mjs'),
-  path.join(ROOT, 'tests/audit-tranche-1-regressions.test.js')
+  path.join(ROOT, 'tests/audit-tranche-1-regressions.test.js'),
+  // Tranche 2 touched and newly created files
+  path.join(ROOT, 'src/utils/orderFormatting.js'),
+  path.join(ROOT, 'src/utils/taxLedgerMath.js'),
+  path.join(ROOT, 'src/utils/imageFallback.js'),
+  path.join(ROOT, 'src/utils/pricingMetrics.js'),
+  path.join(ROOT, 'src/utils/attentionHelpers.js'),
+  path.join(ROOT, 'src/utils/formulaPreview.js'),
+  path.join(ROOT, 'src/utils/itemFormMapper.js'),
+  path.join(ROOT, 'src/components/inventory/InventoryGridRow.jsx'),
+  path.join(ROOT, 'src/components/edit/EditTabFinancials.jsx'),
+  path.join(ROOT, 'src/components/edit/EditTabPerformance.jsx'),
+  path.join(ROOT, 'src/components/edit/EditTabDetails.jsx'),
+  path.join(ROOT, 'src/components/edit/EditTabVineScout.jsx'),
+  path.join(ROOT, 'src/components/forms/DynamicItemFields.jsx'),
+  path.join(ROOT, 'src/components/operations/OffersWatchlistTab.jsx'),
+  path.join(ROOT, 'src/components/operations/ShippingQueueTab.jsx'),
+  path.join(ROOT, 'src/components/operations/ReturnsCasesTab.jsx'),
+  path.join(ROOT, 'src/components/dashboard/MarketAlertsPanel.jsx'),
+  path.join(ROOT, 'src/components/DashboardView.jsx'),
+  path.join(ROOT, 'src/components/TaxReportModal.jsx'),
+  path.join(ROOT, 'src/components/photos/PhotoVerificationPanel.jsx'),
+  path.join(ROOT, 'functions/api/ebay/analytics.js'),
+  path.join(ROOT, 'functions/utils/ebayOperations.js'),
+  path.join(ROOT, 'functions/api/market-alerts.js'),
+  path.join(ROOT, 'functions/api/dashboard.js'),
+  path.join(ROOT, 'functions/api/reports/tax.js'),
+  path.join(ROOT, 'functions/api/items/[id].js'),
+  path.join(ROOT, 'tests/audit-tranche-2-regressions.test.js')
 ].filter(f => fs.existsSync(f));
 
 for (const file of emDashTargets) {

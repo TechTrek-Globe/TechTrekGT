@@ -1,5 +1,6 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { round2 } from '../../utils/auction.js';
+import { computeTaxLedgerRow, summarizeTaxLedger } from '../../../src/utils/taxLedgerMath.js';
 
 /**
  * GET /api/reports/tax - Generates IRS Schedule C & Inventory Asset Valuation report
@@ -135,6 +136,17 @@ export async function onRequestGet(context) {
       availableYears.unshift(curYearStr);
     }
 
+    const enrichedSales = sales.map(s => {
+      const row = computeTaxLedgerRow(s);
+      return {
+        ...s,
+        total_fees: row.fees,
+        computed_net_gain: row.netGain,
+        missing_cogs: row.missingCogs
+      };
+    });
+    const ledgerTotals = summarizeTaxLedger(sales);
+
     return ok({
       taxYear: requestedYear,
       availableYears,
@@ -163,9 +175,10 @@ export async function onRequestGet(context) {
         platformFees,
         actualShippingPaid,
         netProceeds,
-        netProfitRealized
+        netProfitRealized,
+        missingCogsCount: ledgerTotals.missingCogsCount
       },
-      salesLedger: sales,
+      salesLedger: enrichedSales,
       suppliesLedger: supplies
     });
   });

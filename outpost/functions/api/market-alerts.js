@@ -4,9 +4,27 @@ import { runBoundedCompRefreshBatch } from './comps/pricing.js';
 import { COMP_BATCH_MAX_ITEMS, COMP_BATCH_SUBREQUEST_CEILING } from '../utils/constants.js';
 
 /**
+ * Pure filter excluding non-market conflict alerts (PENDING_SALE_MATCH) and
+ * nonsensical 0% drop / $0.00 New Avg alerts from the Market Value Alerts feed.
+ */
+export function isActionableMarketAlert(alert) {
+  if (!alert || typeof alert !== 'object') return false;
+  const type = String(alert.alert_type || '').trim().toUpperCase();
+  if (type === 'PENDING_SALE_MATCH') return false;
+  const oldVal = Number(alert.old_value);
+  const newVal = Number(alert.new_value);
+  const pct = Number(alert.percentage_change);
+  if (!Number.isFinite(oldVal) || !Number.isFinite(newVal) || !Number.isFinite(pct)) return false;
+  if (oldVal <= 0 || newVal <= 0) return false;
+  if (Math.abs(pct) < 0.01) return false;
+  if (Math.abs(newVal - oldVal) < 0.01) return false;
+  return true;
+}
+
+/**
  * GET /api/market-alerts
  *
- * Returns recent unread market alerts for the user's active inventory.
+ * Returns recent unread actionable market alerts for the user's active inventory.
  */
 export async function onRequestGet(context) {
   const { request, env } = context;
@@ -18,12 +36,18 @@ export async function onRequestGet(context) {
       SELECT a.*, i.item_name
       FROM auction_market_alerts a
       JOIN auction_items i ON a.item_id = i.id
-      WHERE a.user_id = ? AND a.is_read = 0
+      WHERE a.user_id = ?
+        AND a.is_read = 0
+        AND a.alert_type != 'PENDING_SALE_MATCH'
+        AND a.old_value > 0
+        AND a.new_value > 0
+        AND ABS(a.percentage_change) >= 0.01
       ORDER BY a.created_at DESC
       LIMIT 50
     `).bind(userId).all();
 
-    return ok({ alerts: rows.results || [] });
+    const alerts = (rows.results || []).filter(isActionableMarketAlert);
+    return ok({ alerts });
   });
 }
 

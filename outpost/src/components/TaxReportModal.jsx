@@ -6,6 +6,7 @@ import {
 import { getTaxReport } from '../utils/auctionApi';
 import { escapeCsvCell } from '../utils/csvExport';
 import { formatEasternDateTime } from '../utils/dateFormat';
+import { computeTaxLedgerRow, summarizeTaxLedger } from '../utils/taxLedgerMath';
 import { SuppliesLedgerModal } from './SuppliesLedgerModal';
 
 export function TaxReportModal({ isOpen, onClose }) {
@@ -63,21 +64,23 @@ export function TaxReportModal({ isOpen, onClose }) {
       `"Ending Inventory Asset Value (Dec 31)",${inventoryValuation.endingInventory.toFixed(2)}`,
       '',
       '"--- ITEMIZED SALES LEDGER ---"',
-      '"Sale Date","Item Name","Category","Platform","Gross Sale","Shipping Collected","Platform Fees","Shipping Cost","COGS","Net Profit"'
+      '"Sale Date","Item Name","Category","Platform","Gross Sale","Shipping Collected","COGS","COGS Status","Platform Fees","Shipping Cost","Net Gain"'
     ];
 
     for (const s of (salesLedger || [])) {
+      const row = computeTaxLedgerRow(s);
       lines.push([
         escapeCsvCell(s.sale_date),
         escapeCsvCell(s.item_name || ''),
         escapeCsvCell(s.category || ''),
         escapeCsvCell(s.platform || ''),
-        (s.gross_sale_price || 0).toFixed(2),
-        (s.buyer_shipping_paid || 0).toFixed(2),
-        ((s.platform_fees_amt || 0) + (s.payment_processing_amt || 0) + (s.promoted_listing_fee || 0)).toFixed(2),
-        (s.actual_shipping_cost || 0).toFixed(2),
-        (s.true_total_cost || 0).toFixed(2),
-        (s.net_profit || 0).toFixed(2)
+        row.gross.toFixed(2),
+        row.shippingCollected.toFixed(2),
+        row.cogs.toFixed(2),
+        escapeCsvCell(row.missingCogs ? 'Missing / Unverified' : 'Verified'),
+        row.fees.toFixed(2),
+        row.shipCost.toFixed(2),
+        row.netGain.toFixed(2)
       ].join(','));
     }
 
@@ -340,50 +343,95 @@ export function TaxReportModal({ isOpen, onClose }) {
               </div>
 
               {/* Itemized Sales Audit Log */}
-              <div className="rounded-2xl border border-slate-800 overflow-hidden bg-slate-950/50">
-                <div className="px-5 py-3 border-b border-slate-800 bg-slate-900/70 flex items-center justify-between">
-                  <h4 className="text-xs font-black text-white uppercase tracking-wider flex items-center gap-1.5">
-                    <FileSpreadsheet className="w-3.5 h-3.5 text-slate-400" />
-                    Itemized Sales Audit Ledger ({reportData.salesLedger?.length || 0} Transactions)
-                  </h4>
-                  <span className="text-[10px] text-slate-400">Schedule C supporting audit documentation</span>
-                </div>
+              {(() => {
+                const ledgerRows = reportData.salesLedger || [];
+                const ledgerTotals = summarizeTaxLedger(ledgerRows);
+                return (
+                  <div className="rounded-2xl border border-slate-800 overflow-hidden bg-slate-950/50">
+                    <div className="px-5 py-3 border-b border-slate-800 bg-slate-900/70 flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-black text-white uppercase tracking-wider flex items-center gap-1.5">
+                        <FileSpreadsheet className="w-3.5 h-3.5 text-slate-400" />
+                        Itemized Sales Audit Ledger ({ledgerRows.length} Transactions)
+                      </h4>
+                      <span className="text-[10px] text-slate-400 font-mono">
+                        Gross + Ship Collected - COGS - Fees - Ship Cost = Net Gain
+                      </span>
+                    </div>
 
-                <div className="overflow-x-auto max-h-60">
-                  <table className="w-full text-left text-xs">
-                    <thead className="bg-slate-900/80 border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400 font-bold sticky top-0">
-                      <tr>
-                        <th className="p-2.5">Date</th>
-                        <th className="p-2.5">Item Name</th>
-                        <th className="p-2.5">Platform</th>
-                        <th className="p-2.5 text-right">Gross Price</th>
-                        <th className="p-2.5 text-right">COGS</th>
-                        <th className="p-2.5 text-right">Fees</th>
-                        <th className="p-2.5 text-right">Postage</th>
-                        <th className="p-2.5 text-right">Net Gain</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-800/50">
-                      {(reportData.salesLedger || []).map(s => (
-                        <tr key={s.id} className="hover:bg-slate-900/40 transition-colors">
-                          <td className="p-2.5 text-slate-400 font-mono whitespace-nowrap">{s.sale_date}</td>
-                          <td className="p-2.5 font-bold text-white max-w-xs truncate">{s.item_name}</td>
-                          <td className="p-2.5 text-slate-300">{s.platform}</td>
-                          <td className="p-2.5 text-right font-mono text-slate-100">${(s.gross_sale_price || 0).toFixed(2)}</td>
-                          <td className="p-2.5 text-right font-mono text-amber-400">${(s.true_total_cost || 0).toFixed(2)}</td>
-                          <td className="p-2.5 text-right font-mono text-rose-400">
-                            -${((s.platform_fees_amt || 0) + (s.payment_processing_amt || 0) + (s.promoted_listing_fee || 0)).toFixed(2)}
-                          </td>
-                          <td className="p-2.5 text-right font-mono text-blue-400">-${(s.actual_shipping_cost || 0).toFixed(2)}</td>
-                          <td className={`p-2.5 text-right font-mono font-bold ${s.net_profit >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
-                            ${(s.net_profit || 0).toFixed(2)}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
+                    {ledgerTotals.missingCogsCount > 0 && (
+                      <div className="px-4 py-2.5 bg-amber-500/10 border-b border-amber-500/30 text-amber-200 text-[11px] flex items-center gap-2" role="alert">
+                        <AlertCircle className="w-4 h-4 text-amber-400 flex-shrink-0" />
+                        <span>
+                          <strong>{ledgerTotals.missingCogsCount}</strong> sale{ledgerTotals.missingCogsCount === 1 ? '' : 's'} have $0.00 / unverified COGS. Net Gain may be overstated until acquisition cost is confirmed.
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="overflow-x-auto max-h-64">
+                      <table className="w-full text-left text-xs">
+                        <thead className="bg-slate-900/80 border-b border-slate-800 text-[10px] uppercase tracking-wider text-slate-400 font-bold sticky top-0">
+                          <tr>
+                            <th className="p-2.5">Date</th>
+                            <th className="p-2.5">Item Name</th>
+                            <th className="p-2.5">Platform</th>
+                            <th className="p-2.5 text-right">Gross Price</th>
+                            <th className="p-2.5 text-right">Ship Collected</th>
+                            <th className="p-2.5 text-right">COGS</th>
+                            <th className="p-2.5 text-right">Fees</th>
+                            <th className="p-2.5 text-right">Ship Cost</th>
+                            <th className="p-2.5 text-right">Net Gain</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-slate-800/50">
+                          {ledgerRows.map(s => {
+                            const row = computeTaxLedgerRow(s);
+                            return (
+                              <tr key={s.id} className="hover:bg-slate-900/40 transition-colors">
+                                <td className="p-2.5 text-slate-400 font-mono whitespace-nowrap">{s.sale_date}</td>
+                                <td className="p-2.5 font-bold text-white max-w-xs truncate">{s.item_name}</td>
+                                <td className="p-2.5 text-slate-300">{s.platform}</td>
+                                <td className="p-2.5 text-right font-mono text-slate-100">${row.gross.toFixed(2)}</td>
+                                <td className="p-2.5 text-right font-mono text-cyan-300">+${row.shippingCollected.toFixed(2)}</td>
+                                <td
+                                  className="p-2.5 text-right font-mono text-amber-400 whitespace-nowrap"
+                                  title={row.missingCogs ? 'Missing/unverified $0.00 COGS may inflate reported gain' : undefined}
+                                >
+                                  <span>${row.cogs.toFixed(2)}</span>
+                                  {row.missingCogs && (
+                                    <span className="ml-1.5 inline-block px-1.5 py-0.5 rounded text-[9px] font-sans font-bold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                                      Missing COGS
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="p-2.5 text-right font-mono text-rose-400">-${row.fees.toFixed(2)}</td>
+                                <td className="p-2.5 text-right font-mono text-blue-400">-${row.shipCost.toFixed(2)}</td>
+                                <td className={`p-2.5 text-right font-mono font-bold ${row.netGain >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                                  ${row.netGain.toFixed(2)}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                        <tfoot className="bg-slate-900/90 border-t border-slate-700 text-xs font-mono font-bold sticky bottom-0">
+                          <tr>
+                            <td className="p-2.5 text-slate-300 font-sans uppercase text-[10px]" colSpan={3}>
+                              Ledger Totals ({ledgerRows.length})
+                            </td>
+                            <td className="p-2.5 text-right text-slate-100">${ledgerTotals.gross.toFixed(2)}</td>
+                            <td className="p-2.5 text-right text-cyan-300">+${ledgerTotals.shippingCollected.toFixed(2)}</td>
+                            <td className="p-2.5 text-right text-amber-400">${ledgerTotals.cogs.toFixed(2)}</td>
+                            <td className="p-2.5 text-right text-rose-400">-${ledgerTotals.fees.toFixed(2)}</td>
+                            <td className="p-2.5 text-right text-blue-400">-${ledgerTotals.shipCost.toFixed(2)}</td>
+                            <td className={`p-2.5 text-right ${ledgerTotals.netGain >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+                              ${ledgerTotals.netGain.toFixed(2)}
+                            </td>
+                          </tr>
+                        </tfoot>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })()}
             </>
           ) : null}
         </div>

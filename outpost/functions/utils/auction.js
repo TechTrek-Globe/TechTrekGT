@@ -364,7 +364,7 @@ export function computeManualAvg(c1, c2, c3) {
     .filter(v => v !== null && v !== undefined && v !== '' && !isNaN(Number(v)) && Number(v) > 0)
     .map(Number);
   if (vals.length === 0) return null;
-  const filtered = filterCompOutliers(vals);
+  const filtered = filterCompOutliers(vals, { dedupe: true });
   return filtered.avg != null ? round2(filtered.avg) : null;
 }
 

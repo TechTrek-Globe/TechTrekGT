@@ -11,7 +11,7 @@ export const EVIDENCE_SKIP_KEYS = new Set([
   'items', 'pair', 'clears_when', 'grouped', 'bulk_edit_supported',
   'candidate_only', 'never_auto_merge', 'dismiss_snapshot',
   'last_member_cleared', 'source', 'safeguard', 'mode', 'image_url', 'deep_link',
-  'tab', 'summary', 'count', 'threshold_days'
+  'tab', 'summary', 'count', 'threshold_days', 'item_landed'
 ]);
 
 export const EVIDENCE_HUMAN_ORDER = [
@@ -26,6 +26,8 @@ export const EVIDENCE_HUMAN_ORDER = [
   'refund_amount',
   'offer_price',
   'price',
+  'buyer_total_price',
+  'landed_cost',
   'item_landed',
   'current_list_price',
   'ebay_price',
@@ -70,6 +72,8 @@ export const EVIDENCE_CURRENCY_KEYS = new Set([
   'refund_amount',
   'offer_price',
   'price',
+  'buyer_total_price',
+  'landed_cost',
   'item_landed',
   'current_list_price',
   'ebay_price',
@@ -108,7 +112,11 @@ export const EVIDENCE_LABEL_OVERRIDES = Object.freeze({
   recorded_platform_fees: 'Recorded Fees',
   ebay_final_value_fee: 'eBay Fees',
   recorded_shipping_cost: 'Recorded Shipping',
-  ebay_shipping_label_cost: 'eBay Label Cost'
+  ebay_shipping_label_cost: 'eBay Label Cost',
+  price: 'List Price',
+  buyer_total_price: 'Buyer Total (List + Ship)',
+  landed_cost: 'Landed Cost (COGS)',
+  floor: 'Break-Even Floor'
 });
 
 function evidenceSortRank(key) {

@@ -74,7 +74,14 @@ export function getItemFloorMetrics(item) {
   const baseLandedCost = round2(trueCost > 0 ? trueCost : unitPrice);
   const bundleChildren = Array.isArray(item.bundle_children) ? item.bundle_children : [];
   const bundleChildrenCost = round2(bundleChildren.reduce((s, c) => s + (Number(c.true_total_cost) || 0), 0));
-  const landedCost = round2(baseLandedCost + bundleChildrenCost);
+  const explicitBundleLanded = bundleChildren.length === 0 && Number(item.bundle_landed_cost) > 0
+    ? round2(Number(item.bundle_landed_cost))
+    : 0;
+  const landedCost = round2(
+    bundleChildren.length > 0
+      ? baseLandedCost + bundleChildrenCost
+      : (explicitBundleLanded > baseLandedCost ? explicitBundleLanded : baseLandedCost)
+  );
   const isTiedChild = Boolean(item.bundle_parent_id);
   const bundleParentName = item.bundle_parent?.item_name || null;
 
@@ -176,6 +183,7 @@ export function getItemFloorMetrics(item) {
   return {
     hasPrice: isTiedChild ? false : hasPrice,
     listPrice: isTiedChild ? 0 : listPrice,
+    buyerTotalPrice: (isTiedChild || !hasPrice) ? 0 : round2(listPrice + buyerShipping),
     isTiedChild,
     bundleParentName,
     buyerShipping,
@@ -199,6 +207,8 @@ export function getItemFloorMetrics(item) {
     roiDecimal: breakdown.roiPct,
     breakEven: breakEvenFloor,
     breakEvenFloor,
+    computedBreakEvenFloor: computedBreakEven,
+    hasManualFloorOverride: !isTiedChild && Number(item.floor_price || 0) > 0,
     targetDecimal: targetMarginPct,
     targetMarginPct,
     targetFloor: targetMarginFloor,
@@ -207,5 +217,18 @@ export function getItemFloorMetrics(item) {
     bundleChildrenCost,
     breakdown
   };
+}
+
+/**
+ * Formats an item label for the Offers dropdown with List Price and Floor Price
+ * strictly separated from the single canonical pricing helper.
+ */
+export function formatOfferDropdownLabel(item) {
+  if (!item) return '';
+  const m = getItemFloorMetrics(item);
+  const skuPrefix = item.sku ? `${item.sku} - ` : '';
+  const listLabel = m.hasPrice ? `$${m.listPrice.toFixed(2)}` : 'Unpriced';
+  const floorLabel = m.breakEvenFloor > 0 ? `$${m.breakEvenFloor.toFixed(2)}` : '--';
+  return `${skuPrefix}${item.item_name || 'Item'} | List: ${listLabel} | Floor: ${floorLabel}`;
 }
 

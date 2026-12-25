@@ -321,13 +321,18 @@ export function DashboardView({ onNavigate }) {
       {/* 1a. Pipeline Freshness & Server-Side Cron Strip */}
       {(() => {
         const f = data?.freshness || {};
-        const fmtTs = (ts) => (ts ? formatEasternDateTime(ts) : 'Never');
+        const fmtTs = (ts) => (ts ? formatEasternDateTime(ts) : 'Not yet run');
         return (
           <div className="rounded-2xl p-3.5 bg-slate-900/60 border border-slate-800 space-y-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-200 flex-wrap">
                 <Clock className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
                 <span>Sync &amp; Pipeline Freshness</span>
+                {f.last_sync_all_at && (
+                  <span className="text-[10.5px] font-mono text-emerald-300 bg-emerald-500/10 border border-emerald-500/25 px-2 py-0.5 rounded-full">
+                    Last Sync All: {fmtTs(f.last_sync_all_at)}
+                  </span>
+                )}
               </div>
               <span className="text-[11px] text-slate-400">
                 Automated sync runs server-side every {f.cron_interval_minutes || 30} minutes via Cloudflare Worker cron (no login or computer required).
@@ -336,19 +341,19 @@ export function DashboardView({ onNavigate }) {
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
               <div className="rounded-xl bg-slate-950/60 border border-slate-800/80 px-3 py-2">
                 <div className="text-slate-400 font-semibold">Listing Pull</div>
-                <div className="text-slate-100 font-mono mt-0.5">{fmtTs(f.last_listing_pull_at)}</div>
+                <div className="text-slate-100 font-mono mt-0.5">Last updated: {fmtTs(f.last_listing_pull_at)}</div>
               </div>
               <div className="rounded-xl bg-slate-950/60 border border-slate-800/80 px-3 py-2">
                 <div className="text-slate-400 font-semibold">Operations Pull</div>
-                <div className="text-slate-100 font-mono mt-0.5">{fmtTs(f.last_operations_pull_at)}</div>
+                <div className="text-slate-100 font-mono mt-0.5">Last updated: {fmtTs(f.last_operations_pull_at)}</div>
               </div>
               <div className="rounded-xl bg-slate-950/60 border border-slate-800/80 px-3 py-2">
                 <div className="text-slate-400 font-semibold">Reconcile</div>
-                <div className="text-slate-100 font-mono mt-0.5">{fmtTs(f.last_reconcile_at)}</div>
+                <div className="text-slate-100 font-mono mt-0.5">Last run: {fmtTs(f.last_reconcile_at)}</div>
               </div>
               <div className="rounded-xl bg-slate-950/60 border border-slate-800/80 px-3 py-2">
                 <div className="text-slate-400 font-semibold">Attention Detection</div>
-                <div className="text-slate-100 font-mono mt-0.5">{fmtTs(f.last_attention_run_at)}</div>
+                <div className="text-slate-100 font-mono mt-0.5">Last run: {fmtTs(f.last_attention_run_at)}</div>
               </div>
             </div>
           </div>
@@ -766,11 +771,22 @@ export function DashboardView({ onNavigate }) {
                 <div>
                   <h3 className="text-sm font-bold text-slate-100">Aging Inventory &amp; Repricing Radar</h3>
                   <p className="text-[11px] text-slate-400">
-                    {agingSummary.aging_candidates_count > 0 ? (
-                      <span className="text-amber-400 font-semibold">{agingSummary.aging_candidates_count} actively listed items warrant markdown review</span>
-                    ) : (
-                      'All active listings are fresh (<30 days old)'
-                    )}
+                    {(() => {
+                      const d10 = Number(agingSummary.decay_10_count) || 0;
+                      const d20 = Number(agingSummary.decay_20_count) || 0;
+                      const liq = Number(agingSummary.liquidation_count) || 0;
+                      const reviewCount = d10 + d20 + liq;
+                      const totalListed = (Number(agingSummary.fresh_count) || 0) + reviewCount;
+                      const lockedAged = Number(agingSummary.locked_aged_count) || 0;
+                      if (reviewCount <= 0) {
+                        return `0 items >30d - all ${totalListed} listed items are fresh (0-30d)`;
+                      }
+                      return (
+                        <span className="text-amber-400 font-semibold">
+                          {reviewCount} of {totalListed} listed items &gt;30d ({d10} at 31-60d + {d20} at 61-90d + {liq} at 90d+){lockedAged > 0 ? ` | ${lockedAged} price-locked` : ''}
+                        </span>
+                      );
+                    })()}
                   </p>
                 </div>
               </div>
@@ -1013,38 +1029,51 @@ export function DashboardView({ onNavigate }) {
               <span className="text-xs text-slate-500">{categories.length} categories</span>
             </div>
 
-            {categories.length === 0 ? (
-              <div className="h-44 flex flex-col items-center justify-center text-slate-600">
-                <Package className="w-6 h-6 mb-2 text-slate-700" />
-                <p className="text-xs">No active inventory categories</p>
-              </div>
-            ) : (
-              <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
-                {categories.map((c) => {
-                  const pct = inv.capital_tied_up > 0 ? (c.capital_tied_up / inv.capital_tied_up) * 100 : 0;
-                  return (
-                    <div key={c.category} className="space-y-1">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="text-slate-300 font-medium flex items-center gap-1.5">
-                          <Tag className="w-3 h-3 text-amber-400/70" />
-                          {c.category}
-                        </span>
-                        <div className="text-right">
-                          <span className="text-slate-200 font-semibold">{fmtCurrency(c.capital_tied_up)}</span>
-                          <span className="text-[10px] text-slate-500 ml-1.5">({c.item_count} items)</span>
+            {(() => {
+              const visibleCategories = categories.filter(c => {
+                const label = String(c?.category || '').trim();
+                const cap = Number(c?.capital_tied_up) || 0;
+                if (!label && cap <= 0) return false;
+                if (label === 'Uncategorized' && cap <= 0) return false;
+                return true;
+              });
+              if (visibleCategories.length === 0) {
+                return (
+                  <div className="h-44 flex flex-col items-center justify-center text-slate-600">
+                    <Package className="w-6 h-6 mb-2 text-slate-700" />
+                    <p className="text-xs">No active inventory categories</p>
+                  </div>
+                );
+              }
+              return (
+                <div className="space-y-2.5 max-h-56 overflow-y-auto pr-1">
+                  {visibleCategories.map((c) => {
+                    const catLabel = String(c.category || '').trim() || 'Uncategorized';
+                    const pct = inv.capital_tied_up > 0 ? (c.capital_tied_up / inv.capital_tied_up) * 100 : 0;
+                    return (
+                      <div key={catLabel} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-slate-300 font-medium flex items-center gap-1.5">
+                            <Tag className="w-3 h-3 text-amber-400/70" />
+                            {catLabel}
+                          </span>
+                          <div className="text-right">
+                            <span className="text-slate-200 font-semibold">{fmtCurrency(c.capital_tied_up)}</span>
+                            <span className="text-[10px] text-slate-500 ml-1.5">({c.item_count} items)</span>
+                          </div>
+                        </div>
+                        <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
+                          <div
+                            style={{ width: `${Math.min(100, pct)}%` }}
+                            className="h-full rounded-full bg-gradient-to-r from-amber-500 to-amber-300"
+                          />
                         </div>
                       </div>
-                      <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
-                        <div
-                          style={{ width: `${Math.min(100, pct)}%` }}
-                          className="h-full rounded-full bg-gradient-to-r from-amber-500 to-amber-300"
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+                    );
+                  })}
+                </div>
+              );
+            })()}
           </div>
 
           <div className="mt-4 pt-3 border-t border-slate-800/60 flex items-center justify-between text-xs text-slate-400">
@@ -1199,7 +1228,7 @@ export function DashboardView({ onNavigate }) {
                   <div className="min-w-0 pr-2">
                     <p className="text-xs font-semibold text-slate-200 truncate">{s.item_name}</p>
                     <p className="text-[10px] text-slate-500 mt-0.5">
-                      {formatEasternDate(s.sale_date)} · <span className="text-amber-400">{s.platform}</span> · {s.athlete_person || s.category}
+                      Sold {formatEasternDate(s.sale_date)} · <span className="text-amber-400">{s.platform}</span> · {s.athlete_person || s.category}
                     </p>
                   </div>
                   <div className="text-right flex-shrink-0">

@@ -1988,7 +1988,9 @@ export function evaluateAttentionRules({
           ebay_listing_id: it.ebay_listing_id || null,
           image_url: getItemImageUrl(it),
           price: g.item_price,
+          buyer_total_price: g.buyer_total_price ?? g.item_landed,
           item_landed: g.item_landed,
+          landed_cost: g.landed_cost,
           benchmark: g.benchmark,
           benchmark_source: g.benchmark_source,
           benchmark_label: g.benchmark_label,
@@ -2041,7 +2043,7 @@ export function evaluateAttentionRules({
             severity: 'info',
             fingerprint: `item:${ATTENTION_RULES.PRICE_ABOVE_MARKET}:${row.item_id}`,
             item_id: row.item_id,
-            title: `${row.sku || row.item_id}: Priced at $${row.item_landed.toFixed(2)} vs $${row.benchmark.toFixed(2)} market (+${row.delta_pct}%)`,
+            title: `${row.sku || row.item_id}: Priced at $${Number(row.price || 0).toFixed(2)} vs $${Number(row.benchmark || 0).toFixed(2)} market (+${row.delta_pct}%)`,
             evidence: { mode: 'per_item', ...row }
           });
         }
@@ -2069,7 +2071,7 @@ export function evaluateAttentionRules({
             severity: 'info',
             fingerprint: `item:${ATTENTION_RULES.PRICE_BELOW_MARKET}:${row.item_id}`,
             item_id: row.item_id,
-            title: `${row.sku || row.item_id}: Priced at $${row.item_landed.toFixed(2)} vs $${row.benchmark.toFixed(2)} market (${row.delta_pct}%)`,
+            title: `${row.sku || row.item_id}: Priced at $${Number(row.price || 0).toFixed(2)} vs $${Number(row.benchmark || 0).toFixed(2)} market (${row.delta_pct}%)`,
             evidence: { mode: 'per_item', ...row }
           });
         }
@@ -3301,6 +3303,55 @@ export async function runAttentionDetection(env, userId, options = {}) {
   return runSummary;
 }
 
+const MARKET_PRICING_RULES = new Set([
+  ATTENTION_RULES.PRICE_ABOVE_MARKET,
+  ATTENTION_RULES.PRICE_BELOW_MARKET
+]);
+
+/**
+ * Pure read-time title sanitizer for legacy open price_above_market / price_below_market
+ * rows whose stored "Priced at $X" figure captured buyer-total / landed cost instead of
+ * canonical list price. Zero D1 writes.
+ */
+export function resolveCanonicalMarketListPrice(evidence = {}, meta = null) {
+  const evPrice = Number(evidence?.price);
+  const evLanded = Number(evidence?.item_landed);
+  const metaPrice = Number(meta?.current_list_price);
+  const hasEvPrice = Number.isFinite(evPrice) && evPrice > 0;
+  const hasMetaPrice = Number.isFinite(metaPrice) && metaPrice > 0;
+  const evLooksLikeLanded = hasEvPrice && Number.isFinite(evLanded) && Math.abs(evPrice - evLanded) < 0.005;
+
+  if (hasMetaPrice && (evLooksLikeLanded || !hasEvPrice)) {
+    return metaPrice;
+  }
+  if (hasEvPrice) {
+    return evPrice;
+  }
+  if (hasMetaPrice) {
+    return metaPrice;
+  }
+  return null;
+}
+
+export function hydrateMarketPricingTitle(row, evidence = {}, meta = null) {
+  const storedTitle = String(row?.title || '');
+  if (!row || !MARKET_PRICING_RULES.has(row.rule)) return storedTitle;
+  if (!storedTitle || evidence?.grouped === true || evidence?.mode === 'grouped') return storedTitle;
+
+  const match = storedTitle.match(/Priced at \$(\d+(?:,\d{3})*(?:\.\d{1,2})?)/i);
+  if (!match) return storedTitle;
+
+  const canonicalPrice = resolveCanonicalMarketListPrice(evidence, meta);
+  if (canonicalPrice === null) return storedTitle;
+
+  const titlePrice = Number(String(match[1]).replace(/,/g, ''));
+  if (!Number.isFinite(titlePrice) || Math.abs(titlePrice - canonicalPrice) < 0.005) {
+    return storedTitle;
+  }
+
+  return storedTitle.replace(match[0], `Priced at $${canonicalPrice.toFixed(2)}`);
+}
+
 /**
  * Loads counts, oldest critical item, latest detection run, and hydrated items list.
  */
@@ -3319,7 +3370,7 @@ export async function getAttentionQueue(db, userId, filters = {}) {
         first_seen_at ASC
     `).bind(userId),
     db.prepare('SELECT * FROM detection_runs WHERE user_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1').bind(userId),
-    db.prepare('SELECT id, sku, item_name, ebay_listing_id, status, listing_status, image_url, attributes FROM auction_items WHERE user_id = ?').bind(userId)
+    db.prepare('SELECT id, sku, item_name, ebay_listing_id, status, listing_status, image_url, attributes, current_list_price FROM auction_items WHERE user_id = ?').bind(userId)
   ]);
 
   const allRows = allRowsRes?.results || [];
@@ -3445,6 +3496,17 @@ export async function getAttentionQueue(db, userId, filters = {}) {
       if (Array.isArray(evidence.pair)) {
         evidence.pair = evidence.pair.map(hydrateItemEntry);
       }
+      let hydratedTitle = r.title;
+      if (MARKET_PRICING_RULES.has(r.rule)) {
+        hydratedTitle = hydrateMarketPricingTitle(r, evidence, meta);
+        const canonicalPrice = resolveCanonicalMarketListPrice(evidence, meta);
+        if (canonicalPrice !== null && !(evidence?.grouped === true || evidence?.mode === 'grouped')) {
+          const evPrice = Number(evidence?.price);
+          if (!Number.isFinite(evPrice) || evPrice <= 0 || Math.abs(evPrice - canonicalPrice) >= 0.005) {
+            evidence.price = canonicalPrice;
+          }
+        }
+      }
       const citedRunId = (r.rule === ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR || r.rule === ATTENTION_RULES.RECONCILE_STALE)
         ? (evidence.run_id || evidence.last_run_id || null)
         : null;
@@ -3461,6 +3523,7 @@ export async function getAttentionQueue(db, userId, filters = {}) {
         : null;
       return {
         ...r,
+        title: hydratedTitle,
         rule_label: RULE_LABELS[r.rule] || r.rule,
         evidence,
         resolution_evidence: r.resolution_evidence ? safeJsonParse(r.resolution_evidence, null) : null,

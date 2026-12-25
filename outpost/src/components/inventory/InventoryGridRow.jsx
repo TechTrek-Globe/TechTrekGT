@@ -8,6 +8,7 @@ import { extractSafeAttributes, resolveItemImage, PREVIEW_CACHE } from './ItemIm
 import { cleanItemDescription, cleanAthleteName } from '../../utils/spreadsheetParser';
 import { LISTING_FORMATS } from '../../utils/constants';
 import { fmtCurrency } from '../../utils/formulaPreview';
+import { getItemFloorMetrics } from '../../utils/pricingMetrics';
 import { AUTHENTICATORS, getCertVerificationUrl } from '../../utils/certLookup';
 import { ITEM_CONDITIONS, PREP_STATUSES, FRAMING_STATUSES, SOURCE_VENDORS } from '../../utils/itemCategories';
 import { resolvePlatformSaleDefaults } from '../../utils/platformSaleDefaults';
@@ -533,10 +534,10 @@ export function InventoryGridRow({
         >
           {(() => {
             const isTiedChild = Boolean(item.bundle_parent_id);
-            const hasBundleKids = Array.isArray(item.bundle_children) && item.bundle_children.length > 0;
-            const listVal = Number(item.current_list_price) || 0;
-            const floorVal = Number(hasBundleKids ? (item.bundle_floor_price || item.floor_price || item.min_sell_price) : (item.floor_price || item.min_sell_price)) || 0;
-            const landedVal = Number(hasBundleKids ? (item.bundle_landed_cost ?? item.true_total_cost) : item.true_total_cost) || 0;
+            const floorMetrics = getItemFloorMetrics(item);
+            const listVal = floorMetrics.listPrice;
+            const floorVal = floorMetrics.breakEvenFloor;
+            const landedVal = floorMetrics.landedCost;
             if (isTiedChild) {
               return (
                 <div className="flex flex-col leading-tight min-w-0">

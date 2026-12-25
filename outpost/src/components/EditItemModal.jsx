@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { getItem, updateItem, saveComp, getComps, fetchLiveComps, getActiveEbayListings, fetchEbayItemAnalytics, fetchEbayItemDetail } from '../utils/auctionApi';
 import { computeFeeBreakdown } from '../utils/feeEngine';
-import { roundPrice, round2 } from '../utils/formulaPreview';
+import { roundPrice, round2, formatCurrencyInput } from '../utils/formulaPreview';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
@@ -9,7 +9,8 @@ import {
   DEFAULT_EST_SHIPPING_COST,
   enforceMinShippingCost
 } from '../../functions/utils/constants.js';
-import { filterCompOutliers, evaluateApplyPriceGuard } from '../../functions/utils/pricingComps.js';
+import { getItemFloorMetrics } from '../utils/pricingMetrics';
+import { filterCompOutliers, evaluateApplyPriceGuard, formatAutoFetchCompsBanner } from '../../functions/utils/pricingComps.js';
 import { cleanEbaySearchQuery, buildStructuredCompQuery } from '../utils/ebaySearch';
 import { ALL_ITEM_CATEGORIES } from '../utils/itemCategories';
 import {
@@ -194,7 +195,7 @@ export function EditItemModal({
     }
   };
 
-  const fmtCompVal = (val) => (val != null && val !== '' && !isNaN(Number(val)) && Number(val) > 0) ? Number(val).toFixed(2) : '';
+  const fmtCompVal = (val) => formatCurrencyInput(val);
 
   const lastItemIdRef = useRef(null);
   const fetchedCompItemIdRef = useRef(null);
@@ -605,7 +606,7 @@ export function EditItemModal({
 
       if (applyToItem) {
         const soldVals = [c1, c2, c3].filter(v => v != null && v > 0);
-        const soldFiltered = filterCompOutliers(soldVals, { anchorPrice: item?.current_list_price });
+        const soldFiltered = filterCompOutliers(soldVals, { anchorPrice: item?.current_list_price, dedupe: true });
         const guard = evaluateApplyPriceGuard({
           targetPrice: rec,
           item: { ...item, ...form },
@@ -645,8 +646,9 @@ export function EditItemModal({
       };
 
       if (applyToItem && rec) {
-        setForm(prev => ({ ...prev, current_list_price: String(rec) }));
-        compsPatch.current_list_price = rec;
+        const roundedRec = round2(rec);
+        setForm(prev => ({ ...prev, current_list_price: formatCurrencyInput(roundedRec) }));
+        compsPatch.current_list_price = roundedRec;
       }
 
       if (onUpdated) {
@@ -719,28 +721,26 @@ export function EditItemModal({
       if (res && res.success && res.count > 0) {
         setCompsDraft(prev => ({
           ...prev,
-          comp_1: res.comp_1 != null ? roundPrice(res.comp_1) : prev.comp_1,
-          comp_2: res.comp_2 != null ? roundPrice(res.comp_2) : prev.comp_2,
-          comp_3: res.comp_3 != null ? roundPrice(res.comp_3) : prev.comp_3,
+          comp_1: res.comp_1 != null ? formatCurrencyInput(res.comp_1) : prev.comp_1,
+          comp_2: res.comp_2 != null ? formatCurrencyInput(res.comp_2) : prev.comp_2,
+          comp_3: res.comp_3 != null ? formatCurrencyInput(res.comp_3) : prev.comp_3,
           comp_1_item: res.comp_1_item || null,
           comp_2_item: res.comp_2_item || null,
           comp_3_item: res.comp_3_item || null,
-          active_comp_1: res.active_comp_1 != null ? roundPrice(res.active_comp_1) : prev.active_comp_1,
-          active_comp_2: res.active_comp_2 != null ? roundPrice(res.active_comp_2) : prev.active_comp_2,
-          active_comp_3: res.active_comp_3 != null ? roundPrice(res.active_comp_3) : prev.active_comp_3,
+          active_comp_1: res.active_comp_1 != null ? formatCurrencyInput(res.active_comp_1) : prev.active_comp_1,
+          active_comp_2: res.active_comp_2 != null ? formatCurrencyInput(res.active_comp_2) : prev.active_comp_2,
+          active_comp_3: res.active_comp_3 != null ? formatCurrencyInput(res.active_comp_3) : prev.active_comp_3,
           active_comp_1_item: res.active_comp_1_item || null,
           active_comp_2_item: res.active_comp_2_item || null,
           active_comp_3_item: res.active_comp_3_item || null,
           sold_comps: res.sold_comps || [],
           active_comps: res.active_comps || [],
           query_used: res.query || q,
-          recommended_list_price: roundPrice(res.recommended_list_price || res.live_avg || res.median || prev.recommended_list_price),
+          recommended_list_price: formatCurrencyInput(res.recommended_list_price || res.live_avg || res.median || prev.recommended_list_price),
           fetchingLive: false,
           fetchMsg: {
             type: 'success',
-            text: res.sold_count > 0
-              ? `Found ${res.sold_count} sold comps & ${res.active_count} active listings on eBay! (Sold Avg: $${res.sold_avg || '0.00'})`
-              : `Found ${res.active_count} live eBay market comps! (Market Avg: $${res.active_avg || '0.00'})`
+            text: formatAutoFetchCompsBanner(res)
           },
           applied: false,
         }));
@@ -760,12 +760,16 @@ export function EditItemModal({
     }
   };
 
-  // Real-time fee engine calculation
-  const liveFees = useMemo(() => {
-    return computeFeeBreakdown({
-      sellPrice: parseFloat(form.current_list_price) || 0,
+  // Single canonical pricing, landed cost, and break-even floor computation
+  const livePricing = useMemo(() => {
+    return getItemFloorMetrics({
+      ...item,
+      ...form,
+      current_list_price: form.current_list_price !== '' ? form.current_list_price : null,
       buyer_shipping_cost: parseFloat(form.buyer_shipping_cost) || 0,
-      cogs: parseFloat(form.true_total_cost) || parseFloat(form.unit_price) || 0,
+      true_total_cost: form.true_total_cost !== '' ? form.true_total_cost : (item?.true_total_cost ?? 0),
+      unit_price: form.unit_price !== '' ? form.unit_price : (item?.unit_price ?? 0),
+      floor_price: form.floor_price !== '' ? form.floor_price : null,
       platform_fee_pct: (parseFloat(form.platform_fee_pct) || DEFAULT_PLATFORM_FEE_PCT * 100) / 100,
       platform_flat_fee: parseFloat(form.platform_flat_fee) || DEFAULT_PLATFORM_FLAT_FEE,
       ebay_promoted_rate: parseFloat(form.ebay_promoted_rate) || 0,
@@ -773,16 +777,19 @@ export function EditItemModal({
       target_margin_pct: (parseFloat(form.target_margin_pct) || DEFAULT_TARGET_MARGIN_PCT * 100) / 100
     });
   }, [
+    item,
     form.current_list_price,
     form.buyer_shipping_cost,
     form.true_total_cost,
     form.unit_price,
+    form.floor_price,
     form.platform_fee_pct,
     form.platform_flat_fee,
     form.ebay_promoted_rate,
     form.est_shipping_cost,
     form.target_margin_pct
   ]);
+  const liveFees = livePricing.breakdown;
 
   // Execute item save (after Sold/leave-Sold confirmation when applicable)
   const commitSavePayload = async (payload) => {
@@ -803,13 +810,13 @@ export function EditItemModal({
         try {
           const compPayload = {
             item_id: item.id,
-            comp_1: (compsDraft.comp_1 !== '' && compsDraft.comp_1 != null && !isNaN(Number(compsDraft.comp_1)) && Number(compsDraft.comp_1) > 0) ? Number(compsDraft.comp_1) : null,
-            comp_2: (compsDraft.comp_2 !== '' && compsDraft.comp_2 != null && !isNaN(Number(compsDraft.comp_2)) && Number(compsDraft.comp_2) > 0) ? Number(compsDraft.comp_2) : null,
-            comp_3: (compsDraft.comp_3 !== '' && compsDraft.comp_3 != null && !isNaN(Number(compsDraft.comp_3)) && Number(compsDraft.comp_3) > 0) ? Number(compsDraft.comp_3) : null,
-            active_comp_1: (compsDraft.active_comp_1 !== '' && compsDraft.active_comp_1 != null && !isNaN(Number(compsDraft.active_comp_1)) && Number(compsDraft.active_comp_1) > 0) ? Number(compsDraft.active_comp_1) : null,
-            active_comp_2: (compsDraft.active_comp_2 !== '' && compsDraft.active_comp_2 != null && !isNaN(Number(compsDraft.active_comp_2)) && Number(compsDraft.active_comp_2) > 0) ? Number(compsDraft.active_comp_2) : null,
-            active_comp_3: (compsDraft.active_comp_3 !== '' && compsDraft.active_comp_3 != null && !isNaN(Number(compsDraft.active_comp_3)) && Number(compsDraft.active_comp_3) > 0) ? Number(compsDraft.active_comp_3) : null,
-            recommended_list_price: (compsDraft.recommended_list_price !== '' && compsDraft.recommended_list_price != null && !isNaN(Number(compsDraft.recommended_list_price)) && Number(compsDraft.recommended_list_price) > 0) ? Number(compsDraft.recommended_list_price) : null,
+            comp_1: (compsDraft.comp_1 !== '' && compsDraft.comp_1 != null && !isNaN(Number(compsDraft.comp_1)) && Number(compsDraft.comp_1) > 0) ? round2(compsDraft.comp_1) : null,
+            comp_2: (compsDraft.comp_2 !== '' && compsDraft.comp_2 != null && !isNaN(Number(compsDraft.comp_2)) && Number(compsDraft.comp_2) > 0) ? round2(compsDraft.comp_2) : null,
+            comp_3: (compsDraft.comp_3 !== '' && compsDraft.comp_3 != null && !isNaN(Number(compsDraft.comp_3)) && Number(compsDraft.comp_3) > 0) ? round2(compsDraft.comp_3) : null,
+            active_comp_1: (compsDraft.active_comp_1 !== '' && compsDraft.active_comp_1 != null && !isNaN(Number(compsDraft.active_comp_1)) && Number(compsDraft.active_comp_1) > 0) ? round2(compsDraft.active_comp_1) : null,
+            active_comp_2: (compsDraft.active_comp_2 !== '' && compsDraft.active_comp_2 != null && !isNaN(Number(compsDraft.active_comp_2)) && Number(compsDraft.active_comp_2) > 0) ? round2(compsDraft.active_comp_2) : null,
+            active_comp_3: (compsDraft.active_comp_3 !== '' && compsDraft.active_comp_3 != null && !isNaN(Number(compsDraft.active_comp_3)) && Number(compsDraft.active_comp_3) > 0) ? round2(compsDraft.active_comp_3) : null,
+            recommended_list_price: (compsDraft.recommended_list_price !== '' && compsDraft.recommended_list_price != null && !isNaN(Number(compsDraft.recommended_list_price)) && Number(compsDraft.recommended_list_price) > 0) ? round2(compsDraft.recommended_list_price) : null,
             apply_to_item: false
           };
           await saveComp(compPayload);
@@ -929,6 +936,7 @@ export function EditItemModal({
               updateField={updateField}
               item={item}
               liveFees={liveFees}
+              livePricing={livePricing}
               compsDraft={compsDraft}
               handleSaveComps={handleSaveComps}
               sale={saleData || item.sale}
@@ -975,12 +983,13 @@ export function EditItemModal({
               handleFetchLiveComps={handleFetchLiveComps}
               handleSaveComps={handleSaveComps}
               handleLookupEbayItem={handleLookupEbayItem}
-              minSellPrice={item.min_sell_price}
+              minSellPrice={livePricing.breakEvenFloor || item.min_sell_price}
               onSwitchTab={setActiveTab}
               onPriceApplied={(row) => {
                 if (row?.new_price != null) {
-                  setForm(prev => ({ ...prev, current_list_price: String(row.new_price) }));
-                  onUpdated?.(item.id, { current_list_price: row.new_price });
+                  const roundedNew = round2(row.new_price);
+                  setForm(prev => ({ ...prev, current_list_price: formatCurrencyInput(roundedNew) }));
+                  onUpdated?.(item.id, { current_list_price: roundedNew });
                 }
               }}
             />

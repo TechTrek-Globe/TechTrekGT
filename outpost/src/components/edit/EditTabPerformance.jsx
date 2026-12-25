@@ -839,95 +839,142 @@ export function EditTabPerformance({
           </div>
 
           {/* 6. Chart 1: Impressions & Page Views Time Series */}
-          <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <div className="space-y-0.5">
-                <h5 className="text-xs font-bold text-white flex items-center gap-2">
-                  <span>Daily Search Impressions &amp; Page Views</span>
-                  <InfoTooltip
-                    title="Search Discovery vs. Shopper Visits"
-                    position="bottom"
-                    align="left"
-                  >
-                    Visualizes daily buyer discovery versus page visits. Stacked bars illustrate Promoted ad impressions (amber) versus Organic search impressions (slate), while the sky blue polyline tracks shopper page views on the right vertical axis.
-                  </InfoTooltip>
-                  <span className="text-[10px] text-slate-500 font-normal">({analytics.period_start} to {analytics.period_end} • {analytics.range_days || analyticsRange || 30} Days)</span>
-                </h5>
-              </div>
+          {(() => {
+            const rawStart = analytics.listing_start_date || form?.date_listed || item?.date_listed || item?.created_at || '';
+            const startMatch = String(rawStart).trim().match(/^(\d{4}-\d{2}-\d{2})/);
+            const listingStartIso = startMatch ? startMatch[1] : null;
+            const rawDates = Array.isArray(analytics.dates) ? analytics.dates : [];
+            const clip = (arr) => (Array.isArray(arr) ? arr : []).map((v, idx) => (listingStartIso && rawDates[idx] && rawDates[idx] < listingStartIso ? 0 : v));
+            const safeImpressions = clip(analytics.impressions);
+            const safePromoted = clip(analytics.promoted_impressions_series);
+            const safePageViews = clip(analytics.page_views);
+            const safeCtr = clip(analytics.ctr_series);
+            const safeConv = clip(analytics.conversion_series);
+            const hasAnyTraffic = (analytics.total_impressions || 0) > 0 || (analytics.total_page_views || 0) > 0;
+            const showEmptyState = analytics.pre_listing_only || !hasAnyTraffic;
 
-              {/* Legend */}
-              <div className="flex items-center gap-4 text-[11px] font-semibold">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" />
-                  <span className="text-slate-300">Promoted Ad</span>
-                  <InfoTooltip title="Promoted Ad Impressions" position="bottom" align="center">
-                    Daily impressions driven by eBay Promoted Listings Standard ad campaigns.
-                  </InfoTooltip>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-2.5 rounded-sm bg-slate-600" />
-                  <span className="text-slate-300">Organic</span>
-                  <InfoTooltip title="Organic Search Impressions" position="bottom" align="center">
-                    Natural search and browse impressions from eBay Best Match ranking without ad fees.
-                  </InfoTooltip>
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-0.5 bg-sky-400" />
-                  <span className="text-sky-400">Page Views (Right Axis)</span>
-                  <InfoTooltip title="Daily Page Views" position="bottom" align="right">
-                    Shopper visits to this listing page, measured on the right vertical axis.
-                  </InfoTooltip>
-                </div>
-              </div>
-            </div>
+            return (
+              <>
+                <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="space-y-0.5">
+                      <h5 className="text-xs font-bold text-white flex items-center gap-2 flex-wrap">
+                        <span>Search Impressions &amp; Page Views</span>
+                        {analytics.daily_is_estimated && (
+                          <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                            Estimated Daily Split
+                          </span>
+                        )}
+                        <InfoTooltip
+                          title="Search Discovery vs. Shopper Visits"
+                          position="bottom"
+                          align="left"
+                        >
+                          Visualizes buyer discovery versus page visits. Stacked bars illustrate Promoted ad impressions (amber) versus Organic search impressions (slate), while the sky blue polyline tracks shopper page views on the right vertical axis. Dates before listing creation are always zero.
+                        </InfoTooltip>
+                        <span className="text-[10px] text-slate-500 font-normal">({analytics.period_start} to {analytics.period_end} • {analytics.range_days || analyticsRange || 30} Days)</span>
+                      </h5>
+                    </div>
 
-            <ImpressionsAndViewsChart
-              dates={analytics.dates}
-              impressions={analytics.impressions}
-              promotedSeries={analytics.promoted_impressions_series}
-              pageViews={analytics.page_views}
-            />
-          </div>
+                    {/* Legend */}
+                    <div className="flex items-center gap-4 text-[11px] font-semibold">
+                      <div className="flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-amber-500" />
+                        <span className="text-slate-300">Promoted Ad</span>
+                        <InfoTooltip title="Promoted Ad Impressions" position="bottom" align="center">
+                          Impressions driven by eBay Promoted Listings Standard ad campaigns.
+                        </InfoTooltip>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="w-2.5 h-2.5 rounded-sm bg-slate-600" />
+                        <span className="text-slate-300">Organic</span>
+                        <InfoTooltip title="Organic Search Impressions" position="bottom" align="center">
+                          Natural search and browse impressions from eBay Best Match ranking without ad fees.
+                        </InfoTooltip>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="w-2.5 h-0.5 bg-sky-400" />
+                        <span className="text-sky-400">Page Views (Right Axis)</span>
+                        <InfoTooltip title="Page Views" position="bottom" align="right">
+                          Shopper visits to this listing page, measured on the right vertical axis.
+                        </InfoTooltip>
+                      </div>
+                    </div>
+                  </div>
 
-          {/* 7. Chart 2: CTR & Conversion Rate Trends */}
-          <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <h5 className="text-xs font-bold text-white flex items-center gap-2">
-                <span>Click-Through Rate (CTR) &amp; Buyer Conversion Efficiency</span>
-                <InfoTooltip
-                  title="Engagement & Purchase Efficiency"
-                  position="bottom"
-                  align="left"
-                  benchmark="Spikes in conversion rate pinpoint the exact calendar dates when buyer orders were completed."
-                >
-                  Compares search click-through interest (purple) against checkout conversion (emerald) over time.
-                </InfoTooltip>
-              </h5>
+                  {analytics.daily_is_estimated && (
+                    <div className="px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200 flex items-start gap-2">
+                      <Info className="w-3.5 h-3.5 text-amber-400 flex-shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Estimated daily split:</strong> eBay Listing Analytics returns period totals; bars distribute live period totals across active days{listingStartIso ? ` since ${listingStartIso}` : ''}. Pre-listing dates are held at zero.
+                      </span>
+                    </div>
+                  )}
 
-              <div className="flex items-center gap-4 text-[11px] font-semibold">
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-0.5 bg-purple-400" />
-                  <span className="text-purple-400">CTR (%)</span>
-                  <InfoTooltip title="Daily CTR (%)" position="bottom" align="center">
-                    Daily percentage of search impressions that converted into page visits (purple line).
-                  </InfoTooltip>
+                  {showEmptyState ? (
+                    <div className="h-44 rounded-xl bg-slate-950/60 border border-slate-800 flex flex-col items-center justify-center text-center px-4 gap-1.5">
+                      <BarChart2 className="w-7 h-7 text-slate-600" />
+                      <p className="text-xs font-semibold text-slate-300">No eBay Analytics traffic recorded yet for this window</p>
+                      <p className="text-[11px] text-slate-500 max-w-md">
+                        {analytics.pre_listing_only
+                          ? `This item was listed on ${listingStartIso}. eBay reports traffic with a 1-day T-1 Pacific lag, so metrics will appear after the first full reporting day.`
+                          : 'Zero impressions and zero page views were reported by eBay for this active listing window.'}
+                      </p>
+                    </div>
+                  ) : (
+                    <ImpressionsAndViewsChart
+                      dates={rawDates}
+                      impressions={safeImpressions}
+                      promotedSeries={safePromoted}
+                      pageViews={safePageViews}
+                    />
+                  )}
                 </div>
-                <div className="flex items-center gap-1.5">
-                  <span className="w-2.5 h-0.5 bg-emerald-400" />
-                  <span className="text-emerald-400">Conversion Rate (%)</span>
-                  <InfoTooltip title="Daily Conversion Rate (%)" position="bottom" align="right">
-                    Daily percentage of page visitors who completed a purchase (emerald line).
-                  </InfoTooltip>
-                </div>
-              </div>
-            </div>
 
-            <ConversionAndCtrChart
-              dates={analytics.dates}
-              ctrSeries={analytics.ctr_series}
-              conversionSeries={analytics.conversion_series}
-            />
-          </div>
+                {/* 7. Chart 2: CTR & Conversion Rate Trends */}
+                {!showEmptyState && (
+                  <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <h5 className="text-xs font-bold text-white flex items-center gap-2">
+                        <span>Click-Through Rate (CTR) &amp; Buyer Conversion Efficiency</span>
+                        <InfoTooltip
+                          title="Engagement & Purchase Efficiency"
+                          position="bottom"
+                          align="left"
+                          benchmark="Spikes in conversion rate pinpoint the exact calendar dates when buyer orders were completed."
+                        >
+                          Compares search click-through interest (purple) against checkout conversion (emerald) over time.
+                        </InfoTooltip>
+                      </h5>
+
+                      <div className="flex items-center gap-4 text-[11px] font-semibold">
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-2.5 h-0.5 bg-purple-400" />
+                          <span className="text-purple-400">CTR (%)</span>
+                          <InfoTooltip title="Daily CTR (%)" position="bottom" align="center">
+                            Estimated daily percentage of search impressions that converted into page visits (purple line).
+                          </InfoTooltip>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="w-2.5 h-0.5 bg-emerald-400" />
+                          <span className="text-emerald-400">Conversion Rate (%)</span>
+                          <InfoTooltip title="Daily Conversion Rate (%)" position="bottom" align="right">
+                            Estimated daily percentage of page visitors who completed a purchase (emerald line).
+                          </InfoTooltip>
+                        </div>
+                      </div>
+                    </div>
+
+                    <ConversionAndCtrChart
+                      dates={rawDates}
+                      ctrSeries={safeCtr}
+                      conversionSeries={safeConv}
+                    />
+                  </div>
+                )}
+              </>
+            );
+          })()}
 
           {/* 8. Summary Callout & External Hub Link */}
           <div className="p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between flex-wrap gap-3 text-xs">

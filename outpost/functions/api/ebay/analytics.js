@@ -121,6 +121,24 @@ export function formatIsoDate(ymdStr) {
 }
 
 /**
+ * Resolves the earliest valid listing/creation date as YYYYMMDD so analytics
+ * never renders fabricated traffic prior to listing creation.
+ * Prefers date_listed, falls back to created_at.
+ */
+export function resolveListingStartYMD(item) {
+  const candidates = [item?.date_listed, item?.created_at];
+  for (const raw of candidates) {
+    if (!raw) continue;
+    const s = String(raw).trim();
+    const isoMatch = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
+    if (isoMatch) return `${isoMatch[1]}${isoMatch[2]}${isoMatch[3]}`;
+    const ymdMatch = s.match(/^(\d{4})(\d{2})(\d{2})$/);
+    if (ymdMatch) return s;
+  }
+  return null;
+}
+
+/**
  * Builds a normalized lookup map of metric keys for case-insensitive matching.
  * @param {Array<{ key: string }>} headerMetrics
  * @returns {Record<string, number>}
@@ -454,7 +472,7 @@ export function ingestListingTraffic(env, userId, itemId, listingId, rangeDays =
     let linkedItems = [];
     try {
       const q = env.DB.prepare(`
-        SELECT id, ebay_listing_id, date_listed, status, analytics_fetched_at,
+        SELECT id, ebay_listing_id, date_listed, created_at, status, analytics_fetched_at,
                total_impressions_30d, total_page_views_30d, avg_ctr_30d, avg_conversion_30d
         FROM auction_items
         WHERE user_id = ? AND ebay_listing_id IS NOT NULL AND ebay_listing_id != ''
@@ -671,8 +689,38 @@ export function ingestListingTraffic(env, userId, itemId, listingId, rangeDays =
 
       const n = expectedDates.length;
       if (n > 0) {
-        if (totalImp === 0 && totalViews === 0) {
-          for (const ymd of expectedDates) {
+        const listingStartYMD = resolveListingStartYMD(targetItem);
+        const preListingDates = listingStartYMD
+          ? expectedDates.filter(d => d < listingStartYMD)
+          : [];
+        const activeDates = listingStartYMD
+          ? expectedDates.filter(d => d >= listingStartYMD)
+          : expectedDates;
+
+        for (const ymd of preListingDates) {
+          if (!shouldUpsertTrafficRow(recListingId, ymd, 0, 0, 0, 0, 0)) continue;
+          const rowId = `lt-${recListingId}-${ymd}`;
+          statements.push(env.DB.prepare(`
+            INSERT INTO listing_traffic (
+              id, item_id, user_id, ebay_listing_id, traffic_date,
+              impressions_total, impressions_search, page_views_total,
+              click_through_rate, sales_conversion_rate, fetched_at
+            ) VALUES (?, ?, ?, ?, ?, 0, 0, 0, 0, 0, ?)
+            ON CONFLICT(ebay_listing_id, traffic_date) DO UPDATE SET
+              impressions_total = 0,
+              impressions_search = 0,
+              page_views_total = 0,
+              click_through_rate = 0,
+              sales_conversion_rate = 0,
+              fetched_at = excluded.fetched_at
+            WHERE listing_traffic.impressions_total != 0
+               OR listing_traffic.page_views_total != 0
+          `).bind(rowId, targetItem.id, userId, recListingId, ymd, nowIso));
+        }
+
+        const activeCount = activeDates.length;
+        if (activeCount === 0 || (totalImp === 0 && totalViews === 0)) {
+          for (const ymd of activeDates) {
             if (!shouldUpsertTrafficRow(recListingId, ymd, 0, 0, 0, 0, 0)) continue;
             const rowId = `lt-${recListingId}-${ymd}`;
             statements.push(env.DB.prepare(`
@@ -693,20 +741,20 @@ export function ingestListingTraffic(env, userId, itemId, listingId, rangeDays =
             `).bind(rowId, targetItem.id, userId, recListingId, ymd, nowIso));
           }
         } else {
-          const baseImp = Math.floor(totalImp / n);
-          const remImp = totalImp % n;
-          const baseSearch = Math.floor(totalSearchImp / n);
-          const remSearch = totalSearchImp % n;
-          const baseViews = Math.floor(totalViews / n);
-          const remViews = totalViews % n;
+          const baseImp = Math.floor(totalImp / activeCount);
+          const remImp = totalImp % activeCount;
+          const baseSearch = Math.floor(totalSearchImp / activeCount);
+          const remSearch = totalSearchImp % activeCount;
+          const baseViews = Math.floor(totalViews / activeCount);
+          const remViews = totalViews % activeCount;
           const dayConv = conv > 0 ? parseFloat((conv / 100).toFixed(4)) : 0.0;
 
-          for (let i = 0; i < n; i++) {
-            const ymd = expectedDates[i];
-            // Distribute remainders evenly across the date range rather than clustering in the final days
-            const extraImp = remImp > 0 && (Math.floor(((i + 1) * remImp) / n) - Math.floor((i * remImp) / n) > 0) ? 1 : 0;
-            const extraSearch = remSearch > 0 && (Math.floor(((i + 1) * remSearch) / n) - Math.floor((i * remSearch) / n) > 0) ? 1 : 0;
-            const extraViews = remViews > 0 && (Math.floor(((i + 1) * remViews) / n) - Math.floor((i * remViews) / n) > 0) ? 1 : 0;
+          for (let i = 0; i < activeCount; i++) {
+            const ymd = activeDates[i];
+            // Distribute remainders evenly across active listing dates only (never pre-listing)
+            const extraImp = remImp > 0 && (Math.floor(((i + 1) * remImp) / activeCount) - Math.floor((i * remImp) / activeCount) > 0) ? 1 : 0;
+            const extraSearch = remSearch > 0 && (Math.floor(((i + 1) * remSearch) / activeCount) - Math.floor((i * remSearch) / activeCount) > 0) ? 1 : 0;
+            const extraViews = remViews > 0 && (Math.floor(((i + 1) * remViews) / activeCount) - Math.floor((i * remViews) / activeCount) > 0) ? 1 : 0;
 
             const dayImp = baseImp + extraImp;
             const daySearch = Math.min(dayImp, baseSearch + extraSearch);
@@ -837,7 +885,7 @@ export async function onRequestGet(context) {
     if (!itemId) return err('item_id parameter is required', 400);
 
     const item = await env.DB.prepare(
-      'SELECT id, item_name, ebay_listing_id, status, date_listed FROM auction_items WHERE id = ? AND user_id = ?'
+      'SELECT id, item_name, ebay_listing_id, status, date_listed, created_at FROM auction_items WHERE id = ? AND user_id = ?'
     ).bind(itemId, payload.userId).first();
 
     if (!item) return err('Item not found', 404);
@@ -972,6 +1020,7 @@ export async function onRequestGet(context) {
     const ctrSeries = [];
     const conversionSeries = [];
 
+    const listingStartYMD = resolveListingStartYMD(item);
     let totalImpressions = 0;
     let searchImpressions = 0;
     let totalPageViews = 0;
@@ -979,8 +1028,18 @@ export async function onRequestGet(context) {
 
     for (const ymd of expectedDates) {
       const iso = formatIsoDate(ymd);
+      const isPreListing = Boolean(listingStartYMD && ymd < listingStartYMD);
       const row = rowsByDate.get(ymd);
-      if (!row) {
+      if (isPreListing) {
+        // Clamp legacy pre-listing cached rows to zero and omit from missing_dates
+        dates.push(iso);
+        impressions.push(0);
+        promotedImpressions.push(0);
+        organicImpressions.push(0);
+        pageViews.push(0);
+        ctrSeries.push(0);
+        conversionSeries.push(0);
+      } else if (!row) {
         missing_dates.push(iso);
       } else {
         dates.push(iso);
@@ -1070,6 +1129,8 @@ export async function onRequestGet(context) {
     }
 
     const quota = await getEbayAnalyticsQuota(env, payload.userId);
+    const preListingOnly = Boolean(listingStartYMD && listingStartYMD > endYMD);
+    const hasTraffic = totalImpressions > 0 || totalPageViews > 0;
 
     return ok({
       success: true,
@@ -1079,6 +1140,12 @@ export async function onRequestGet(context) {
       range_days: rangeDays,
       period_start: periodStart,
       period_end: periodEnd,
+      listing_start_date: listingStartYMD ? formatIsoDate(listingStartYMD) : null,
+      daily_is_estimated: hasTraffic,
+      daily_breakdown_source: preListingOnly
+        ? 'pending_first_report'
+        : (hasTraffic ? 'ebay_period_total_estimated' : 'no_data'),
+      pre_listing_only: preListingOnly,
       fetched_at: fetchedAt,
       total_impressions: totalImpressions,
       promoted_impressions: promotedTotal,

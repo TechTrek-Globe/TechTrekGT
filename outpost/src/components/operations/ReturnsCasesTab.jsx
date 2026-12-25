@@ -3,6 +3,12 @@ import { RotateCcw, ExternalLink, Loader2, AlertTriangle, CheckCircle2, ShieldAl
 import { getOperationsCases } from '../../utils/auctionApi';
 import { fmtCurrency } from '../../utils/formulaPreview';
 import { formatEasternDateTime } from '../../utils/dateFormat';
+import {
+  formatCaseBadgeLabel,
+  formatCaseSourceLabel,
+  formatCaseReasonLabel,
+  formatCapabilityStatusLabel
+} from '../../utils/orderFormatting';
 import { ReturnReconcilePreviewModal } from './ReturnReconcilePreviewModal';
 
 export function ReturnsCasesTab({ refreshTick = 0, onMutated }) {
@@ -46,7 +52,7 @@ export function ReturnsCasesTab({ refreshTick = 0, onMutated }) {
           <div className="flex items-start gap-2 min-w-0">
             <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />
             <div className="min-w-0 break-words">
-              <strong>Post-Order Return Search unavailable</strong> ({poCap}). Cancellations, refunds, and payment disputes from Fulfillment and Finances APIs remain active below.
+              <strong>Post-Order Return Search unavailable</strong> ({formatCapabilityStatusLabel(poCap)}). Cancellations, refunds, and payment disputes from Fulfillment and Finances APIs remain active below.
             </div>
           </div>
           <a
@@ -115,26 +121,32 @@ export function ReturnsCasesTab({ refreshTick = 0, onMutated }) {
             <div key={c.id} className="rounded-xl p-3.5 bg-slate-900/70 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="min-w-0 space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border uppercase ${
+                  <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${
                     Number(c.requires_action) === 1
                       ? 'bg-red-500/20 text-red-200 border-red-500/40'
                       : c.local_reconciled_at
                         ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/35'
                         : 'bg-amber-500/15 text-amber-200 border-amber-500/35'
                   }`}>
-                    {c.case_type}: {c.case_status}
+                    {formatCaseBadgeLabel(c.case_type, c.case_status)}
                   </span>
                   {Number(c.requires_action) === 1 && (
                     <span className="inline-flex items-center gap-1 text-[11px] font-bold text-red-300">
                       <ShieldAlert className="w-3.5 h-3.5" /> Action Needed
                     </span>
                   )}
-                  <span className="text-[11px] font-mono text-slate-400">{c.case_source}</span>
+                  <span className="text-[11px] text-slate-400">{formatCaseSourceLabel(c.case_source)}</span>
                 </div>
 
                 <div className="text-sm font-semibold text-white break-words">
-                  {c.item_name || c.reason || `Order ${c.ebay_order_id || c.external_case_id}`}
+                  {c.item_name || formatCaseReasonLabel(c.reason) || `Order ${c.ebay_order_id || c.external_case_id}`}
                 </div>
+
+                {c.item_name && c.reason && (
+                  <div className="text-[11px] text-slate-300 break-words">
+                    Reason: <span className="text-slate-200 font-medium">{formatCaseReasonLabel(c.reason)}</span>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-300">
                   <span className="font-mono break-all">Order: {c.ebay_order_id || 'n/a'}</span>

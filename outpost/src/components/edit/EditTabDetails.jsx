@@ -7,7 +7,8 @@ import {
   Camera, X, Star
 } from 'lucide-react';
 import { AUTHENTICATORS, getCertVerificationUrl, getAuthenticatorMeta } from '../../utils/certLookup';
-import { fmtCurrency } from '../../utils/formulaPreview';
+import { fmtCurrency, formatCurrencyInput, sanitizeNumericInputDisplay } from '../../utils/formulaPreview';
+import { buildEbayImageFallbackUrls } from '../../utils/imageFallback';
 import { formatTargetNetInput } from '../../utils/ebayEnrichment';
 import { generateSku } from '../../utils/skuGenerator';
 import { pushSkuToEbay } from '../../utils/auctionApi';
@@ -45,8 +46,71 @@ function normalizeHttps(url) {
 const MEMORABILIA_PROFILE_LIST = Object.values(ITEM_TYPE_PROFILES).filter(p => p.group === 'memorabilia');
 const RETAIL_PROFILE_LIST = Object.values(ITEM_TYPE_PROFILES).filter(p => p.group !== 'memorabilia');
 
+function GalleryThumbTile({ url, idx, isPrimary, onPromote, onRemove }) {
+  const candidates = useMemo(() => buildEbayImageFallbackUrls(url), [url]);
+  const [candidateIdx, setCandidateIdx] = useState(0);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setCandidateIdx(0);
+    setFailed(false);
+  }, [url]);
+
+  const activeUrl = candidates[candidateIdx] || null;
+  const advanceFallback = () => {
+    if (candidateIdx + 1 < candidates.length) {
+      setCandidateIdx(prev => prev + 1);
+    } else {
+      setFailed(true);
+    }
+  };
+
+  return (
+    <div className="relative group shrink-0">
+      <button
+        type="button"
+        onClick={() => onPromote(url)}
+        title={isPrimary ? 'Primary photo' : 'Click to set as primary photo'}
+        className={`w-12 h-12 rounded-lg overflow-hidden border block cursor-pointer bg-slate-950 ${
+          isPrimary ? 'border-amber-400 ring-1 ring-amber-400/60' : 'border-slate-700 hover:border-slate-500'
+        }`}
+      >
+        {activeUrl && !failed ? (
+          <img
+            src={activeUrl}
+            alt={`Gallery ${idx + 1}`}
+            onError={advanceFallback}
+            onLoad={(e) => {
+              if (e.currentTarget.naturalWidth === 0) advanceFallback();
+            }}
+            className="w-full h-full object-cover"
+          />
+        ) : (
+          <div className="w-full h-full flex items-center justify-center text-slate-600">
+            <ImageOff className="w-4 h-4" />
+          </div>
+        )}
+      </button>
+      {isPrimary && (
+        <span className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center">
+          <Star className="w-2.5 h-2.5 fill-current" />
+        </span>
+      )}
+      <button
+        type="button"
+        onClick={() => onRemove(url)}
+        title="Remove photo"
+        className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-slate-900 text-slate-300 hover:bg-rose-500 hover:text-white border border-slate-700 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
+      >
+        <X className="w-2.5 h-2.5" />
+      </button>
+    </div>
+  );
+}
+
 export function EditTabDetails({ form, updateField, onApplyFields, allCategories = [], item, onSwitchTab }) {
   const [imgError, setImgError] = useState(false);
+  const [imgCandidateIdx, setImgCandidateIdx] = useState(0);
   const [pushingSku, setPushingSku] = useState(false);
   const [skuFeedback, setSkuFeedback] = useState(null);
   const [recentlyAutoFilled, setRecentlyAutoFilled] = useState(() => new Set());
@@ -81,6 +145,15 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
     imageSource = rawImg.includes('ebayimg') ? 'eBay Active Listing' : (rawImg.includes('amazon') ? 'Amazon Product' : 'Outpost Media');
   }
   const imageUrl = normalizeHttps(form.image_url || rawImg);
+  const primaryImageCandidates = useMemo(() => buildEbayImageFallbackUrls(imageUrl), [imageUrl]);
+  const activePrimaryImageUrl = primaryImageCandidates[imgCandidateIdx] || null;
+  const advancePrimaryImageFallback = () => {
+    if (imgCandidateIdx + 1 < primaryImageCandidates.length) {
+      setImgCandidateIdx(prev => prev + 1);
+    } else {
+      setImgError(true);
+    }
+  };
 
   // Active item_type profile (Single Taxonomy Source of Truth)
   const autoResolvedType = useMemo(
@@ -107,6 +180,7 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
   // Reset per-item ephemeral toggles when switching items
   useEffect(() => {
     setImgError(false);
+    setImgCandidateIdx(0);
     setRecentlyAutoFilled(new Set());
     setPinnedItemType(false);
     setForceShowMemorabilia(false);
@@ -275,12 +349,15 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
       <div className="rounded-xl bg-slate-900/70 border border-slate-800 overflow-hidden">
         <div className="flex flex-col sm:flex-row gap-4 p-3.5">
           <div className="w-full sm:w-28 h-28 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center overflow-hidden flex-shrink-0 relative">
-            {imageUrl && !imgError ? (
+            {activePrimaryImageUrl && !imgError ? (
               <img
-                src={imageUrl}
+                src={activePrimaryImageUrl}
                 alt="Item Media"
                 className="w-full h-full object-contain p-1 rounded-lg"
-                onError={() => setImgError(true)}
+                onError={advancePrimaryImageFallback}
+                onLoad={(e) => {
+                  if (e.currentTarget.naturalWidth === 0) advancePrimaryImageFallback();
+                }}
               />
             ) : (
               <div className="flex flex-col items-center justify-center text-slate-600 gap-1 text-center p-2">
@@ -357,36 +434,16 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
             <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 shrink-0">
               Gallery ({galleryImages.length})
             </span>
-            {galleryImages.map((u, idx) => {
-              const isPrimary = normalizeHttps(u) === imageUrl;
-              return (
-                <div key={`${u}-${idx}`} className="relative group shrink-0">
-                  <button
-                    type="button"
-                    onClick={() => handlePromotePrimaryImage(u)}
-                    title={isPrimary ? 'Primary photo' : 'Click to set as primary photo'}
-                    className={`w-12 h-12 rounded-lg overflow-hidden border block cursor-pointer ${
-                      isPrimary ? 'border-amber-400 ring-1 ring-amber-400/60' : 'border-slate-700 hover:border-slate-500'
-                    }`}
-                  >
-                    <img src={normalizeHttps(u)} alt={`Gallery ${idx + 1}`} className="w-full h-full object-cover" />
-                  </button>
-                  {isPrimary && (
-                    <span className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center">
-                      <Star className="w-2.5 h-2.5 fill-current" />
-                    </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => handleRemoveGalleryImage(u)}
-                    title="Remove photo"
-                    className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-slate-900 text-slate-300 hover:bg-rose-500 hover:text-white border border-slate-700 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-                  >
-                    <X className="w-2.5 h-2.5" />
-                  </button>
-                </div>
-              );
-            })}
+            {galleryImages.map((u, idx) => (
+              <GalleryThumbTile
+                key={`${u}-${idx}`}
+                url={u}
+                idx={idx}
+                isPrimary={normalizeHttps(u) === imageUrl}
+                onPromote={handlePromotePrimaryImage}
+                onRemove={handleRemoveGalleryImage}
+              />
+            ))}
           </div>
         )}
 
@@ -1108,7 +1165,7 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
               <input
                 type="number"
                 step="0.01"
-                value={form.unit_price ?? ''}
+                value={sanitizeNumericInputDisplay(form.unit_price, 2, true)}
                 onChange={e => {
                   const val = e.target.value;
                   updateField('unit_price', val);
@@ -1118,6 +1175,10 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
                     ? Math.max(0, parsed + proratedNet + currentAddons).toFixed(2)
                     : '';
                   updateField('true_total_cost', autoLanded);
+                }}
+                onBlur={e => {
+                  const formatted = formatCurrencyInput(e.target.value);
+                  if (formatted !== String(form.unit_price ?? '')) updateField('unit_price', formatted);
                 }}
                 className="input-field text-xs pl-7 font-mono font-bold text-white bg-slate-950"
                 placeholder="0.00"
@@ -1132,8 +1193,12 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
               <input
                 type="number"
                 step="0.01"
-                value={form.true_total_cost ?? ''}
+                value={sanitizeNumericInputDisplay(form.true_total_cost, 2, true)}
                 onChange={e => updateField('true_total_cost', e.target.value)}
+                onBlur={e => {
+                  const formatted = formatCurrencyInput(e.target.value);
+                  if (formatted !== String(form.true_total_cost ?? '')) updateField('true_total_cost', formatted);
+                }}
                 className="input-field text-xs pl-7 font-mono font-black text-amber-400 bg-slate-950 border-amber-500/40"
                 placeholder="0.00"
               />

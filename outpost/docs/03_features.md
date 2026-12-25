@@ -1944,3 +1944,43 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
   - Wired filtered `soldAvg`/`median` into `POST /api/comps` (`apply_to_item: true` returns HTTP `400` with `code: guard.code` without mutating `auction_items`), `EditTabComps.jsx`, `EditItemModal.jsx`, `PricingCard.jsx`, and `LiveCompsMarginDrawer.jsx`.
   - Rendered filtered `Sold Median` alongside `Sold Average` in `EditTabComps.jsx` and `PricingCard.jsx`.
   - Updated `PULL_EBAY_COMPS` `sync_audit` writes in `functions/api/comps/pricing.js` to `result: 'no_changes'` with `irreversible_reason: 'Comps fetched (preview): ...'`, and mapped `pull_ebay_comps` non-failure rows in `GlobalActivityPanel.jsx` and `EditTabHistory.jsx` to badge label `'Comps fetched (preview)'`.
+
+## MUSE Audit Tranche 2 Fixes (#5, #6, #7, #8, #10, #13, #14) [ACTION ID: AUDIT-T2]
+
+### Defect #5: Price, Landed Cost & Floor Field Consistency
+- Consolidated canonical pricing metrics (`bundle_landed_cost`, `computedBreakEvenFloor`, `hasManualFloorOverride`, `buyerTotalPrice`) and exported `formatOfferDropdownLabel` in `src/utils/pricingMetrics.js`.
+- Fixed `attentionEngine.js` so `Priced at` titles display true list price (`row.price`) instead of `row.item_landed`, and added `buyer_total_price` and `landed_cost` to `baseEvidence` and `src/utils/attentionHelpers.js`.
+- Wired `getItemFloorMetrics` consistently across `InventoryGridRow.jsx`, `EditItemModal.jsx` (passing canonical `livePricing` to `EditTabFinancials.jsx`), `MarketPositionCard.jsx` (`Your Landed` and Floor), and `OffersWatchlistTab.jsx` (excluding tied bundle children and separating List Price from Floor Price).
+
+### Defect #6: Performance Pre-Listing Traffic
+- Exported `resolveListingStartYMD` in `functions/api/ebay/analytics.js`, selected `created_at`, zero-filled pre-listing dates, and distributed range totals strictly across `activeDates`.
+- Added `listing_start_date`, `daily_is_estimated`, `daily_breakdown_source`, and `pre_listing_only` metadata and surfaced explicit estimated/empty-state labels in `EditTabPerformance.jsx`.
+
+### Defect #7: Shipping & Orders State Errors and Raw Enums
+- Added pure shared helper `src/utils/orderFormatting.js` for order status presentation (`getOrderStatusPresentation`), human-readable shipping service/fulfillment/cancel/carrier labels, and case type/status/source labels.
+- Updated `functions/utils/ebayOperations.js` to suppress `hours_until_ship_by` and `is_overdue` for cancelled, cancel-pending, and fulfilled orders, attach formatted labels, align `evaluateOfferFloor` with `floor_price`/`min_sell_price`, and handle `CANCELLED` spelling in `getOperationsSummary`.
+- Updated `ShippingQueueTab.jsx` and `ReturnsCasesTab.jsx` to hide invalid deadlines, show `Shipped:` dates on fulfilled orders, and render human-readable labels.
+
+### Defect #8: Dashboard Alerts and KPIs
+- Exported `isActionableMarketAlert` in `functions/api/market-alerts.js` (SQL + JS guard) and added matching defensive `isVisibleMarketAlert` filter in `MarketAlertsPanel.jsx` to suppress `PENDING_SALE_MATCH`, 0% change, and `$0.00` alerts.
+- Exported `canonicalizeDashboardAuthenticator`, `aggregateDashboardAuthenticators`, `aggregateDashboardAttributionAuth`, and `normalizeDashboardCategories` in `functions/api/dashboard.js`, expanded `normalizeAuthenticatorForSnapshot` in `functions/utils/syncSnapshot.js` with `coa`/`certified` aliases, and aligned aging summary counts (`locked_aged_count`, `review_count`, `unlocked_review_count`, `total_listed_aged`).
+- Updated `DashboardView.jsx` with explicit freshness labels (`Last updated:`, `Last run:`, `Last Sync All:`), aging reconciliation subtitle, blank `$0.00` category filtering, and `Sold ` date prefix on recent sales.
+
+### Defect #10: Tax Ledger Math Presentation
+- Added pure shared helper `src/utils/taxLedgerMath.js` for canonical row footing (`Gross + Shipping Collected - COGS - Fees - Ship Cost = Net Gain`) and missing COGS detection.
+- Updated `functions/api/reports/tax.js` to attach `total_fees`, `computed_net_gain`, `missing_cogs`, and `missingCogsCount` to `itemizedSummary`.
+- Updated `TaxReportModal.jsx` with `Ship Collected` column, `Ship Cost` header, `<tfoot>` totals row, `Missing COGS` badge and warning banner, and CSV `COGS Status` column.
+
+### Defect #13: Float Leakage in Numeric Inputs
+- Added `formatCurrencyInput`, `formatDecimalInput`, and `sanitizeNumericInputDisplay` in `src/utils/formulaPreview.js` and updated `src/utils/itemFormMapper.js` to format all currency/rate/dimension fields to clean decimals on load and save.
+- Wired rounding/blur formatting across `EditItemModal.jsx`, `EditTabFinancials.jsx`, `EditTabDetails.jsx`, `EditTabComps.jsx`, `EditTabVineScout.jsx`, `DynamicItemFields.jsx`, `PricingCard.jsx`, `functions/api/comps/index.js`, and `functions/api/items/[id].js`.
+
+### Defect #14: Broken Snapshot Photos, Duplicate Comps & Auto-Fetch Preview Median
+- Added pure shared helper `src/utils/imageFallback.js` and wired multi-URL fallback with `naturalWidth === 0` detection into `PhotoVerificationPanel.jsx`, `EditTabDetails.jsx`, and `EditTabComps.jsx`.
+- Exported `dedupeCompEntries`, `dedupeCompValues`, and `formatAutoFetchCompsBanner` in `functions/utils/pricingComps.js`; kept `dedupe: false` by default in `filterCompOutliers` so distinct listings at identical prices are preserved.
+- Deduplicated structured listings by identity (`ebay_item_id` or `normalizedTitle::round2(price)`) in `parseBrowseSummaryItems` and `src/utils/ebayEnrichment.js`, avoided repeated indices via `pickThreeDistinctSlots`, passed `{ dedupe: true }` only for legacy 3-slot manual/saved comp averages (`computeManualAvg` in `functions/utils/auction.js` and legacy `comp_1/2/3` UI slots), and displayed both fetched Avg and fetched Median in the Auto-Fetch banner across `EditItemModal.jsx` and `PricingCard.jsx`.
+
+### MUSE Stage 2 HOLD Closure (#5b, #7b, #14b)
+- **#5b Attention "Priced at" Title Read-Time Hydration (`functions/utils/attentionEngine.js`)**: Exported `resolveCanonicalMarketListPrice` and `hydrateMarketPricingTitle`, added `current_list_price` to the `auction_items` read query in `getAttentionQueue`, and hydrated legacy open `price_above_market` / `price_below_market` rows in memory (zero D1 writes on GET) so `"Priced at $..."` always displays canonical List Price instead of stale buyer-total or landed cost. Confirmed all 5 `UPDATE attention_items` paths overwrite `title` and `evidence_json` on conflict and no generation branch interpolates `item_landed`.
+- **#7b Returns Compound & Reason Enum Formatting (`src/utils/orderFormatting.js`, `src/components/operations/ReturnsCasesTab.jsx`)**: Extended `orderFormatting.js` with `CASE_STATUS_LABELS`, `CASE_REASON_LABELS`, `CAPABILITY_STATUS_LABELS`, `formatCaseReasonLabel`, `formatCaseBadgeLabel`, `formatCapabilityStatusLabel`, and compound colon-delimited + generic `UPPER_SNAKE_CASE` fallback (preserving plain prose). Removed forced CSS `uppercase` from the `ReturnsCasesTab.jsx` case badge, wired badge/reason/capability labels through the formatters, and rendered formatted `Reason:` when both `item_name` and `reason` exist.
+- **#14b Duplicate Comp Transparency (`functions/utils/pricingComps.js`, `src/components/edit/EditTabComps.jsx`, `src/components/inventory/PricingCard.jsx`)**: Exposed `duplicateValues` alongside `duplicateCount` from `filterCompOutliers(..., { dedupe: true })` (keeping `dedupe: false` default) and rendered inline `"Duplicate excluded from avg: ..."` / `"Duplicate excluded from active avg: ..."` notices in both `EditTabComps.jsx` and `PricingCard.jsx`.

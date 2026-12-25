@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { Tag, ExternalLink, Loader2, AlertTriangle, CheckCircle2, Plus } from 'lucide-react';
 import { getOperationsOffers, createOperationsOffer, updateOperationsOffer } from '../../utils/auctionApi';
 import { computeFeeBreakdown } from '../../utils/feeEngine';
+import { getItemFloorMetrics, formatOfferDropdownLabel } from '../../utils/pricingMetrics';
 import { fmtCurrency, fmtPct } from '../../utils/formulaPreview';
 import { formatEasternDateTime } from '../../utils/dateFormat';
 
@@ -20,7 +21,7 @@ export function OffersWatchlistTab({ items = [], refreshTick = 0 }) {
   const reqIdRef = useRef(0);
 
   const listedItems = useMemo(
-    () => (items || []).filter(it => it.status === 'Listed'),
+    () => (items || []).filter(it => it.status === 'Listed' && !it.bundle_parent_id),
     [items]
   );
 
@@ -32,18 +33,20 @@ export function OffersWatchlistTab({ items = [], refreshTick = 0 }) {
   const liveFloorCheck = useMemo(() => {
     const price = parseFloat(offerPrice);
     if (!selectedItem || !Number.isFinite(price) || price <= 0) return null;
+    const canonical = getItemFloorMetrics(selectedItem);
     const b = computeFeeBreakdown({
       sellPrice: price,
-      cogs: Number(selectedItem.true_total_cost || selectedItem.unit_price || 0),
+      cogs: canonical.landedCost,
       platform_fee_pct: selectedItem.platform_fee_pct,
       platform_flat_fee: selectedItem.platform_flat_fee,
       ebay_promoted_rate: selectedItem.ebay_promoted_rate ?? selectedItem.boost_pct ?? 0,
       buyer_shipping_cost: selectedItem.buyer_shipping_cost ?? 0,
       est_shipping_cost: selectedItem.est_shipping_cost ?? 0
     });
-    const floorVal = Number(selectedItem.floor_price || selectedItem.min_sell_price || b.breakEvenFloor || 0);
+    const floorVal = canonical.breakEvenFloor > 0 ? canonical.breakEvenFloor : (b.breakEvenFloor || 0);
     return {
       ...b,
+      listPrice: canonical.listPrice,
       floorVal,
       belowFloor: floorVal > 0 && price < floorVal
     };
@@ -144,7 +147,7 @@ export function OffersWatchlistTab({ items = [], refreshTick = 0 }) {
               <option value="">Select listed item (optional)...</option>
               {listedItems.map(it => (
                 <option key={it.id} value={it.id}>
-                  {it.sku ? `${it.sku} - ` : ''}{it.item_name} ({fmtCurrency(it.current_list_price || 0)})
+                  {formatOfferDropdownLabel(it)}
                 </option>
               ))}
             </select>
@@ -211,7 +214,7 @@ export function OffersWatchlistTab({ items = [], refreshTick = 0 }) {
               {liveFloorCheck.belowFloor ? 'Below floor price!' : 'At or above floor price'}
             </span>
             <span className="font-mono">
-              Net Proceeds {fmtCurrency(liveFloorCheck.netProceeds)} | Net Profit {fmtCurrency(liveFloorCheck.netProfit)} ({fmtPct(liveFloorCheck.marginPct)}) | Floor {fmtCurrency(liveFloorCheck.floorVal)}
+              {liveFloorCheck.listPrice > 0 ? `List ${fmtCurrency(liveFloorCheck.listPrice)} | ` : ''}Floor {fmtCurrency(liveFloorCheck.floorVal)} | Net Proceeds {fmtCurrency(liveFloorCheck.netProceeds)} | Net Profit {fmtCurrency(liveFloorCheck.netProfit)} ({fmtPct(liveFloorCheck.marginPct)})
             </span>
           </div>
         )}
@@ -265,6 +268,12 @@ export function OffersWatchlistTab({ items = [], refreshTick = 0 }) {
                 </div>
                 <div className="text-xs font-semibold text-slate-200 break-words">{o.title_snapshot || o.sku || 'Unlinked Offer'}</div>
                 <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-300">
+                  {o.list_price_snapshot != null && Number(o.list_price_snapshot) > 0 && (
+                    <span>List: <strong className="font-mono text-slate-100">{fmtCurrency(o.list_price_snapshot)}</strong></span>
+                  )}
+                  {o.floor_price_snapshot != null && Number(o.floor_price_snapshot) > 0 && (
+                    <span>Floor: <strong className="font-mono text-cyan-300">{fmtCurrency(o.floor_price_snapshot)}</strong></span>
+                  )}
                   {o.buyer_handle && <span>Buyer: <strong>{o.buyer_handle}</strong></span>}
                   {o.estimated_net_profit != null && <span>Est. Profit: <strong className="font-mono">{fmtCurrency(o.estimated_net_profit)}</strong></span>}
                   {o.expires_at && <span>Expires: <strong className="text-amber-200">{formatEasternDateTime(o.expires_at)}</strong></span>}

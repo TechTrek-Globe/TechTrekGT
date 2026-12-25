@@ -1,16 +1,56 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import {
   TrendingUp, Zap, ExternalLink, Loader2, CheckCircle2,
   ArrowUpRight, DollarSign, Layers, Tag, Eye, ShoppingCart,
   Clock, ShieldCheck, ChevronDown, ChevronUp, Sparkles, Check,
-  X, Search, RefreshCw
+  X, Search, RefreshCw, ImageOff
 } from 'lucide-react';
 import { buildEbaySearchUrl, buildStructuredCompQuery } from '../../utils/ebaySearch';
-import { fmtCurrency } from '../../utils/formulaPreview';
+import { fmtCurrency, formatCurrencyInput, sanitizeNumericInputDisplay } from '../../utils/formulaPreview';
+import { buildEbayImageFallbackUrls } from '../../utils/imageFallback';
 import { getItemCompSnapshots, refreshItemComps } from '../../utils/auctionApi';
 import { filterCompOutliers, evaluateApplyPriceGuard } from '../../../functions/utils/pricingComps.js';
 import { MarketPositionCard } from '../comps/MarketPositionCard';
 import { CompletenessBreakdownCard } from '../comps/CompletenessBreakdownCard';
+
+function CompThumbImage({ url, alt, className, fallback }) {
+  const candidates = useMemo(() => buildEbayImageFallbackUrls(url), [url]);
+  const [idx, setIdx] = useState(0);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setIdx(0);
+    setFailed(false);
+  }, [url]);
+
+  const activeUrl = candidates[idx] || null;
+  const advance = () => {
+    if (idx + 1 < candidates.length) {
+      setIdx(prev => prev + 1);
+    } else {
+      setFailed(true);
+    }
+  };
+
+  if (!activeUrl || failed) {
+    return fallback || (
+      <div className={`${className} bg-slate-800 border border-slate-700 flex items-center justify-center text-slate-500`}>
+        <ImageOff className="w-3 h-3" />
+      </div>
+    );
+  }
+  return (
+    <img
+      src={activeUrl}
+      alt={alt || 'Comp Thumbnail'}
+      className={className}
+      onError={advance}
+      onLoad={(e) => {
+        if (e.currentTarget.naturalWidth === 0) advance();
+      }}
+    />
+  );
+}
 
 export function EditTabComps({
   item,
@@ -108,17 +148,19 @@ export function EditTabComps({
   const soldValsRaw = [compsDraft.comp_1, compsDraft.comp_2, compsDraft.comp_3]
     .filter(v => v !== '' && !isNaN(Number(v)) && Number(v) > 0)
     .map(Number);
-  const soldFiltered = filterCompOutliers(soldValsRaw, { anchorPrice: item?.current_list_price });
+  const soldFiltered = filterCompOutliers(soldValsRaw, { anchorPrice: item?.current_list_price, dedupe: true });
   const soldAvg = soldFiltered.avg;
   const soldMedian = soldFiltered.median;
 
   const activeValsRaw = [compsDraft.active_comp_1, compsDraft.active_comp_2, compsDraft.active_comp_3]
     .filter(v => v !== '' && !isNaN(Number(v)) && Number(v) > 0)
     .map(Number);
-  const activeFiltered = filterCompOutliers(activeValsRaw, { anchorPrice: item?.current_list_price });
+  const activeFiltered = filterCompOutliers(activeValsRaw, { anchorPrice: item?.current_list_price, dedupe: true });
   const activeAvg = activeFiltered.avg;
 
   const excludedOutliers = [...soldFiltered.excludedValues, ...activeFiltered.excludedValues];
+  const duplicateSoldValues = soldFiltered.duplicateValues || [];
+  const duplicateActiveValues = activeFiltered.duplicateValues || [];
   const hasAnyCompData = soldValsRaw.length > 0 || activeValsRaw.length > 0 || Boolean(compsDraft.recommended_list_price);
 
   const effectiveFloor = parseFloat(form.floor_price) || parseFloat(minSellPrice) || null;
@@ -456,8 +498,12 @@ export function EditTabComps({
                   <input
                     type="number"
                     step="0.01"
-                    value={compsDraft[`comp_${num}`] ?? ''}
+                    value={sanitizeNumericInputDisplay(compsDraft[`comp_${num}`], 2, true)}
                     onChange={e => updateCompDraft(`comp_${num}`, e.target.value)}
+                    onBlur={e => {
+                      const formatted = formatCurrencyInput(e.target.value);
+                      if (formatted !== String(compsDraft[`comp_${num}`] ?? '')) updateCompDraft(`comp_${num}`, formatted);
+                    }}
                     className="input-field text-xs pl-8 font-mono font-bold text-amber-300"
                     placeholder="0.00"
                   />
@@ -472,10 +518,11 @@ export function EditTabComps({
                   >
                     <div className="flex items-center gap-1.5 min-w-0">
                       {item.image_url ? (
-                        <img
-                          src={item.image_url}
+                        <CompThumbImage
+                          url={item.image_url}
                           alt="Comp Thumbnail"
                           className="w-5 h-5 rounded object-cover border border-slate-700 flex-shrink-0"
+                          fallback={<Eye className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />}
                         />
                       ) : (
                         <Eye className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
@@ -545,8 +592,12 @@ export function EditTabComps({
                   <input
                     type="number"
                     step="0.01"
-                    value={compsDraft[`active_comp_${num}`] ?? ''}
+                    value={sanitizeNumericInputDisplay(compsDraft[`active_comp_${num}`], 2, true)}
                     onChange={e => updateCompDraft(`active_comp_${num}`, e.target.value)}
+                    onBlur={e => {
+                      const formatted = formatCurrencyInput(e.target.value);
+                      if (formatted !== String(compsDraft[`active_comp_${num}`] ?? '')) updateCompDraft(`active_comp_${num}`, formatted);
+                    }}
                     className="input-field text-xs pl-8 font-mono font-semibold text-cyan-300"
                     placeholder="0.00"
                   />
@@ -561,10 +612,11 @@ export function EditTabComps({
                   >
                     <div className="flex items-center gap-1.5 min-w-0">
                       {item.image_url ? (
-                        <img
-                          src={item.image_url}
+                        <CompThumbImage
+                          url={item.image_url}
                           alt="Active Comp Thumbnail"
                           className="w-5 h-5 rounded object-cover border border-slate-700 flex-shrink-0"
+                          fallback={<Eye className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />}
                         />
                       ) : (
                         <Eye className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
@@ -649,6 +701,18 @@ export function EditTabComps({
           </div>
         )}
 
+        {duplicateSoldValues.length > 0 && (
+          <div className="p-2.5 rounded-lg bg-slate-900/70 border border-amber-500/30 text-amber-200 text-xs">
+            Duplicate excluded from avg: {duplicateSoldValues.map(v => fmtCurrency(v)).join(', ')}
+          </div>
+        )}
+
+        {duplicateActiveValues.length > 0 && (
+          <div className="p-2.5 rounded-lg bg-slate-900/70 border border-blue-500/30 text-blue-200 text-xs">
+            Duplicate excluded from active avg: {duplicateActiveValues.map(v => fmtCurrency(v)).join(', ')}
+          </div>
+        )}
+
         {!isSold && targetPriceForApply > 0 && applyGuard.blocked && (
           <div className="p-2.5 rounded-lg bg-rose-950/50 border border-rose-500/40 text-rose-200 text-xs font-medium" role="alert">
             {applyGuard.warningMessage}
@@ -661,8 +725,12 @@ export function EditTabComps({
             <input
               type="number"
               step="0.01"
-              value={compsDraft.recommended_list_price ?? ''}
+              value={sanitizeNumericInputDisplay(compsDraft.recommended_list_price, 2, true)}
               onChange={e => updateCompDraft('recommended_list_price', e.target.value)}
+              onBlur={e => {
+                const formatted = formatCurrencyInput(e.target.value);
+                if (formatted !== String(compsDraft.recommended_list_price ?? '')) updateCompDraft('recommended_list_price', formatted);
+              }}
               className="input-field text-sm pl-8 font-black text-amber-400 font-mono bg-slate-900 border-amber-500/40"
               placeholder="0.00"
             />
@@ -754,10 +822,15 @@ export function EditTabComps({
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
                       {listing.image_url ? (
-                        <img
-                          src={listing.image_url}
+                        <CompThumbImage
+                          url={listing.image_url}
                           alt="Thumbnail"
                           className="w-8 h-8 rounded object-cover border border-slate-700 flex-shrink-0"
+                          fallback={
+                            <div className="w-8 h-8 rounded bg-slate-800 border border-slate-700 flex items-center justify-center flex-shrink-0 text-[10px] text-slate-500">
+                              <ImageOff className="w-3.5 h-3.5" />
+                            </div>
+                          }
                         />
                       ) : (
                         <div className="w-8 h-8 rounded bg-slate-800 border border-slate-700 flex items-center justify-center flex-shrink-0 text-[10px] text-slate-500">
@@ -910,10 +983,15 @@ export function EditTabComps({
 
           <div className="flex items-start gap-2.5">
             {hoveredListing.image_url ? (
-              <img
-                src={hoveredListing.image_url}
+              <CompThumbImage
+                url={hoveredListing.image_url}
                 alt="Listing"
                 className="w-14 h-14 rounded-lg object-cover border border-slate-700 flex-shrink-0 shadow"
+                fallback={
+                  <div className="w-14 h-14 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center flex-shrink-0 text-slate-500 text-xs">
+                    No Img
+                  </div>
+                }
               />
             ) : (
               <div className="w-14 h-14 rounded-lg bg-slate-800 border border-slate-700 flex items-center justify-center flex-shrink-0 text-slate-500 text-xs">

@@ -6,6 +6,7 @@ import {
 import { formatEasternDateTime } from '../../utils/dateFormat';
 import { updateMarketComp } from '../../utils/auctionApi';
 import { evaluateApplyPriceGuard } from '../../../functions/utils/pricingComps.js';
+import { getItemFloorMetrics } from '../../utils/pricingMetrics';
 import { ReviewPriceChangeModal } from './ReviewPriceChangeModal';
 
 function fmtMoney(val) {
@@ -47,8 +48,10 @@ export function MarketPositionCard({
   const entries = Array.isArray(snapshotData?.entries) ? snapshotData.entries : [];
   const soldComps = Array.isArray(snapshotData?.sold_comps) ? snapshotData.sold_comps : [];
   const posMeta = POSITION_STYLES[g?.position || 'insufficient_data'] || POSITION_STYLES.insufficient_data;
+  const floorMetrics = getItemFloorMetrics(item);
+  const effectiveFloor = floorMetrics.breakEvenFloor > 0 ? floorMetrics.breakEvenFloor : g?.floor_price;
   const suggestedGuard = g?.suggested_price != null
-    ? evaluateApplyPriceGuard({ targetPrice: g.suggested_price, item, minSellPrice: g.floor_price })
+    ? evaluateApplyPriceGuard({ targetPrice: g.suggested_price, item, minSellPrice: effectiveFloor })
     : null;
 
   const handleToggleValidity = async (entry) => {
@@ -128,9 +131,9 @@ export function MarketPositionCard({
             </div>
             <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
               <div className="text-[10px] text-slate-400 uppercase">Your Landed</div>
-              <div className="text-sm font-mono font-bold text-slate-100 mt-0.5">{fmtMoney(g.item_landed)}</div>
+              <div className="text-sm font-mono font-bold text-slate-100 mt-0.5">{fmtMoney(floorMetrics.landedCost)}</div>
               <div className="text-[10px] font-mono text-slate-400 mt-0.5">
-                {g.delta_pct != null ? `${g.delta_pct > 0 ? '+' : ''}${g.delta_pct}% vs med` : 'No delta'}
+                List: {fmtMoney(floorMetrics.listPrice)}{g.delta_pct != null ? ` (${g.delta_pct > 0 ? '+' : ''}${g.delta_pct}% vs med)` : ''}
               </div>
             </div>
             <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
@@ -146,7 +149,7 @@ export function MarketPositionCard({
               <div className="text-[10px] text-slate-400 uppercase">Suggested / Floor</div>
               <div className="text-sm font-mono font-bold text-amber-300 mt-0.5">{fmtMoney(g.suggested_price)}</div>
               <div className="text-[10px] font-mono text-slate-400 mt-0.5">
-                Floor: {fmtMoney(g.floor_price)}
+                Floor: {fmtMoney(effectiveFloor)}
               </div>
             </div>
           </div>

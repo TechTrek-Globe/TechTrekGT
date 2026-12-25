@@ -58,3 +58,47 @@ export function roundToDecimals(val, decimals = 2) {
   const factor = Math.pow(10, decimals);
   return Math.round(Number(val) * factor) / factor;
 }
+
+/**
+ * Formats a currency value for controlled <input> state with fixed 2 decimal places.
+ * Returns '' for empty, null, undefined, or non-numeric values.
+ */
+export function formatCurrencyInput(val) {
+  if (val === null || val === undefined || val === '') return '';
+  const num = Number(val);
+  if (!Number.isFinite(num)) return '';
+  return round2(num).toFixed(2);
+}
+
+/**
+ * Formats a decimal value (rates, weights, package dimensions) rounded cleanly
+ * to at most `decimals` places without leaking IEEE-754 floating-point tails.
+ */
+export function formatDecimalInput(val, decimals = 2) {
+  if (val === null || val === undefined || val === '') return '';
+  const num = Number(val);
+  if (!Number.isFinite(num)) return '';
+  return String(roundToDecimals(num, decimals));
+}
+
+/**
+ * Guards controlled numeric <input value={...}> props against raw float leakage
+ * (e.g. "34.83000183105469" -> "34.83") while preserving in-progress typing states
+ * such as "34." or "34.8".
+ */
+export function sanitizeNumericInputDisplay(val, decimals = 2, fixed = false) {
+  if (val === null || val === undefined || val === '') return '';
+  if (typeof val === 'number') {
+    if (!Number.isFinite(val)) return '';
+    return fixed ? round2(val).toFixed(decimals) : String(roundToDecimals(val, decimals));
+  }
+  const text = String(val);
+  const trimmed = text.trim();
+  const overflowRe = new RegExp(`^-?\\d+\\.\\d{${decimals + 1},}$`);
+  if (overflowRe.test(trimmed)) {
+    const num = Number(trimmed);
+    if (!Number.isFinite(num)) return text;
+    return fixed ? round2(num).toFixed(decimals) : String(roundToDecimals(num, decimals));
+  }
+  return text;
+}

@@ -332,7 +332,7 @@ export async function onRequestPut(context) {
       status:             normalizedStatus,
       platform:           body.platform           !== undefined ? (body.platform || null) : (body.ebay_listing_id && (item.status === 'Available' || item.status === 'Draft') ? 'eBay' : item.platform),
       platform_fee_pct:   body.platform_fee_pct   !== undefined && body.platform_fee_pct !== null ? body.platform_fee_pct : item.platform_fee_pct,
-      platform_flat_fee:  body.platform_flat_fee  !== undefined && body.platform_flat_fee !== null ? body.platform_flat_fee : item.platform_flat_fee,
+      platform_flat_fee:  body.platform_flat_fee  !== undefined && body.platform_flat_fee !== null ? round2Nullable(body.platform_flat_fee) : round2Nullable(item.platform_flat_fee),
       est_shipping_cost:  (() => {
         const incomingEstShip = body.est_shipping_cost !== undefined
           ? round2Nullable(body.est_shipping_cost)
@@ -362,7 +362,7 @@ export async function onRequestPut(context) {
       ebay_listing_id:            body.ebay_listing_id            !== undefined ? (body.ebay_listing_id || null) : item.ebay_listing_id,
       cert_verification_url:      body.cert_verification_url      !== undefined ? (body.cert_verification_url || null) : item.cert_verification_url,
       other_platform_listing_ids: body.other_platform_listing_ids !== undefined ? (body.other_platform_listing_ids || null) : item.other_platform_listing_ids,
-      ebay_promoted_rate:         body.ebay_promoted_rate         !== undefined ? (body.ebay_promoted_rate != null && body.ebay_promoted_rate !== '' ? parseFloat(body.ebay_promoted_rate) : null) : item.ebay_promoted_rate,
+      ebay_promoted_rate:         body.ebay_promoted_rate         !== undefined ? (body.ebay_promoted_rate != null && body.ebay_promoted_rate !== '' ? round2Nullable(body.ebay_promoted_rate) : null) : round2Nullable(item.ebay_promoted_rate),
       // Phase 4: Inventory & Pricing Rebuild fields
       sku:                        body.sku                        !== undefined ? (body.sku || null) : item.sku,
       listing_format:             body.listing_format             !== undefined ? (body.listing_format || null) : item.listing_format,

@@ -2,7 +2,7 @@
  * Unified Item Form Serialization, Shallow Dirty-Checking & Extraction Apply Helper.
  * Shared across EditItemModal, EditTabDetails, and ListingCopyModal.
  */
-import { round2 } from './formulaPreview.js';
+import { round2, roundToDecimals, formatCurrencyInput, formatDecimalInput } from './formulaPreview.js';
 import { resolveDisplayedListingStatus, roundTargetNet } from './ebayEnrichment.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
@@ -172,18 +172,18 @@ export function buildFormFromItem(item = {}) {
     source_lot_ref: item.source_lot_ref || parsedAttrs.source_lot_ref || '',
     storage_location: item.storage_location || '',
 
-    unit_price: item.unit_price != null ? Number(item.unit_price).toFixed(2) : '',
-    true_total_cost: item.true_total_cost != null ? Number(item.true_total_cost).toFixed(2) : '',
+    unit_price: formatCurrencyInput(item.unit_price),
+    true_total_cost: formatCurrencyInput(item.true_total_cost),
 
     status: item.status || 'Available',
     listing_format: item.listing_format || 'Fixed Price',
     listing_status: resolveDisplayedListingStatus(item),
     platform: item.platform || 'eBay',
     platform_fee_pct: item.platform_fee_pct != null
-      ? String(parseFloat((Number(item.platform_fee_pct) * 100).toFixed(2)))
-      : String(DEFAULT_PLATFORM_FEE_PCT * 100),
+      ? formatDecimalInput(Number(item.platform_fee_pct) * 100, 2)
+      : formatDecimalInput(DEFAULT_PLATFORM_FEE_PCT * 100, 2),
     platform_flat_fee: item.platform_flat_fee != null
-      ? Number(item.platform_flat_fee).toFixed(2)
+      ? formatCurrencyInput(item.platform_flat_fee)
       : DEFAULT_PLATFORM_FLAT_FEE.toFixed(2),
     est_shipping_cost: enforceMinShippingCost(
       item.est_shipping_cost,
@@ -194,19 +194,19 @@ export function buildFormFromItem(item = {}) {
       ).est_shipping_cost
     ).toFixed(2),
     buyer_shipping_cost: item.buyer_shipping_cost != null
-      ? Number(item.buyer_shipping_cost).toFixed(2)
-      : (item.shipping_charged != null ? Number(item.shipping_charged).toFixed(2) : '0.00'),
+      ? formatCurrencyInput(item.buyer_shipping_cost)
+      : (item.shipping_charged != null ? formatCurrencyInput(item.shipping_charged) : '0.00'),
 
-    current_list_price: item.current_list_price != null ? Number(item.current_list_price).toFixed(2) : '',
-    buy_it_now_price: item.buy_it_now_price != null ? Number(item.buy_it_now_price).toFixed(2) : '',
-    floor_price: item.floor_price != null ? Number(item.floor_price).toFixed(2) : '',
-    actual_sell_price: item.actual_sell_price != null ? Number(item.actual_sell_price).toFixed(2) : '',
+    current_list_price: formatCurrencyInput(item.current_list_price),
+    buy_it_now_price: formatCurrencyInput(item.buy_it_now_price),
+    floor_price: formatCurrencyInput(item.floor_price),
+    actual_sell_price: formatCurrencyInput(item.actual_sell_price),
     target_margin_pct: item.target_margin_pct != null
-      ? String(parseFloat((Number(item.target_margin_pct) * 100).toFixed(2)))
-      : String(DEFAULT_TARGET_MARGIN_PCT * 100),
+      ? formatDecimalInput(Number(item.target_margin_pct) * 100, 2)
+      : formatDecimalInput(DEFAULT_TARGET_MARGIN_PCT * 100, 2),
     ebay_promoted_rate: (item.ebay_promoted_rate != null && Number(item.ebay_promoted_rate) > 0)
-      ? String(item.ebay_promoted_rate)
-      : (item.boost_pct != null && Number(item.boost_pct) > 0 ? String(parseFloat((Number(item.boost_pct) * 100).toFixed(2))) : ''),
+      ? formatDecimalInput(item.ebay_promoted_rate, 2)
+      : (item.boost_pct != null && Number(item.boost_pct) > 0 ? formatDecimalInput(Number(item.boost_pct) * 100, 2) : ''),
 
     purchase_date: item.purchase_date || item.date_acquired || '',
     date_acquired: item.date_acquired || item.purchase_date || '',
@@ -271,20 +271,20 @@ export function buildFormFromItem(item = {}) {
       : Boolean(item.is_vinescout || item.is_amazon || (item.invoice_ref && item.invoice_ref.startsWith('AMAZON-')) || item.asin),
     asin: item.asin || '',
     order_id: item.order_id || '',
-    etv: item.etv != null ? String(item.etv) : '',
-    tax_cost: item.tax_cost != null ? String(item.tax_cost) : '',
+    etv: formatCurrencyInput(item.etv),
+    tax_cost: formatCurrencyInput(item.tax_cost),
 
     // Phase 2: item_type, add-on costs & package dimensions
     item_type: item.item_type || '',
-    addon_cost: Number(item.addon_cost) || 0,
+    addon_cost: round2(Number(item.addon_cost) || 0),
     upc: item.upc || parsedAttrs.upc || '',
-    weight_oz: (item.weight_oz ?? parsedAttrs.weight_oz) != null ? String(item.weight_oz ?? parsedAttrs.weight_oz) : '',
-    pkg_length_in: (item.pkg_length_in ?? parsedAttrs.pkg_length_in) != null ? String(item.pkg_length_in ?? parsedAttrs.pkg_length_in) : '',
-    pkg_width_in: (item.pkg_width_in ?? parsedAttrs.pkg_width_in) != null ? String(item.pkg_width_in ?? parsedAttrs.pkg_width_in) : '',
-    pkg_height_in: (item.pkg_height_in ?? parsedAttrs.pkg_height_in) != null ? String(item.pkg_height_in ?? parsedAttrs.pkg_height_in) : '',
-    addon_auth_cost: (item.addon_auth_cost ?? parsedAttrs.addon_auth_cost) != null ? String(item.addon_auth_cost ?? parsedAttrs.addon_auth_cost) : '',
-    addon_framing_cost: (item.addon_framing_cost ?? parsedAttrs.addon_framing_cost) != null ? String(item.addon_framing_cost ?? parsedAttrs.addon_framing_cost) : '',
-    addon_case_cost: (item.addon_case_cost ?? parsedAttrs.addon_case_cost) != null ? String(item.addon_case_cost ?? parsedAttrs.addon_case_cost) : '',
+    weight_oz: formatDecimalInput(item.weight_oz ?? parsedAttrs.weight_oz, 2),
+    pkg_length_in: formatDecimalInput(item.pkg_length_in ?? parsedAttrs.pkg_length_in, 2),
+    pkg_width_in: formatDecimalInput(item.pkg_width_in ?? parsedAttrs.pkg_width_in, 2),
+    pkg_height_in: formatDecimalInput(item.pkg_height_in ?? parsedAttrs.pkg_height_in, 2),
+    addon_auth_cost: formatCurrencyInput(item.addon_auth_cost ?? parsedAttrs.addon_auth_cost),
+    addon_framing_cost: formatCurrencyInput(item.addon_framing_cost ?? parsedAttrs.addon_framing_cost),
+    addon_case_cost: formatCurrencyInput(item.addon_case_cost ?? parsedAttrs.addon_case_cost),
     addon_notes: item.addon_notes || parsedAttrs.addon_notes || ''
   };
 }
@@ -319,26 +319,26 @@ export function buildItemPayloadFromForm(form) {
     listing_format: form.listing_format || null,
     listing_status: form.listing_status || null,
     platform: form.platform || null,
-    platform_fee_pct: form.platform_fee_pct !== '' ? parseFloat(form.platform_fee_pct) / 100 : DEFAULT_PLATFORM_FEE_PCT,
-    platform_flat_fee: form.platform_flat_fee !== '' ? parseFloat(form.platform_flat_fee) : DEFAULT_PLATFORM_FLAT_FEE,
-    est_shipping_cost: enforceMinShippingCost(
+    platform_fee_pct: form.platform_fee_pct !== '' ? roundToDecimals(parseFloat(form.platform_fee_pct) / 100, 4) : DEFAULT_PLATFORM_FEE_PCT,
+    platform_flat_fee: form.platform_flat_fee !== '' ? round2(form.platform_flat_fee) : DEFAULT_PLATFORM_FLAT_FEE,
+    est_shipping_cost: round2(enforceMinShippingCost(
       form.est_shipping_cost,
       getSmartShippingDefault(
         form.item_type || resolveItemType(form.category, form.item_name, Boolean(form.is_vinescout)),
         form.category,
         form.framing_status
       ).est_shipping_cost
-    ),
+    )),
     buyer_shipping_cost: form.buyer_shipping_cost !== '' ? round2(form.buyer_shipping_cost) : 0,
 
     current_list_price: form.current_list_price !== '' ? round2(form.current_list_price) : null,
     buy_it_now_price: form.buy_it_now_price !== '' ? round2(form.buy_it_now_price) : null,
     floor_price: form.floor_price !== '' ? round2(form.floor_price) : null,
     actual_sell_price: form.actual_sell_price !== '' ? round2(form.actual_sell_price) : null,
-    target_margin_pct: form.target_margin_pct !== '' ? parseFloat(form.target_margin_pct) / 100 : DEFAULT_TARGET_MARGIN_PCT,
+    target_margin_pct: form.target_margin_pct !== '' ? roundToDecimals(parseFloat(form.target_margin_pct) / 100, 4) : DEFAULT_TARGET_MARGIN_PCT,
 
-    ebay_promoted_rate: form.ebay_promoted_rate !== '' ? parseFloat(form.ebay_promoted_rate) : null,
-    boost_pct: form.ebay_promoted_rate !== '' ? (parseFloat(form.ebay_promoted_rate) / 100) : 0,
+    ebay_promoted_rate: form.ebay_promoted_rate !== '' ? round2(form.ebay_promoted_rate) : null,
+    boost_pct: form.ebay_promoted_rate !== '' ? roundToDecimals(parseFloat(form.ebay_promoted_rate) / 100, 4) : 0,
 
     purchase_date: form.purchase_date || form.date_acquired || null,
     date_acquired: form.date_acquired || form.purchase_date || null,
@@ -394,19 +394,19 @@ export function buildItemPayloadFromForm(form) {
     is_vinescout: Boolean(form.is_vinescout),
     asin: form.asin?.trim() || null,
     order_id: form.order_id?.trim() || null,
-    etv: form.etv !== '' && form.etv != null ? parseFloat(form.etv) : null,
-    tax_cost: form.tax_cost !== '' && form.tax_cost != null ? parseFloat(form.tax_cost) : null,
+    etv: form.etv !== '' && form.etv != null ? round2(form.etv) : null,
+    tax_cost: form.tax_cost !== '' && form.tax_cost != null ? round2(form.tax_cost) : null,
 
     // Phase 2: item_type, add-on costs & package dimensions
     item_type: form.item_type || undefined,
     upc: form.upc?.trim() || null,
-    weight_oz: form.weight_oz !== '' && form.weight_oz != null ? parseFloat(form.weight_oz) : null,
-    pkg_length_in: form.pkg_length_in !== '' && form.pkg_length_in != null ? parseFloat(form.pkg_length_in) : null,
-    pkg_width_in: form.pkg_width_in !== '' && form.pkg_width_in != null ? parseFloat(form.pkg_width_in) : null,
-    pkg_height_in: form.pkg_height_in !== '' && form.pkg_height_in != null ? parseFloat(form.pkg_height_in) : null,
-    addon_auth_cost: form.addon_auth_cost !== '' && form.addon_auth_cost != null ? parseFloat(form.addon_auth_cost) : null,
-    addon_framing_cost: form.addon_framing_cost !== '' && form.addon_framing_cost != null ? parseFloat(form.addon_framing_cost) : null,
-    addon_case_cost: form.addon_case_cost !== '' && form.addon_case_cost != null ? parseFloat(form.addon_case_cost) : null,
+    weight_oz: form.weight_oz !== '' && form.weight_oz != null ? round2(form.weight_oz) : null,
+    pkg_length_in: form.pkg_length_in !== '' && form.pkg_length_in != null ? round2(form.pkg_length_in) : null,
+    pkg_width_in: form.pkg_width_in !== '' && form.pkg_width_in != null ? round2(form.pkg_width_in) : null,
+    pkg_height_in: form.pkg_height_in !== '' && form.pkg_height_in != null ? round2(form.pkg_height_in) : null,
+    addon_auth_cost: form.addon_auth_cost !== '' && form.addon_auth_cost != null ? round2(form.addon_auth_cost) : null,
+    addon_framing_cost: form.addon_framing_cost !== '' && form.addon_framing_cost != null ? round2(form.addon_framing_cost) : null,
+    addon_case_cost: form.addon_case_cost !== '' && form.addon_case_cost != null ? round2(form.addon_case_cost) : null,
     addon_notes: form.addon_notes?.trim() || null,
 
     // Listing copy specs/features/compatibility (explicit null allows clearing)

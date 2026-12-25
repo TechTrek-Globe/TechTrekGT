@@ -90,17 +90,125 @@ export function computeCompStats(values) {
 }
 
 /**
+ * Deduplicates structured comp entries by listing ID (ebay_item_id) when present,
+ * otherwise by normalized title + rounded landed/list price. Preserves first occurrence.
+ */
+export function dedupeCompEntries(entries) {
+  const list = Array.isArray(entries) ? entries : [];
+  const seenIds = new Set();
+  const seenTitlePrices = new Set();
+  const out = [];
+
+  for (const entry of list) {
+    if (!entry || typeof entry !== 'object') continue;
+    const rawId = String(entry.ebay_item_id || entry.legacyItemId || '').trim();
+    const rawTitle = String(entry.comp_title || entry.title || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const rawPrice = Number(entry.landed_cost ?? entry.price ?? NaN);
+    const priceKey = Number.isFinite(rawPrice) && rawPrice > 0 ? round2(rawPrice).toFixed(2) : '';
+
+    if (rawId) {
+      const idKey = `id:${rawId}`;
+      if (seenIds.has(idKey)) continue;
+      seenIds.add(idKey);
+    }
+    if (rawTitle && priceKey) {
+      const tpKey = `tp:${rawTitle}::${priceKey}`;
+      if (seenTitlePrices.has(tpKey)) continue;
+      seenTitlePrices.add(tpKey);
+    }
+    out.push(entry);
+  }
+  return out;
+}
+
+/**
+ * Deduplicates identical rounded positive comp values (used for legacy 3-slot manual comps).
+ */
+export function dedupeCompValues(values) {
+  const seen = new Set();
+  const out = [];
+  for (const raw of (Array.isArray(values) ? values : [])) {
+    const n = Number(raw);
+    if (!Number.isFinite(n) || n <= 0) continue;
+    const rounded = round2(n);
+    const key = rounded.toFixed(2);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(rounded);
+  }
+  return out;
+}
+
+/**
+ * Picks up to 3 distinct slots from a sorted array without ever repeating an index.
+ */
+function pickThreeDistinctSlots(arr) {
+  const list = Array.isArray(arr) ? arr : [];
+  if (list.length === 0) return [null, null, null];
+  if (list.length === 1) return [list[0], null, null];
+  if (list.length === 2) return [list[0], list[1], null];
+  return [list[0], list[Math.floor(list.length / 2)], list[list.length - 1]];
+}
+
+/**
+ * Formats the Auto-Fetch comps preview banner displaying both Avg and Median.
+ */
+export function formatAutoFetchCompsBanner(res = {}) {
+  const soldCount = Number(res?.sold_count || 0);
+  const activeCount = Number(res?.active_count || 0);
+  const totalCount = Number(res?.count ?? (soldCount + activeCount));
+  const avgRaw = soldCount > 0 ? (res?.sold_avg ?? res?.live_avg) : (res?.active_avg ?? res?.live_avg);
+  const medRaw = res?.median ?? res?.guidance?.median_landed ?? avgRaw;
+  const avgNum = Number(avgRaw);
+  const medNum = Number(medRaw);
+  const avgStr = Number.isFinite(avgNum) && avgNum > 0 ? round2(avgNum).toFixed(2) : '0.00';
+  const medStr = Number.isFinite(medNum) && medNum > 0 ? round2(medNum).toFixed(2) : avgStr;
+
+  if (soldCount > 0) {
+    return `Found ${soldCount} sold comp${soldCount === 1 ? '' : 's'} & ${activeCount} active listing${activeCount === 1 ? '' : 's'} on eBay (Avg: $${avgStr} | Median: $${medStr})`;
+  }
+  const liveCount = activeCount || totalCount;
+  return `Found ${liveCount} live eBay market comp${liveCount === 1 ? '' : 's'} (Avg: $${avgStr} | Median: $${medStr})`;
+}
+
+/**
  * Rejects extreme outlier comps across all sample sizes (including n = 1..4 when
  * an anchorPrice is supplied) so listings like $8,585.85 or $3,554.83 vs a $79.99
  * list price cannot skew Avg/Median/Target.
+ * Note: options.dedupe defaults to FALSE so distinct eBay listings that legitimately
+ * sell at the same price are preserved. Pass { dedupe: true } only for legacy 3-slot
+ * manual/saved comp averages.
  */
 export function filterCompOutliers(values, options = {}) {
   const anchorRaw = Number(options?.anchorPrice);
   const anchorPrice = Number.isFinite(anchorRaw) && anchorRaw > 0 ? anchorRaw : null;
+  const shouldDedupe = options?.dedupe === true;
 
-  const indexed = (Array.isArray(values) ? values : [])
+  const rawIndexed = (Array.isArray(values) ? values : [])
     .map((v, idx) => ({ idx, val: Number(v) }))
     .filter(entry => Number.isFinite(entry.val) && entry.val > 0);
+
+  let indexed = rawIndexed;
+  let duplicateCount = 0;
+  const duplicateValues = [];
+  if (shouldDedupe) {
+    const seenPrice = new Set();
+    indexed = [];
+    for (const entry of rawIndexed) {
+      const key = round2(entry.val).toFixed(2);
+      if (seenPrice.has(key)) {
+        duplicateCount += 1;
+        duplicateValues.push(round2(entry.val));
+        continue;
+      }
+      seenPrice.add(key);
+      indexed.push(entry);
+    }
+  }
 
   if (indexed.length === 0) {
     return {
@@ -108,6 +216,8 @@ export function filterCompOutliers(values, options = {}) {
       excludedValues: [],
       validIndices: [],
       excludedIndices: [],
+      duplicateCount,
+      duplicateValues,
       avg: null,
       median: null
     };
@@ -207,6 +317,8 @@ export function filterCompOutliers(values, options = {}) {
     excludedValues: excludedEntries.map(e => e.val),
     validIndices: validEntries.map(e => e.idx),
     excludedIndices: excludedEntries.map(e => e.idx),
+    duplicateCount,
+    duplicateValues,
     avg,
     median
   };
@@ -415,6 +527,29 @@ export function parseBrowseSummaryItems(rawItems, options = {}) {
     };
   });
 
+  // Deduplicate identical active listings before outlier filtering and stats
+  const seenBrowseIds = new Set();
+  const seenBrowseTitlePrices = new Set();
+  for (const e of entries) {
+    if (e.is_valid !== 1 || !(e.landed_cost > 0)) continue;
+    const rawId = String(e.ebay_item_id || '').trim();
+    const rawTitle = String(e.comp_title || '')
+      .toLowerCase()
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const tpKey = rawTitle ? `tp:${rawTitle}::${round2(e.landed_cost).toFixed(2)}` : '';
+    const isDup = (rawId && seenBrowseIds.has(rawId)) || (tpKey && seenBrowseTitlePrices.has(tpKey));
+    if (isDup) {
+      e.is_valid = 0;
+      e.exclusion_reason = 'duplicate';
+      e.notes = 'excluded:duplicate';
+      continue;
+    }
+    if (rawId) seenBrowseIds.add(rawId);
+    if (tpKey) seenBrowseTitlePrices.add(tpKey);
+  }
+
   // Outlier post-pass on currently valid comps (runs for n >= 1 when anchorPrice is supplied)
   const anchorRaw = Number(options.anchorPrice);
   const anchorPrice = Number.isFinite(anchorRaw) && anchorRaw > 0 ? anchorRaw : null;
@@ -590,7 +725,9 @@ export function evaluatePricingGuidance({
     max_landed: maxLanded,
     item_price: itemPrice > 0 ? round2(itemPrice) : null,
     buyer_shipping_cost: buyerShipping,
+    buyer_total_price: itemPrice > 0 ? itemLanded : null,
     item_landed: itemPrice > 0 ? itemLanded : null,
+    landed_cost: round2(Number(item?.bundle_landed_cost ?? item?.true_total_cost ?? item?.unit_price ?? 0)),
     floor_price: floor,
     position,
     delta_dollars: deltaDollars,
@@ -624,7 +761,7 @@ export function adaptSnapshotToLegacyCompsResponse({
   subrequestCeiling = 4,
   cached = false
 }) {
-  const validActive = (entries || [])
+  const validActiveRaw = (entries || [])
     .filter(e => e.source === 'ebay_browse' && Number(e.is_valid) === 1 && Number(e.landed_cost) > 0)
     .sort((a, b) => Number(a.landed_cost) - Number(b.landed_cost))
     .map(e => ({
@@ -641,7 +778,7 @@ export function adaptSnapshotToLegacyCompsResponse({
       item_url: e.comp_url || null
     }));
 
-  const validSold = (soldComps || [])
+  const validSoldRaw = (soldComps || [])
     .filter(e => e.source === 'ebay_sold' && Number(e.is_valid) === 1 && Number(e.landed_cost) > 0)
     .sort((a, b) => Number(a.landed_cost) - Number(b.landed_cost))
     .map(e => ({
@@ -658,8 +795,14 @@ export function adaptSnapshotToLegacyCompsResponse({
       item_url: e.comp_url || null
     }));
 
-  const soldMid = validSold.length > 0 ? validSold[Math.floor(validSold.length / 2)] : null;
-  const activeMid = validActive.length > 0 ? validActive[Math.floor(validActive.length / 2)] : null;
+  const validActive = dedupeCompEntries(validActiveRaw);
+  const validSold = dedupeCompEntries(validSoldRaw);
+
+  const [sold1, sold2, sold3] = pickThreeDistinctSlots(validSold);
+  const [active1, active2, active3] = pickThreeDistinctSlots(validActive);
+
+  const soldStats = computeCompStats(validSold.map(r => r.landed_cost));
+  const activeStats = computeCompStats(validActive.map(r => r.landed_cost));
 
   const soldAvg = validSold.length > 0
     ? round2(validSold.reduce((s, r) => s + r.landed_cost, 0) / validSold.length)
@@ -668,7 +811,7 @@ export function adaptSnapshotToLegacyCompsResponse({
     ? round2(validActive.reduce((s, r) => s + r.landed_cost, 0) / validActive.length)
     : null;
 
-  const median = guidance?.benchmark ?? (soldMid?.landed_cost ?? activeMid?.landed_cost ?? null);
+  const median = guidance?.benchmark ?? soldStats.median_landed ?? activeStats.median_landed ?? null;
 
   return {
     success: true,
@@ -678,18 +821,18 @@ export function adaptSnapshotToLegacyCompsResponse({
     active_count: validActive.length,
     source: snapshot?.source || 'ebay_browse',
     cached,
-    comp_1: validSold[0]?.landed_cost ?? null,
-    comp_2: soldMid?.landed_cost ?? null,
-    comp_3: validSold[validSold.length - 1]?.landed_cost ?? null,
-    comp_1_item: validSold[0] || null,
-    comp_2_item: soldMid || null,
-    comp_3_item: validSold[validSold.length - 1] || null,
-    active_comp_1: validActive[0]?.landed_cost ?? null,
-    active_comp_2: activeMid?.landed_cost ?? null,
-    active_comp_3: validActive[validActive.length - 1]?.landed_cost ?? null,
-    active_comp_1_item: validActive[0] || null,
-    active_comp_2_item: activeMid || null,
-    active_comp_3_item: validActive[validActive.length - 1] || null,
+    comp_1: sold1?.landed_cost ?? null,
+    comp_2: sold2?.landed_cost ?? null,
+    comp_3: sold3?.landed_cost ?? null,
+    comp_1_item: sold1 || null,
+    comp_2_item: sold2 || null,
+    comp_3_item: sold3 || null,
+    active_comp_1: active1?.landed_cost ?? null,
+    active_comp_2: active2?.landed_cost ?? null,
+    active_comp_3: active3?.landed_cost ?? null,
+    active_comp_1_item: active1 || null,
+    active_comp_2_item: active2 || null,
+    active_comp_3_item: active3 || null,
     sold_comps: validSold,
     active_comps: validActive,
     items: [...validSold, ...validActive],

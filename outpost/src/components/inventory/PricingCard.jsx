@@ -3,12 +3,12 @@ import { ExternalLink, Copy, AlertCircle, Loader2, Save, CheckCircle2, ArrowUpRi
 import { StatusBadge } from './StatusBadge';
 import { MarginHealthBadge } from './MarginHealthBadge';
 import { cleanItemDescription, cleanAthleteName } from '../../utils/spreadsheetParser';
-import { fmtCurrency, roundPrice, round2 } from '../../utils/formulaPreview';
+import { fmtCurrency, roundPrice, round2, formatCurrencyInput, sanitizeNumericInputDisplay } from '../../utils/formulaPreview';
 import { buildEbaySearchUrl } from '../../utils/ebaySearch';
 import { saveComp, fetchLiveComps } from '../../utils/auctionApi';
 import { FeeBreakdownPanel } from './FeeBreakdownPanel';
 import { computeFeeBreakdown } from '../../utils/feeEngine';
-import { filterCompOutliers, evaluateApplyPriceGuard } from '../../../functions/utils/pricingComps.js';
+import { filterCompOutliers, evaluateApplyPriceGuard, formatAutoFetchCompsBanner } from '../../../functions/utils/pricingComps.js';
 import { useInventory } from '../../context/InventoryContext';
 
 function normalizeHttps(url) {
@@ -37,13 +37,13 @@ export function PricingCard({
   const imageUrl = normalizeHttps(item.image_url);
 
   const initDraft = () => ({
-    comp_1: item.comp_1 !== null && item.comp_1 !== undefined ? roundPrice(item.comp_1) : '',
-    comp_2: item.comp_2 !== null && item.comp_2 !== undefined ? roundPrice(item.comp_2) : '',
-    comp_3: item.comp_3 !== null && item.comp_3 !== undefined ? roundPrice(item.comp_3) : '',
-    active_comp_1: item.active_comp_1 !== null && item.active_comp_1 !== undefined ? roundPrice(item.active_comp_1) : '',
-    active_comp_2: item.active_comp_2 !== null && item.active_comp_2 !== undefined ? roundPrice(item.active_comp_2) : '',
-    active_comp_3: item.active_comp_3 !== null && item.active_comp_3 !== undefined ? roundPrice(item.active_comp_3) : '',
-    recommended_list_price: roundPrice(item.recommended_list_price || item.current_list_price || item.suggested_list_price || ''),
+    comp_1: item.comp_1 !== null && item.comp_1 !== undefined ? formatCurrencyInput(item.comp_1) : '',
+    comp_2: item.comp_2 !== null && item.comp_2 !== undefined ? formatCurrencyInput(item.comp_2) : '',
+    comp_3: item.comp_3 !== null && item.comp_3 !== undefined ? formatCurrencyInput(item.comp_3) : '',
+    active_comp_1: item.active_comp_1 !== null && item.active_comp_1 !== undefined ? formatCurrencyInput(item.active_comp_1) : '',
+    active_comp_2: item.active_comp_2 !== null && item.active_comp_2 !== undefined ? formatCurrencyInput(item.active_comp_2) : '',
+    active_comp_3: item.active_comp_3 !== null && item.active_comp_3 !== undefined ? formatCurrencyInput(item.active_comp_3) : '',
+    recommended_list_price: formatCurrencyInput(item.recommended_list_price || item.current_list_price || item.suggested_list_price || ''),
     saving: false,
     applied: false,
     fetchingLive: false,
@@ -60,9 +60,9 @@ export function PricingCard({
         const c2 = field === 'comp_2' ? value : prev.comp_2;
         const c3 = field === 'comp_3' ? value : prev.comp_3;
         const vals = [c1, c2, c3].filter(v => v !== '' && !isNaN(Number(v)) && Number(v) > 0).map(Number);
-        const filtered = filterCompOutliers(vals);
+        const filtered = filterCompOutliers(vals, { anchorPrice: item?.current_list_price, dedupe: true });
         if (filtered.avg != null) {
-          updated.recommended_list_price = round2(filtered.avg);
+          updated.recommended_list_price = formatCurrencyInput(filtered.avg);
         }
       }
       return updated;
@@ -71,31 +71,38 @@ export function PricingCard({
 
   const handleSave = async (applyToItem = false) => {
     setDraft(prev => ({ ...prev, saving: true, fetchMsg: null }));
+    const roundedC1 = draft.comp_1 === '' ? null : round2(draft.comp_1);
+    const roundedC2 = draft.comp_2 === '' ? null : round2(draft.comp_2);
+    const roundedC3 = draft.comp_3 === '' ? null : round2(draft.comp_3);
+    const roundedA1 = draft.active_comp_1 === '' ? null : round2(draft.active_comp_1);
+    const roundedA2 = draft.active_comp_2 === '' ? null : round2(draft.active_comp_2);
+    const roundedA3 = draft.active_comp_3 === '' ? null : round2(draft.active_comp_3);
+    const roundedRec = draft.recommended_list_price === '' ? null : round2(draft.recommended_list_price);
     try {
       await saveComp({
         item_id: item.id,
-        comp_1: draft.comp_1 === '' ? null : Number(draft.comp_1),
-        comp_2: draft.comp_2 === '' ? null : Number(draft.comp_2),
-        comp_3: draft.comp_3 === '' ? null : Number(draft.comp_3),
-        active_comp_1: draft.active_comp_1 === '' ? null : Number(draft.active_comp_1),
-        active_comp_2: draft.active_comp_2 === '' ? null : Number(draft.active_comp_2),
-        active_comp_3: draft.active_comp_3 === '' ? null : Number(draft.active_comp_3),
-        recommended_list_price: draft.recommended_list_price === '' ? null : Number(draft.recommended_list_price),
+        comp_1: roundedC1,
+        comp_2: roundedC2,
+        comp_3: roundedC3,
+        active_comp_1: roundedA1,
+        active_comp_2: roundedA2,
+        active_comp_3: roundedA3,
+        recommended_list_price: roundedRec,
         apply_to_item: applyToItem
       });
       setDraft(prev => ({ ...prev, applied: applyToItem }));
       if (onItemUpdated) {
         const patch = {
-          comp_1: draft.comp_1,
-          comp_2: draft.comp_2,
-          comp_3: draft.comp_3,
-          active_comp_1: draft.active_comp_1,
-          active_comp_2: draft.active_comp_2,
-          active_comp_3: draft.active_comp_3,
-          recommended_list_price: draft.recommended_list_price
+          comp_1: roundedC1,
+          comp_2: roundedC2,
+          comp_3: roundedC3,
+          active_comp_1: roundedA1,
+          active_comp_2: roundedA2,
+          active_comp_3: roundedA3,
+          recommended_list_price: roundedRec
         };
-        if (applyToItem && draft.recommended_list_price) {
-          patch.current_list_price = Number(draft.recommended_list_price);
+        if (applyToItem && roundedRec) {
+          patch.current_list_price = roundedRec;
         }
         onItemUpdated(item.id, patch);
       }
@@ -119,11 +126,14 @@ export function PricingCard({
       if (res && res.success && res.count > 0) {
         setDraft(prev => ({
           ...prev,
-          comp_1: res.comp_1 !== null && res.comp_1 !== undefined ? roundPrice(res.comp_1) : prev.comp_1,
-          comp_2: res.comp_2 !== null && res.comp_2 !== undefined ? roundPrice(res.comp_2) : prev.comp_2,
-          comp_3: res.comp_3 !== null && res.comp_3 !== undefined ? roundPrice(res.comp_3) : prev.comp_3,
-          recommended_list_price: roundPrice(res.live_avg || res.median || prev.recommended_list_price),
-          fetchMsg: { type: 'success', text: `Found ${res.count} sold comps! Avg: ${fmtCurrency(res.live_avg)}` },
+          comp_1: res.comp_1 !== null && res.comp_1 !== undefined ? formatCurrencyInput(res.comp_1) : prev.comp_1,
+          comp_2: res.comp_2 !== null && res.comp_2 !== undefined ? formatCurrencyInput(res.comp_2) : prev.comp_2,
+          comp_3: res.comp_3 !== null && res.comp_3 !== undefined ? formatCurrencyInput(res.comp_3) : prev.comp_3,
+          active_comp_1: res.active_comp_1 !== null && res.active_comp_1 !== undefined ? formatCurrencyInput(res.active_comp_1) : prev.active_comp_1,
+          active_comp_2: res.active_comp_2 !== null && res.active_comp_2 !== undefined ? formatCurrencyInput(res.active_comp_2) : prev.active_comp_2,
+          active_comp_3: res.active_comp_3 !== null && res.active_comp_3 !== undefined ? formatCurrencyInput(res.active_comp_3) : prev.active_comp_3,
+          recommended_list_price: formatCurrencyInput(res.recommended_list_price || res.live_avg || res.median || prev.recommended_list_price),
+          fetchMsg: { type: 'success', text: formatAutoFetchCompsBanner(res) },
           applied: false,
         }));
       } else {
@@ -143,12 +153,15 @@ export function PricingCard({
   };
 
   const soldVals = [draft.comp_1, draft.comp_2, draft.comp_3].filter(v => v !== '' && !isNaN(Number(v)) && Number(v) > 0).map(Number);
-  const soldFiltered = filterCompOutliers(soldVals, { anchorPrice: item?.current_list_price });
+  const soldFiltered = filterCompOutliers(soldVals, { anchorPrice: item?.current_list_price, dedupe: true });
   const soldAvg = soldFiltered.avg;
   const soldMedian = soldFiltered.median;
 
   const activeVals = [draft.active_comp_1, draft.active_comp_2, draft.active_comp_3].filter(v => v !== '' && !isNaN(Number(v)) && Number(v) > 0).map(Number);
-  const activeAvg = filterCompOutliers(activeVals, { anchorPrice: item?.current_list_price }).avg;
+  const activeFiltered = filterCompOutliers(activeVals, { anchorPrice: item?.current_list_price, dedupe: true });
+  const activeAvg = activeFiltered.avg;
+  const duplicateSoldValues = soldFiltered.duplicateValues || [];
+  const duplicateActiveValues = activeFiltered.duplicateValues || [];
 
   const applyGuard = evaluateApplyPriceGuard({
     targetPrice: Number(draft.recommended_list_price || 0),
@@ -318,12 +331,21 @@ export function PricingCard({
                 type="number"
                 step="0.01"
                 placeholder={`Sold #${i + 1}`}
-                value={draft[field]}
+                value={sanitizeNumericInputDisplay(draft[field], 2, true)}
                 onChange={e => updateDraft(field, e.target.value)}
+                onBlur={e => {
+                  const formatted = formatCurrencyInput(e.target.value);
+                  if (formatted !== draft[field]) updateDraft(field, formatted);
+                }}
                 className="bg-slate-950/80 border border-slate-700/80 rounded-lg p-1 text-xs font-mono text-center text-white focus:border-amber-500 outline-none"
               />
             ))}
           </div>
+          {duplicateSoldValues.length > 0 && (
+            <p className="mt-1 text-[10px] text-amber-300/90 leading-tight">
+              Duplicate excluded from avg: {duplicateSoldValues.map(v => fmtCurrency(v)).join(', ')}
+            </p>
+          )}
         </div>
 
         {/* Active Comps (1-3) */}
@@ -339,12 +361,21 @@ export function PricingCard({
                 type="number"
                 step="0.01"
                 placeholder={`Active #${i + 1}`}
-                value={draft[field]}
+                value={sanitizeNumericInputDisplay(draft[field], 2, true)}
                 onChange={e => updateDraft(field, e.target.value)}
+                onBlur={e => {
+                  const formatted = formatCurrencyInput(e.target.value);
+                  if (formatted !== draft[field]) updateDraft(field, formatted);
+                }}
                 className="bg-slate-950/80 border border-slate-700/80 rounded-lg p-1 text-xs font-mono text-center text-white focus:border-blue-500 outline-none"
               />
             ))}
           </div>
+          {duplicateActiveValues.length > 0 && (
+            <p className="mt-1 text-[10px] text-blue-300/90 leading-tight">
+              Duplicate excluded from active avg: {duplicateActiveValues.map(v => fmtCurrency(v)).join(', ')}
+            </p>
+          )}
         </div>
 
         {/* Fee & Margin Mini Summary */}
@@ -360,8 +391,12 @@ export function PricingCard({
                 type="number"
                 step="0.01"
                 placeholder="0.00"
-                value={draft.recommended_list_price}
+                value={sanitizeNumericInputDisplay(draft.recommended_list_price, 2, true)}
                 onChange={e => updateDraft('recommended_list_price', e.target.value)}
+                onBlur={e => {
+                  const formatted = formatCurrencyInput(e.target.value);
+                  if (formatted !== draft.recommended_list_price) updateDraft('recommended_list_price', formatted);
+                }}
                 className="w-full bg-slate-900 border border-amber-500/60 rounded-lg pl-5 pr-1.5 py-0.5 text-xs font-bold text-amber-300 outline-none font-mono"
               />
             </div>

@@ -7,7 +7,8 @@ import {
   Lock, Edit2, Truck, ListChecks, ArrowRight, Info, AlertTriangle
 } from 'lucide-react';
 import { ALL_STATUSES, LISTING_FORMATS, LISTING_STATUSES } from '../../utils/constants';
-import { fmtCurrency, formatPercent } from '../../utils/formulaPreview';
+import { fmtCurrency, formatPercent, formatCurrencyInput, formatDecimalInput, sanitizeNumericInputDisplay } from '../../utils/formulaPreview';
+import { getItemFloorMetrics } from '../../utils/pricingMetrics';
 import { computeTargetPriceFromMargin, compareChannelEconomics } from '../../utils/feeEngine';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
@@ -27,6 +28,7 @@ export function EditTabFinancials({
   updateField,
   item,
   liveFees,
+  livePricing: livePricingProp,
   compsDraft,
   handleSaveComps,
   sale,
@@ -204,8 +206,23 @@ export function EditTabFinancials({
     status: form.status || item?.status
   }).mode === 'republish';
 
-  // Derived financial variables
-  const sellPrice = parseFloat(form.current_list_price) || 0;
+  // Derived financial variables from canonical pricing helper
+  const canonicalPricing = livePricingProp || getItemFloorMetrics({
+    ...item,
+    ...form,
+    current_list_price: form.current_list_price !== '' ? form.current_list_price : null,
+    buyer_shipping_cost: parseFloat(form.buyer_shipping_cost || form.shipping_charged || 0) || 0,
+    true_total_cost: form.true_total_cost !== '' ? form.true_total_cost : (item?.true_total_cost ?? 0),
+    unit_price: form.unit_price !== '' ? form.unit_price : (item?.unit_price ?? 0),
+    floor_price: form.floor_price !== '' ? form.floor_price : null,
+    platform_fee_pct: (parseFloat(form.platform_fee_pct) || DEFAULT_PLATFORM_FEE_PCT * 100) / 100,
+    platform_flat_fee: parseFloat(form.platform_flat_fee) || DEFAULT_PLATFORM_FLAT_FEE,
+    ebay_promoted_rate: parseFloat(form.ebay_promoted_rate) || 0,
+    est_shipping_cost: enforceMinShippingCost(form.est_shipping_cost),
+    target_margin_pct: (parseFloat(form.target_margin_pct) || 15) / 100
+  });
+  const effectiveLiveFees = liveFees || canonicalPricing.breakdown;
+  const sellPrice = canonicalPricing.listPrice;
   const shippingCharged = parseFloat(form.buyer_shipping_cost || form.shipping_charged || 0) || 0;
   const isFreeShipping = shippingCharged === 0;
 
@@ -216,8 +233,7 @@ export function EditTabFinancials({
   const proratedDiscount = parseFloat(item?.prorated_discount) || 0;
   const bundleChildren = Array.isArray(item?.bundle_children) ? item.bundle_children : [];
   const bundleChildrenCost = bundleChildren.reduce((s, c) => s + (Number(c.true_total_cost) || 0), 0);
-  const singleLandedCost = parseFloat(form.true_total_cost) || parseFloat(item?.true_total_cost) || (basePrice + proratedShipping + proratedTax - proratedDiscount);
-  const landedCost = Math.round((singleLandedCost + bundleChildrenCost) * 100) / 100;
+  const landedCost = canonicalPricing.landedCost;
   const prorationWeight = item?.proration_weight != null ? (Number(item.proration_weight) * 100).toFixed(1) : null;
 
   // Realized completed sale & reconciled fee ledger
@@ -261,8 +277,8 @@ export function EditTabFinancials({
   const promotedRate = parseFloat(form.ebay_promoted_rate) || 0;
   const platformFlatFee = parseFloat(form.platform_flat_fee) || DEFAULT_PLATFORM_FLAT_FEE;
 
-  // Floor Price (Break-Even)
-  const breakEvenFloor = liveFees?.breakEvenFloor || parseFloat(form.floor_price) || parseFloat(item?.min_sell_price) || 0;
+  // Floor Price (Break-Even) from single canonical helper
+  const breakEvenFloor = canonicalPricing.breakEvenFloor;
   const floorSpread = sellPrice > 0 && breakEvenFloor > 0 ? sellPrice - breakEvenFloor : null;
   const floorSpreadPct = breakEvenFloor > 0 && floorSpread != null ? (floorSpread / breakEvenFloor) : null;
 
@@ -1546,8 +1562,12 @@ export function EditTabFinancials({
                 <input
                   type="number"
                   step="0.01"
-                  value={form.current_list_price || ''}
+                  value={sanitizeNumericInputDisplay(form.current_list_price, 2, true)}
                   onChange={e => updateField('current_list_price', e.target.value)}
+                  onBlur={e => {
+                    const formatted = formatCurrencyInput(e.target.value);
+                    if (formatted !== String(form.current_list_price ?? '')) updateField('current_list_price', formatted);
+                  }}
                   className="input-field text-sm pl-8 font-mono text-emerald-300 font-black bg-slate-950 border-emerald-500/40"
                   placeholder="0.00"
                 />
@@ -1561,8 +1581,12 @@ export function EditTabFinancials({
                 <input
                   type="number"
                   step="0.01"
-                  value={form.buy_it_now_price || ''}
+                  value={sanitizeNumericInputDisplay(form.buy_it_now_price, 2, true)}
                   onChange={e => updateField('buy_it_now_price', e.target.value)}
+                  onBlur={e => {
+                    const formatted = formatCurrencyInput(e.target.value);
+                    if (formatted !== String(form.buy_it_now_price ?? '')) updateField('buy_it_now_price', formatted);
+                  }}
                   className="input-field text-sm pl-8 font-mono text-amber-300 font-bold bg-slate-950"
                   placeholder="0.00"
                 />
@@ -1579,8 +1603,12 @@ export function EditTabFinancials({
                 <input
                   type="number"
                   step="0.01"
-                  value={form.floor_price || ''}
+                  value={sanitizeNumericInputDisplay(form.floor_price, 2, true)}
                   onChange={e => updateField('floor_price', e.target.value)}
+                  onBlur={e => {
+                    const formatted = formatCurrencyInput(e.target.value);
+                    if (formatted !== String(form.floor_price ?? '')) updateField('floor_price', formatted);
+                  }}
                   className="input-field text-sm pl-8 font-mono text-cyan-300 font-bold bg-slate-950"
                   placeholder="0.00"
                 />
@@ -1621,8 +1649,12 @@ export function EditTabFinancials({
                   type="number"
                   step="0.01"
                   min="0"
-                  value={form.buyer_shipping_cost ?? ''}
+                  value={sanitizeNumericInputDisplay(form.buyer_shipping_cost, 2, true)}
                   onChange={e => updateField('buyer_shipping_cost', e.target.value)}
+                  onBlur={e => {
+                    const formatted = formatCurrencyInput(e.target.value);
+                    if (formatted !== String(form.buyer_shipping_cost ?? '')) updateField('buyer_shipping_cost', formatted);
+                  }}
                   className="input-field text-xs pl-8 font-mono text-white bg-slate-950"
                   placeholder="0.00"
                 />
@@ -1688,8 +1720,12 @@ export function EditTabFinancials({
                   type="number"
                   step="0.1"
                   min="0"
-                  value={form.target_margin_pct ?? ''}
+                  value={sanitizeNumericInputDisplay(form.target_margin_pct, 2, false)}
                   onChange={e => updateField('target_margin_pct', e.target.value)}
+                  onBlur={e => {
+                    const formatted = formatDecimalInput(e.target.value, 2);
+                    if (formatted !== String(form.target_margin_pct ?? '')) updateField('target_margin_pct', formatted);
+                  }}
                   className="input-field text-xs pr-8 font-mono text-blue-300 font-bold bg-slate-950"
                   placeholder="15"
                 />
@@ -1710,8 +1746,12 @@ export function EditTabFinancials({
                   type="number"
                   step="0.1"
                   min="0"
-                  value={form.ebay_promoted_rate ?? ''}
+                  value={sanitizeNumericInputDisplay(form.ebay_promoted_rate, 2, false)}
                   onChange={e => updateField('ebay_promoted_rate', e.target.value)}
+                  onBlur={e => {
+                    const formatted = formatDecimalInput(e.target.value, 2);
+                    if (formatted !== String(form.ebay_promoted_rate ?? '')) updateField('ebay_promoted_rate', formatted);
+                  }}
                   className="input-field text-xs pr-8 font-mono text-amber-300 font-bold bg-slate-950"
                   placeholder="0.0"
                 />

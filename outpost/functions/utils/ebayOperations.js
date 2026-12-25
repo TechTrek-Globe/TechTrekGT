@@ -14,6 +14,14 @@
 import { computeSaleMetrics, round2 } from './auction.js';
 import { computeFeeBreakdown } from '../../src/utils/feeEngine.js';
 import {
+  isOrderCancelled,
+  isOrderCancelPending,
+  isOrderFulfilled,
+  formatShippingServiceLabel,
+  formatFulfillmentStatusLabel,
+  formatCancelStateLabel
+} from '../../src/utils/orderFormatting.js';
+import {
   SYNC_OPERATIONS,
   createPreviewToken,
   verifyPreviewToken,
@@ -1355,7 +1363,7 @@ export async function getOperationsSummary(db, userId, nowMs = Date.now()) {
     const fStatus = String(o.order_fulfillment_status || '').toUpperCase();
     const pStatus = String(o.order_payment_status || '').toUpperCase();
     const cStatus = String(o.cancel_state || '').toUpperCase();
-    const isCanceled = cStatus === 'CANCELED';
+    const isCanceled = cStatus === 'CANCELED' || cStatus === 'CANCELLED';
     const isPaid = pStatus === 'PAID' || pStatus === 'PARTIALLY_REFUNDED';
 
     if (isPaid && !isCanceled && !o.sale_id) unmatchedOrders++;
@@ -1515,10 +1523,15 @@ export async function listOperationsOrders(db, userId, filters = {}) {
 
   const orders = (ordersRes?.results || []).map(o => {
     const shipments = fulfillByOrder.get(o.ebay_order_id) || [];
+    const cancelled = isOrderCancelled(o);
+    const cancelPending = isOrderCancelPending(o);
+    const fulfilled = isOrderFulfilled(o);
+    const suppressCountdown = cancelled || cancelPending || fulfilled;
     const dueMs = o.ship_by_date ? parseUtcDate(o.ship_by_date)?.getTime() : null;
-    const hoursUntil = dueMs != null ? Math.round(((dueMs - nowMs) / 3600000) * 10) / 10 : null;
-    const isUnfulfilled = ['NOT_STARTED', 'IN_PROGRESS'].includes(String(o.order_fulfillment_status || '').toUpperCase())
-      && String(o.cancel_state || '').toUpperCase() !== 'CANCELED';
+    const hoursUntil = (!suppressCountdown && dueMs != null)
+      ? Math.round(((dueMs - nowMs) / 3600000) * 10) / 10
+      : null;
+    const isUnfulfilled = !suppressCountdown && ['NOT_STARTED', 'IN_PROGRESS'].includes(String(o.order_fulfillment_status || '').toUpperCase());
     const isOverdue = isUnfulfilled && hoursUntil != null && hoursUntil < 0;
     return {
       ...o,
@@ -1530,6 +1543,9 @@ export async function listOperationsOrders(db, userId, filters = {}) {
       synced_at: toIsoUtc(o.synced_at),
       hours_until_ship_by: hoursUntil,
       is_overdue: isOverdue,
+      shipping_service_label: formatShippingServiceLabel(o.shipping_service_code),
+      fulfillment_status_label: formatFulfillmentStatusLabel(o.order_fulfillment_status),
+      cancel_state_label: formatCancelStateLabel(o.cancel_state),
       shipments,
       seller_hub_url: `https://www.ebay.com/sh/ord/details?orderid=${encodeURIComponent(o.ebay_order_id)}`
     };
@@ -2227,7 +2243,9 @@ function evaluateOfferFloor(offerPrice, item) {
     buyer_shipping_cost: item.buyer_shipping_cost ?? 0,
     est_shipping_cost: item.est_shipping_cost ?? 0
   });
-  const floorVal = Number(item.floor_price || item.min_sell_price || breakdown.breakEvenFloor || 0);
+  const floorVal = Number(item.floor_price || 0) > 0
+    ? round2(Number(item.floor_price))
+    : (Number(item.min_sell_price || 0) > 0 ? round2(Number(item.min_sell_price)) : round2(breakdown.breakEvenFloor || 0));
   return {
     estimated_net_profit: round2(breakdown.netProfit),
     margin_pct: breakdown.marginPct,

@@ -135,17 +135,20 @@ export async function onRequestPost(context) {
 
     if (!item) return err('Item not found', 404);
 
-    const toDbNumber = (val) => (val !== undefined && val !== null && val !== '' && !isNaN(Number(val)) && Number(val) > 0) ? Number(val) : null;
+    const toDbNumber = (val) => (val !== undefined && val !== null && val !== '' && !isNaN(Number(val)) && Number(val) > 0) ? Math.round((Number(val) + 1e-9) * 100) / 100 : null;
     const toDbInt = (val) => (val !== undefined && val !== null && val !== '' && !isNaN(parseInt(val, 10)) && parseInt(val, 10) >= 0) ? parseInt(val, 10) : 0;
 
     const manualAvg = computeManualAvg(comp_1, comp_2, comp_3);
-    const computedActiveAvg = active_avg !== undefined && active_avg !== null && active_avg !== ''
-      ? Number(active_avg)
+    const computedActiveAvg = active_avg !== undefined && active_avg !== null && active_avg !== '' && !isNaN(Number(active_avg))
+      ? Math.round((Number(active_avg) + 1e-9) * 100) / 100
       : computeManualAvg(active_comp_1, active_comp_2, active_comp_3);
 
-    const recPrice = recommended_list_price !== undefined && recommended_list_price !== null && !isNaN(Number(recommended_list_price))
+    const rawRecPrice = recommended_list_price !== undefined && recommended_list_price !== null && recommended_list_price !== '' && !isNaN(Number(recommended_list_price))
       ? Number(recommended_list_price)
       : (manualAvg || item.suggested_list_price);
+    const recPrice = (rawRecPrice !== undefined && rawRecPrice !== null && !isNaN(Number(rawRecPrice)))
+      ? Math.round((Number(rawRecPrice) + 1e-9) * 100) / 100
+      : null;
 
     const searchUrl = ebay_search_url || buildEbaySearchUrl(item.item_name, item.athlete_person, item.authenticator);
 

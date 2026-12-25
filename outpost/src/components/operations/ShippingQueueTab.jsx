@@ -3,6 +3,12 @@ import { Truck, ExternalLink, Copy, Check, Loader2, AlertTriangle, Package } fro
 import { getOperationsOrders } from '../../utils/auctionApi';
 import { fmtCurrency } from '../../utils/formulaPreview';
 import { formatEasternDateTime } from '../../utils/dateFormat';
+import {
+  getOrderStatusPresentation,
+  formatShippingServiceLabel,
+  formatCancelStateLabel,
+  formatCarrierLabel
+} from '../../utils/orderFormatting';
 
 export function ShippingQueueTab({ refreshTick = 0 }) {
   const [filter, setFilter] = useState('needs_ship');
@@ -89,30 +95,30 @@ export function ShippingQueueTab({ refreshTick = 0 }) {
           {orders.map(o => {
             const firstShip = o.shipments?.[0] || null;
             const tracking = firstShip?.tracking_number || null;
-            const isFulfilled = o.order_fulfillment_status === 'FULFILLED';
-            const badgeCls = o.is_overdue
+            const statusPres = getOrderStatusPresentation(o);
+            const cancelLabel = formatCancelStateLabel(o.cancel_state);
+            const serviceLabel = formatShippingServiceLabel(o.shipping_service_code);
+            const badgeCls = statusPres.tone === 'overdue'
               ? 'bg-red-500/20 text-red-200 border-red-500/40'
-              : (!isFulfilled && o.hours_until_ship_by != null && o.hours_until_ship_by <= 24)
+              : statusPres.tone === 'due_soon'
                 ? 'bg-amber-500/20 text-amber-200 border-amber-500/40'
-                : isFulfilled
+                : statusPres.tone === 'fulfilled'
                   ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/35'
-                  : 'bg-slate-800 text-slate-300 border-slate-700';
+                  : statusPres.tone === 'cancelled'
+                    ? 'bg-red-500/15 text-red-200 border-red-500/35'
+                    : 'bg-slate-800 text-slate-300 border-slate-700';
 
             return (
               <div key={o.id} className="rounded-xl p-3.5 bg-slate-900/70 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div className="min-w-0 space-y-1">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className={`px-2 py-0.5 rounded-full text-[11px] font-bold border ${badgeCls}`}>
-                      {o.is_overdue
-                        ? `Overdue (${Math.abs(o.hours_until_ship_by)}h)`
-                        : (!isFulfilled && o.hours_until_ship_by != null && o.hours_until_ship_by <= 24)
-                          ? `Ship in ${o.hours_until_ship_by}h`
-                          : o.order_fulfillment_status}
+                      {statusPres.label}
                     </span>
                     <span className="text-xs font-mono text-slate-200 break-all">{o.ebay_order_id}</span>
-                    {o.cancel_state && o.cancel_state !== 'NONE_REQUESTED' && (
+                    {cancelLabel && statusPres.tone !== 'cancelled' && (
                       <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-red-500/15 text-red-200 border border-red-500/35">
-                        Cancel: {o.cancel_state}
+                        {cancelLabel}
                       </span>
                     )}
                     {!o.sale_id && (
@@ -130,17 +136,20 @@ export function ShippingQueueTab({ refreshTick = 0 }) {
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-300">
                     <span>Buyer: <strong className="text-slate-200">{o.buyer_handle || 'n/a'}</strong></span>
                     <span>Gross: <strong className="font-mono text-slate-200">{fmtCurrency(o.gross_item_amount)}</strong></span>
-                    {o.ship_by_date && (
+                    {statusPres.showShipBy && o.ship_by_date && (
                       <span>Ship by: <strong className="text-slate-200">{formatEasternDateTime(o.ship_by_date)}</strong></span>
                     )}
-                    {o.shipping_service_code && (
-                      <span className="text-slate-400">{o.shipping_service_code}</span>
+                    {statusPres.tone === 'fulfilled' && firstShip?.shipped_date && (
+                      <span>Shipped: <strong className="text-emerald-300">{formatEasternDateTime(firstShip.shipped_date)}</strong></span>
+                    )}
+                    {serviceLabel && (
+                      <span className="text-slate-400">{serviceLabel}</span>
                     )}
                   </div>
 
                   {tracking && (
                     <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono text-emerald-300 pt-0.5">
-                      <span>{firstShip?.shipping_carrier_code || 'CARRIER'}: {tracking}</span>
+                      <span>{formatCarrierLabel(firstShip?.shipping_carrier_code)}: {tracking}</span>
                       <button
                         type="button"
                         onClick={() => copyTracking(tracking)}

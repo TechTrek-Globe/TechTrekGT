@@ -1,5 +1,6 @@
 import React, { useId } from 'react';
 import { Package, DollarSign, Layers } from 'lucide-react';
+import { formatCurrencyInput, formatDecimalInput, sanitizeNumericInputDisplay } from '../../utils/formulaPreview';
 import {
   ITEM_TYPE_PROFILES,
   PREP_STATUSES,
@@ -330,8 +331,12 @@ export function DynamicItemFields({
               type="number"
               step="0.1"
               min="0"
-              value={values.weight_oz ?? ''}
+              value={sanitizeNumericInputDisplay(values.weight_oz, 2, false)}
               onChange={e => onChange('weight_oz', e.target.value)}
+              onBlur={e => {
+                const formatted = formatDecimalInput(e.target.value, 2);
+                if (formatted !== String(values.weight_oz ?? '')) onChange('weight_oz', formatted);
+              }}
               className="input-field text-xs font-mono"
               placeholder="e.g. 16"
             />
@@ -342,8 +347,12 @@ export function DynamicItemFields({
               type="number"
               step="0.1"
               min="0"
-              value={values.pkg_length_in ?? ''}
+              value={sanitizeNumericInputDisplay(values.pkg_length_in, 2, false)}
               onChange={e => onChange('pkg_length_in', e.target.value)}
+              onBlur={e => {
+                const formatted = formatDecimalInput(e.target.value, 2);
+                if (formatted !== String(values.pkg_length_in ?? '')) onChange('pkg_length_in', formatted);
+              }}
               className="input-field text-xs font-mono"
               placeholder="L"
             />
@@ -354,8 +363,12 @@ export function DynamicItemFields({
               type="number"
               step="0.1"
               min="0"
-              value={values.pkg_width_in ?? ''}
+              value={sanitizeNumericInputDisplay(values.pkg_width_in, 2, false)}
               onChange={e => onChange('pkg_width_in', e.target.value)}
+              onBlur={e => {
+                const formatted = formatDecimalInput(e.target.value, 2);
+                if (formatted !== String(values.pkg_width_in ?? '')) onChange('pkg_width_in', formatted);
+              }}
               className="input-field text-xs font-mono"
               placeholder="W"
             />
@@ -366,8 +379,12 @@ export function DynamicItemFields({
               type="number"
               step="0.1"
               min="0"
-              value={values.pkg_height_in ?? ''}
+              value={sanitizeNumericInputDisplay(values.pkg_height_in, 2, false)}
               onChange={e => onChange('pkg_height_in', e.target.value)}
+              onBlur={e => {
+                const formatted = formatDecimalInput(e.target.value, 2);
+                if (formatted !== String(values.pkg_height_in ?? '')) onChange('pkg_height_in', formatted);
+              }}
               className="input-field text-xs font-mono"
               placeholder="H"
             />
@@ -396,8 +413,12 @@ export function DynamicItemFields({
                 type="number"
                 step="0.01"
                 min="0"
-                value={values.addon_auth_cost ?? ''}
+                value={sanitizeNumericInputDisplay(values.addon_auth_cost, 2, true)}
                 onChange={e => onChange('addon_auth_cost', e.target.value)}
+                onBlur={e => {
+                  const formatted = formatCurrencyInput(e.target.value);
+                  if (formatted !== String(values.addon_auth_cost ?? '')) onChange('addon_auth_cost', formatted);
+                }}
                 className="input-field text-xs font-mono"
                 placeholder="0.00"
               />
@@ -408,8 +429,12 @@ export function DynamicItemFields({
                 type="number"
                 step="0.01"
                 min="0"
-                value={values.addon_framing_cost ?? ''}
+                value={sanitizeNumericInputDisplay(values.addon_framing_cost, 2, true)}
                 onChange={e => onChange('addon_framing_cost', e.target.value)}
+                onBlur={e => {
+                  const formatted = formatCurrencyInput(e.target.value);
+                  if (formatted !== String(values.addon_framing_cost ?? '')) onChange('addon_framing_cost', formatted);
+                }}
                 className="input-field text-xs font-mono"
                 placeholder="0.00"
               />
@@ -420,8 +445,12 @@ export function DynamicItemFields({
                 type="number"
                 step="0.01"
                 min="0"
-                value={values.addon_case_cost ?? ''}
+                value={sanitizeNumericInputDisplay(values.addon_case_cost, 2, true)}
                 onChange={e => onChange('addon_case_cost', e.target.value)}
+                onBlur={e => {
+                  const formatted = formatCurrencyInput(e.target.value);
+                  if (formatted !== String(values.addon_case_cost ?? '')) onChange('addon_case_cost', formatted);
+                }}
                 className="input-field text-xs font-mono"
                 placeholder="0.00"
               />

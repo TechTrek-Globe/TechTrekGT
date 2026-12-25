@@ -4,6 +4,7 @@ import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
 import {
   SYNC_OPERATIONS,
   OUTPOST_ONLY_SET,
+  canonicalizeSelectedFields,
   checkDuplicateItemConflicts,
   sha256Hex,
   verifyPreviewToken,
@@ -26,7 +27,9 @@ import {
   buildPullPreview,
   buildPushPreview,
   executePushWrite,
-  normalizeRequestedAspects,
+  extractPushPatchFromBody,
+  resolveCanonicalPushPatch,
+  normalizePatchForHash,
   PULL_ALLOWED_DIRECT_FIELDS
 } from '../../utils/syncPreview.js';
 
@@ -182,49 +185,32 @@ export async function onRequestPost(context) {
     }
     if (!isValidPrefixedId(itemId, 'item')) return err('Item not found', 404);
 
-    const selectedFields = Array.isArray(body.selected_fields)
-      ? Array.from(new Set(body.selected_fields.map(f => String(f || '').trim()).filter(Boolean)))
-      : [];
+    const selectedFields = canonicalizeSelectedFields(body.selected_fields) || [];
 
     const operation = direction === 'pull' ? SYNC_OPERATIONS.PULL_FROM_EBAY : SYNC_OPERATIONS.PUSH_TO_EBAY;
 
-    // Validate patch for push
-    const patchSource = body.patch && typeof body.patch === 'object' && !Array.isArray(body.patch)
-      ? body.patch
-      : body;
-    const patch = {};
+    // Validate explicit patch for push (supports description/ebay_description, aspects/ebay_aspects, title/ebay_title, price/current_list_price)
+    let explicitPatch = {};
     if (direction === 'push') {
-      if (patchSource.title !== undefined) {
-        const t = String(patchSource.title || '').trim();
-        if (!t || t.length > 80) return err('title must be 1-80 characters', 400);
-        patch.title = t;
-      }
-      if (patchSource.description !== undefined) patch.description = String(patchSource.description);
-      if (patchSource.description_replace !== undefined) patch.description_replace = patchSource.description_replace;
-      if (patchSource.aspects !== undefined) {
-        const norm = normalizeRequestedAspects(patchSource.aspects);
-        if (!norm) return err('aspects must be an object of aspect name to string or string[] values', 400);
-        patch.aspects = norm;
-      }
-      if (patchSource.current_list_price !== undefined || patchSource.price !== undefined) {
-        const pVal = Number(patchSource.current_list_price !== undefined ? patchSource.current_list_price : patchSource.price);
-        if (!Number.isFinite(pVal) || pVal <= 0) return err('price must be greater than 0', 400);
-        patch.current_list_price = pVal;
-      }
-      if (patchSource.quantity !== undefined) {
-        const qVal = Number(patchSource.quantity);
-        if (!Number.isInteger(qVal) || qVal < 0) return err('quantity must be a non-negative integer', 400);
-        patch.quantity = qVal;
-      }
-      if (patchSource.image_urls !== undefined) {
-        if (!Array.isArray(patchSource.image_urls)) return err('image_urls must be an array', 400);
-        patch.image_urls = patchSource.image_urls;
-      }
+      const parsedPatch = extractPushPatchFromBody(body);
+      if (!parsedPatch.ok) return err(parsedPatch.error, 400);
+      explicitPatch = parsedPatch.patch;
     }
 
+    const item = await env.DB.prepare(
+      'SELECT * FROM auction_items WHERE id = ? AND user_id = ?'
+    ).bind(itemId, payload.userId).first();
+    if (!item) return err('Item not found', 404);
+
+    const attrsParsed = parseAttributesObject(item.attributes);
+    const outpostState = buildOutpostComparableState(item, attrsParsed.value);
+    const effectivePatch = direction === 'push'
+      ? resolveCanonicalPushPatch({ selectedFields, explicitPatch, outpostState })
+      : {};
+
     const payloadHash = direction === 'pull'
-      ? await sha256Hex({ direction: 'pull', selected_fields: [...selectedFields].sort() })
-      : await sha256Hex({ direction: 'push', item_id: itemId, patch });
+      ? await sha256Hex({ direction: 'pull', selected_fields: selectedFields })
+      : await sha256Hex({ direction: 'push', item_id: itemId, patch: normalizePatchForHash(effectivePatch) });
 
     // Idempotency check BEFORE external calls
     if (idempotencyKey) {
@@ -256,11 +242,6 @@ export async function onRequestPost(context) {
         }, 409);
       }
     }
-
-    const item = await env.DB.prepare(
-      'SELECT * FROM auction_items WHERE id = ? AND user_id = ?'
-    ).bind(itemId, payload.userId).first();
-    if (!item) return err('Item not found', 404);
 
     // Duplicate record guard (blocks pull and push)
     const dupCheck = await checkDuplicateItemConflicts(env.DB, payload.userId, item);
@@ -313,8 +294,6 @@ export async function onRequestPost(context) {
     }
 
     if (direction === 'pull') {
-      const attrsParsed = parseAttributesObject(item.attributes);
-      const outpostState = buildOutpostComparableState(item, attrsParsed.value);
       const ebayState = buildEbayComparableState(liveState.liveInventory, liveState.liveOffer);
       const { outpostHash, ebayHash } = await computeSideHashes(outpostState, ebayState);
 
@@ -322,6 +301,7 @@ export async function onRequestPost(context) {
         user_id: payload.userId,
         item_id: item.id,
         actor,
+        direction: 'pull',
         operation: SYNC_OPERATIONS.PULL_FROM_EBAY,
         payload_hash: payloadHash,
         selected_fields: selectedFields,
@@ -342,6 +322,7 @@ export async function onRequestPost(context) {
         return ok({
           success: false,
           code: verified.code,
+          mismatch_component: verified.mismatch_component || null,
           error: verified.error,
           diff: freshPreview.fields,
           preview_token: freshPreview.preview_token,
@@ -444,8 +425,6 @@ export async function onRequestPost(context) {
       }, 409);
     }
 
-    const attrsParsed = parseAttributesObject(item.attributes);
-    const outpostState = buildOutpostComparableState(item, attrsParsed.value);
     const ebayState = buildEbayComparableState(liveState.liveInventory, liveState.liveOffer);
     const { outpostHash, ebayHash } = await computeSideHashes(outpostState, ebayState);
 
@@ -453,6 +432,7 @@ export async function onRequestPost(context) {
       user_id: payload.userId,
       item_id: item.id,
       actor,
+      direction: 'push',
       operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
       payload_hash: payloadHash,
       selected_fields: selectedFields,
@@ -468,12 +448,13 @@ export async function onRequestPost(context) {
         item,
         liveInventory: liveState.liveInventory,
         liveOffer: liveState.liveOffer,
-        patch,
+        patch: explicitPatch,
         selectedFields
       });
       return ok({
         success: false,
         code: verified.code,
+        mismatch_component: verified.mismatch_component || null,
         error: verified.error,
         diff: freshPreview.fields,
         preview_token: freshPreview.preview_token,
@@ -493,7 +474,7 @@ export async function onRequestPost(context) {
       ebayOfferId: String(ebayState.ebay_offer_id || item.ebay_offer_id || '').trim(),
       ebayInventorySku: String(ebayState.ebay_inventory_sku || item.ebay_inventory_sku || '').trim(),
       selectedFields,
-      patch,
+      patch: effectivePatch,
       previewToken,
       payloadHash,
       idempotencyKey,

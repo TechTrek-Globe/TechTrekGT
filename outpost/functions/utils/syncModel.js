@@ -246,21 +246,57 @@ export const FIELD_LABELS = Object.freeze({
   framing_status: 'Framing Status'
 });
 
+export const SYNC_FIELD_ALIASES = Object.freeze({
+  ebay_description: 'description',
+  ebay_aspects: 'aspects',
+  ebay_title: 'title',
+  price: 'current_list_price'
+});
+
+/**
+ * Maps attribute/request alias field names to their canonical sync field name.
+ * @param {string} field
+ * @returns {string}
+ */
+export function canonicalizeSyncFieldName(field) {
+  const raw = String(field || '').trim();
+  if (!raw) return '';
+  return SYNC_FIELD_ALIASES[raw] || raw;
+}
+
+/**
+ * Canonicalizes a selected_fields array: maps aliases, drops empties, deduplicates, and sorts.
+ * Returns null if input is not an array.
+ * @param {unknown} fields
+ * @returns {string[]|null}
+ */
+export function canonicalizeSelectedFields(fields) {
+  if (!Array.isArray(fields)) return null;
+  const out = new Set();
+  for (const f of fields) {
+    const canon = canonicalizeSyncFieldName(f);
+    if (canon) out.add(canon);
+  }
+  return Array.from(out).sort();
+}
+
 /**
  * Returns the ownership classification for a given canonical field name.
  * @param {string} field
  * @returns {'outpost_only'|'ebay_authoritative'|'shared'|'push_protected'}
  */
 export function getFieldOwnership(field) {
-  if (OUTPOST_ONLY_SET.has(field)) return 'outpost_only';
-  if (EBAY_AUTHORITATIVE_SET.has(field)) return 'ebay_authoritative';
-  if (SHARED_SET.has(field)) return 'shared';
-  if (PUSH_PROTECTED_SET.has(field)) return 'push_protected';
+  const canon = canonicalizeSyncFieldName(field);
+  if (OUTPOST_ONLY_SET.has(canon)) return 'outpost_only';
+  if (EBAY_AUTHORITATIVE_SET.has(canon)) return 'ebay_authoritative';
+  if (SHARED_SET.has(canon)) return 'shared';
+  if (PUSH_PROTECTED_SET.has(canon)) return 'push_protected';
   return 'shared';
 }
 
 export function getFieldLabel(field) {
-  return FIELD_LABELS[field] || field.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
+  const canon = canonicalizeSyncFieldName(field);
+  return FIELD_LABELS[canon] || canon.replace(/_/g, ' ').replace(/\b\w/g, c => c.toUpperCase());
 }
 
 /** Deterministic key-sorted JSON serialization for hashing and equality checks. */
@@ -354,9 +390,7 @@ export async function createPreviewToken(env, claims, ttlMs = PREVIEW_TOKEN_TTL_
     direction: String(claims.direction || ''),
     operation: String(claims.operation || ''),
     payload_hash: String(claims.payload_hash || ''),
-    selected_fields: Array.isArray(claims.selected_fields)
-      ? [...new Set(claims.selected_fields.map(String))].sort()
-      : [],
+    selected_fields: canonicalizeSelectedFields(claims.selected_fields) || [],
     outpost_hash: String(claims.outpost_hash || ''),
     ebay_hash: String(claims.ebay_hash || ''),
     iat: now,
@@ -416,49 +450,79 @@ export async function verifyPreviewToken(env, token, expected = {}) {
     };
   }
   if (expected.user_id && claims.user_id !== String(expected.user_id)) {
-    return { ok: false, code: 'PREVIEW_TOKEN_MISMATCH', error: 'Preview token does not belong to this user.' };
+    return {
+      ok: false,
+      code: 'PREVIEW_TOKEN_MISMATCH',
+      mismatch_component: 'user_id',
+      error: 'Preview token does not belong to this user (mismatch: user_id).'
+    };
   }
   if (expected.item_id && claims.item_id !== String(expected.item_id)) {
-    return { ok: false, code: 'PREVIEW_TOKEN_MISMATCH', error: 'Preview token does not match this item.' };
+    return {
+      ok: false,
+      code: 'PREVIEW_TOKEN_MISMATCH',
+      mismatch_component: 'item_id',
+      error: 'Preview token does not match this item (mismatch: item_id).'
+    };
   }
   if (expected.actor && claims.actor !== String(expected.actor)) {
-    return { ok: false, code: 'PREVIEW_TOKEN_MISMATCH', error: 'Preview token was issued for a different actor.' };
+    return {
+      ok: false,
+      code: 'PREVIEW_TOKEN_MISMATCH',
+      mismatch_component: 'actor',
+      error: 'Preview token was issued for a different actor (mismatch: actor).'
+    };
   }
   if (expected.operation && claims.operation && claims.operation !== String(expected.operation)) {
-    return { ok: false, code: 'PREVIEW_TOKEN_MISMATCH', error: 'Preview token does not match this operation.' };
+    return {
+      ok: false,
+      code: 'PREVIEW_TOKEN_MISMATCH',
+      mismatch_component: 'operation',
+      error: 'Preview token does not match this operation (mismatch: operation).'
+    };
+  }
+  if (expected.direction && claims.direction && claims.direction !== String(expected.direction)) {
+    return {
+      ok: false,
+      code: 'PREVIEW_TOKEN_MISMATCH',
+      mismatch_component: 'direction',
+      error: 'Preview token does not match this direction (mismatch: direction).'
+    };
+  }
+  if (expected.selected_fields !== undefined) {
+    const expFields = canonicalizeSelectedFields(expected.selected_fields) || [];
+    const tokFields = canonicalizeSelectedFields(claims.selected_fields) || [];
+    if (canonicalizeJson(expFields) !== canonicalizeJson(tokFields)) {
+      return {
+        ok: false,
+        code: 'PREVIEW_TOKEN_MISMATCH',
+        mismatch_component: 'selected_fields',
+        error: 'Selected fields changed since preview (mismatch: selected_fields). Run dry_run / sync-preview again.'
+      };
+    }
   }
   if (expected.payload_hash !== undefined && claims.payload_hash !== String(expected.payload_hash)) {
     return {
       ok: false,
       code: 'PREVIEW_TOKEN_MISMATCH',
-      error: 'Requested payload changed since preview. Run dry_run / sync-preview again.'
+      mismatch_component: 'proposed_payload',
+      error: 'Proposed payload changed since preview (mismatch: proposed_payload). Run dry_run / sync-preview again.'
     };
-  }
-  if (expected.selected_fields !== undefined) {
-    const expFields = [...new Set(expected.selected_fields.map(String))].sort();
-    const tokFields = Array.isArray(claims.selected_fields)
-      ? [...new Set(claims.selected_fields.map(String))].sort()
-      : [];
-    if (canonicalizeJson(expFields) !== canonicalizeJson(tokFields)) {
-      return {
-        ok: false,
-        code: 'PREVIEW_TOKEN_MISMATCH',
-        error: 'Selected fields changed since preview. Run dry_run / sync-preview again.'
-      };
-    }
   }
   if (expected.outpost_hash !== undefined && claims.outpost_hash !== String(expected.outpost_hash)) {
     return {
       ok: false,
       code: 'STALE_PREVIEW',
-      error: 'Outpost item changed since this preview was created. Review the fresh diff before applying.'
+      mismatch_component: 'outpost_snapshot',
+      error: 'Outpost item changed since this preview was created (mismatch: outpost_snapshot). Review the fresh diff before applying.'
     };
   }
   if (expected.ebay_hash !== undefined && claims.ebay_hash !== String(expected.ebay_hash)) {
     return {
       ok: false,
       code: 'STALE_PREVIEW',
-      error: 'Live eBay listing changed since this preview was created. Review the fresh diff before applying.'
+      mismatch_component: 'ebay_snapshot',
+      error: 'Live eBay listing changed since this preview was created (mismatch: ebay_snapshot). Review the fresh diff before applying.'
     };
   }
   return { ok: true, claims };

@@ -8,7 +8,7 @@
  * snapshot compare and NEVER create push_available.
  */
 
-import { canonicalizeJson, sha256Hex } from './syncModel.js';
+import { canonicalizeJson, sha256Hex, canonicalizeSyncFieldName } from './syncModel.js';
 import { resolveInventoryConditionEnum } from './ebayConditionPolicy.js';
 
 /**
@@ -320,7 +320,8 @@ export function normalizePriceCents(raw) {
 
 /** Normalizes a single snapshot field value to its canonical comparable representation. */
 export function normalizeSnapshotFieldValue(field, value) {
-  switch (field) {
+  const canon = canonicalizeSyncFieldName(field);
+  switch (canon) {
     case 'title':
       return normalizeTitleForSnapshot(value);
     case 'description':
@@ -665,7 +666,7 @@ export async function buildAdvanceBaselineStatement(db, userId, item, fieldUpdat
   let touched = 0;
 
   for (const upd of fieldUpdates) {
-    const field = String(upd?.field || '').trim();
+    const field = canonicalizeSyncFieldName(upd?.field);
     if (!SNAPSHOT_FIELDS.includes(field)) continue;
     const oNorm = normalizeSnapshotFieldValue(field, upd.outpostValue);
     const eNorm = normalizeSnapshotFieldValue(field, upd.ebayValue);
@@ -724,7 +725,7 @@ export async function advanceBaselineSafe(db, userId, item, fieldUpdates, operat
 }
 
 export function isValidSnapshotField(field) {
-  return SNAPSHOT_FIELDS.includes(String(field || ''));
+  return SNAPSHOT_FIELDS.includes(canonicalizeSyncFieldName(field));
 }
 
 export function snapshotsEqualCanonical(a, b) {

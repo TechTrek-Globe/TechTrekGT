@@ -7,6 +7,7 @@ import {
 import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
 import {
   SYNC_OPERATIONS,
+  canonicalizeJson,
   checkDuplicateItemConflicts,
   sha256Hex
 } from '../../utils/syncModel.js';
@@ -17,6 +18,8 @@ import {
 } from '../../utils/syncAudit.js';
 import {
   normalizeRequestedAspects,
+  normalizeAspectsMapForHash,
+  normalizePatchForHash,
   buildPushPreview,
   executePushWrite
 } from '../../utils/syncPreview.js';
@@ -50,10 +53,10 @@ export async function onRequestPost(context) {
     const itemId = typeof body.item_id === 'string' ? body.item_id.trim() : '';
     if (!itemId) return err('item_id is required', 400);
 
-    const hasTitle = body.title !== undefined;
-    const hasDescription = body.description !== undefined;
+    const hasTitle = body.title !== undefined || body.ebay_title !== undefined;
+    const hasDescription = body.description !== undefined || body.ebay_description !== undefined;
     const hasDescriptionReplace = body.description_replace !== undefined;
-    const hasAspects = body.aspects !== undefined;
+    const hasAspects = body.aspects !== undefined || body.ebay_aspects !== undefined;
 
     if (hasDescription && hasDescriptionReplace) {
       return err('Provide either description or description_replace, not both.', 400);
@@ -61,8 +64,17 @@ export async function onRequestPost(context) {
 
     let requestedTitle = null;
     if (hasTitle) {
-      if (typeof body.title !== 'string') return err('title must be 1-80 characters', 400);
-      requestedTitle = body.title.trim();
+      if (body.title !== undefined && body.ebay_title !== undefined) {
+        if (typeof body.title !== 'string' || typeof body.ebay_title !== 'string') {
+          return err('title must be 1-80 characters', 400);
+        }
+        if (body.title.trim() !== body.ebay_title.trim()) {
+          return err('Conflicting values provided for title and ebay_title.', 400);
+        }
+      }
+      const rawTitle = body.title !== undefined ? body.title : body.ebay_title;
+      if (typeof rawTitle !== 'string') return err('title must be 1-80 characters', 400);
+      requestedTitle = rawTitle.trim();
       if (requestedTitle.length < 1 || requestedTitle.length > 80) {
         return err('title must be 1-80 characters', 400);
       }
@@ -70,8 +82,17 @@ export async function onRequestPost(context) {
 
     let requestedDescription = null;
     if (hasDescription) {
-      if (typeof body.description !== 'string') return err('description must be a string', 400);
-      requestedDescription = body.description;
+      if (body.description !== undefined && body.ebay_description !== undefined) {
+        if (typeof body.description !== 'string' || typeof body.ebay_description !== 'string') {
+          return err('description must be a string', 400);
+        }
+        if (body.description !== body.ebay_description) {
+          return err('Conflicting values provided for description and ebay_description.', 400);
+        }
+      }
+      const rawDesc = body.description !== undefined ? body.description : body.ebay_description;
+      if (typeof rawDesc !== 'string') return err('description must be a string', 400);
+      requestedDescription = rawDesc;
     }
 
     let replacePairs = null;
@@ -93,8 +114,22 @@ export async function onRequestPost(context) {
 
     let requestedAspects = null;
     if (hasAspects) {
-      requestedAspects = normalizeRequestedAspects(body.aspects);
-      if (!requestedAspects) return err(ASPECTS_INVALID_ERROR, 400);
+      let normCanon = null;
+      let normAlias = null;
+      if (body.aspects !== undefined) {
+        normCanon = normalizeRequestedAspects(body.aspects);
+        if (!normCanon) return err(ASPECTS_INVALID_ERROR, 400);
+      }
+      if (body.ebay_aspects !== undefined) {
+        normAlias = normalizeRequestedAspects(body.ebay_aspects);
+        if (!normAlias) return err(ASPECTS_INVALID_ERROR, 400);
+      }
+      if (normCanon && normAlias) {
+        if (canonicalizeJson(normalizeAspectsMapForHash(normCanon)) !== canonicalizeJson(normalizeAspectsMapForHash(normAlias))) {
+          return err('Conflicting values provided for aspects and ebay_aspects.', 400);
+        }
+      }
+      requestedAspects = normCanon || normAlias;
     }
 
     if (!hasTitle && !hasDescription && !hasDescriptionReplace && !hasAspects) {
@@ -114,7 +149,7 @@ export async function onRequestPost(context) {
     const payloadHash = await sha256Hex({
       direction: 'push',
       item_id: itemId,
-      patch
+      patch: normalizePatchForHash(patch)
     });
 
     // Strict idempotency replay check BEFORE token/live eBay calls so repeating an applied push is always a clean no-op
@@ -366,6 +401,7 @@ export async function onRequestPost(context) {
         return ok({
           success: false,
           code: pushResult.code,
+          mismatch_component: pushResult.mismatch_component || null,
           error: pushResult.error,
           diff: preview.revise_diff,
           fields: preview.fields,

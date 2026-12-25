@@ -129,6 +129,7 @@ export async function onRequestPost(context) {
         return ok({
           success: false,
           code: verified.code,
+          mismatch_component: verified.mismatch_component || null,
           error: verified.error,
           diff: preview.changes.map(c => ({
             field: c.field,

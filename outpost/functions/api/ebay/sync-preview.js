@@ -1,12 +1,13 @@
 import { requireAuth, withAuth, ok, err, isValidPrefixedId } from '../../utils/guard.js';
 import { getEbayUserToken } from './tokenHelper.js';
 import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
+import { canonicalizeSelectedFields } from '../../utils/syncModel.js';
 import { resolveActor } from '../../utils/syncAudit.js';
 import {
   fetchLiveEbayState,
   buildPullPreview,
   buildPushPreview,
-  normalizeRequestedAspects
+  extractPushPatchFromBody
 } from '../../utils/syncPreview.js';
 
 /**
@@ -44,9 +45,7 @@ export async function onRequestPost(context) {
     ).bind(itemId, payload.userId).first();
     if (!item) return err('Item not found', 404);
 
-    const selectedFields = Array.isArray(body.selected_fields)
-      ? body.selected_fields.map(f => String(f || '').trim()).filter(Boolean)
-      : null;
+    const selectedFields = canonicalizeSelectedFields(body.selected_fields);
 
     let accessToken;
     try {
@@ -100,53 +99,9 @@ export async function onRequestPost(context) {
     }
 
     // Push preview
-    if (body.description !== undefined && body.description_replace !== undefined) {
-      return err('Provide either description or description_replace, not both.', 400);
-    }
-    const patchSource = body.patch && typeof body.patch === 'object' && !Array.isArray(body.patch)
-      ? body.patch
-      : body;
-    const patch = {};
-    if (patchSource.title !== undefined) {
-      const t = String(patchSource.title || '').trim();
-      if (!t || t.length > 80) return err('title must be 1-80 characters', 400);
-      patch.title = t;
-    }
-    if (patchSource.description !== undefined) {
-      if (typeof patchSource.description !== 'string') return err('description must be a string', 400);
-      patch.description = patchSource.description;
-    }
-    if (patchSource.description_replace !== undefined) {
-      if (!Array.isArray(patchSource.description_replace)) {
-        return err('description_replace must be an array of { find, replace } pairs', 400);
-      }
-      for (let i = 0; i < patchSource.description_replace.length; i++) {
-        const pair = patchSource.description_replace[i];
-        if (!pair || typeof pair !== 'object' || typeof pair.find !== 'string' || !pair.find || typeof pair.replace !== 'string') {
-          return err(`description_replace[${i}] must have a non-empty string find and a string replace`, 400);
-        }
-      }
-      patch.description_replace = patchSource.description_replace.map(p => ({ find: p.find, replace: p.replace }));
-    }
-    if (patchSource.aspects !== undefined) {
-      const norm = normalizeRequestedAspects(patchSource.aspects);
-      if (!norm) return err('aspects must be an object of aspect name to string or string[] values', 400);
-      patch.aspects = norm;
-    }
-    if (patchSource.current_list_price !== undefined || patchSource.price !== undefined) {
-      const pVal = Number(patchSource.current_list_price !== undefined ? patchSource.current_list_price : patchSource.price);
-      if (!Number.isFinite(pVal) || pVal <= 0) return err('price must be greater than 0', 400);
-      patch.current_list_price = pVal;
-    }
-    if (patchSource.quantity !== undefined) {
-      const qVal = Number(patchSource.quantity);
-      if (!Number.isInteger(qVal) || qVal < 0) return err('quantity must be a non-negative integer', 400);
-      patch.quantity = qVal;
-    }
-    if (patchSource.image_urls !== undefined) {
-      if (!Array.isArray(patchSource.image_urls)) return err('image_urls must be an array of URLs', 400);
-      patch.image_urls = patchSource.image_urls;
-    }
+    const parsedPatch = extractPushPatchFromBody(body);
+    if (!parsedPatch.ok) return err(parsedPatch.error, 400);
+    const patch = parsedPatch.patch;
 
     const preview = await buildPushPreview({
       env,

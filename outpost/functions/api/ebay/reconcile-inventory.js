@@ -4,6 +4,7 @@ import { SYNC_OPERATIONS, canonicalizeSyncFieldName, checkDuplicateItemConflicts
 import { resolveActor, createOperationId, writeSyncAudit } from '../../utils/syncAudit.js';
 import { stampPipelineFreshness } from '../../utils/syncLogger.js';
 import {
+  PULL_ALLOWED_DIRECT_FIELDS,
   parseAttributesObject,
   buildOutpostComparableState,
   buildEbayComparableState,
@@ -385,9 +386,24 @@ export async function executeReconcileInventory(env, userId, options = {}) {
               } else {
                 outcome = threeWay.outcome;
 
-                // Keep queue classification in lockstep with SyncDiffModal:
+                // Keep queue classification in lockstep with SyncDiffModal / buildPullPreview:
+                // Use the exact same PULL_ALLOWED_DIRECT_FIELDS set and preview.changed_fields
+                // (computed with valuesEqualNormalized) so queue "Pull: <fields>" never lists
+                // a field that Pull Diff reports as unchanged or omitted.
+                const previewChangedSet = new Set(
+                  Array.isArray(preview.changed_fields)
+                    ? preview.changed_fields.map(f => f.field).filter(Boolean)
+                    : []
+                );
+                const isPullFieldInPreview = (f) => PULL_ALLOWED_DIRECT_FIELDS.has(f) && previewChangedSet.has(f);
+
+                if (fieldSummary && Array.isArray(fieldSummary.pull_fields)) {
+                  fieldSummary.pull_fields = fieldSummary.pull_fields.filter(isPullFieldInPreview);
+                }
+
                 // 1. If threeWay says push_available ONLY due to non-pushable fields (e.g. condition, category_id,
-                //    cert_number, authenticator), route those fields to pull_fields so Push Diff is never empty.
+                //    cert_number, authenticator), route them to pull_fields ONLY if buildPullPreview
+                //    actually reports a normalized diff for that field.
                 if (fieldSummary && Array.isArray(fieldSummary.push_fields) && fieldSummary.push_fields.length > 0) {
                   const keptPush = [];
                   const reroutedToPull = [];
@@ -398,12 +414,20 @@ export async function executeReconcileInventory(env, userId, options = {}) {
                   if (reroutedToPull.length > 0) {
                     fieldSummary.push_fields = keptPush;
                     for (const rf of reroutedToPull) {
-                      if (!fieldSummary.pull_fields.includes(rf)) fieldSummary.pull_fields.push(rf);
+                      if (isPullFieldInPreview(rf) && !fieldSummary.pull_fields.includes(rf)) {
+                        fieldSummary.pull_fields.push(rf);
+                      }
                     }
                     if (outcome === 'push_available' && keptPush.length === 0) {
-                      outcome = 'pull_available';
+                      outcome = fieldSummary.pull_fields.length > 0 ? 'pull_available' : 'no_changes';
                     }
                   }
+                }
+
+                if (outcome === 'pull_available' && fieldSummary && fieldSummary.pull_fields.length === 0) {
+                  outcome = (Array.isArray(fieldSummary.push_fields) && fieldSummary.push_fields.length > 0)
+                    ? 'push_available'
+                    : 'no_changes';
                 }
 
                 // 2. Promote undismissed normalized live diffs out of no_changes ONLY when
@@ -455,7 +479,7 @@ export async function executeReconcileInventory(env, userId, options = {}) {
                     } else if (fName === 'current_list_price' || fName === 'quantity') {
                       if (PUSH_SUPPORTED_SNAPSHOT_FIELDS.has(fName) && hasOutpostValue(fName)) {
                         fieldSummary.push_fields.push(fName);
-                      } else {
+                      } else if (isPullFieldInPreview(fName)) {
                         fieldSummary.pull_fields.push(fName);
                       }
                     }

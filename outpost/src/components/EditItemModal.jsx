@@ -604,13 +604,17 @@ export function EditItemModal({
       const rec = (compsDraft.recommended_list_price !== '' && compsDraft.recommended_list_price != null && !isNaN(Number(compsDraft.recommended_list_price)) && Number(compsDraft.recommended_list_price) > 0) ? Number(compsDraft.recommended_list_price) : null;
 
       if (applyToItem) {
+        const soldVals = [c1, c2, c3].filter(v => v != null && v > 0);
+        const soldFiltered = filterCompOutliers(soldVals, { anchorPrice: item?.current_list_price });
         const guard = evaluateApplyPriceGuard({
           targetPrice: rec,
           item: { ...item, ...form },
-          minSellPrice: item?.min_sell_price
+          minSellPrice: item?.min_sell_price,
+          soldAvg: soldFiltered.avg,
+          median: soldFiltered.median
         });
         if (guard.blocked) {
-          setError(guard.warningMessage || 'Price blocked by floor or margin guard.');
+          setError(guard.warningMessage || 'Price blocked by floor, margin, or outlier guard.');
           setCompsDraft(prev => ({ ...prev, saving: false }));
           return;
         }

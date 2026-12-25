@@ -84,10 +84,22 @@ export function LiveCompsMarginDrawer({
     ? compsSummary.median - metrics.breakEvenFloor
     : null;
   const medianGuard = compsSummary?.median != null
-    ? evaluateApplyPriceGuard({ targetPrice: compsSummary.median, item, minSellPrice: metrics.breakEvenFloor })
+    ? evaluateApplyPriceGuard({
+        targetPrice: compsSummary.median,
+        item,
+        minSellPrice: metrics.breakEvenFloor,
+        soldAvg: compsSummary.soldAvg,
+        median: compsSummary.median
+      })
     : null;
   const avgGuard = compsSummary?.soldAvg != null
-    ? evaluateApplyPriceGuard({ targetPrice: compsSummary.soldAvg, item, minSellPrice: metrics.breakEvenFloor })
+    ? evaluateApplyPriceGuard({
+        targetPrice: compsSummary.soldAvg,
+        item,
+        minSellPrice: metrics.breakEvenFloor,
+        soldAvg: compsSummary.soldAvg,
+        median: compsSummary.median
+      })
     : null;
 
   return (

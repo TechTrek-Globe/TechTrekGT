@@ -108,13 +108,14 @@ export function EditTabComps({
   const soldValsRaw = [compsDraft.comp_1, compsDraft.comp_2, compsDraft.comp_3]
     .filter(v => v !== '' && !isNaN(Number(v)) && Number(v) > 0)
     .map(Number);
-  const soldFiltered = filterCompOutliers(soldValsRaw);
+  const soldFiltered = filterCompOutliers(soldValsRaw, { anchorPrice: item?.current_list_price });
   const soldAvg = soldFiltered.avg;
+  const soldMedian = soldFiltered.median;
 
   const activeValsRaw = [compsDraft.active_comp_1, compsDraft.active_comp_2, compsDraft.active_comp_3]
     .filter(v => v !== '' && !isNaN(Number(v)) && Number(v) > 0)
     .map(Number);
-  const activeFiltered = filterCompOutliers(activeValsRaw);
+  const activeFiltered = filterCompOutliers(activeValsRaw, { anchorPrice: item?.current_list_price });
   const activeAvg = activeFiltered.avg;
 
   const excludedOutliers = [...soldFiltered.excludedValues, ...activeFiltered.excludedValues];
@@ -125,7 +126,9 @@ export function EditTabComps({
   const applyGuard = evaluateApplyPriceGuard({
     targetPrice: targetPriceForApply,
     item: { ...item, ...form },
-    minSellPrice
+    minSellPrice,
+    soldAvg,
+    median: soldMedian
   });
   const floorSpread = targetPriceForApply > 0 && effectiveFloor
     ? targetPriceForApply - effectiveFloor
@@ -593,11 +596,17 @@ export function EditTabComps({
       </div>
 
       {/* Valuation Metrics Summary Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-xl bg-slate-900/60 border border-slate-800">
+      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 p-3.5 rounded-xl bg-slate-900/60 border border-slate-800">
         <div>
           <span className="text-[10px] uppercase font-bold text-slate-400 block">Sold Average</span>
           <p className="text-sm font-black text-amber-400 mt-0.5 font-mono">
             {soldAvg ? fmtCurrency(soldAvg) : '--'}
+          </p>
+        </div>
+        <div>
+          <span className="text-[10px] uppercase font-bold text-slate-400 block">Sold Median</span>
+          <p className="text-sm font-black text-amber-300 mt-0.5 font-mono">
+            {soldMedian ? fmtCurrency(soldMedian) : '--'}
           </p>
         </div>
         <div>

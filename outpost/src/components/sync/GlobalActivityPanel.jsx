@@ -109,7 +109,11 @@ export function GlobalActivityPanel() {
         <div className="space-y-2 max-h-[28rem] overflow-y-auto">
           {operations.map(rec => {
             const isExpanded = Boolean(expandedOps[rec.operation_id]);
-            const badgeLabel = rec.needs_attention ? 'Needs attention: stuck operation' : rec.display_result;
+            const badgeLabel = rec.needs_attention
+              ? 'Needs attention: stuck operation'
+              : (rec.operation === 'pull_ebay_comps' && rec.display_result !== 'failed' && rec.display_result !== 'conflict'
+                ? 'Comps fetched (preview)'
+                : rec.display_result);
             return (
               <div
                 key={rec.operation_id}

@@ -90,90 +90,109 @@ export function computeCompStats(values) {
 }
 
 /**
- * Rejects extreme outlier comps across all sample sizes (including n = 2, 3, 4)
- * so listings like $8,585.85 cannot skew Avg/Median/Target alongside $25 and $71.99.
+ * Rejects extreme outlier comps across all sample sizes (including n = 1..4 when
+ * an anchorPrice is supplied) so listings like $8,585.85 or $3,554.83 vs a $79.99
+ * list price cannot skew Avg/Median/Target.
  */
-export function filterCompOutliers(values) {
+export function filterCompOutliers(values, options = {}) {
+  const anchorRaw = Number(options?.anchorPrice);
+  const anchorPrice = Number.isFinite(anchorRaw) && anchorRaw > 0 ? anchorRaw : null;
+
   const indexed = (Array.isArray(values) ? values : [])
     .map((v, idx) => ({ idx, val: Number(v) }))
     .filter(entry => Number.isFinite(entry.val) && entry.val > 0);
 
-  if (indexed.length <= 1) {
-    const validValues = indexed.map(e => e.val);
+  if (indexed.length === 0) {
     return {
-      validValues,
+      validValues: [],
       excludedValues: [],
-      validIndices: indexed.map(e => e.idx),
+      validIndices: [],
       excludedIndices: [],
-      avg: validValues.length === 1 ? round2(validValues[0]) : null,
-      median: validValues.length === 1 ? round2(validValues[0]) : null
+      avg: null,
+      median: null
     };
   }
 
-  const sortedVals = indexed.map(e => e.val).sort((a, b) => a - b);
-  const fullMedian = computePercentile(sortedVals, 0.5);
-  const minVal = sortedVals[0];
-  const maxVal = sortedVals[sortedVals.length - 1];
-  const excludedSet = new Set();
+  const anchorExcludedSet = new Set();
+  if (anchorPrice !== null) {
+    const upperAnchorCap = anchorPrice * 5;
+    for (const entry of indexed) {
+      if (entry.val > upperAnchorCap) {
+        anchorExcludedSet.add(entry.idx);
+      }
+    }
+  }
 
-  if (indexed.length >= 5) {
-    const q1 = computePercentile(sortedVals, 0.25);
-    const q3 = computePercentile(sortedVals, 0.75);
-    const iqr = q3 - q1;
-    const lowFence = q1 - 1.5 * iqr;
-    const highFence = q3 + 1.5 * iqr;
-    for (const entry of indexed) {
-      const outsideIqr = entry.val < lowFence || entry.val > highFence;
-      const outsideRatio = fullMedian > 0 && (entry.val > fullMedian * 5 || entry.val < fullMedian * 0.15);
-      if (outsideIqr || outsideRatio) {
-        excludedSet.add(entry.idx);
-      }
-    }
-  } else if (indexed.length === 3 || indexed.length === 4) {
-    // Use leave-one-out median: only flag values that are far above (>4x) or
-    // far below (<0.2x when remaining spread is tight, never dropping the lower
-    // anchor of a [25, 71.99, 8585.85] set because 8585.85 inflates the other median).
-    for (const entry of indexed) {
-      const others = indexed
-        .filter(o => o.idx !== entry.idx)
-        .map(o => o.val)
-        .sort((a, b) => a - b);
-      const otherMed = computePercentile(others, 0.5);
-      if (otherMed > 0 && entry.val > otherMed * 4) {
-        excludedSet.add(entry.idx);
-      }
-    }
-    const remaining = indexed.filter(e => !excludedSet.has(e.idx));
-    if (remaining.length >= 3) {
-      const remSorted = remaining.map(e => e.val).sort((a, b) => a - b);
-      const remMed = computePercentile(remSorted, 0.5);
-      for (const entry of remaining) {
-        if (remMed > 0 && entry.val < remMed * 0.2) {
-          excludedSet.add(entry.idx);
+  const withinAnchor = indexed.filter(e => !anchorExcludedSet.has(e.idx));
+  const statExcludedSet = new Set();
+
+  if (withinAnchor.length >= 2) {
+    const sortedVals = withinAnchor.map(e => e.val).sort((a, b) => a - b);
+    const fullMedian = computePercentile(sortedVals, 0.5);
+    const minVal = sortedVals[0];
+    const maxVal = sortedVals[sortedVals.length - 1];
+
+    if (withinAnchor.length >= 5) {
+      const q1 = computePercentile(sortedVals, 0.25);
+      const q3 = computePercentile(sortedVals, 0.75);
+      const iqr = q3 - q1;
+      const lowFence = q1 - 1.5 * iqr;
+      const highFence = q3 + 1.5 * iqr;
+      for (const entry of withinAnchor) {
+        const outsideIqr = entry.val < lowFence || entry.val > highFence;
+        const outsideRatio = fullMedian > 0 && (entry.val > fullMedian * 5 || entry.val < fullMedian * 0.15);
+        if (outsideIqr || outsideRatio) {
+          statExcludedSet.add(entry.idx);
         }
       }
-    }
-  } else if (indexed.length === 2) {
-    if (minVal > 0 && (maxVal / minVal >= 10)) {
-      const highEntry = indexed[0].val >= indexed[1].val ? indexed[0] : indexed[1];
-      excludedSet.add(highEntry.idx);
-    }
-  }
-
-  // Safety: never exclude every comp; keep the one closest to the median.
-  if (excludedSet.size >= indexed.length) {
-    let best = indexed[0];
-    let bestDist = Math.abs(indexed[0].val - fullMedian);
-    for (const entry of indexed) {
-      const d = Math.abs(entry.val - fullMedian);
-      if (d < bestDist) {
-        best = entry;
-        bestDist = d;
+    } else if (withinAnchor.length === 3 || withinAnchor.length === 4) {
+      // Use leave-one-out median: only flag values that are far above (>4x) or
+      // far below (<0.2x when remaining spread is tight, never dropping the lower
+      // anchor of a [25, 71.99, 8585.85] set because 8585.85 inflates the other median).
+      for (const entry of withinAnchor) {
+        const others = withinAnchor
+          .filter(o => o.idx !== entry.idx)
+          .map(o => o.val)
+          .sort((a, b) => a - b);
+        const otherMed = computePercentile(others, 0.5);
+        if (otherMed > 0 && entry.val > otherMed * 4) {
+          statExcludedSet.add(entry.idx);
+        }
+      }
+      const remaining = withinAnchor.filter(e => !statExcludedSet.has(e.idx));
+      if (remaining.length >= 3) {
+        const remSorted = remaining.map(e => e.val).sort((a, b) => a - b);
+        const remMed = computePercentile(remSorted, 0.5);
+        for (const entry of remaining) {
+          if (remMed > 0 && entry.val < remMed * 0.2) {
+            statExcludedSet.add(entry.idx);
+          }
+        }
+      }
+    } else if (withinAnchor.length === 2) {
+      if (minVal > 0 && (maxVal / minVal >= 10)) {
+        const highEntry = withinAnchor[0].val >= withinAnchor[1].val ? withinAnchor[0] : withinAnchor[1];
+        statExcludedSet.add(highEntry.idx);
       }
     }
-    excludedSet.delete(best.idx);
+
+    // Safety for relative statistical outliers only: never wipe out all within-anchor comps.
+    // Anchor-mismatched comps (>5x anchorPrice) stay excluded.
+    if (statExcludedSet.size >= withinAnchor.length) {
+      let best = withinAnchor[0];
+      let bestDist = Math.abs(withinAnchor[0].val - fullMedian);
+      for (const entry of withinAnchor) {
+        const d = Math.abs(entry.val - fullMedian);
+        if (d < bestDist) {
+          best = entry;
+          bestDist = d;
+        }
+      }
+      statExcludedSet.delete(best.idx);
+    }
   }
 
+  const excludedSet = new Set([...anchorExcludedSet, ...statExcludedSet]);
   const validEntries = indexed.filter(e => !excludedSet.has(e.idx));
   const excludedEntries = indexed.filter(e => excludedSet.has(e.idx));
   const validValues = validEntries.map(e => e.val);
@@ -194,10 +213,12 @@ export function filterCompOutliers(values) {
 }
 
 /**
- * Evaluates whether applying a target/suggested list price violates the item floor
- * or produces negative net profit / margin. Shared between Worker API and React UI.
+ * Evaluates whether applying a target/suggested list price violates the item floor,
+ * produces negative net profit / margin, or is an extreme upward outlier relative
+ * to current_list_price (>3x) or filtered soldAvg/median (>2.5x).
+ * Shared between Worker API and React UI.
  */
-export function evaluateApplyPriceGuard({ targetPrice, item = {}, minSellPrice = null } = {}) {
+export function evaluateApplyPriceGuard({ targetPrice, item = {}, minSellPrice = null, soldAvg = null, median = null } = {}) {
   const price = Number(targetPrice);
   const validPrice = Number.isFinite(price) && price > 0;
   const breakdown = validPrice ? computeFeeBreakdown({ ...(item || {}), sellPrice: price }) : null;
@@ -211,11 +232,38 @@ export function evaluateApplyPriceGuard({ targetPrice, item = {}, minSellPrice =
   const marginPct = breakdown ? round2(Number(breakdown.marginPct || 0)) : null;
   const belowFloor = validPrice && effectiveFloor > 0 && price < effectiveFloor;
   const negativeMargin = Boolean(breakdown && (netProfit < 0 || marginPct < 0));
-  const blocked = !validPrice || belowFloor || negativeMargin;
+
+  const currentListPrice = Number(item?.current_list_price);
+  const safeListPrice = Number.isFinite(currentListPrice) && currentListPrice > 0 ? currentListPrice : 0;
+  const aboveListAnchor = validPrice && safeListPrice > 0 && price > safeListPrice * 3;
+
+  const soldAvgNum = Number(soldAvg);
+  const medianNum = Number(median);
+  const hasSoldAvg = Number.isFinite(soldAvgNum) && soldAvgNum > 0;
+  const hasMedian = Number.isFinite(medianNum) && medianNum > 0;
+  const soldRef = hasSoldAvg && hasMedian
+    ? Math.min(soldAvgNum, medianNum)
+    : (hasSoldAvg ? soldAvgNum : (hasMedian ? medianNum : 0));
+  const aboveSoldAnchor = validPrice && soldRef > 0 && price > soldRef * 2.5;
+  const outlierBlocked = aboveListAnchor || aboveSoldAnchor;
+
+  const blocked = !validPrice || belowFloor || negativeMargin || outlierBlocked;
+  const code = outlierBlocked
+    ? 'PRICE_OUTLIER_GUARD'
+    : (belowFloor || negativeMargin ? 'PRICE_BELOW_FLOOR_OR_NEGATIVE_MARGIN' : null);
 
   let warningMessage = null;
   if (!validPrice) {
     warningMessage = 'Enter a valid price greater than $0.00 before applying.';
+  } else if (outlierBlocked) {
+    const reasons = [];
+    if (aboveListAnchor) {
+      reasons.push(`>3x current list price ($${safeListPrice.toFixed(2)})`);
+    }
+    if (aboveSoldAnchor) {
+      reasons.push(`>2.5x filtered sold benchmark ($${soldRef.toFixed(2)})`);
+    }
+    warningMessage = `Blocked: $${price.toFixed(2)} is an extreme upward outlier (${reasons.join(' and ')}). Verify comps before applying.`;
   } else if (belowFloor && negativeMargin) {
     warningMessage = `Blocked: $${price.toFixed(2)} is below item floor ($${effectiveFloor.toFixed(2)}) and projects negative profit ($${netProfit.toFixed(2)}, ${marginPct.toFixed(1)}% margin).`;
   } else if (belowFloor) {
@@ -229,6 +277,10 @@ export function evaluateApplyPriceGuard({ targetPrice, item = {}, minSellPrice =
     blocked,
     belowFloor,
     negativeMargin,
+    outlierBlocked,
+    aboveListAnchor,
+    aboveSoldAnchor,
+    code,
     effectiveFloor: effectiveFloor > 0 ? effectiveFloor : null,
     netProfit,
     marginPct,
@@ -363,10 +415,12 @@ export function parseBrowseSummaryItems(rawItems, options = {}) {
     };
   });
 
-  // Outlier post-pass on currently valid comps (runs for n >= 2 so small sets reject extremes)
+  // Outlier post-pass on currently valid comps (runs for n >= 1 when anchorPrice is supplied)
+  const anchorRaw = Number(options.anchorPrice);
+  const anchorPrice = Number.isFinite(anchorRaw) && anchorRaw > 0 ? anchorRaw : null;
   const preValid = entries.filter(e => e.is_valid === 1 && e.landed_cost > 0);
-  if (preValid.length >= 2) {
-    const filtered = filterCompOutliers(preValid.map(e => e.landed_cost));
+  if (preValid.length >= 2 || (anchorPrice !== null && preValid.length >= 1)) {
+    const filtered = filterCompOutliers(preValid.map(e => e.landed_cost), { anchorPrice });
     const excludedSet = new Set(filtered.excludedIndices);
     preValid.forEach((e, idx) => {
       if (excludedSet.has(idx)) {

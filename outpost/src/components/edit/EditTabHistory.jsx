@@ -190,7 +190,9 @@ export function EditTabHistory({ item, onAfterUndo }) {
             const canUndo = rec.reversible && !rec.needs_attention && rec.display_result === 'applied' && !rec.already_undone;
             const badgeLabel = rec.needs_attention
               ? 'Needs attention: stuck operation'
-              : rec.display_result;
+              : (rec.operation === 'pull_ebay_comps' && rec.display_result !== 'failed' && rec.display_result !== 'conflict'
+                ? 'Comps fetched (preview)'
+                : rec.display_result);
             return (
               <div
                 key={rec.operation_id}

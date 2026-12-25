@@ -340,7 +340,8 @@ describe('Tranche 1 #2: Push/Pull Diff header accuracy', () => {
       selectedFields: [],
       changedFields: changed
     });
-    assert.match(headerZeroSelected, /1 field differ/);
+    assert.match(headerZeroSelected, /1 field differs/);
+    assert.doesNotMatch(headerZeroSelected, /1 field differ\b/);
     assert.doesNotMatch(headerZeroSelected, /No fields.*will change/i);
 
     const headerPhotosSelected = buildDynamicSyncHeaderSummary({
@@ -358,8 +359,20 @@ describe('Tranche 1 #2: Push/Pull Diff header accuracy', () => {
       changedFields: [],
       availableChangedCount: 1
     });
-    assert.match(serverSummary, /1 field differ/);
+    assert.match(serverSummary, /1 field differs/);
+    assert.doesNotMatch(serverSummary, /1 field differ\b/);
     assert.doesNotMatch(serverSummary, /No fields.*will change/i);
+
+    const pluralHeader = buildDynamicSyncHeaderSummary({
+      direction: 'pull',
+      listingId: '336900000010',
+      selectedFields: [],
+      changedFields: [
+        { field: 'image_urls', label: 'Photos' },
+        { field: 'current_list_price', label: 'Price' }
+      ]
+    });
+    assert.match(pluralHeader, /2 fields differ/);
   });
 
   it('sets buildPushPreview no_changes=false when Photos differs even if unchecked by default', async () => {
@@ -409,7 +422,7 @@ describe('Tranche 1 #2: Push/Pull Diff header accuracy', () => {
     });
     assert.equal(preview.changed_fields.some(f => f.field === 'image_urls'), true);
     assert.equal(preview.no_changes, false);
-    assert.match(preview.confirm_summary, /1 field differ/);
+    assert.match(preview.confirm_summary, /1 field differs/);
   });
 });
 
@@ -693,5 +706,254 @@ describe('Tranche 1 #9: Finance Bridge, VScout copy, Poll Interval bounds, and W
       webhookFloodStats: { count_15m: 1, count_60m: 2 }
     });
     assert.equal(normal.findings.some(f => f.rule === ATTENTION_RULES.WEBHOOK_ACCOUNT_DELETION_FLOOD), false);
+  });
+});
+
+describe('MUSE Stage 1 HOLD #1b: Reconcile queue vs Pull Diff condition parity', () => {
+  it('never emits Pull: condition when liveInventory.condition is null and buildPullPreview has 0 diffs (Coldplay OP-261116-MGUP)', async () => {
+    const db = createMockD1();
+    const env = { DB: db, JWT_SECRET, TOKEN_ENCRYPTION_KEY: ENC_KEY, EBAY_ENV: 'sandbox' };
+    const itemId = 'item-coldplay-cond';
+    const attrs = { ebay_title: 'Coldplay Signed Vinyl', ebay_description: '<p>Signed</p>' };
+    db._raw.prepare(`
+      INSERT INTO auction_items (
+        id, user_id, invoice_id, sku, item_name, status, listing_status,
+        ebay_listing_id, ebay_offer_id, ebay_inventory_sku, current_list_price,
+        quantity, item_condition, attributes
+      ) VALUES (?, ?, 'inv-1', 'OP-261116-MGUP', 'Coldplay Signed Vinyl', 'Listed', 'Active',
+        '336900000099', '426900000099', 'OP-261116-MGUP', 79.99, 1, 'Brand New', ?)
+    `).run(itemId, USER_ID, JSON.stringify(attrs));
+
+    const outpostBaseline = {
+      title: 'Coldplay Signed Vinyl',
+      description: '<p>Signed</p>',
+      aspects: {},
+      category_id: null,
+      condition: 'Pre-owned',
+      current_list_price: 79.99,
+      quantity: 1,
+      image_urls: [],
+      listing_status: 'Active'
+    };
+    const ebayBaseline = {
+      ...outpostBaseline,
+      condition: null
+    };
+    const pair = await buildSnapshotPair(outpostBaseline, ebayBaseline);
+    db._raw.prepare(`
+      INSERT INTO ebay_sync_snapshots (
+        id, user_id, item_id, ebay_listing_id, ebay_offer_id, ebay_inventory_sku,
+        outpost_snapshot_json, ebay_snapshot_json, outpost_field_hashes_json, ebay_field_hashes_json,
+        outpost_hash, ebay_hash
+      ) VALUES ('snap-coldplay-1', ?, ?, '336900000099', '426900000099', 'OP-261116-MGUP', ?, ?, ?, ?, ?, ?)
+    `).run(
+      USER_ID,
+      itemId,
+      JSON.stringify(pair.outpost_snapshot),
+      JSON.stringify(pair.ebay_snapshot),
+      JSON.stringify(pair.outpost_field_hashes),
+      JSON.stringify(pair.ebay_field_hashes),
+      pair.outpost_hash,
+      pair.ebay_hash
+    );
+
+    const liveCanonical = {
+      fetchedAt: '2026-12-25T16:30:00Z',
+      stats: { subrequests: 2 },
+      rawByListingId: new Map([
+        ['336900000099', {
+          liveInventory: {
+            sku: 'OP-261116-MGUP',
+            condition: null,
+            availability: { shipToLocationAvailability: { quantity: 1 } },
+            product: { title: 'Coldplay Signed Vinyl', description: '<p>Signed</p>', aspects: {}, imageUrls: [] }
+          },
+          liveOffer: {
+            offerId: '426900000099',
+            sku: 'OP-261116-MGUP',
+            status: 'PUBLISHED',
+            availableQuantity: 1,
+            pricingSummary: { price: { value: '79.99', currency: 'USD' } },
+            listing: { listingId: '336900000099', listingStatus: 'ACTIVE', soldQuantity: 0 }
+          },
+          activeListing: { listing_id: '336900000099', status: 'Active' },
+          offerError: null,
+          fetchSource: 'sell_inventory_item_and_offer'
+        }]
+      ]),
+      rawBySku: new Map()
+    };
+
+    const run = await executeReconcileInventory(env, USER_ID, {
+      preloadedCanonical: liveCanonical,
+      preloadedOrders: []
+    });
+    assert.equal(run.body.counts.pull_available, 0, 'Null eBay condition must never produce Pull: condition');
+    assert.equal(run.body.counts.no_changes, 1, 'Item with 0 Pull Diff fields must classify as no_changes');
+    const row = run.body.groups.no_changes[0];
+    assert.deepEqual(row.field_summary.pull_fields, []);
+    assert.equal((row.diff.changed_fields || []).length, 0);
+  });
+
+  it('keeps real condition mismatch in both queue pull_fields and buildPullPreview changed_fields', async () => {
+    const db = createMockD1();
+    const env = { DB: db, JWT_SECRET, TOKEN_ENCRYPTION_KEY: ENC_KEY, EBAY_ENV: 'sandbox' };
+    const itemId = 'item-coldplay-real-cond';
+    const attrs = { ebay_title: 'Coldplay Signed Vinyl', ebay_description: '<p>Signed</p>' };
+    db._raw.prepare(`
+      INSERT INTO auction_items (
+        id, user_id, invoice_id, sku, item_name, status, listing_status,
+        ebay_listing_id, ebay_offer_id, ebay_inventory_sku, current_list_price,
+        quantity, item_condition, attributes
+      ) VALUES (?, ?, 'inv-1', 'OP-261116-REAL', 'Coldplay Signed Vinyl', 'Listed', 'Active',
+        '336900000100', '426900000100', 'OP-261116-REAL', 79.99, 1, 'Brand New', ?)
+    `).run(itemId, USER_ID, JSON.stringify(attrs));
+
+    const outpostBaseline = {
+      title: 'Coldplay Signed Vinyl',
+      description: '<p>Signed</p>',
+      aspects: {},
+      category_id: null,
+      condition: 'Pre-owned',
+      current_list_price: 79.99,
+      quantity: 1,
+      image_urls: [],
+      listing_status: 'Active'
+    };
+    const ebayBaseline = {
+      ...outpostBaseline,
+      condition: 'USED_GOOD'
+    };
+    const pair = await buildSnapshotPair(outpostBaseline, ebayBaseline);
+    db._raw.prepare(`
+      INSERT INTO ebay_sync_snapshots (
+        id, user_id, item_id, ebay_listing_id, ebay_offer_id, ebay_inventory_sku,
+        outpost_snapshot_json, ebay_snapshot_json, outpost_field_hashes_json, ebay_field_hashes_json,
+        outpost_hash, ebay_hash
+      ) VALUES ('snap-coldplay-2', ?, ?, '336900000100', '426900000100', 'OP-261116-REAL', ?, ?, ?, ?, ?, ?)
+    `).run(
+      USER_ID,
+      itemId,
+      JSON.stringify(pair.outpost_snapshot),
+      JSON.stringify(pair.ebay_snapshot),
+      JSON.stringify(pair.outpost_field_hashes),
+      JSON.stringify(pair.ebay_field_hashes),
+      pair.outpost_hash,
+      pair.ebay_hash
+    );
+
+    const liveCanonical = {
+      fetchedAt: '2026-12-25T16:30:00Z',
+      stats: { subrequests: 2 },
+      rawByListingId: new Map([
+        ['336900000100', {
+          liveInventory: {
+            sku: 'OP-261116-REAL',
+            condition: 'USED_GOOD',
+            availability: { shipToLocationAvailability: { quantity: 1 } },
+            product: { title: 'Coldplay Signed Vinyl', description: '<p>Signed</p>', aspects: {}, imageUrls: [] }
+          },
+          liveOffer: {
+            offerId: '426900000100',
+            sku: 'OP-261116-REAL',
+            status: 'PUBLISHED',
+            availableQuantity: 1,
+            pricingSummary: { price: { value: '79.99', currency: 'USD' } },
+            listing: { listingId: '336900000100', listingStatus: 'ACTIVE', soldQuantity: 0 }
+          },
+          activeListing: { listing_id: '336900000100', status: 'Active' },
+          offerError: null,
+          fetchSource: 'sell_inventory_item_and_offer'
+        }]
+      ]),
+      rawBySku: new Map()
+    };
+
+    const run = await executeReconcileInventory(env, USER_ID, {
+      preloadedCanonical: liveCanonical,
+      preloadedOrders: []
+    });
+    assert.equal(run.body.counts.pull_available, 1);
+    const row = run.body.groups.pull_available[0];
+    assert.deepEqual(row.field_summary.pull_fields, ['condition']);
+    assert.equal(row.diff.changed_fields.some(f => f.field === 'condition'), true);
+  });
+});
+
+describe('MUSE Stage 1 HOLD #3b: Anchor-aware upper-bound outlier & stale-target Apply guards', () => {
+  it('rejects anchor-mismatched Auto-Fetch comps (>5x list_price) even when all comps are extreme', () => {
+    const browseAllExtreme = parseBrowseSummaryItems([
+      { itemId: 'v1|11|0', title: 'Coldplay Signed Poster', price: { value: '3554.83', currency: 'USD' }, shippingOptions: [{ shippingCostType: 'FREE' }] }
+    ], { query: 'Coldplay Signed Poster', anchorPrice: 79.99 });
+    assert.equal(browseAllExtreme.stats.valid_count, 0);
+    assert.equal(browseAllExtreme.stats.median_landed, null);
+    assert.equal(browseAllExtreme.entries[0].is_valid, 0);
+    assert.equal(browseAllExtreme.entries[0].exclusion_reason, 'outlier');
+
+    const browseMixed = parseBrowseSummaryItems([
+      { itemId: 'v1|12|0', title: 'Coldplay Signed Photo', price: { value: '69.99', currency: 'USD' }, shippingOptions: [{ shippingCostType: 'FREE' }] },
+      { itemId: 'v1|13|0', title: 'Coldplay Signed Photo', price: { value: '89.99', currency: 'USD' }, shippingOptions: [{ shippingCostType: 'FREE' }] },
+      { itemId: 'v1|14|0', title: 'Coldplay Signed Photo', price: { value: '3554.83', currency: 'USD' }, shippingOptions: [{ shippingCostType: 'FREE' }] }
+    ], { query: 'Coldplay Signed Photo', anchorPrice: 79.99 });
+    assert.equal(browseMixed.stats.valid_count, 2);
+    assert.equal(browseMixed.stats.median_landed, 79.99);
+    assert.equal(browseMixed.entries[2].is_valid, 0);
+    assert.equal(browseMixed.entries[2].exclusion_reason, 'outlier');
+  });
+
+  it('blocks stale high target Apply (Jimbo $539.60 vs $48.50 Sold Avg and Coldplay $3,554.83 vs $79.99 list_price) in guard and POST /api/comps', async () => {
+    const coldplayGuard = evaluateApplyPriceGuard({
+      targetPrice: 3554.83,
+      item: { current_list_price: 79.99, true_total_cost: 20, floor_price: 35 }
+    });
+    assert.equal(coldplayGuard.blocked, true);
+    assert.equal(coldplayGuard.outlierBlocked, true);
+    assert.equal(coldplayGuard.aboveListAnchor, true);
+    assert.equal(coldplayGuard.code, 'PRICE_OUTLIER_GUARD');
+    assert.match(coldplayGuard.warningMessage, /extreme upward outlier/i);
+
+    const jimboGuard = evaluateApplyPriceGuard({
+      targetPrice: 539.60,
+      item: { current_list_price: 200, true_total_cost: 20, floor_price: 35 },
+      soldAvg: 48.50,
+      median: 48.50
+    });
+    assert.equal(jimboGuard.blocked, true);
+    assert.equal(jimboGuard.outlierBlocked, true);
+    assert.equal(jimboGuard.aboveSoldAnchor, true);
+    assert.equal(jimboGuard.code, 'PRICE_OUTLIER_GUARD');
+
+    const db = createMockD1();
+    db._raw.prepare(`
+      INSERT INTO auction_items (
+        id, user_id, invoice_id, sku, item_name, status, true_total_cost,
+        est_shipping_cost, platform_fee_pct, platform_flat_fee, floor_price, current_list_price
+      ) VALUES (?, ?, 'inv-1', 'OP-JIMBO-1', 'Jimbo Covert Signed Jersey', 'Listed', 20, 6.95, 0.136, 0.40, 35, 200)
+    `).run('item-jimbo-1', USER_ID);
+    const token = await createToken({ userId: USER_ID, email: 'jon@test.local' }, JWT_SECRET, 3600);
+    const cookie = `auth_token=${token}`;
+    const env = { DB: db, JWT_SECRET };
+
+    const res = await compsPostHandler({
+      request: makeReq('https://x/api/comps', {
+        cookie,
+        body: {
+          item_id: 'item-jimbo-1',
+          comp_1: 25,
+          comp_2: 71.99,
+          recommended_list_price: 539.60,
+          apply_to_item: true
+        }
+      }),
+      env
+    });
+    assert.equal(res.status, 400);
+    const json = await res.json();
+    assert.equal(json.code, 'PRICE_OUTLIER_GUARD');
+    assert.equal(
+      db._raw.prepare('SELECT current_list_price FROM auction_items WHERE id = ?').get('item-jimbo-1').current_list_price,
+      200,
+      'auction_items must remain untouched when PRICE_OUTLIER_GUARD blocks Apply'
+    );
   });
 });

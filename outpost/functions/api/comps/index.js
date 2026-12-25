@@ -1,6 +1,6 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { computeManualAvg } from '../../utils/auction.js';
-import { evaluateApplyPriceGuard } from '../../utils/pricingComps.js';
+import { evaluateApplyPriceGuard, filterCompOutliers } from '../../utils/pricingComps.js';
 import {
   parseImageFromNotes,
   parseUserNote,
@@ -149,13 +149,19 @@ export async function onRequestPost(context) {
 
     const searchUrl = ebay_search_url || buildEbaySearchUrl(item.item_name, item.athlete_person, item.authenticator);
 
-    // Guard before mutating item price: block below-floor or negative-margin apply
+    // Guard before mutating item price: block below-floor, negative-margin, or extreme upward-outlier apply
     if (apply_to_item) {
-      const guard = evaluateApplyPriceGuard({ targetPrice: recPrice, item });
+      const soldFiltered = filterCompOutliers([comp_1, comp_2, comp_3], { anchorPrice: item.current_list_price });
+      const guard = evaluateApplyPriceGuard({
+        targetPrice: recPrice,
+        item,
+        soldAvg: soldFiltered.avg,
+        median: soldFiltered.median
+      });
       if (guard.blocked) {
         return ok({
           success: false,
-          code: 'PRICE_BELOW_FLOOR_OR_NEGATIVE_MARGIN',
+          code: guard.code || 'PRICE_BELOW_FLOOR_OR_NEGATIVE_MARGIN',
           error: guard.warningMessage,
           effective_floor: guard.effectiveFloor,
           projected_net_profit: guard.netProfit,

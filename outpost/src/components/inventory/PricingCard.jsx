@@ -143,14 +143,18 @@ export function PricingCard({
   };
 
   const soldVals = [draft.comp_1, draft.comp_2, draft.comp_3].filter(v => v !== '' && !isNaN(Number(v)) && Number(v) > 0).map(Number);
-  const soldAvg = filterCompOutliers(soldVals).avg;
+  const soldFiltered = filterCompOutliers(soldVals, { anchorPrice: item?.current_list_price });
+  const soldAvg = soldFiltered.avg;
+  const soldMedian = soldFiltered.median;
 
   const activeVals = [draft.active_comp_1, draft.active_comp_2, draft.active_comp_3].filter(v => v !== '' && !isNaN(Number(v)) && Number(v) > 0).map(Number);
-  const activeAvg = filterCompOutliers(activeVals).avg;
+  const activeAvg = filterCompOutliers(activeVals, { anchorPrice: item?.current_list_price }).avg;
 
   const applyGuard = evaluateApplyPriceGuard({
     targetPrice: Number(draft.recommended_list_price || 0),
-    item
+    item,
+    soldAvg,
+    median: soldMedian
   });
 
   const breakdown = computeFeeBreakdown({
@@ -299,9 +303,13 @@ export function PricingCard({
 
         {/* Historical Sold Comps (1-3) */}
         <div className={showComps ? 'block' : 'hidden sm:block'}>
-          <div className="flex items-center justify-between mb-1">
+          <div className="flex items-center justify-between gap-2 mb-1">
             <span className="text-[10px] font-semibold text-slate-400">Sold Comps</span>
-            <span className="text-[10px] font-bold text-amber-400">Avg: {soldAvg ? fmtCurrency(soldAvg) : '--'}</span>
+            <span className="text-[10px] font-bold text-amber-400 whitespace-nowrap">
+              Avg: {soldAvg ? fmtCurrency(soldAvg) : '--'}
+              <span className="text-slate-500 mx-1">|</span>
+              <span className="text-amber-300">Med: {soldMedian ? fmtCurrency(soldMedian) : '--'}</span>
+            </span>
           </div>
           <div className="grid grid-cols-3 gap-1.5">
             {['comp_1', 'comp_2', 'comp_3'].map((field, i) => (

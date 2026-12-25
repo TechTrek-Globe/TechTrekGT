@@ -640,8 +640,8 @@ export function buildConfirmSummary({ operation, listingId, changedFields = [], 
   const target = listingId ? `listing ${listingId}` : 'this Outpost item';
   if (count === 0) {
     if (availableChangedCount > 0) {
-      const availWord = availableChangedCount === 1 ? 'field' : 'fields';
-      return `${opLabel}: ${availableChangedCount} ${availWord} differ on ${target} (0 selected - select fields below to apply).`;
+      const availVerb = availableChangedCount === 1 ? 'field differs' : 'fields differ';
+      return `${opLabel}: ${availableChangedCount} ${availVerb} on ${target} (0 selected - select fields below to apply).`;
     }
     return `${opLabel}: No fields on ${target} will change.`;
   }
@@ -672,8 +672,8 @@ export function buildDynamicSyncHeaderSummary({ direction = 'pull', listingId = 
   ));
 
   if (activeSelected.length === 0) {
-    const diffWord = diffCount === 1 ? 'field' : 'fields';
-    return `${opLabel}: ${diffCount} ${diffWord} differ on ${target} (0 selected - check fields below to include).`;
+    const diffVerb = diffCount === 1 ? 'field differs' : 'fields differ';
+    return `${opLabel}: ${diffCount} ${diffVerb} on ${target} (0 selected - check fields below to include).`;
   }
 
   const selWord = activeSelected.length === 1 ? 'field' : 'fields';

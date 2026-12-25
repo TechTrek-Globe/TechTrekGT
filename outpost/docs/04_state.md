@@ -944,3 +944,19 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `GET https://techtrekgt.com/outpost/` -> `200` (SPA root `<div id="root"></div>` present).
 - **Legacy D1 note**: Any pre-existing `outpost_sync_settings.ebay_sync_interval_m = 5000` row is clamped to `600` on read by `GET /api/sync/settings` (`interval_clamped: true`); no ad-hoc production D1 writes were performed.
 - **Plan cleanup**: Deleted `docs/_plans/outpost-audit-tranche-1.md`; root-cause entries logged in `docs/agent-failures.md`.
+
+## MUSE Stage 1 HOLD Closure State (#1b & #3b) [ACTION ID: AUDIT-T1-HOLD]
+
+- **Zero D1 schema migrations / zero new routes**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes (`ATTENTION_RULES` remains `51`).
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`255 files syntax-checked, 0 errors`).
+  - `npm test`: PASS (`1,264 / 1,264` passing across `241` suites, `0` failures, `0` skipped, `duration_ms 17070.0097`).
+  - `npm run build`: PASS (SSR `3.58s`, client `4.99s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2775.97 KiB / gzip: 593.43 KiB`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`fddae447-30ac-4e68-b165-71819ba478b5`**, superseding `75f0450a-d94e-4259-abbf-c960850ca915`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**:
+  - `GET https://techtrekgt.com/outpost/api/v1/version` -> `200` (`api_version: "1"`, `status: "ok"`).
+  - Unauth `GET https://techtrekgt.com/outpost/api/v1/webhooks/status` -> `401`.
+  - Unauth `GET https://techtrekgt.com/outpost/api/ebay/reconcile-runs/latest?run_id=rec_test` -> `401`.
+  - `GET https://techtrekgt.com/outpost/` -> `200`.
+- **Failure log**: Appended two root-cause entries to `docs/agent-failures.md`.

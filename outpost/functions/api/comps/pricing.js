@@ -436,7 +436,8 @@ export async function executeSingleItemCompRefresh(env, userId, {
     query: searchQuery,
     ownUsername: resolvedOwnUser,
     ownListingId: item?.ebay_listing_id || null,
-    upstreamTotal: browseRes.data?.total || 0
+    upstreamTotal: browseRes.data?.total || 0,
+    anchorPrice: item?.current_list_price
   });
 
   // Relaxed retry ONLY when valid < 3 and budget allows
@@ -454,7 +455,8 @@ export async function executeSingleItemCompRefresh(env, userId, {
           query: relaxed,
           ownUsername: resolvedOwnUser,
           ownListingId: item?.ebay_listing_id || null,
-          upstreamTotal: retryRes.data?.total || 0
+          upstreamTotal: retryRes.data?.total || 0,
+          anchorPrice: item?.current_list_price
         });
         if (retryParsed.stats.valid_count > parsed.stats.valid_count) {
           parsed = retryParsed;
@@ -605,9 +607,9 @@ export async function executeSingleItemCompRefresh(env, userId, {
         { field: 'valid_count', before: null, after: snapshotRecord.valid_count },
         { field: 'median_landed', before: null, after: snapshotRecord.median_landed }
       ],
-      result: snapStatus === 'empty' ? 'no_changes' : 'applied',
+      result: 'no_changes',
       reversible: false,
-      irreversible_reason: 'Read-only market data cache; no item or listing fields changed.'
+      irreversible_reason: 'Comps fetched (preview): read-only market data cache; no item or listing fields changed.'
     })
   );
 

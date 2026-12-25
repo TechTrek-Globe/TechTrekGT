@@ -341,10 +341,11 @@ export function computeCompsSummary(data) {
     return Number.isFinite(n) && n > 0 ? n : null;
   };
 
+  const anchorPrice = toNum(data.anchor_price) ?? toNum(data.item_price) ?? toNum(data.current_list_price);
   const soldPricesRaw = soldItems.map(i => toNum(i?.price)).filter(Boolean);
   const activePricesRaw = activeItems.map(i => toNum(i?.price)).filter(Boolean);
-  const soldFiltered = filterCompOutliers(soldPricesRaw);
-  const activeFiltered = filterCompOutliers(activePricesRaw);
+  const soldFiltered = filterCompOutliers(soldPricesRaw, { anchorPrice });
+  const activeFiltered = filterCompOutliers(activePricesRaw, { anchorPrice });
 
   const primaryFiltered = soldFiltered.validValues.length > 0 ? soldFiltered : activeFiltered;
   const sorted = [...primaryFiltered.validValues].sort((a, b) => a - b);

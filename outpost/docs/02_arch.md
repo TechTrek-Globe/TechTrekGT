@@ -56,7 +56,7 @@ The serverless backend executes as an ESM Worker in the Cloudflare edge runtime,
 
 ## 4. Serverless API Routing & Function Architecture
 
-Outpost manages over 50 serverless endpoints organized into modular handler files inside [outpost/functions/api/](file:///e:/TechTrekGT/outpost/functions/api/):
+Outpost manages 150 serverless endpoints organized into modular handler files inside [outpost/functions/api/](file:///e:/TechTrekGT/outpost/functions/api/):
 
 ### 4.1 Authentication & Profile Handlers
 - POST /api/auth/register: User account creation with password hashing.
@@ -203,7 +203,8 @@ Outpost manages over 50 serverless endpoints organized into modular handler file
 - POST /api/items/:id/channels/facebook/renew: Marks an active Facebook listing renewed today (`last_renewed_at = datetime('now')`), audited as `facebook_channel_renewed`.
 - DELETE /api/items/:id/channels/facebook: Atomic batch delete from `channel_listings` and legacy `auction_item_platform_listings` (`Facebook`), audited as `facebook_channel_removed`.
 
-### 4.13 API Versioning & Webhooks Hardening (Recommendation #7 - 2 new routes, 146 total)
+### 4.13 API Versioning & Webhooks Hardening (Recommendation #7 & Parity - 150 total routes)
+- Added in Migration 0030 parity (+4 routes: `POST /api/items`, `POST /api/items/:id/duplicate`, `POST /api/items/:id/ebay/relist`, `POST /api/sync/all`; canonical listing in `outpost/docs/v1-api-reference.md`).
 - `normalizeApiPath(pathname)` in `src/worker.js` maps `/api/v1/*`, `/outpost/api/v1/*`, and `/auction/api/v1/*` to the single canonical route table while preserving `/api/*` and `/outpost/api/*` as backward-compatible aliases (`X-Outpost-Api-Version: 1`, `X-Outpost-Api-Alias: legacy` on unversioned paths, and merged `Access-Control-Expose-Headers`). Unsupported versions (`/api/v2/*`) return HTTP `404` `UNSUPPORTED_API_VERSION`.
 - GET /api/version (and /api/v1/version, `auth: 'public'`): Returns service, version, prefix, and supported versions with zero D1 queries or external subrequests.
 - GET /api/webhooks/status (and /api/v1/webhooks/status, `auth: 'session'`): Pure D1 read returning redacted configuration booleans, 7-day counts, and recent deliveries from `webhook_events` (with `no such table` fallback to `ebay_webhook_events`).
@@ -217,7 +218,7 @@ Outpost Tracker operates on its own dedicated Cloudflare D1 SQLite database (`ou
 - D1 Database Binding: DB mapped to `outpost-db` (ID: `c41ad6c7-26f1-4ca8-9af8-82990ccb4566`).
 - Durable Object: Bound to `RATE_LIMIT_DO` (class `RateLimitCounter`) with migration tag `v1-rate-limit-do` for distributed rate limiting.
 - Cloudflare KV: Bound to `RATE_LIMIT_KV` (ID: `12a9495ec88b45cdb492f1a63786066c`).
-- Structured Schema & Deep Relational Normalization (`outpost/auction-schema.sql`, Migrations 0011, 0022, 0023, 0024, 0025, 0026, 0027, 0028, and 0029): Manages 43 structured tables (including append-only `sync_audit` with SQLite immutability triggers, `sync_reconcile_runs`, `sync_reconcile_items` from Migration 0022, `ebay_sync_snapshots` from Migration 0023, `attention_items` and `detection_runs` from Migration 0024, Recommendation #3 operational tables `ebay_orders`, `ebay_order_fulfillments`, `ebay_post_order_cases`, `ebay_payouts`, `ebay_funds_snapshots`, and `ebay_offers` from Migration 0025, Recommendation #4 `item_comp_snapshots` plus nullable `market_comps.snapshot_id` from Migration 0026, Recommendation #5 `item_photo_verifications` from Migration 0027, Recommendation #6 `channel_listings` from Migration 0028, and Recommendation #7 `webhook_events` from Migration 0029 [validated locally; remote apply pending explicit approval]):
+- Structured Schema & Deep Relational Normalization (`outpost/auction-schema.sql`, Migrations 0011, 0022, 0023, 0024, 0025, 0026, 0027, 0028, 0029, and 0030): Manages 43 structured tables (including append-only `sync_audit` with SQLite immutability triggers, `sync_reconcile_runs`, `sync_reconcile_items` from Migration 0022, `ebay_sync_snapshots` from Migration 0023, `attention_items` and `detection_runs` from Migration 0024, Recommendation #3 operational tables `ebay_orders`, `ebay_order_fulfillments`, `ebay_post_order_cases`, `ebay_payouts`, `ebay_funds_snapshots`, and `ebay_offers` from Migration 0025, Recommendation #4 `item_comp_snapshots` plus nullable `market_comps.snapshot_id` from Migration 0026, Recommendation #5 `item_photo_verifications` from Migration 0027, Recommendation #6 `channel_listings` from Migration 0028, Recommendation #7 `webhook_events` from Migration 0029, and Migration 0030 freshness columns on `outpost_sync_settings`, all applied locally and remotely):
   - Identity & Auth: `users`, `email_verifications`, `password_resets`
   - Inventory & Invoicing: `auction_invoices`, `auction_items`, `auction_sales`, `auction_comps`, `auction_platforms`, `auction_supplies`, `market_comps`, `auction_market_alerts`
   - Normalized Item Attributes (Migration 0011): `auction_item_images` (replaces `images` JSON array), `auction_item_specs` (replaces `specs` / `features` JSON blobs), `auction_item_platform_listings` (replaces `platform_listings` JSON blob)

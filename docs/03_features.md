@@ -169,7 +169,6 @@ Accounts in the shared D1 database (`personal-budget-db`) enforce strict applica
 
 To keep Cloudflare D1 write volume well below the 100k daily row-write free-tier ceiling, Finance OS is provisioned on its own dedicated D1 database (`finance-os-db`, ID: `1746a2c8-2653-4136-8301-d217748621fa`) with normalized structured tables (`finance/finance-schema.sql`), Outpost Tracker is provisioned on its own dedicated D1 database (`outpost-db`, ID: `c41ad6c7-26f1-4ca8-9af8-82990ccb4566`), and Wayfinder Guide is provisioned on its own dedicated D1 database (`wayfinder-db`, ID: `f95ad16e-8b63-419e-b828-d749b6fdd8f1`) with a self-contained 16-table normalized schema (`wayfinder/schema-wayfinder.sql`), decoupling their quotas and single-writer SQLite locks from `personal-budget-db`, and all high-frequency synchronization endpoints across Finance, Outpost, and Wayfinder enforce differential or idempotent persistence:
 - Outpost eBay Analytics (`listing_traffic`) and active inventory sync (`auction_items`) use deterministic primary keys, in-memory diffing, and conditional `ON CONFLICT DO UPDATE ... WHERE` clauses so unchanged rows and secondary indexes are never rewritten.
-+
 - Background client auto-polling gates execution on `document.visibilityState !== 'hidden'` and coordinates across tabs via a server-side cooldown window.
 
 ## 10. Deep Relational Normalization & Structured Storage Governance

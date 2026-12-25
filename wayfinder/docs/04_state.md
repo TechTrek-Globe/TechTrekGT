@@ -2,7 +2,7 @@
 
 ## 1. Overview of State Architecture
 
-Wayfinder employs a hybrid state management model combining immutable client-side catalog structures with authenticated, serverless relational persistence. Public city and travel discovery data is static and inlined, while personal travel schedules, uploaded documents, and budget ledgers persist in the shared Cloudflare D1 database.
+Wayfinder employs a hybrid state management model combining immutable client-side catalog structures with authenticated, serverless relational persistence. Public city and travel discovery data is static and inlined, while personal travel schedules, uploaded documents, and budget ledgers persist in the dedicated Cloudflare D1 database (`wayfinder-db`).
 
 ## 2. Client-Side State Management (React Context)
 

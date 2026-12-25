@@ -239,7 +239,7 @@ For every existing user, their personal ledger ID is identical to their user ID 
 ## 11. Cross-App Account Isolation & Administration State
 
 ### 11.1 Dynamic App Filtering (`GET /api/admin/stats`) & Dedicated D1 Database (`finance-os-db`)
-- Finance OS operates on its dedicated Cloudflare D1 database `finance-os-db` (ID: `1746a2c8-2653-4136-8301-d217748621fa`), initialized via `finance/finance-schema.sql` and `finance/migrations/0012_deep_relational_normalization.sql` across 23 structured relational tables:
+- Finance OS operates on its dedicated Cloudflare D1 database `finance-os-db` (ID: `1746a2c8-2653-4136-8301-d217748621fa`), initialized via `finance/finance-schema.sql`, `finance/migrations/0012_deep_relational_normalization.sql`, and `finance/migrations/0014_finance_muse_api.sql` (adding `finance_api_audit`) across 24 structured relational tables:
   - Identity & Auth: `users`, `password_resets`, `email_verifications`
   - Collaboration: `finance_ledgers`, `ledger_invites`, `ledger_shares`
   - Domain Tables: `finance_ledger_settings`, `finance_accounts`, `finance_people`, `finance_bills`, `finance_transactions`, `finance_line_items`, `finance_funding_goals`, `finance_loans`, `finance_daily_matrix`
@@ -278,7 +278,7 @@ For every existing user, their personal ledger ID is identical to their user ID 
 - **Session Cookie & CSRF Cleanup Order:** In `AuthContext.jsx`, `setCsrfToken(null)`, `setUser(null)`, and local session storage purges execute inside a `finally` block *after* `await apiFetch('/api/auth/logout')`, ensuring CSRF verification passes on the logout call and credentials clear even on network failure.
 - **Inactivity Timer Closure Stability:** The 15-minute inactivity timeout invokes `logoutRef.current()` rather than an inlined stale closure, ensuring clean session termination during uninterrupted usage.
 - **Client Routing Transition:** Session expiry events (`techtrek:session-expired`) dispatch `techtrek:navigate` with `{ path: '/finance' }`, allowing the single-page application router to handle view state transitions without raw `pushState` de-synchronization.
-- **Live KV Edge Session Caching (`USER_CACHE`):** Active user identity and authentication claims are cached in Cloudflare KV (`17a4f483c801496e92837c1b050c66e4`) with a 60-second TTL. Cache records are invalidated immediately upon user status changes, password updates, or session revocations.
+- **KV Edge Session Caching (`USER_CACHE`):** Namespace `17a4f483c801496e92837c1b050c66e4` is currently commented out in `finance/wrangler.jsonc` (not bound live); active session revocation still invalidates isolate memory (`invalidateCachedUser`) and D1 `token_version`.
 
 ### 12.2 Delta Queue & CAS Persistence Invariants
 - **Delta Queue Deduplication Keying:** Delta mutation queue in `src/utils/deltaQueue.js` keys operations strictly by `${ledgerId}:${key}` (excluding operation type), ensuring `upsert -> delete -> upsert` pipelines resolve last-write-wins without duplicate statement generation.

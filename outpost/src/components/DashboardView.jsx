@@ -281,9 +281,11 @@ export function DashboardView({ onNavigate }) {
 
           {/* Refresh Dashboard Button */}
           <button
+            type="button"
             id="refresh-dashboard-btn"
             onClick={fetchDashboard}
-            className="w-10 h-10 sm:w-9 sm:h-9 min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 rounded-xl border border-slate-700 flex items-center justify-center text-slate-500 hover:text-amber-400 hover:border-amber-500/40 transition-all cursor-pointer"
+            aria-label="Refresh dashboard metrics"
+            className="w-10 h-10 sm:w-9 sm:h-9 min-h-[40px] min-w-[40px] sm:min-h-0 sm:min-w-0 rounded-xl border border-slate-700 flex items-center justify-center text-slate-400 hover:text-amber-400 hover:border-amber-500/40 transition-all cursor-pointer"
             title="Refresh dashboard metrics"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
@@ -743,7 +745,10 @@ export function DashboardView({ onNavigate }) {
           <p className={`text-xl font-black mt-2 font-mono ${
             agingSummary.aging_candidates_count > 0 ? 'text-amber-400' : 'text-slate-300'
           }`}>
-            {agingSummary.aging_candidates_count} <span className="text-xs font-normal text-slate-400">items</span>
+            {agingSummary.aging_candidates_count}{' '}
+            <span className="text-xs font-normal text-slate-400">
+              {agingSummary.aging_candidates_count === 1 ? 'item' : 'items'}
+            </span>
           </p>
           <p className="text-[10.5px] text-slate-400 mt-1">
             {agingSummary.liquidation_count > 0 ? (
@@ -839,7 +844,7 @@ export function DashboardView({ onNavigate }) {
                           <span title="Price locked from markdown"><Lock className="w-3 h-3 text-amber-400 flex-shrink-0" /></span>
                         ) : null}
                       </div>
-                      <p className="text-[10.5px] text-slate-500 mt-0.5 font-mono truncate">
+                      <p className="text-[10.5px] text-slate-400 mt-0.5 font-mono truncate">
                         {item.sku || 'No SKU'} · <span className="text-amber-400">{item.platform || 'eBay'}</span> · Cost: {fmtCurrency(item.true_total_cost)} · Floor: {fmtCurrency(item.min_sell_price)}
                       </p>
                     </div>
@@ -885,7 +890,7 @@ export function DashboardView({ onNavigate }) {
                   <h3 className="text-sm font-bold text-slate-100">Unlisted Intake Queue</h3>
                   <p className="text-[11px] text-slate-400">
                     {inv.available_items > 0 ? (
-                      <span><strong className="text-blue-400">{fmtCurrency(inv.available_capital)}</strong> idle capital across <strong className="text-white">{inv.available_items}</strong> unlisted items</span>
+                      <span><strong className="text-blue-400">{fmtCurrency(inv.available_capital)}</strong> idle capital across <strong className="text-white">{inv.available_items}</strong> unlisted {inv.available_items === 1 ? 'item' : 'items'}</span>
                     ) : (
                       'All acquired inventory is actively listed'
                     )}
@@ -919,7 +924,7 @@ export function DashboardView({ onNavigate }) {
                   <div key={item.id} className="p-2.5 rounded-xl bg-slate-950/50 border border-slate-800/70 hover:border-slate-700 flex items-center justify-between transition-colors">
                     <div className="min-w-0 pr-3">
                       <p className="text-xs font-semibold text-slate-200 truncate">{item.item_name}</p>
-                      <p className="text-[10.5px] text-slate-500 mt-0.5 font-mono truncate">
+                      <p className="text-[10.5px] text-slate-400 mt-0.5 font-mono truncate">
                         {item.category || 'General'} · Inv: {item.invoice_ref || 'None'} · Floor: {fmtCurrency(item.min_sell_price)}
                       </p>
                     </div>
@@ -929,7 +934,7 @@ export function DashboardView({ onNavigate }) {
                         <span className="text-xs font-bold text-blue-400 font-mono block">
                           {fmtCurrency(item.true_total_cost)}
                         </span>
-                        <span className="text-[10px] text-slate-500 block font-mono">
+                        <span className="text-[10px] text-slate-400 block font-mono">
                           Target: {fmtCurrency(item.suggested_list_price)}
                         </span>
                       </div>
@@ -964,7 +969,7 @@ export function DashboardView({ onNavigate }) {
                   <TrendingUp className="w-4 h-4 text-amber-400" />
                   Monthly Realized Performance
                 </h3>
-                <p className="text-xs text-slate-500">Gross revenue vs realized net gain by month</p>
+                <p className="text-xs text-slate-400">Gross revenue vs realized net gain by month</p>
               </div>
               <div className="flex items-center gap-3 text-[11px]">
                 <span className="flex items-center gap-1 text-slate-400">
@@ -1026,7 +1031,7 @@ export function DashboardView({ onNavigate }) {
                 <Layers className="w-4 h-4 text-amber-400" />
                 Capital by Category
               </h3>
-              <span className="text-xs text-slate-500">{categories.length} categories</span>
+              <span className="text-xs text-slate-400">{categories.length} {categories.length === 1 ? 'category' : 'categories'}</span>
             </div>
 
             {(() => {
@@ -1059,7 +1064,7 @@ export function DashboardView({ onNavigate }) {
                           </span>
                           <div className="text-right">
                             <span className="text-slate-200 font-semibold">{fmtCurrency(c.capital_tied_up)}</span>
-                            <span className="text-[10px] text-slate-500 ml-1.5">({c.item_count} items)</span>
+                            <span className="text-[10px] text-slate-400 ml-1.5">({c.item_count} {c.item_count === 1 ? 'item' : 'items'})</span>
                           </div>
                         </div>
                         <div className="w-full h-1.5 rounded-full bg-slate-800 overflow-hidden">
@@ -1099,7 +1104,7 @@ export function DashboardView({ onNavigate }) {
               <ShieldCheck className="w-4 h-4 text-blue-400" />
               Authentication &amp; Certification Mix
             </h3>
-            <span className="text-xs text-slate-500">{authenticators.length} entities</span>
+            <span className="text-xs text-slate-400">{authenticators.length} {authenticators.length === 1 ? 'entity' : 'entities'}</span>
           </div>
 
           {authenticators.length === 0 ? (
@@ -1180,7 +1185,7 @@ export function DashboardView({ onNavigate }) {
                 <div key={p.platform} className="glass-card-light rounded-xl p-3 border border-slate-800 flex items-center justify-between">
                   <div>
                     <span className="text-xs font-bold text-amber-400">{p.platform}</span>
-                    <p className="text-[10px] text-slate-400 mt-0.5">{p.sales_count} sales completed</p>
+                    <p className="text-[10px] text-slate-400 mt-0.5">{p.sales_count} {p.sales_count === 1 ? 'sale' : 'sales'} completed</p>
                   </div>
                   <div className="text-right">
                     <span className="text-xs font-bold text-slate-200">{fmtCurrency(p.gross_volume)}</span>
@@ -1227,7 +1232,7 @@ export function DashboardView({ onNavigate }) {
                 <div key={s.id} className="p-2.5 rounded-xl bg-slate-950/40 border border-slate-800/60 flex items-center justify-between">
                   <div className="min-w-0 pr-2">
                     <p className="text-xs font-semibold text-slate-200 truncate">{s.item_name}</p>
-                    <p className="text-[10px] text-slate-500 mt-0.5">
+                    <p className="text-[10px] text-slate-400 mt-0.5">
                       Sold {formatEasternDate(s.sale_date)} · <span className="text-amber-400">{s.platform}</span> · {s.athlete_person || s.category}
                     </p>
                   </div>

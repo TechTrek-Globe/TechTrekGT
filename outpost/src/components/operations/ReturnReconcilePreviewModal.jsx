@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { X, AlertTriangle, Loader2, RotateCcw } from 'lucide-react';
 import { previewReturnReconciliation, applyReturnReconciliation } from '../../utils/auctionApi';
 import { fmtCurrency } from '../../utils/formulaPreview';
+import { formatCaseBadgeLabel } from '../../utils/orderFormatting';
 
 export function ReturnReconcilePreviewModal({ isOpen, caseItem, onClose, onApplied }) {
   const [targetStatus, setTargetStatus] = useState('Returned');
@@ -93,7 +94,7 @@ export function ReturnReconcilePreviewModal({ isOpen, caseItem, onClose, onAppli
           </div>
 
           <div className="text-xs text-slate-300 space-y-1">
-            <div><strong className="text-white">Case:</strong> {caseItem.case_type} ({caseItem.case_status})</div>
+            <div><strong className="text-white">Case:</strong> {formatCaseBadgeLabel(caseItem.case_type, caseItem.case_status)}</div>
             <div className="font-mono break-all"><strong className="text-white">Order:</strong> {caseItem.ebay_order_id || caseItem.external_case_id}</div>
             <div><strong className="text-white">Refund / Claim:</strong> {fmtCurrency(caseItem.refund_amount || caseItem.claim_amount || 0)}</div>
           </div>

@@ -51,8 +51,11 @@ export function InventoryCommandBar({
   onOpenAmazonModal,
   onOpenImporter,
   activeCount,
+  isFiltered = false,
   totalCost,
   totalListValue,
+  globalCost = null,
+  globalListValue = null,
   totalPotentialProfit,
   overallMargin,
   onSyncEbay,
@@ -133,20 +136,24 @@ export function InventoryCommandBar({
 
         {/* Search Box */}
         <div className="relative w-full sm:w-auto sm:min-w-[140px] sm:max-w-[190px]">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500 z-10 pointer-events-none" />
+          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 z-10 pointer-events-none" />
           <input
             ref={searchInputRef}
             id="inventory-search"
             type="text"
-            className="w-full bg-slate-950 border border-slate-700/80 rounded-lg pl-8 pr-6 py-1.5 sm:py-1 text-xs text-slate-100 placeholder-slate-500 outline-none focus:border-amber-500 transition-colors"
+            aria-label="Search inventory"
+            className="w-full bg-slate-950 border border-slate-700/80 rounded-lg pl-8 pr-6 py-1.5 sm:py-1 text-xs text-slate-100 placeholder-slate-400 outline-none focus:border-amber-500 transition-colors"
             placeholder="Search (/)"
             value={search}
             onChange={e => setSearch(e.target.value)}
           />
           {search && (
             <button
+              type="button"
               onClick={() => setSearch('')}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 p-1"
+              aria-label="Clear search"
+              title="Clear search"
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 p-1 cursor-pointer"
             >
               <X className="w-3 h-3" />
             </button>
@@ -364,22 +371,28 @@ export function InventoryCommandBar({
       </div>
 
       {/* Right: Inline Telemetry + View Mode + Action Buttons */}
-      <div className="flex items-center gap-1.5 flex-shrink-0 ml-auto">
-        {/* Inline Telemetry Badges (Hidden on compact screens, visible on large) */}
-        {totalCost > 0 && (
-          <div className="hidden lg:flex items-center gap-1.5 text-[11px] mr-1">
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/20 text-amber-400 font-medium">
-              <span className="text-[10px] text-amber-500/70">COGS</span>
-              <span className="font-bold">{fmtCurrency(totalCost)}</span>
+      <div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full justify-start sm:justify-end ml-auto">
+        {/* Inline Telemetry Badges (Explicitly labeled Filtered vs All Inventory) */}
+        {(isFiltered || totalCost > 0 || totalListValue > 0) && (
+          <div className="hidden lg:flex flex-wrap items-center gap-1.5 text-[11px] mr-1">
+            <span
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-500/10 border border-amber-500/20 text-amber-300 font-medium whitespace-nowrap"
+              title={isFiltered && globalCost != null ? `All Inventory COGS: ${fmtCurrency(globalCost)}` : 'All Inventory Landed COGS'}
+            >
+              <span className="text-[10px] text-amber-300/90">{isFiltered ? 'Filtered COGS' : 'All Inventory COGS'}</span>
+              <span className="font-bold">{fmtCurrency(totalCost || 0)}</span>
             </span>
-            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-500/10 border border-blue-500/20 text-blue-400 font-medium">
-              <span className="text-[10px] text-blue-500/70">Val</span>
-              <span className="font-bold">{fmtCurrency(totalListValue)}</span>
+            <span
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-blue-500/10 border border-blue-500/20 text-blue-300 font-medium whitespace-nowrap"
+              title={isFiltered && globalListValue != null ? `All Inventory Value: ${fmtCurrency(globalListValue)}` : 'All Inventory Listed Value'}
+            >
+              <span className="text-[10px] text-blue-300/90">{isFiltered ? 'Filtered Val' : 'All Inventory Val'}</span>
+              <span className="font-bold">{fmtCurrency(totalListValue || 0)}</span>
             </span>
-            <span className="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-medium">
-              <span className="text-[10px] text-emerald-500/70">ROI</span>
-              <span className="font-bold">{fmtCurrency(totalPotentialProfit)}</span>
-              <span className="text-[10px] text-emerald-500/80 font-semibold">({formatPercent(overallMargin, 1)})</span>
+            <span className="hidden xl:inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 font-medium whitespace-nowrap">
+              <span className="text-[10px] text-emerald-300/90">{isFiltered ? 'Filtered ROI' : 'ROI'}</span>
+              <span className="font-bold">{fmtCurrency(totalPotentialProfit || 0)}</span>
+              <span className="text-[10px] text-emerald-300 font-semibold">({formatPercent(overallMargin || 0, 1)})</span>
             </span>
           </div>
         )}
@@ -387,7 +400,9 @@ export function InventoryCommandBar({
         {/* View Mode Toggle */}
         <div className="flex bg-slate-950 rounded-lg p-0.5 border border-slate-800 text-xs">
           <button
+            type="button"
             onClick={() => setViewMode('table')}
+            aria-label="Table view"
             className={`px-2 py-0.5 rounded-md font-semibold transition-all text-xs flex items-center gap-1 ${
               viewMode === 'table'
                 ? 'bg-amber-500 text-slate-950 shadow-sm'
@@ -399,7 +414,9 @@ export function InventoryCommandBar({
             <span className="hidden sm:inline">Table</span>
           </button>
           <button
+            type="button"
             onClick={() => setViewMode('pricing')}
+            aria-label="Pricing cards view"
             className={`px-2 py-0.5 rounded-md font-semibold transition-all text-xs flex items-center gap-1 ${
               viewMode === 'pricing'
                 ? 'bg-amber-500 text-slate-950 shadow-sm'
@@ -492,17 +509,21 @@ export function InventoryCommandBar({
         </button>
 
         <button
+          type="button"
           onClick={onOpenImporter}
-          className="px-2.5 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 hover:border-slate-600 flex items-center gap-1 transition-all cursor-pointer"
+          aria-label="Import Excel or CSV sheet"
+          className="px-2.5 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 hover:border-slate-600 flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap"
           title="Import Excel or CSV sheet"
         >
-          <UploadCloud className="w-3.5 h-3.5 text-slate-400" />
+          <UploadCloud className="w-3.5 h-3.5 text-slate-300" />
           <span className="hidden sm:inline">Import</span>
         </button>
 
         <button
+          type="button"
           onClick={onOpenAmazonModal}
-          className="px-2.5 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded-lg text-xs font-semibold bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/20 flex items-center gap-1 transition-all cursor-pointer"
+          aria-label="Import item directly via Amazon ASIN or Order ID"
+          className="px-2.5 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded-lg text-xs font-semibold bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/20 flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap"
           title="Import item directly via Amazon ASIN / Order ID"
         >
           <Tag className="w-3.5 h-3.5 text-[#ff9900]" />
@@ -510,10 +531,12 @@ export function InventoryCommandBar({
         </button>
 
         <button
+          type="button"
           id="sync-ebay-sales-btn"
           onClick={onSyncEbay}
           disabled={syncing || loading}
-          className="px-2.5 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded-lg text-xs font-semibold bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 border border-blue-500/20 flex items-center gap-1 transition-all disabled:opacity-50 cursor-pointer"
+          aria-label="Reconcile Outpost vs eBay"
+          className="px-2.5 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded-lg text-xs font-semibold bg-blue-500/10 hover:bg-blue-500/20 text-blue-300 border border-blue-500/20 flex items-center gap-1 transition-all disabled:opacity-50 cursor-pointer whitespace-nowrap"
           title="Reconcile Outpost vs eBay (read-only compare & review queue)"
         >
           <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
@@ -522,9 +545,11 @@ export function InventoryCommandBar({
 
         {onOpenSoldMatcher && (
           <button
+            type="button"
             id="match-sold-ebay-btn"
             onClick={onOpenSoldMatcher}
-            className="px-2.5 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded-lg text-xs font-semibold bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1 transition-all cursor-pointer"
+            aria-label="Match sold eBay orders to Vine Scout items"
+            className="px-2.5 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded-lg text-xs font-semibold bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap"
             title="Match sold eBay orders to Vine Scout items"
           >
             <Sparkles className="w-3.5 h-3.5 text-amber-400" />
@@ -534,9 +559,11 @@ export function InventoryCommandBar({
 
         {onOpenAgingMarkdown && (
           <button
+            type="button"
             id="reprice-markdown-btn"
             onClick={onOpenAgingMarkdown}
-            className="px-2.5 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded-lg text-xs font-semibold bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1 transition-all cursor-pointer"
+            aria-label="Open Reprice Engine"
+            className="px-2.5 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded-lg text-xs font-semibold bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/30 flex items-center gap-1 transition-all cursor-pointer whitespace-nowrap"
             title="Automated Repricing & Aging Inventory Decay Engine"
           >
             <TrendingDown className="w-3.5 h-3.5 text-amber-400" />
@@ -545,8 +572,10 @@ export function InventoryCommandBar({
         )}
 
         <button
+          type="button"
           onClick={onOpenAddInvoice}
-          className="px-3 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 shadow-sm transition-all cursor-pointer"
+          aria-label="Add invoice"
+          className="px-3 py-1.5 sm:py-0.5 min-h-[32px] sm:min-h-0 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 shadow-sm transition-all cursor-pointer whitespace-nowrap"
           title="Add a manual purchase or wholesale invoice"
         >
           <Package className="w-3.5 h-3.5" />
@@ -554,8 +583,10 @@ export function InventoryCommandBar({
         </button>
 
         <button
+          type="button"
           id="refresh-btn"
           onClick={onRefresh}
+          aria-label="Refresh inventory"
           className="w-8 h-8 sm:w-6 sm:h-6 rounded-lg border border-slate-700 flex items-center justify-center text-slate-400 hover:text-amber-400 hover:border-amber-500/40 transition-all flex-shrink-0 cursor-pointer"
           title="Refresh inventory"
         >

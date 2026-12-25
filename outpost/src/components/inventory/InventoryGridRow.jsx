@@ -183,6 +183,7 @@ export function InventoryGridRow({
             )}
             {/* Update / Sync Item Button */}
             <button
+              type="button"
               onClick={async () => {
                 if (updating) return;
                 setUpdating(true);
@@ -195,6 +196,7 @@ export function InventoryGridRow({
                 }
               }}
               disabled={updating}
+              aria-label={item.ebay_listing_id ? `Pull from eBay listing ${item.ebay_listing_id}` : `Refresh details for ${item.item_name || 'item'}`}
               title={item.ebay_listing_id ? `Pull from eBay #${item.ebay_listing_id} (preview diff)` : 'Refresh item details'}
               className={`w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center transition-all ${
                 updating
@@ -207,7 +209,9 @@ export function InventoryGridRow({
 
             {/* Quick Edit & Details Button */}
             <button
+              type="button"
               onClick={() => (onOpenEditModal ? onOpenEditModal(item) : (onOpenQuickEdit && onOpenQuickEdit(item)))}
+              aria-label={`Edit details for ${item.item_name || 'item'}`}
               title="Open Item Details & Quick Edit"
               className="w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center text-slate-400 hover:text-amber-400 hover:bg-amber-500/15 transition-all"
             >
@@ -216,12 +220,14 @@ export function InventoryGridRow({
 
             {/* eBay Listing ID Link Button */}
             <button
+              type="button"
               onClick={() => onOpenListingIdModal && onOpenListingIdModal(item)}
+              aria-label={item.ebay_listing_id ? `Manage eBay listing ${item.ebay_listing_id}` : `Link ${item.item_name || 'item'} to active eBay listing`}
               title={item.ebay_listing_id ? `Linked to eBay #${item.ebay_listing_id} (click to view / edit)` : 'Link to active eBay listing'}
               className={`w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center transition-all ${
                 item.ebay_listing_id
                   ? 'text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 shadow-sm'
-                  : 'text-slate-500 hover:text-amber-400 hover:bg-slate-800/80'
+                  : 'text-slate-400 hover:text-amber-400 hover:bg-slate-800/80'
               }`}
             >
               <ShoppingBag className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
@@ -229,7 +235,9 @@ export function InventoryGridRow({
 
             {/* Listing Copy Button */}
             <button
+              type="button"
               onClick={() => onOpenCopyModal && onOpenCopyModal(item)}
+              aria-label={`Manage listing copy for ${item.item_name || 'item'}`}
               title={
                 item.fb_channel_status
                   ? `Facebook: ${item.fb_channel_status.replace(/_/g, ' ')} (click to manage listing copy)`
@@ -240,7 +248,7 @@ export function InventoryGridRow({
                   ? 'text-amber-300 bg-amber-500/20 border border-amber-500/40'
                   : item.fb_channel_status === 'active' || item.fb_channel_status === 'pending_pickup'
                     ? 'text-sky-300 bg-sky-500/15 border border-sky-500/35'
-                    : 'text-slate-500 hover:text-amber-400 hover:bg-slate-800/80'
+                    : 'text-slate-400 hover:text-amber-400 hover:bg-slate-800/80'
               }`}
             >
               <Copy className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
@@ -263,9 +271,11 @@ export function InventoryGridRow({
             {/* Log Sale Button */}
             {item.status !== 'Sold' && (
               <button
+                type="button"
                 onClick={() => onOpenSaleModal && onOpenSaleModal(item)}
+                aria-label={`Record sale for ${item.item_name || 'item'}`}
                 title="Record sale"
-                className="w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center text-slate-500 hover:text-emerald-400 hover:bg-slate-800/80 transition-all"
+                className="w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center text-slate-400 hover:text-emerald-400 hover:bg-slate-800/80 transition-all"
               >
                 <DollarSign className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
               </button>
@@ -273,10 +283,12 @@ export function InventoryGridRow({
 
             {/* Delete Item Button */}
             <button
+              type="button"
               onClick={() => onDelete && onDelete(item.id)}
               disabled={deleting === item.id || item.status === 'Sold'}
+              aria-label={item.status === 'Sold' ? `Cannot delete sold item ${item.item_name || ''}` : `Delete ${item.item_name || 'item'}`}
               title={item.status === 'Sold' ? 'Cannot delete a sold item' : 'Delete item'}
-              className="w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center text-slate-600 hover:text-red-400 hover:bg-slate-800/80 transition-all disabled:opacity-20 disabled:cursor-not-allowed"
+              className="w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-slate-800/80 transition-all disabled:opacity-20 disabled:cursor-not-allowed"
             >
               {deleting === item.id ? <Loader2 className="w-3.5 h-3.5 sm:w-3 sm:h-3 animate-spin" /> : <Trash2 className="w-3.5 h-3.5 sm:w-3 sm:h-3" />}
             </button>

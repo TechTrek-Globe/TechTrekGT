@@ -3,6 +3,8 @@ import { PricingCard } from './PricingCard';
 
 export function PricingCardGrid({
   items = [],
+  hasActiveFilters = false,
+  onResetFilters,
   pagination,
   onPageChange,
   onOpenCopyModal,
@@ -14,9 +16,18 @@ export function PricingCardGrid({
 }) {
   if (items.length === 0) {
     return (
-      <div className="flex-1 flex flex-col items-center justify-center p-12 glass-card rounded-2xl border border-slate-800 text-slate-500">
+      <div className="flex-1 flex flex-col items-center justify-center p-12 glass-card rounded-2xl border border-slate-800 text-slate-300">
         <p className="text-sm font-semibold">No items match your filter criteria.</p>
-        <p className="text-xs text-slate-600 mt-1">Try broadening your search or resetting filters.</p>
+        <p className="text-xs text-slate-400 mt-1">Try broadening your search or resetting filters.</p>
+        {onResetFilters && (
+          <button
+            type="button"
+            onClick={onResetFilters}
+            className="mt-3 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors cursor-pointer"
+          >
+            Reset Filters
+          </button>
+        )}
       </div>
     );
   }
@@ -44,7 +55,7 @@ export function PricingCardGrid({
       {pagination && pagination.pages > 1 && (
         <div className="flex items-center justify-between px-3 py-2 border-t border-slate-800/80 glass-card rounded-xl">
           <span className="text-xs text-slate-400">
-            Page {pagination.page} of {pagination.pages} ({pagination.total} total items)
+            Page {pagination.page} of {pagination.pages} ({pagination.total} total {pagination.total === 1 ? 'item' : 'items'})
           </span>
           <div className="flex items-center gap-1.5">
             <button

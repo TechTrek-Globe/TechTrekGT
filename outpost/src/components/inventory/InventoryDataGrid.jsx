@@ -12,6 +12,8 @@ export const DEFAULT_COLUMNS = USER_DEFAULT_COLUMNS.map((col) =>
 
 export function InventoryDataGrid({
   items = [],
+  hasActiveFilters = false,
+  onResetFilters,
   pagination,
   onPageChange,
   sortConfig,
@@ -163,9 +165,18 @@ export function InventoryDataGrid({
           <tbody className="divide-y divide-slate-800/40 text-slate-300">
             {activeItems.length === 0 ? (
               <tr>
-                <td colSpan={visibleColCount} className="px-4 py-12 text-center text-slate-500">
+                <td colSpan={visibleColCount} className="px-4 py-12 text-center text-slate-300">
                   <p className="text-sm font-semibold">No inventory items match your current filter criteria.</p>
-                  <p className="text-xs text-slate-600 mt-1">Try resetting filters or adjusting search terms.</p>
+                  <p className="text-xs text-slate-400 mt-1">Try resetting filters or adjusting search terms.</p>
+                  {onResetFilters && (
+                    <button
+                      type="button"
+                      onClick={onResetFilters}
+                      className="mt-3 px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-colors cursor-pointer"
+                    >
+                      Reset Filters
+                    </button>
+                  )}
                 </td>
               </tr>
             ) : (
@@ -207,8 +218,8 @@ export function InventoryDataGrid({
       {/* Pagination Footer */}
       {pagination && pagination.pages > 1 && (
         <div className="flex items-center justify-between px-3 py-1.5 border-t border-slate-800/40 bg-slate-950/40">
-          <span className="text-[11px] text-slate-500">
-            Page {pagination.page} of {pagination.pages} ({pagination.total} items)
+          <span className="text-[11px] text-slate-400">
+            Page {pagination.page} of {pagination.pages} ({pagination.total} {pagination.total === 1 ? 'item' : 'items'})
           </span>
           <div className="flex items-center gap-1.5">
             <button

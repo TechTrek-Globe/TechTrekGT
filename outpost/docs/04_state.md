@@ -992,3 +992,22 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `GET https://techtrekgt.com/outpost/api/v1/version` -> `200` (`api_version: "1"`, `status: "ok"`).
   - Unauth `GET https://techtrekgt.com/outpost/api/v1/attention` -> `401`.
 - **Failure log**: Appended two one-line entries to `docs/agent-failures.md` for `#5b` and `#7b`.
+
+## MUSE Audit Tranche 3 State (#11, #12, #15) [ACTION ID: AUDIT-T3]
+
+- **Zero D1 schema migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`257 files syntax-checked, 0 errors`, Tranche 3 files added to `emDashTargets`).
+  - `npm test`: PASS (`1,293 / 1,293` passing across `255` suites, `0` failures, `0` skipped, including `tests/audit-tranche-3-regressions.test.js`).
+  - `npm run build`: PASS (client `4.90s` standalone).
+  - `npx wrangler deploy --dry-run`: PASS (`2795.74 KiB / gzip: 598.66 KiB`).
+  - `npm run deploy`: First attempt hit transient Cloudflare API `10000` after asset upload; single `npx wrangler deploy` retry succeeded with Worker `techtrek-outpost` Version ID **`f1115379-98ac-4ed9-87bf-49384e40e584`** (superseding `dd5d9115-e6ba-4c86-a330-947d0d936979`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**:
+  - `GET https://techtrekgt.com/outpost/api/v1/version` -> `200` (`api_version: "1"`, `status: "ok"`).
+  - `GET https://techtrekgt.com/outpost/` -> `200` (SPA root `<div id="root"></div>` present).
+  - Headless Chrome CDP check against live URL (unauthenticated shell, using local `chrome.exe` with Node built-in `WebSocket`):
+    - `1920x922`: `scrollWidth=1912`, `innerWidth=1920`, `overflow=false`
+    - `1280x800`: `scrollWidth=1272`, `innerWidth=1280`, `overflow=false`
+    - `375x812`: `scrollWidth=375`, `innerWidth=375`, `overflow=false`
+    - `consoleErrors: []`, `pageErrors: []`
+- **Failure log**: Appended 3 one-line root-cause entries to `docs/agent-failures.md` for `#11`, `#12`, and `#15`.

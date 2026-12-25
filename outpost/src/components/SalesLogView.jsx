@@ -612,21 +612,25 @@ export function SalesLogView() {
           </h1>
 
           {/* Search Box */}
-          <div className="relative min-w-[130px] max-w-[190px]">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500 z-10 pointer-events-none" />
+          <div className="relative w-full sm:w-auto sm:min-w-[130px] sm:max-w-[190px]">
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-400 z-10 pointer-events-none" />
             <input
               ref={searchInputRef}
               id="sales-search-input"
               type="text"
-              className="w-full bg-slate-950 border border-slate-700/80 rounded-lg pl-8 pr-6 py-1 sm:py-0.5 text-xs sm:text-[11px] text-slate-100 placeholder-slate-500 outline-none focus:border-amber-500 transition-colors h-8 sm:h-7"
+              aria-label="Search sales"
+              className="w-full bg-slate-950 border border-slate-700/80 rounded-lg pl-8 pr-6 py-1 sm:py-0.5 text-xs sm:text-[11px] text-slate-100 placeholder-slate-400 outline-none focus:border-amber-500 transition-colors h-8 sm:h-7"
               placeholder="Search (/)"
               value={search}
               onChange={e => setSearch(e.target.value)}
             />
             {search && (
               <button
+                type="button"
                 onClick={() => setSearch('')}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-300 p-1"
+                aria-label="Clear search"
+                title="Clear search"
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-200 p-1 cursor-pointer"
               >
                 <X className="w-2.5 h-2.5" />
               </button>
@@ -678,6 +682,7 @@ export function SalesLogView() {
             type="date"
             value={fromDate}
             onChange={e => setFromDate(e.target.value)}
+            aria-label="From sale date"
             title="From sale date"
             className="hidden md:block bg-slate-950 border border-slate-700/80 rounded-lg px-2 py-0.5 text-[11px] text-slate-300 h-7"
           />
@@ -685,6 +690,7 @@ export function SalesLogView() {
             type="date"
             value={toDate}
             onChange={e => setToDate(e.target.value)}
+            aria-label="To sale date"
             title="To sale date"
             className="hidden md:block bg-slate-950 border border-slate-700/80 rounded-lg px-2 py-0.5 text-[11px] text-slate-300 h-7"
           />
@@ -715,35 +721,35 @@ export function SalesLogView() {
         </div>
 
         {/* Right: Inline Telemetry Badges + Action Buttons */}
-        <div className="flex items-center gap-1 flex-shrink-0 ml-auto">
+        <div className="flex flex-wrap items-center gap-1 min-w-0 max-w-full justify-start sm:justify-end ml-auto">
           {/* Live Telemetry Micro-Pills */}
           {summary.total_count > 0 && (
-            <div className="hidden lg:flex items-center gap-1 text-[10px] mr-1">
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700/60 text-slate-300 font-medium">
+            <div className="hidden lg:flex flex-wrap items-center gap-1 text-[10px] mr-1">
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700/60 text-slate-200 font-medium">
                 <span className="font-bold text-white">{summary.total_count}</span> Sold
               </span>
               <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-medium ${
                 summary.total_net_profit >= 0
-                  ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400'
-                  : 'bg-red-500/10 border-red-500/20 text-red-400'
+                  ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-300'
+                  : 'bg-red-500/10 border-red-500/20 text-red-300'
               }`}>
-                <span className="opacity-70">Profit:</span>
+                <span className="opacity-90">Profit:</span>
                 <span className="font-bold font-mono">{fmtCurrency(summary.total_net_profit)}</span>
               </span>
-              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 text-amber-400 font-medium">
-                <span className="text-amber-500/70">Gross:</span>
+              <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-500/10 border border-amber-500/20 text-amber-300 font-medium">
+                <span className="text-amber-300/90">Gross:</span>
                 <span className="font-bold font-mono">{fmtCurrency(summary.total_gross)}</span>
               </span>
-              <span className="hidden xl:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-500/10 border border-blue-500/20 text-blue-400 font-medium">
-                <span className="text-blue-500/70">Net:</span>
+              <span className="hidden xl:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-blue-500/10 border border-blue-500/20 text-blue-300 font-medium">
+                <span className="text-blue-300/90">Net:</span>
                 <span className="font-bold font-mono">{fmtCurrency(summary.total_net_proceeds)}</span>
               </span>
-              <span className="hidden xl:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 font-medium">
-                <span className="text-emerald-500/70">ROI:</span>
+              <span className="hidden xl:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/10 border border-emerald-500/20 text-emerald-300 font-medium">
+                <span className="text-emerald-300/90">ROI:</span>
                 <span className="font-bold font-mono">{fmtPct(summary.blended_roi)}</span>
               </span>
-              <span className="hidden 2xl:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/20 text-cyan-400 font-medium">
-                <span className="text-cyan-500/70">Avg:</span>
+              <span className="hidden 2xl:inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/20 text-cyan-300 font-medium">
+                <span className="text-cyan-300/90">Avg:</span>
                 <span className="font-bold font-mono">{summary.avg_days_to_sell}d</span>
               </span>
             </div>
@@ -799,9 +805,11 @@ export function SalesLogView() {
 
           {/* Refresh Button */}
           <button
+            type="button"
             id="refresh-sales-btn"
             onClick={() => fetchSales(pagination.page)}
-            className="w-7 h-7 rounded-lg border border-slate-700 flex items-center justify-center text-slate-400 hover:text-amber-400 hover:border-amber-500/40 transition-all flex-shrink-0"
+            aria-label="Refresh sales list"
+            className="w-7 h-7 rounded-lg border border-slate-700 flex items-center justify-center text-slate-400 hover:text-amber-400 hover:border-amber-500/40 transition-all flex-shrink-0 cursor-pointer"
             title="Refresh sales list"
           >
             <RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} />
@@ -946,8 +954,8 @@ export function SalesLogView() {
       </div>
 
       {/* Sales Data Table Container - Compact & Fits like Inventory Tracker */}
-      <div className="hidden sm:flex w-full glass-card rounded-xl overflow-hidden border border-slate-800 shadow-xl flex-1 flex-col min-h-0">
-        <div className="overflow-x-auto overflow-y-auto flex-1 min-h-0 relative">
+      <div className="hidden sm:flex w-full max-w-full min-w-0 glass-card rounded-xl overflow-hidden border border-slate-800 shadow-xl flex-1 flex-col min-h-0">
+        <div className="overflow-x-auto overflow-y-auto flex-1 min-h-0 relative max-w-full">
           <table className="w-full text-xs border-collapse table-fixed">
             <thead className="sticky top-0 z-30 bg-slate-900/95 backdrop-blur-md shadow-sm">
               <tr className="border-b border-slate-800 text-[9.5px] font-bold text-slate-400 uppercase tracking-wider">
@@ -1012,10 +1020,10 @@ export function SalesLogView() {
                       <td
                         style={{
                           width: `${getColWidth('sale_date')}px`,
-                          minWidth: '75px',
+                          minWidth: '76px',
                           maxWidth: `${getColWidth('sale_date')}px`
                         }}
-                        className="py-1 px-2 font-mono text-slate-400 whitespace-nowrap text-[11px] overflow-hidden truncate"
+                        className="py-1 px-2 font-mono text-slate-300 whitespace-nowrap text-[11px] overflow-hidden"
                       >
                         {formatEasternDate(sale.sale_date)}
                       </td>
@@ -1024,7 +1032,7 @@ export function SalesLogView() {
                       <td
                         style={{
                           width: `${getColWidth('item_name')}px`,
-                          minWidth: '150px',
+                          minWidth: '130px',
                           maxWidth: `${getColWidth('item_name')}px`
                         }}
                         className="py-1 px-2.5 overflow-hidden"
@@ -1187,7 +1195,7 @@ export function SalesLogView() {
                           {fmtCurrency(sale.platform_fees_amt)}
                         </span>
                         {totalDeductions > (sale.platform_fees_amt || 0) && (
-                          <p className="text-[8.5px] text-slate-500 font-mono truncate" title="Total fees & shipping deductions">
+                          <p className="text-[9px] text-slate-400 font-mono truncate" title="Total fees & shipping deductions">
                             All: -{fmtCurrency(totalDeductions)}
                           </p>
                         )}
@@ -1259,7 +1267,7 @@ export function SalesLogView() {
                       <td
                         style={{
                           width: `${getColWidth('actions')}px`,
-                          minWidth: '65px',
+                          minWidth: '78px',
                           maxWidth: `${getColWidth('actions')}px`
                         }}
                         className="py-1 px-2 whitespace-nowrap text-center overflow-hidden"
@@ -1267,7 +1275,9 @@ export function SalesLogView() {
                         <div className="flex items-center justify-center gap-1.5 sm:gap-0.5">
                           {isEbay && (
                             <button
+                              type="button"
                               onClick={() => setExpandedFeeRow(prev => prev === sale.id ? null : sale.id)}
+                              aria-label={`Pull eBay fees for ${sale.item_name || 'sale'}`}
                               className={`w-7 h-7 sm:w-5 sm:h-5 rounded flex items-center justify-center transition-all cursor-pointer ${
                                 expandedFeeRow === sale.id
                                   ? 'text-amber-400 bg-amber-500/20 border border-amber-500/40'
@@ -1279,27 +1289,33 @@ export function SalesLogView() {
                             </button>
                           )}
                           <button
+                            type="button"
                             onClick={() => handleEditSale(sale)}
+                            aria-label={`Edit sale details for ${sale.item_name || 'sale'}`}
                             className="w-7 h-7 sm:w-5 sm:h-5 rounded flex items-center justify-center text-slate-400 hover:text-amber-400 hover:bg-slate-800 transition-all cursor-pointer"
                             title="Edit sale details"
                           >
                             <Pencil className="w-3.5 h-3.5 sm:w-2.5 sm:h-2.5" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => {
                               setPendingReturnSale(sale);
                               setReturnTargetStatus('Returned');
                               setReturnShippingLoss(String(sale.actual_shipping_cost || 0));
                             }}
                             disabled={deletingId === sale.id}
+                            aria-label={`Record buyer return or refund for ${sale.item_name || 'sale'}`}
                             className="w-7 h-7 sm:w-5 sm:h-5 rounded flex items-center justify-center text-slate-400 hover:text-cyan-400 hover:bg-slate-800 transition-all disabled:opacity-50 cursor-pointer"
                             title="Record buyer return / refund"
                           >
                             <RotateCcw className="w-3.5 h-3.5 sm:w-2.5 sm:h-2.5" />
                           </button>
                           <button
+                            type="button"
                             onClick={() => handleDeleteSale(sale.id)}
                             disabled={deletingId === sale.id}
+                            aria-label={`Delete sale and revert ${sale.item_name || 'item'}`}
                             className="w-7 h-7 sm:w-5 sm:h-5 rounded flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-slate-800 transition-all disabled:opacity-50 cursor-pointer"
                             title="Delete sale and revert item"
                           >

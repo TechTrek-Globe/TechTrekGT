@@ -166,44 +166,88 @@ export function InventoryHubView({ onNavigate }) {
     [sortedItems, dataHealthFilter, completenessMap]
   );
 
-  // Header totals & summary calculations
+  const hasActiveFilters = Boolean(
+    (search && search.trim() !== '') ||
+    (statusFilter && statusFilter !== '' && statusFilter !== 'All') ||
+    (categoryFilter && categoryFilter !== 'All') ||
+    (listingFormatFilter && listingFormatFilter !== 'All') ||
+    (prepStatusFilter && prepStatusFilter !== 'All') ||
+    (sourceTypeFilter && sourceTypeFilter !== 'All') ||
+    (dataHealthFilter && dataHealthFilter !== 'All') ||
+    (channelFilter && channelFilter !== 'All')
+  );
+
+  const handleResetFilters = useCallback(() => {
+    setSearch('');
+    setStatusFilter('');
+    setCategoryFilter('All');
+    setListingFormatFilter('All');
+    setPrepStatusFilter?.('All');
+    setSourceTypeFilter?.('All');
+    setDataHealthFilter?.('All');
+    setChannelFilter?.('All');
+  }, [
+    setSearch,
+    setStatusFilter,
+    setCategoryFilter,
+    setListingFormatFilter,
+    setPrepStatusFilter,
+    setSourceTypeFilter,
+    setDataHealthFilter,
+    setChannelFilter
+  ]);
+
+  // Header totals & summary calculations (explicitly distinguish Filtered vs All Inventory)
   const activeItems = useMemo(() =>
     items.filter(it => it.status === 'Available' || it.status === 'Listed' || it.status === 'Draft'),
     [items]
   );
 
-  const totalCost = useMemo(() => {
-    if (portfolioKpis?.total_landed_cost != null && (!statusFilter || statusFilter === 'All')) {
+  const filteredActiveItems = useMemo(() =>
+    displayItems.filter(it => it.status === 'Available' || it.status === 'Listed' || it.status === 'Draft'),
+    [displayItems]
+  );
+
+  const globalCost = useMemo(() => {
+    if (portfolioKpis?.total_landed_cost != null) {
       return portfolioKpis.total_landed_cost;
     }
     return activeItems.reduce((s, it) => s + (Number(it.true_total_cost) || 0), 0);
-  }, [portfolioKpis, statusFilter, activeItems]);
+  }, [portfolioKpis, activeItems]);
 
-  const totalListValue = useMemo(() => {
-    if (portfolioKpis?.total_list_value != null && (!statusFilter || statusFilter === 'All')) {
+  const globalListValue = useMemo(() => {
+    if (portfolioKpis?.total_list_value != null) {
       return portfolioKpis.total_list_value;
     }
     return activeItems.reduce((s, it) => s + (Number(it.current_list_price) || Number(it.suggested_list_price) || 0), 0);
-  }, [portfolioKpis, statusFilter, activeItems]);
+  }, [portfolioKpis, activeItems]);
 
-  const { totalPotentialProfit, overallMargin, itemsWithComps } = useMemo(() => {
+  const filteredCost = useMemo(() =>
+    filteredActiveItems.reduce((s, it) => s + (Number(it.true_total_cost) || 0), 0),
+    [filteredActiveItems]
+  );
+
+  const filteredListValue = useMemo(() =>
+    filteredActiveItems.reduce((s, it) => s + (Number(it.current_list_price) || Number(it.suggested_list_price) || 0), 0),
+    [filteredActiveItems]
+  );
+
+  const totalCost = hasActiveFilters ? filteredCost : globalCost;
+  const totalListValue = hasActiveFilters ? filteredListValue : globalListValue;
+
+  const { totalPotentialProfit, overallMargin } = useMemo(() => {
+    const scopeItems = hasActiveFilters ? filteredActiveItems : activeItems;
     let profit = 0;
-    activeItems.forEach(it => {
+    scopeItems.forEach(it => {
       const feeData = computeFeeBreakdown(it);
       profit += feeData.netProfit;
     });
     const margin = totalListValue > 0 ? (profit / totalListValue) : 0;
-    const compsCount = activeItems.filter(it =>
-      it.comp_1 > 0 || it.comp_2 > 0 || it.comp_3 > 0 || it.manual_avg > 0 ||
-      it.active_comp_1 > 0 || it.active_comp_2 > 0 || it.active_comp_3 > 0 || it.active_avg > 0
-    ).length;
-
     return {
       totalPotentialProfit: profit,
-      overallMargin: margin,
-      itemsWithComps: compsCount
+      overallMargin: margin
     };
-  }, [activeItems, totalListValue]);
+  }, [hasActiveFilters, filteredActiveItems, activeItems, totalListValue]);
 
   const delistPendingItems = items.filter(it => it.status === 'delist_pending');
 
@@ -358,8 +402,10 @@ export function InventoryHubView({ onNavigate }) {
               <span>Not Found / Unverified</span>
             </button>
             <button
+              type="button"
               onClick={() => setPendingCertPrompt(null)}
-              className="p-1 text-slate-500 hover:text-slate-300 rounded cursor-pointer"
+              aria-label="Dismiss certificate verification prompt"
+              className="p-1 text-slate-400 hover:text-slate-200 rounded cursor-pointer"
               title="Dismiss prompt"
             >
               <X className="w-4 h-4" />
@@ -402,9 +448,12 @@ export function InventoryHubView({ onNavigate }) {
         onOpenAddInvoice={() => setModalOpen(true)}
         onOpenAmazonModal={() => setAmazonModalOpen(true)}
         onOpenImporter={() => setImporterOpen(true)}
-        activeCount={activeItems.length}
+        activeCount={hasActiveFilters ? filteredActiveItems.length : activeItems.length}
+        isFiltered={hasActiveFilters}
         totalCost={totalCost}
         totalListValue={totalListValue}
+        globalCost={globalCost}
+        globalListValue={globalListValue}
         totalPotentialProfit={totalPotentialProfit}
         overallMargin={overallMargin}
         onSyncEbay={handleSyncEbayWithToast}
@@ -428,7 +477,7 @@ export function InventoryHubView({ onNavigate }) {
       )}
 
       {/* Expanded Metrics Strip (Collapsible) */}
-      {showMetrics && <InventoryMetricsStrip items={items} />}
+      {showMetrics && <InventoryMetricsStrip items={hasActiveFilters ? displayItems : items} isFiltered={hasActiveFilters} />}
 
       {/* Saved Filter Views */}
       <SavedViewsBar
@@ -482,13 +531,15 @@ export function InventoryHubView({ onNavigate }) {
       {/* Main Grid / Cards Container */}
       <div className="flex-1 flex flex-col min-h-0 relative">
         {loading && items.length === 0 ? (
-          <div className="flex-1 flex flex-col items-center justify-center text-slate-500 glass-card rounded-2xl border border-slate-800">
+          <div className="flex-1 flex flex-col items-center justify-center text-slate-400 glass-card rounded-2xl border border-slate-800">
             <Loader2 className="w-8 h-8 animate-spin text-amber-400 mb-3" />
             <p className="text-sm font-semibold text-slate-300">Loading Inventory &amp; Pricing...</p>
           </div>
         ) : viewMode === 'table' ? (
           <InventoryDataGrid
             items={displayItems}
+            hasActiveFilters={hasActiveFilters}
+            onResetFilters={handleResetFilters}
             pagination={pagination}
             onPageChange={fetchItems}
             sortConfig={sortConfig}
@@ -522,6 +573,8 @@ export function InventoryHubView({ onNavigate }) {
         ) : (
           <PricingCardGrid
             items={displayItems}
+            hasActiveFilters={hasActiveFilters}
+            onResetFilters={handleResetFilters}
             pagination={pagination}
             onPageChange={fetchItems}
             onOpenCopyModal={(it) => {

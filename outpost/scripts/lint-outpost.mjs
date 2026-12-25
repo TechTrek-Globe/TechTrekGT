@@ -125,7 +125,17 @@ const emDashTargets = [
   path.join(ROOT, 'functions/api/dashboard.js'),
   path.join(ROOT, 'functions/api/reports/tax.js'),
   path.join(ROOT, 'functions/api/items/[id].js'),
-  path.join(ROOT, 'tests/audit-tranche-2-regressions.test.js')
+  path.join(ROOT, 'tests/audit-tranche-2-regressions.test.js'),
+  // Tranche 3 touched and newly created files
+  path.join(ROOT, 'src/components/inventory/InventoryCommandBar.jsx'),
+  path.join(ROOT, 'src/components/InventoryHubView.jsx'),
+  path.join(ROOT, 'src/components/inventory/InventoryMetricsStrip.jsx'),
+  path.join(ROOT, 'src/components/inventory/InventoryDataGrid.jsx'),
+  path.join(ROOT, 'src/components/inventory/PricingCardGrid.jsx'),
+  path.join(ROOT, 'src/components/SalesLogView.jsx'),
+  path.join(ROOT, 'src/components/operations/ReturnReconcilePreviewModal.jsx'),
+  path.join(ROOT, 'src/utils/userSettings.js'),
+  path.join(ROOT, 'tests/audit-tranche-3-regressions.test.js')
 ].filter(f => fs.existsSync(f));
 
 for (const file of emDashTargets) {

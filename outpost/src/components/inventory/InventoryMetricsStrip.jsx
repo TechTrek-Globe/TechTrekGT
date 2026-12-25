@@ -3,7 +3,8 @@ import { Package, DollarSign, TrendingUp, CheckCircle2, ShieldAlert } from 'luci
 import { fmtCurrency, formatPercent } from '../../utils/formulaPreview';
 import { computeFeeBreakdown } from '../../utils/feeEngine';
 
-export function InventoryMetricsStrip({ items = [] }) {
+export function InventoryMetricsStrip({ items = [], isFiltered = false }) {
+  const scopeLabel = isFiltered ? 'Filtered' : 'All Inventory';
   const activeItems = items.filter(it => it.status === 'Available' || it.status === 'Listed' || it.status === 'Draft');
 
   const totalLandedCost = activeItems.reduce((s, it) => s + (Number(it.true_total_cost) || 0), 0);
@@ -30,9 +31,10 @@ export function InventoryMetricsStrip({ items = [] }) {
       {/* 1. Active Inventory */}
       <div className="glass-card rounded-lg px-2.5 py-1.5 border border-slate-800 flex items-center justify-between">
         <div>
-          <p className="text-[8px] uppercase tracking-wider text-slate-400 font-semibold">Active Inventory</p>
+          <p className="text-[9px] uppercase tracking-wider text-slate-300 font-semibold">{scopeLabel} Active</p>
           <p className="text-sm font-black text-white">
-            {activeItems.length} <span className="text-[9px] font-normal text-slate-500">items</span>
+            {activeItems.length}{' '}
+            <span className="text-[10px] font-normal text-slate-400">{activeItems.length === 1 ? 'item' : 'items'}</span>
           </p>
         </div>
         <div className="w-6 h-6 rounded-md bg-amber-500/10 flex items-center justify-center text-amber-400">
@@ -43,7 +45,7 @@ export function InventoryMetricsStrip({ items = [] }) {
       {/* 2. Total Landed COGS */}
       <div className="glass-card rounded-lg px-2.5 py-1.5 border border-slate-800 flex items-center justify-between">
         <div>
-          <p className="text-[8px] uppercase tracking-wider text-slate-400 font-semibold">Total Landed COGS</p>
+          <p className="text-[9px] uppercase tracking-wider text-slate-300 font-semibold">{scopeLabel} COGS</p>
           <p className="text-sm font-black text-amber-400">
             {fmtCurrency(totalLandedCost)}
           </p>
@@ -56,7 +58,7 @@ export function InventoryMetricsStrip({ items = [] }) {
       {/* 3. Listed Market Value */}
       <div className="glass-card rounded-lg px-2.5 py-1.5 border border-slate-800 flex items-center justify-between">
         <div>
-          <p className="text-[8px] uppercase tracking-wider text-slate-400 font-semibold">Total Portfolio Value</p>
+          <p className="text-[9px] uppercase tracking-wider text-slate-300 font-semibold">{scopeLabel} Value</p>
           <p className="text-sm font-black text-blue-400">
             {fmtCurrency(totalListValue)}
           </p>
@@ -69,9 +71,9 @@ export function InventoryMetricsStrip({ items = [] }) {
       {/* 4. Potential Net Profit / Margin */}
       <div className="glass-card rounded-lg px-2.5 py-1.5 border border-slate-800 flex items-center justify-between">
         <div>
-          <p className="text-[8px] uppercase tracking-wider text-slate-400 font-semibold">Est Net Profit (ROI)</p>
+          <p className="text-[9px] uppercase tracking-wider text-slate-300 font-semibold">Est Net Profit (ROI)</p>
           <p className="text-sm font-black text-emerald-400">
-            {fmtCurrency(totalPotentialProfit)} <span className="text-[9px] font-semibold text-emerald-500/80">({formatPercent(overallMargin, 1)})</span>
+            {fmtCurrency(totalPotentialProfit)} <span className="text-[10px] font-semibold text-emerald-300">({formatPercent(overallMargin, 1)})</span>
           </p>
         </div>
         <div className="w-6 h-6 rounded-md bg-emerald-500/10 flex items-center justify-center text-emerald-400">
@@ -82,9 +84,9 @@ export function InventoryMetricsStrip({ items = [] }) {
       {/* 5. Comps Coverage */}
       <div className="glass-card rounded-lg px-2.5 py-1.5 border border-slate-800 flex items-center justify-between col-span-2 sm:col-span-1">
         <div>
-          <p className="text-[8px] uppercase tracking-wider text-slate-400 font-semibold">Comps Intelligence</p>
+          <p className="text-[9px] uppercase tracking-wider text-slate-300 font-semibold">Comps Intelligence</p>
           <p className="text-sm font-black text-cyan-400">
-            {itemsWithComps} <span className="text-[9px] font-normal text-slate-500">/ {activeItems.length} ({Math.round(coveragePct)}%)</span>
+            {itemsWithComps} <span className="text-[10px] font-normal text-slate-400">/ {activeItems.length} ({Math.round(coveragePct)}%)</span>
           </p>
         </div>
         <div className="w-6 h-6 rounded-md bg-cyan-500/10 flex items-center justify-center text-cyan-400">

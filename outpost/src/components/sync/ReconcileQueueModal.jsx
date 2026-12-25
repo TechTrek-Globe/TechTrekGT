@@ -197,6 +197,7 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied }) {
           run_id: run.id,
           item_id: itemId,
           apply_status: applied.no_changes ? 'no_changes' : 'applied',
+          applied_fields: Array.isArray(applied.changed) ? applied.changed : preview.selected_fields_default,
           operation_id: applied.operation_id
         }).catch(() => {});
         outcomes.push(`${itemId}: ${applied.no_changes ? 'no_changes' : 'applied'} (${applied.operation_id || 'ok'})`);
@@ -503,11 +504,13 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied }) {
           }}
           onClose={() => setDiffTarget(null)}
           onApplied={async (res) => {
+            if (res?.message) setResultsBanner(res.message);
             if (run?.id && diffTarget?.item?.id) {
               await updateReconcileItemStatus({
                 run_id: run.id,
                 item_id: diffTarget.item.id,
                 apply_status: res.no_changes ? 'no_changes' : 'applied',
+                applied_fields: Array.isArray(res.changed) ? res.changed : undefined,
                 operation_id: res.operation_id
               }).catch(() => {});
             }

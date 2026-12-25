@@ -162,7 +162,13 @@ export function normalizeAuthenticatorForSnapshot(raw) {
     lower === 'cojo' ||
     lower === 'cojo sports' ||
     lower === 'cojo sportscards' ||
-    lower === 'cojo memorabilia'
+    lower === 'cojo memorabilia' ||
+    lower === 'cojo sport collectables' ||
+    lower === 'cojo sports collectables' ||
+    lower === 'cojo sport collectibles' ||
+    lower === 'cojo sports collectibles' ||
+    lower === 'cojo collectables' ||
+    lower === 'cojo collectibles'
   ) {
     return 'COJO';
   }
@@ -668,12 +674,19 @@ export async function buildAdvanceBaselineStatement(db, userId, item, fieldUpdat
   for (const upd of fieldUpdates) {
     const field = canonicalizeSyncFieldName(upd?.field);
     if (!SNAPSHOT_FIELDS.includes(field)) continue;
-    const oNorm = normalizeSnapshotFieldValue(field, upd.outpostValue);
-    const eNorm = normalizeSnapshotFieldValue(field, upd.ebayValue);
-    obSnap[field] = oNorm;
-    ebSnap[field] = eNorm;
-    obHashes[field] = await sha256Hex(getHashPayloadForField(field, oNorm));
-    ebHashes[field] = await sha256Hex(getHashPayloadForField(field, eNorm));
+    const advanceOutpost = upd?.advanceOutpost !== false;
+    const advanceEbay = upd?.advanceEbay !== false;
+    if (!advanceOutpost && !advanceEbay) continue;
+    if (advanceOutpost) {
+      const oNorm = normalizeSnapshotFieldValue(field, upd.outpostValue);
+      obSnap[field] = oNorm;
+      obHashes[field] = await sha256Hex(getHashPayloadForField(field, oNorm));
+    }
+    if (advanceEbay) {
+      const eNorm = normalizeSnapshotFieldValue(field, upd.ebayValue);
+      ebSnap[field] = eNorm;
+      ebHashes[field] = await sha256Hex(getHashPayloadForField(field, eNorm));
+    }
     touched++;
   }
   if (touched === 0) return null;

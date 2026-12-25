@@ -856,4 +856,292 @@ describe('Baseline establish, dismiss, reconcile, and subset isolation APIs', ()
     assert.ok(putCalls.length >= 1, 'Expected live eBay PUT for real description change');
     assert.equal(ebayState['OP-PG6L'].offer.listingDescription, '<div>Updated Real Description</div>');
   });
+
+  test('push -> re-reconcile convergence: partial apply supersedes queue row, eBay read-back normalization, explicit patch D1 sync, empty image_urls, COJO alias, missing condition, and derived aspects', async () => {
+    const attrs = {
+      ebay_title: 'Bill Ranford Signed Puck COJO',
+      ebay_description: '<div><p>Original puck details.</p></div>',
+      ebay_aspects: {
+        'Player/Athlete': ['Bill Ranford'],
+        'Autograph Authentication': ['COJO']
+      },
+      category_id: '27269',
+      image_urls: []
+    };
+    db._raw.prepare(`
+      INSERT INTO auction_items (
+        id, user_id, invoice_id, sku, item_name, status, listing_status,
+        ebay_listing_id, ebay_offer_id, ebay_inventory_sku, current_list_price,
+        min_sell_price, unit_price, true_total_cost, quantity,
+        item_condition, authenticator, image_url, attributes
+      ) VALUES (
+        'item-conv-1', ?, 'inv-1', 'OP-CONV-1', 'Internal Puck Name', 'Listed', 'Active',
+        '336816268836', '426253881011', 'OP-CONV-1', 27.99,
+        15, 10, 10, 1,
+        NULL, 'COJO', 'https://i.ebayimg.com/images/g/CONV1/s-l1600.jpg', ?
+      )
+    `).run(USER_ID, JSON.stringify(attrs));
+
+    const ebayState = {
+      'OP-CONV-1': {
+        inv: {
+          sku: 'OP-CONV-1',
+          availability: { shipToLocationAvailability: { quantity: 1 } },
+          product: {
+            title: 'Bill Ranford Signed Puck COJO',
+            description: '<div><p>Original puck details.</p></div>',
+            imageUrls: ['https://i.ebayimg.com/images/g/CONV1/s-l500.jpg?set_id=880000500F'],
+            aspects: {
+              'Player/Athlete': ['Bill Ranford'],
+              'Autograph Authentication': ['COJO Sport Collectables']
+            }
+          }
+        },
+        offer: {
+          offerId: '426253881011',
+          sku: 'OP-CONV-1',
+          status: 'PUBLISHED',
+          availableQuantity: 1,
+          categoryId: '27269',
+          listingDescription: '<div><p>Original puck details.</p></div>',
+          pricingSummary: { price: { value: '27.99', currency: 'USD' } },
+          listing: { listingId: '336816268836', listingStatus: 'ACTIVE', soldQuantity: 0 }
+        }
+      }
+    };
+
+    let rewriteDescriptionOnPut = false;
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      const method = String(init.method || 'GET').toUpperCase();
+      if (method === 'PUT') {
+        const body = init.body ? JSON.parse(init.body) : null;
+        if (u.includes('/inventory_item/')) {
+          const nextInv = { ...ebayState['OP-CONV-1'].inv, ...body, sku: 'OP-CONV-1' };
+          if (rewriteDescriptionOnPut && nextInv.product?.description) {
+            nextInv.product = {
+              ...nextInv.product,
+              description: nextInv.product.description.replace('<p>', '<p>  ').replace('&', '&amp;') + '\n'
+            };
+          }
+          ebayState['OP-CONV-1'].inv = nextInv;
+        } else if (u.includes('/offer/')) {
+          const nextOffer = { ...ebayState['OP-CONV-1'].offer, ...body, offerId: '426253881011', listing: ebayState['OP-CONV-1'].offer.listing };
+          if (rewriteDescriptionOnPut && nextOffer.listingDescription) {
+            nextOffer.listingDescription = nextOffer.listingDescription.replace('<p>', '<p>  ').replace('&', '&amp;') + '\n';
+          }
+          ebayState['OP-CONV-1'].offer = nextOffer;
+        }
+        return jsonRes(null, 204);
+      }
+      if (u.includes('/sell/inventory/v1/inventory_item?')) {
+        return jsonRes({ inventoryItems: [ebayState['OP-CONV-1'].inv] });
+      }
+      if (u.includes('/sell/inventory/v1/offer?sku=')) {
+        return jsonRes({ offers: [ebayState['OP-CONV-1'].offer] });
+      }
+      if (u.includes('/sell/inventory/v1/inventory_item/')) {
+        return jsonRes(ebayState['OP-CONV-1'].inv);
+      }
+      if (u.includes('/sell/fulfillment/v1/order')) return jsonRes({ orders: [] });
+      return jsonRes({});
+    };
+
+    // Establish baseline (should treat COJO vs COJO Sport Collectables, empty image_urls vs item.image_url, and missing inv.condition cleanly)
+    const baseRes = await (await onRequestEstablishBaseline({
+      request: makeReq('https://x/api/ebay/reconcile-baseline', { cookie, body: { item_id: 'item-conv-1' } }),
+      env
+    })).json();
+    assert.equal(baseRes.established_count, 1);
+
+    // 1. Edit price, title, description locally -> Reconcile #1 flags ONLY those 3 fields
+    const editedAttrs = {
+      ...attrs,
+      ebay_title: 'Bill Ranford Signed Puck COJO Updated',
+      ebay_description: '<div><p>Updated details & COA info.</p></div>'
+    };
+    db._raw.prepare('UPDATE auction_items SET current_list_price = 34.02, attributes = ? WHERE id = ?')
+      .run(JSON.stringify(editedAttrs), 'item-conv-1');
+
+    const rec1 = await (await reconcileInventoryPost({
+      request: makeReq('https://x/api/ebay/reconcile-inventory', { cookie }),
+      env
+    })).json();
+    assert.equal(rec1.counts.push_available, 1);
+    assert.equal(rec1.counts.conflict, 0);
+    assert.deepEqual(
+      rec1.groups.push_available[0].field_summary.push_fields.sort(),
+      ['current_list_price', 'description', 'title']
+    );
+
+    // 2. Partial push of current_list_price -> latest run row immediately drops price and stays pending
+    const pricePrev = await (await syncPreviewPost({
+      request: makeReq('https://x/api/ebay/sync-preview', {
+        cookie,
+        body: { item_id: 'item-conv-1', direction: 'push', selected_fields: ['current_list_price'] }
+      }),
+      env
+    })).json();
+    const priceApply = await syncApplyPost({
+      request: makeReq('https://x/api/ebay/sync-apply', {
+        cookie,
+        body: {
+          item_id: 'item-conv-1',
+          direction: 'push',
+          selected_fields: ['current_list_price'],
+          preview_token: pricePrev.preview_token
+        }
+      }),
+      env
+    });
+    assert.equal(priceApply.status, 200);
+
+    const latestAfterPartial = await (await onRequestGetLatest({
+      request: makeReq('https://x/api/ebay/reconcile-runs/latest', { method: 'GET', cookie }),
+      env
+    })).json();
+    assert.equal(latestAfterPartial.counts.push_available, 1);
+    assert.equal(latestAfterPartial.groups.push_available[0].apply_status, 'pending');
+    assert.deepEqual(
+      latestAfterPartial.groups.push_available[0].field_summary.push_fields.sort(),
+      ['description', 'title']
+    );
+
+    const rec2 = await (await reconcileInventoryPost({
+      request: makeReq('https://x/api/ebay/reconcile-inventory', { cookie }),
+      env
+    })).json();
+    assert.equal(rec2.counts.push_available, 1);
+    assert.deepEqual(
+      rec2.groups.push_available[0].field_summary.push_fields.sort(),
+      ['description', 'title']
+    );
+
+    // 3. Push title + description while eBay normalizes HTML whitespace/entities on read-back
+    rewriteDescriptionOnPut = true;
+    const tdPrev = await (await syncPreviewPost({
+      request: makeReq('https://x/api/ebay/sync-preview', {
+        cookie,
+        body: { item_id: 'item-conv-1', direction: 'push', selected_fields: ['title', 'description'] }
+      }),
+      env
+    })).json();
+    const tdApply = await syncApplyPost({
+      request: makeReq('https://x/api/ebay/sync-apply', {
+        cookie,
+        body: {
+          item_id: 'item-conv-1',
+          direction: 'push',
+          selected_fields: ['title', 'description'],
+          preview_token: tdPrev.preview_token
+        }
+      }),
+      env
+    });
+    assert.equal(tdApply.status, 200);
+
+    const latestAfterAll = await (await onRequestGetLatest({
+      request: makeReq('https://x/api/ebay/reconcile-runs/latest', { method: 'GET', cookie }),
+      env
+    })).json();
+    assert.equal(latestAfterAll.counts.push_available, 0);
+    assert.equal(latestAfterAll.counts.no_changes, 1);
+    assert.equal(latestAfterAll.run.status, 'completed');
+
+    const rec3 = await (await reconcileInventoryPost({
+      request: makeReq('https://x/api/ebay/reconcile-inventory', { cookie }),
+      env
+    })).json();
+    assert.equal(rec3.counts.no_changes, 1);
+    assert.equal(rec3.counts.push_available, 0);
+    assert.equal(rec3.counts.pull_available, 0);
+    assert.equal(rec3.counts.conflict, 0);
+
+    // 4. Explicit-patch push updates D1 attributes.ebay_title and attributes.ebay_description and converges
+    const patchPayload = {
+      title: 'Bill Ranford Signed Puck Explicit Patch',
+      description: '<div><p>Explicit patch description & details.</p></div>'
+    };
+    const epPrev = await (await syncPreviewPost({
+      request: makeReq('https://x/api/ebay/sync-preview', {
+        cookie,
+        body: { item_id: 'item-conv-1', direction: 'push', selected_fields: ['title', 'description'], patch: patchPayload }
+      }),
+      env
+    })).json();
+    const epApply = await syncApplyPost({
+      request: makeReq('https://x/api/ebay/sync-apply', {
+        cookie,
+        body: {
+          item_id: 'item-conv-1',
+          direction: 'push',
+          selected_fields: ['title', 'description'],
+          patch: patchPayload,
+          preview_token: epPrev.preview_token
+        }
+      }),
+      env
+    });
+    assert.equal(epApply.status, 200);
+    const savedAttrs = JSON.parse(db._raw.prepare('SELECT attributes FROM auction_items WHERE id = ?').get('item-conv-1').attributes);
+    assert.equal(savedAttrs.ebay_title, patchPayload.title);
+    assert.equal(savedAttrs.ebay_description, patchPayload.description);
+
+    const rec4 = await (await reconcileInventoryPost({
+      request: makeReq('https://x/api/ebay/reconcile-inventory', { cookie }),
+      env
+    })).json();
+    assert.equal(rec4.counts.no_changes, 1);
+    assert.equal(rec4.counts.push_available, 0);
+
+    // 5. Aspects push updating Autograph Authentication keeps derived authenticator converged
+    const aspPatch = {
+      aspects: {
+        'Player/Athlete': ['Bill Ranford'],
+        'Autograph Authentication': ['COJO Sports Collectibles']
+      }
+    };
+    const aspPrev = await (await syncPreviewPost({
+      request: makeReq('https://x/api/ebay/sync-preview', {
+        cookie,
+        body: { item_id: 'item-conv-1', direction: 'push', selected_fields: ['aspects'], patch: aspPatch }
+      }),
+      env
+    })).json();
+    const aspApply = await syncApplyPost({
+      request: makeReq('https://x/api/ebay/sync-apply', {
+        cookie,
+        body: {
+          item_id: 'item-conv-1',
+          direction: 'push',
+          selected_fields: ['aspects'],
+          patch: aspPatch,
+          preview_token: aspPrev.preview_token
+        }
+      }),
+      env
+    });
+    assert.equal(aspApply.status, 200);
+
+    const rec5 = await (await reconcileInventoryPost({
+      request: makeReq('https://x/api/ebay/reconcile-inventory', { cookie }),
+      env
+    })).json();
+    assert.equal(rec5.counts.no_changes, 1);
+    assert.equal(rec5.counts.push_available, 0);
+    assert.equal(rec5.counts.conflict, 0);
+
+    // 6. Zero em dashes across modified source and test files
+    for (const rel of [
+      'functions/utils/syncSnapshot.js',
+      'functions/utils/syncPreview.js',
+      'functions/api/ebay/reconcile-inventory.js',
+      'functions/api/ebay/sync-apply.js',
+      'src/components/sync/ReconcileQueueModal.jsx',
+      'tests/sync-snapshots-and-ui.test.js'
+    ]) {
+      const content = fs.readFileSync(path.join(outpostRoot, rel), 'utf8');
+      assert.equal(content.includes('\u2014'), false, `Found em dash in ${rel}`);
+    }
+  });
 });

@@ -1,6 +1,6 @@
 import { requireAuth, withAuth, ok, err, isValidPrefixedId } from '../../utils/guard.js';
 import { getEbayUserToken, fetchCanonicalInventorySnapshots, fetchEbayRecentOrders } from './tokenHelper.js';
-import { SYNC_OPERATIONS, checkDuplicateItemConflicts } from '../../utils/syncModel.js';
+import { SYNC_OPERATIONS, canonicalizeSyncFieldName, checkDuplicateItemConflicts } from '../../utils/syncModel.js';
 import { resolveActor, createOperationId, writeSyncAudit } from '../../utils/syncAudit.js';
 import { stampPipelineFreshness } from '../../utils/syncLogger.js';
 import {
@@ -1068,6 +1068,168 @@ export async function onRequestGetLatest(context) {
   });
 }
 
+export async function supersedeReconcileItemAfterApply(db, userId, {
+  runId = null,
+  itemId,
+  appliedFields = null,
+  applyStatus = 'applied',
+  operationId = null,
+  error = null
+} = {}) {
+  if (!db || !userId || !itemId) return null;
+
+  let targetRunId = runId ? String(runId).trim() : '';
+  try {
+    if (!targetRunId) {
+      const latestRun = await db.prepare(
+        'SELECT id FROM sync_reconcile_runs WHERE user_id = ? ORDER BY started_at DESC, rowid DESC LIMIT 1'
+      ).bind(userId).first();
+      if (!latestRun?.id) return null;
+      targetRunId = String(latestRun.id);
+    }
+
+    const row = await db.prepare(
+      'SELECT id, outcome, field_summary_json, apply_status FROM sync_reconcile_items WHERE run_id = ? AND item_id = ? AND user_id = ?'
+    ).bind(targetRunId, itemId, userId).first();
+    if (!row) return null;
+
+    if (applyStatus !== 'applied' && applyStatus !== 'no_changes') {
+      await db.prepare(`
+        UPDATE sync_reconcile_items
+        SET apply_status = ?,
+            apply_operation_id = COALESCE(?, apply_operation_id),
+            apply_error = ?,
+            updated_at = datetime('now')
+        WHERE run_id = ? AND item_id = ? AND user_id = ?
+      `).bind(applyStatus, operationId || null, error || null, targetRunId, itemId, userId).run();
+      const runStatus = await recalcRunCounts(db, userId, targetRunId);
+      return { run_id: targetRunId, item_id: itemId, outcome: row.outcome, apply_status: applyStatus, run_status: runStatus };
+    }
+
+    const fieldsToClear = new Set();
+    if (Array.isArray(appliedFields) && appliedFields.length > 0) {
+      for (const f of appliedFields) {
+        const canon = canonicalizeSyncFieldName(f);
+        if (canon) fieldsToClear.add(canon);
+      }
+    } else if (applyStatus === 'applied' && operationId) {
+      const auditRow = await db.prepare(
+        "SELECT changes_json FROM sync_audit WHERE user_id = ? AND operation_id = ? AND phase IN ('outcome', 'single') ORDER BY rowid DESC LIMIT 1"
+      ).bind(userId, operationId).first().catch(() => null);
+      if (auditRow?.changes_json) {
+        try {
+          const parsedChanges = JSON.parse(auditRow.changes_json);
+          if (Array.isArray(parsedChanges)) {
+            for (const ch of parsedChanges) {
+              const canon = canonicalizeSyncFieldName(ch?.field);
+              if (canon) fieldsToClear.add(canon);
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    let summary = {
+      pull_fields: [],
+      push_fields: [],
+      conflict_fields: [],
+      unchanged_fields: [],
+      converged_fields: [],
+      reordered_only_fields: []
+    };
+    if (row.field_summary_json) {
+      try {
+        const parsedSummary = JSON.parse(row.field_summary_json);
+        if (parsedSummary && typeof parsedSummary === 'object') {
+          summary = {
+            pull_fields: Array.isArray(parsedSummary.pull_fields) ? [...parsedSummary.pull_fields] : [],
+            push_fields: Array.isArray(parsedSummary.push_fields) ? [...parsedSummary.push_fields] : [],
+            conflict_fields: Array.isArray(parsedSummary.conflict_fields) ? [...parsedSummary.conflict_fields] : [],
+            unchanged_fields: Array.isArray(parsedSummary.unchanged_fields) ? [...parsedSummary.unchanged_fields] : [],
+            converged_fields: Array.isArray(parsedSummary.converged_fields) ? [...parsedSummary.converged_fields] : [],
+            reordered_only_fields: Array.isArray(parsedSummary.reordered_only_fields) ? [...parsedSummary.reordered_only_fields] : []
+          };
+        }
+      } catch (_) {}
+    }
+
+    let clearedAny = false;
+    const clearAll = applyStatus === 'no_changes' && fieldsToClear.size === 0;
+    const moveToUnchanged = (field) => {
+      if (!summary.unchanged_fields.includes(field)) summary.unchanged_fields.push(field);
+      clearedAny = true;
+    };
+
+    if (clearAll) {
+      for (const f of summary.pull_fields) moveToUnchanged(f);
+      for (const f of summary.push_fields) moveToUnchanged(f);
+      for (const f of summary.conflict_fields) moveToUnchanged(f);
+      summary.pull_fields = [];
+      summary.push_fields = [];
+      summary.conflict_fields = [];
+    } else if (fieldsToClear.size > 0) {
+      summary.pull_fields = summary.pull_fields.filter(f => {
+        const hit = fieldsToClear.has(canonicalizeSyncFieldName(f));
+        if (hit) moveToUnchanged(f);
+        return !hit;
+      });
+      summary.push_fields = summary.push_fields.filter(f => {
+        const hit = fieldsToClear.has(canonicalizeSyncFieldName(f));
+        if (hit) moveToUnchanged(f);
+        return !hit;
+      });
+      summary.conflict_fields = summary.conflict_fields.filter(f => {
+        const hit = fieldsToClear.has(canonicalizeSyncFieldName(f));
+        if (hit) moveToUnchanged(f);
+        return !hit;
+      });
+    }
+
+    let nextOutcome = row.outcome;
+    if (['pull_available', 'push_available', 'conflict', 'no_changes'].includes(row.outcome) && (clearedAny || applyStatus === 'no_changes')) {
+      if (summary.conflict_fields.length > 0) nextOutcome = 'conflict';
+      else if (summary.pull_fields.length > 0) nextOutcome = 'pull_available';
+      else if (summary.push_fields.length > 0) nextOutcome = 'push_available';
+      else nextOutcome = 'no_changes';
+    }
+
+    const nextApplyStatus = nextOutcome === 'no_changes' ? applyStatus : 'pending';
+    await db.prepare(`
+      UPDATE sync_reconcile_items
+      SET outcome = ?,
+          field_summary_json = ?,
+          apply_status = ?,
+          apply_operation_id = COALESCE(?, apply_operation_id),
+          apply_error = ?,
+          applied_at = datetime('now'),
+          updated_at = datetime('now')
+      WHERE run_id = ? AND item_id = ? AND user_id = ?
+    `).bind(
+      nextOutcome,
+      JSON.stringify(summary),
+      nextApplyStatus,
+      operationId || null,
+      error || null,
+      targetRunId,
+      itemId,
+      userId
+    ).run();
+
+    const runStatus = await recalcRunCounts(db, userId, targetRunId);
+    return {
+      run_id: targetRunId,
+      item_id: itemId,
+      outcome: nextOutcome,
+      apply_status: nextApplyStatus,
+      field_summary: summary,
+      run_status: runStatus
+    };
+  } catch (e) {
+    if (/no such table/i.test(String(e?.message || ''))) return null;
+    throw e;
+  }
+}
+
 /**
  * POST /api/ebay/reconcile-runs/item-status
  * Records per-item apply result (applied / no_changes / conflict / failed / dismissed) so reload keeps partial progress.
@@ -1086,26 +1248,22 @@ export async function onRequestUpdateItemStatus(context) {
       return err('run_id, item_id, and valid apply_status are required', 400);
     }
 
-    await env.DB.prepare(`
-      UPDATE sync_reconcile_items
-      SET apply_status = ?,
-          apply_operation_id = COALESCE(?, apply_operation_id),
-          apply_error = ?,
-          applied_at = CASE WHEN ? IN ('applied','no_changes') THEN datetime('now') ELSE applied_at END,
-          updated_at = datetime('now')
-      WHERE run_id = ? AND item_id = ? AND user_id = ?
-    `).bind(
-      applyStatus,
-      body.operation_id || null,
-      body.error || null,
-      applyStatus,
+    const updated = await supersedeReconcileItemAfterApply(env.DB, payload.userId, {
       runId,
       itemId,
-      payload.userId
-    ).run();
+      appliedFields: Array.isArray(body.applied_fields) ? body.applied_fields : null,
+      applyStatus,
+      operationId: body.operation_id || null,
+      error: body.error || null
+    });
 
-    const runStatus = await recalcRunCounts(env.DB, payload.userId, runId);
-
-    return ok({ success: true, run_id: runId, item_id: itemId, apply_status: applyStatus, run_status: runStatus });
+    return ok({
+      success: true,
+      run_id: runId,
+      item_id: itemId,
+      apply_status: updated?.apply_status || applyStatus,
+      outcome: updated?.outcome || null,
+      run_status: updated?.run_status || 'reviewed'
+    });
   });
 }

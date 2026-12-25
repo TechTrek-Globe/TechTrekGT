@@ -17,7 +17,14 @@ import {
   findIdempotentAudit,
   extractIdempotencyKey
 } from '../../utils/syncAudit.js';
-import { advanceBaselineSafe } from '../../utils/syncSnapshot.js';
+import {
+  SNAPSHOT_FIELDS,
+  advanceBaselineSafe,
+  normalizeSnapshotFieldValue,
+  getHashPayloadForField
+} from '../../utils/syncSnapshot.js';
+import { canonicalizeJson } from '../../utils/syncModel.js';
+import { supersedeReconcileItemAfterApply } from './reconcile-inventory.js';
 import {
   parseAttributesObject,
   buildOutpostComparableState,
@@ -368,6 +375,24 @@ export async function onRequestPost(context) {
             irreversible_reason: 'No fields changed'
           })
         ]);
+        const convergedPullUpdates = [];
+        for (const field of selectedFields) {
+          if (!SNAPSHOT_FIELDS.includes(field)) continue;
+          const normO = getHashPayloadForField(field, normalizeSnapshotFieldValue(field, outpostState[field]));
+          const normE = getHashPayloadForField(field, normalizeSnapshotFieldValue(field, ebayState[field]));
+          if (canonicalizeJson(normO) === canonicalizeJson(normE)) {
+            convergedPullUpdates.push({ field, outpostValue: outpostState[field], ebayValue: ebayState[field] });
+          }
+        }
+        if (convergedPullUpdates.length > 0) {
+          await advanceBaselineSafe(env.DB, payload.userId, item, convergedPullUpdates, operationId, ebayState._fetch_meta || null);
+        }
+        await supersedeReconcileItemAfterApply(env.DB, payload.userId, {
+          itemId: item.id,
+          appliedFields: selectedFields,
+          applyStatus: 'no_changes',
+          operationId
+        }).catch(() => {});
         return ok({
           success: true,
           operation_id: operationId,
@@ -405,6 +430,12 @@ export async function onRequestPost(context) {
       // Advance existing snapshot baseline ONLY for fields applied in this pull
       const baselineUpdates = changes.map(ch => ({ field: ch.field, outpostValue: ch.after, ebayValue: ch.after }));
       await advanceBaselineSafe(env.DB, payload.userId, updatedItem || item, baselineUpdates, operationId);
+      await supersedeReconcileItemAfterApply(env.DB, payload.userId, {
+        itemId: item.id,
+        appliedFields: changes.map(c => c.field),
+        applyStatus: 'applied',
+        operationId
+      }).catch(() => {});
       return ok({
         success: true,
         operation_id: operationId,
@@ -493,6 +524,13 @@ export async function onRequestPost(context) {
         ebay_errors: pushResult.ebay_errors || []
       }, pushResult.httpStatus || 502);
     }
+
+    await supersedeReconcileItemAfterApply(env.DB, payload.userId, {
+      itemId: item.id,
+      appliedFields: pushResult.no_changes ? selectedFields : pushResult.changed,
+      applyStatus: pushResult.no_changes ? 'no_changes' : 'applied',
+      operationId: pushResult.operation_id
+    }).catch(() => {});
 
     return ok({
       success: true,

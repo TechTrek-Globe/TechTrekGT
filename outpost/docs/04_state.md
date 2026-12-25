@@ -918,3 +918,10 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Changes**: Updated `functions/utils/syncModel.js`, `functions/utils/syncSnapshot.js`, `functions/utils/syncPreview.js`, `functions/api/ebay/sync-preview.js`, `functions/api/ebay/sync-apply.js`, `functions/api/ebay/revise-item.js`, and `functions/api/ebay/sync-undo.js`. Added `tests/sync-preview-apply-token-parity.test.js` covering all 7 acceptance checks.
 - **Verification & deploy**: Full `npm test`: **`1,247 / 1,247` passing** across `234` suites (`0` failures, zero em dashes verified). Gated `npm run build` and `npm run deploy` succeeded: Worker `techtrek-outpost` Version ID **`73d78aec-aecf-4ef9-9bc3-7d9d96689742`** (superseding `40ba81ea-d1af-41b3-8d53-65268a7bae4b`, URL `https://techtrekgt.com/outpost/`).
 
+## Reconcile -> Push -> Convergence Fix State [ACTION ID: SYNC-015]
+
+- **Zero D1 schema changes / zero migrations / zero new routes**: `outpost-db` remains at `43` tables and `150` routes.
+- **Production trace (`OP-260727-RPX6`, `item-f9989806-0f74-4871-8c06-5e7ead236e1f`)**: Confirmed `apply_status = 'applied'` left stale `push_fields` in `sync_reconcile_items.field_summary_json`, empty `attributes.image_urls = []` shadowed `item.image_url`, missing `liveInventory.condition` flipped between `NEW` and `null`, and `COJO` vs `COJO Sport Collectables` stayed stuck in conflict.
+- **Changes**: Updated `functions/utils/syncSnapshot.js`, `functions/utils/syncPreview.js`, `functions/api/ebay/reconcile-inventory.js`, `functions/api/ebay/sync-apply.js`, and `src/components/sync/ReconcileQueueModal.jsx`. Added end-to-end push -> re-reconcile convergence regression test in `tests/sync-snapshots-and-ui.test.js`.
+- **Verification & deploy**: Full `npm test`: **`1,248 / 1,248` passing** across `234` suites (`0` failures, zero em dashes verified). Gated `npm run build` and `npm run deploy` succeeded: Worker `techtrek-outpost` Version ID **`bc301590-78b3-4372-b9bf-a84ac130d80e`** (superseding `73d78aec-aecf-4ef9-9bc3-7d9d96689742`, URL `https://techtrekgt.com/outpost/`).
+

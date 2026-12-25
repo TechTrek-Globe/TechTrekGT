@@ -1889,3 +1889,18 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
   - `buildPushPreview` binds `tokenSelectedFields` to the canonical requested `selected_fields` so requesting multiple fields when one already matches eBay still applies cleanly.
 - **Non-Leaking Mismatch Diagnostics (`functions/utils/syncModel.js`, `sync-apply.js`, `revise-item.js`, `sync-undo.js`)**:
   - `verifyPreviewToken` checks `selected_fields` before `payload_hash`, validates `direction`, and returns a structured `mismatch_component` (`user_id`, `item_id`, `actor`, `operation`, `direction`, `selected_fields`, `proposed_payload`, `outpost_snapshot`, or `ebay_snapshot`) on HTTP 409 responses while keeping `STALE_PREVIEW` for snapshot drift and never echoing or leaking the submitted `preview_token`.
+
+## Reconcile -> Push -> Convergence Fix [ACTION ID: SYNC-015]
+
+- **Root Causes Fixed**:
+  1. Applying a push or pull updated `apply_status = 'applied'` on `sync_reconcile_items` without removing applied fields from `field_summary_json`, updating `outcome`, or recalculating `sync_reconcile_runs` counts; direct `sync-apply` calls never superseded the latest queue row.
+  2. `executePushWrite` persisted `current_list_price`, `quantity`, and `ebay_aspects` in D1, but omitted `attributes.ebay_title`, `attributes.ebay_description`, and `attributes.image_urls` / `auction_items.image_url` on explicit patches.
+  3. Post-push baseline advance ignored `readBackInventory` / `readBackOffer`, derived aspect fields (`authenticator`, `cert_number`), and `no_changes` pushes against stale baselines.
+  4. `buildOutpostComparableState` let empty `attributes.image_urls = []` shadow `item.image_url`, creating a phantom `image_urls` diff that implicit push preview could not push.
+  5. `buildEbayComparableState` fell back to `fallbackListing.condition` (`'Active'` -> `'NEW'`) even when `liveInventory` was present without a `condition` field, and `normalizeAuthenticatorForSnapshot` lacked `'cojo sport collectables'` / collectibles variants.
+- **Changes**:
+  - `functions/utils/syncSnapshot.js`: expanded `COJO` aliases in `normalizeAuthenticatorForSnapshot`; added per-side `advanceOutpost` / `advanceEbay` support in `buildAdvanceBaselineStatement`.
+  - `functions/utils/syncPreview.js`: fixed empty `attrs.image_urls` shadowing `item.image_url`; fixed `liveInventory`-scoped `condition` fallback; advanced converged `no_changes` push baselines; tracked `readBackInvOk` / `readBackOfferOk`; consolidated D1 attribute writes (`ebay_title`, `ebay_description`, `ebay_aspects`, `image_urls`, `image_url`, preserving `revise-item` compatibility when `ebay_title`/`ebay_description` are absent); advanced post-push baseline from `postOutpostState` and read-back eBay state including derived `authenticator`/`cert_number`.
+  - `functions/api/ebay/reconcile-inventory.js`: exported `supersedeReconcileItemAfterApply` using static `?` bindings to clear applied fields from `field_summary_json`, recompute `outcome` / `apply_status`, and recalculate `sync_reconcile_runs` counts; wired `onRequestUpdateItemStatus` to it.
+  - `functions/api/ebay/sync-apply.js`: advances converged `no_changes` pull baselines and invokes `supersedeReconcileItemAfterApply` on pull (`no_changes` / `applied`) and push completion.
+  - `src/components/sync/ReconcileQueueModal.jsx`: forwards `applied_fields` and surfaces `res.message` banner on apply.

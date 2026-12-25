@@ -33,6 +33,7 @@ import {
   findUndoRecordForOperation
 } from './syncAudit.js';
 import {
+  SNAPSHOT_FIELDS,
   advanceBaselineSafe,
   normalizeSnapshotFieldValue,
   getHashPayloadForField
@@ -402,8 +403,11 @@ export function applyDescriptionReplace(liveDescription, pairs) {
  * Normalizes an Outpost item row + parsed attributes into the comparable canonical snapshot.
  */
 export function buildOutpostComparableState(item, attrs = {}) {
-  const rawImgs = Array.isArray(attrs.image_urls)
-    ? attrs.image_urls
+  const attrImgs = Array.isArray(attrs.image_urls)
+    ? attrs.image_urls.map(u => normalizeHttps(u) || String(u || '').trim()).filter(Boolean)
+    : [];
+  const rawImgs = attrImgs.length > 0
+    ? attrImgs
     : (item.image_url ? [item.image_url] : (attrs.ebay_image_url ? [attrs.ebay_image_url] : []));
   const imageUrls = Array.from(new Set(rawImgs.map(u => normalizeHttps(u) || String(u || '').trim()).filter(Boolean)));
   const aspects = attrs.ebay_aspects && typeof attrs.ebay_aspects === 'object' && !Array.isArray(attrs.ebay_aspects)
@@ -526,7 +530,7 @@ export function buildEbayComparableState(liveInventory, liveOffer, fallbackListi
     description: String(liveOffer?.listingDescription || product.description || ''),
     aspects,
     category_id: String(liveOffer?.categoryId || fallbackListing?.category_id || '').trim() || null,
-    condition: String(liveInventory?.condition || fallbackListing?.condition || '').trim() || null,
+    condition: String((liveInventory ? liveInventory.condition : fallbackListing?.condition) || '').trim() || null,
     cert_number: pickAspect(aspects, ['Certification Number', 'Certificate Number', 'Cert Number', 'Cert #']),
     authenticator: pickAspect(aspects, ['Autograph Authentication', 'Authentication', 'Authenticator', 'Professional Grader']),
     athlete_person: pickAspect(aspects, ['Player/Athlete', 'Player', 'Athlete', 'Signer', 'Autographed By']),
@@ -1426,6 +1430,31 @@ export async function executePushWrite({
       irreversible_reason: 'No fields changed',
       undo_of: undoOf
     });
+    const convergedUpdates = [];
+    for (const field of canonSelectedFields) {
+      if (!SNAPSHOT_FIELDS.includes(field)) continue;
+      if (!snapshotValuesDiffer(field, outpostState[field], ebayState[field])) {
+        convergedUpdates.push({
+          field,
+          outpostValue: outpostState[field],
+          ebayValue: ebayState[field]
+        });
+      }
+    }
+    if (convergedUpdates.length > 0) {
+      await advanceBaselineSafe(
+        env.DB,
+        userId,
+        {
+          ...item,
+          ebay_listing_id: ebayListingId || item.ebay_listing_id,
+          ebay_inventory_sku: ebayInventorySku || item.ebay_inventory_sku
+        },
+        convergedUpdates,
+        operationId,
+        ebayState._fetch_meta || null
+      );
+    }
     return {
       ok: true,
       operation_id: operationId,
@@ -1559,13 +1588,21 @@ export async function executePushWrite({
   // 4. Post-write read-back & listing ID invariant check
   let readBackInventory = liveInventory;
   let readBackOffer = liveOffer;
+  let readBackInvOk = false;
+  let readBackOfferOk = false;
   try {
     const refreshedInv = await getInventoryItemBySku(env, accessToken, ebayInventorySku);
-    if (refreshedInv && typeof refreshedInv === 'object') readBackInventory = refreshedInv;
+    if (refreshedInv && typeof refreshedInv === 'object') {
+      readBackInventory = refreshedInv;
+      readBackInvOk = true;
+    }
     const refreshedOffers = await getInventoryOffersBySku(env, accessToken, ebayInventorySku);
     const refreshedOffer = (Array.isArray(refreshedOffers) ? refreshedOffers : [])
       .find(o => String(o?.offerId) === ebayOfferId) || null;
-    if (refreshedOffer) readBackOffer = refreshedOffer;
+    if (refreshedOffer) {
+      readBackOffer = refreshedOffer;
+      readBackOfferOk = true;
+    }
   } catch (readErr) {
     console.warn('[syncPreview] Post-write read-back failed:', readErr?.message || readErr);
   }
@@ -1644,14 +1681,43 @@ export async function executePushWrite({
     );
   }
 
+  const nextAttrs = { ...(attrsParsed.value || {}) };
+  let attrsDirty = false;
+  const pushedUrls = photosChanged
+    ? (Array.isArray(patch.image_urls) ? patch.image_urls.filter(Boolean) : [])
+    : [];
+
   if (aspectsChanged) {
+    nextAttrs.ebay_aspects = mergedAspects;
+    attrsDirty = true;
+  }
+  if (titleChanged && (route !== '/api/ebay/revise-item' || Object.prototype.hasOwnProperty.call(nextAttrs, 'ebay_title'))) {
+    nextAttrs.ebay_title = String(patch.title).trim();
+    attrsDirty = true;
+  }
+  if (descriptionChanged && (route !== '/api/ebay/revise-item' || Object.prototype.hasOwnProperty.call(nextAttrs, 'ebay_description'))) {
+    nextAttrs.ebay_description = nextDescription;
+    attrsDirty = true;
+  }
+  if (photosChanged) {
+    nextAttrs.image_urls = pushedUrls;
+    if (pushedUrls[0]) nextAttrs.ebay_image_url = pushedUrls[0];
+    attrsDirty = true;
+    statements.push(
+      env.DB.prepare(
+        "UPDATE auction_items SET image_url = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?"
+      ).bind(pushedUrls[0] || null, item.id, userId)
+    );
+  }
+
+  if (attrsDirty) {
     if (attrsParsed.ok) {
       statements.push(
         env.DB.prepare(
-          'UPDATE auction_items SET attributes = ? WHERE id = ? AND user_id = ?'
-        ).bind(JSON.stringify({ ...attrsParsed.value, ebay_aspects: mergedAspects }), item.id, userId)
+          "UPDATE auction_items SET attributes = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?"
+        ).bind(JSON.stringify(nextAttrs), item.id, userId)
       );
-    } else {
+    } else if (aspectsChanged) {
       warnings.push({
         code: 'ATTRIBUTES_NOT_JSON',
         message: 'Existing attributes value is not a valid JSON object; ebay_aspects was not written to D1.'
@@ -1686,13 +1752,65 @@ export async function executePushWrite({
     await env.DB.batch(statements);
     d1Updated = true;
     // Advance existing snapshot baseline strictly for the fields written in this push/undo
+    const postAttrs = attrsParsed.ok && attrsDirty ? nextAttrs : attrsParsed.value;
+    const postItem = {
+      ...item,
+      listing_status: listingStatusValue || item.listing_status,
+      current_list_price: priceChanged ? Number(patch.current_list_price) : item.current_list_price,
+      quantity: qtyChanged ? Number(patch.quantity) : item.quantity,
+      image_url: photosChanged ? (pushedUrls[0] || null) : item.image_url,
+      ebay_listing_id: ebayListingId || item.ebay_listing_id,
+      ebay_offer_id: ebayOfferId || item.ebay_offer_id,
+      ebay_inventory_sku: ebayInventorySku || item.ebay_inventory_sku,
+      attributes: attrsParsed.ok && attrsDirty ? JSON.stringify(nextAttrs) : item.attributes
+    };
+    const postOutpostState = buildOutpostComparableState(postItem, postAttrs);
+    const readBackEbayState = buildEbayComparableState(readBackInventory, readBackOffer);
     const baselineUpdates = changes.map(ch => {
-      if (ch.field === 'aspects') {
-        return { field: 'aspects', outpostValue: mergedAspects, ebayValue: mergedAspects };
+      const fallbackVal = ch.field === 'aspects' ? mergedAspects : ch.after;
+      let ebayVal = fallbackVal;
+      if (['title', 'aspects', 'image_urls'].includes(ch.field) && readBackInvOk) {
+        ebayVal = readBackEbayState[ch.field];
+      } else if (ch.field === 'description' && (readBackOfferOk || (!inventoryDescriptionSkipped && readBackInvOk))) {
+        ebayVal = readBackEbayState.description;
+      } else if (ch.field === 'current_list_price' && readBackOfferOk) {
+        ebayVal = readBackEbayState.current_list_price;
+      } else if (ch.field === 'quantity' && (readBackOfferOk || readBackInvOk)) {
+        ebayVal = readBackEbayState.quantity;
       }
-      return { field: ch.field, outpostValue: ch.after, ebayValue: ch.after };
+      return {
+        field: ch.field,
+        outpostValue: postOutpostState[ch.field],
+        ebayValue: ebayVal
+      };
     });
-    await advanceBaselineSafe(env.DB, userId, item, baselineUpdates, operationId);
+    if (aspectsChanged) {
+      const projectedEbayState = readBackInvOk
+        ? readBackEbayState
+        : buildEbayComparableState(
+          { ...liveInventory, product: { ...(liveInventory?.product || {}), aspects: mergedAspects } },
+          liveOffer
+        );
+      for (const derived of ['authenticator', 'cert_number']) {
+        const postDerivedEbay = projectedEbayState[derived];
+        if (snapshotValuesDiffer(derived, ebayState[derived], postDerivedEbay)) {
+          if (!snapshotValuesDiffer(derived, postOutpostState[derived], postDerivedEbay)) {
+            baselineUpdates.push({
+              field: derived,
+              outpostValue: postOutpostState[derived],
+              ebayValue: postDerivedEbay
+            });
+          } else {
+            baselineUpdates.push({
+              field: derived,
+              ebayValue: postDerivedEbay,
+              advanceOutpost: false
+            });
+          }
+        }
+      }
+    }
+    await advanceBaselineSafe(env.DB, userId, postItem, baselineUpdates, operationId, readBackEbayState._fetch_meta || null);
   } catch (d1Err) {
     console.error('[syncPreview] D1 batch failed after eBay update:', d1Err);
     warnings.push({

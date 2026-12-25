@@ -1,8 +1,34 @@
-import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
+import { requireAuth, withAuth, ok, err, assertAllowedKeys } from '../../utils/guard.js';
 import { validateNonNegativeMoney, validatePercentage, validateSignedMoney } from '../../utils/auction.js';
 import { normalizeSaleInput, upsertSale } from '../../utils/sales.js';
 import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
-import { resolveActor, createOperationId, writeSyncAuditSafe } from '../../utils/syncAudit.js';
+import { resolveActor, createOperationId, writeSyncAuditSafe, extractIdempotencyKey } from '../../utils/syncAudit.js';
+
+export const ALLOWED_SALE_POST_KEYS = new Set([
+  'item_id',
+  'sale_date',
+  'platform',
+  'buyer_handle',
+  'gross_sale_price',
+  'buyer_shipping_paid',
+  'actual_shipping_cost',
+  'platform_fee_pct',
+  'platform_flat_fee',
+  'platform_fees_amt',
+  'payment_processing_amt',
+  'promoted_listing_fee',
+  'net_proceeds',
+  'net_earnings',
+  'shipping_fee',
+  'true_total_cost',
+  'days_to_sell',
+  'ebay_order_id',
+  'ebay_order_id_legacy',
+  'ebay_order_id_source',
+  'fee_reconciled_at',
+  'fee_reconciled',
+  'idempotency_key'
+]);
 
 // ============================================================
 // GET  /api/sales - list all sales with aggregates & item joins
@@ -243,7 +269,10 @@ export async function onRequestPost(context) {
     const payload = await requireAuth(request, env);
     if (!env.DB) return err('Database not available', 500);
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    const keyCheck = assertAllowedKeys(body, ALLOWED_SALE_POST_KEYS, 'POST /api/sales');
+    if (!keyCheck.ok) return keyCheck.response;
+
     const {
       item_id,
       sale_date,
@@ -254,16 +283,28 @@ export async function onRequestPost(context) {
       actual_shipping_cost,
       platform_fee_pct,
       platform_flat_fee,
+      platform_fees_amt,
       payment_processing_amt,
       promoted_listing_fee,
       net_proceeds,
       net_earnings,
-      ebay_order_id
+      true_total_cost,
+      days_to_sell,
+      ebay_order_id,
+      ebay_order_id_legacy,
+      ebay_order_id_source,
+      fee_reconciled_at,
+      fee_reconciled
     } = body;
 
     if (!item_id) return err('item_id is required');
     if (!sale_date) return err('sale_date is required');
     if (!platform) return err('platform is required');
+
+    // Fetch existing sale BEFORE defaulting omitted numeric fields so upsert merges rather than wiping to 0.
+    const priorSale = await env.DB.prepare(
+      'SELECT * FROM auction_sales WHERE item_id = ? AND user_id = ?'
+    ).bind(item_id, payload.userId).first();
 
     let vGrossSalePrice;
     let bShippingPaid;
@@ -273,22 +314,41 @@ export async function onRequestPost(context) {
     let feePct;
     let flatFee;
     let directNetProceeds;
+    let directPlatformFees;
+    let explicitCost;
 
     try {
       vGrossSalePrice = validateNonNegativeMoney(gross_sale_price, 'gross_sale_price');
       if (vGrossSalePrice === null) {
         return err('Valid gross_sale_price is required', 400);
       }
-      bShippingPaid = validateNonNegativeMoney(buyer_shipping_paid, 'buyer_shipping_paid') ?? 0;
-      aShippingCost = validateNonNegativeMoney(actual_shipping_cost, 'actual_shipping_cost') ?? 0;
-      pProcessingAmt = validateNonNegativeMoney(payment_processing_amt, 'payment_processing_amt') ?? 0;
-      pListingFee = validateNonNegativeMoney(promoted_listing_fee, 'promoted_listing_fee') ?? 0;
+      bShippingPaid = buyer_shipping_paid !== undefined
+        ? (validateNonNegativeMoney(buyer_shipping_paid, 'buyer_shipping_paid') ?? 0)
+        : (priorSale ? Number(priorSale.buyer_shipping_paid ?? 0) : 0);
+      aShippingCost = actual_shipping_cost !== undefined
+        ? (validateNonNegativeMoney(actual_shipping_cost, 'actual_shipping_cost') ?? 0)
+        : (priorSale ? Number(priorSale.actual_shipping_cost ?? 0) : 0);
+      pProcessingAmt = payment_processing_amt !== undefined
+        ? (validateNonNegativeMoney(payment_processing_amt, 'payment_processing_amt') ?? 0)
+        : (priorSale ? Number(priorSale.payment_processing_amt ?? 0) : 0);
+      pListingFee = promoted_listing_fee !== undefined
+        ? (validateNonNegativeMoney(promoted_listing_fee, 'promoted_listing_fee') ?? 0)
+        : (priorSale ? Number(priorSale.promoted_listing_fee ?? 0) : 0);
       if (platform_fee_pct !== undefined) {
-        // T-10 item 7: a fee is a FRACTION in [0,1). 1.5 (150%) is not a fee.
         feePct = validatePercentage(platform_fee_pct, 'platform_fee_pct');
+      } else if (priorSale && priorSale.platform_fee_pct != null) {
+        feePct = Number(priorSale.platform_fee_pct);
       }
       if (platform_flat_fee !== undefined) {
         flatFee = validateNonNegativeMoney(platform_flat_fee, 'platform_flat_fee');
+      } else if (priorSale && priorSale.platform_flat_fee != null) {
+        flatFee = Number(priorSale.platform_flat_fee);
+      }
+      if (platform_fees_amt !== undefined) {
+        directPlatformFees = validateNonNegativeMoney(platform_fees_amt, 'platform_fees_amt');
+      }
+      if (true_total_cost !== undefined) {
+        explicitCost = validateNonNegativeMoney(true_total_cost, 'true_total_cost');
       }
       if (body.shipping_fee !== undefined) {
         validateNonNegativeMoney(body.shipping_fee, 'shipping_fee');
@@ -323,7 +383,9 @@ export async function onRequestPost(context) {
     ).bind(item_id, payload.userId).first().catch(() => null);
     const bundleChildrenCost = Number(bundleKidsRow?.c || 0);
     const hasBundleChildren = Number(bundleKidsRow?.n || 0) > 0;
-    const combinedCost = Math.round(((Number(item.true_total_cost) || 0) + bundleChildrenCost) * 100) / 100;
+    const combinedCost = explicitCost != null
+      ? explicitCost
+      : Math.round(((Number(item.true_total_cost) || 0) + bundleChildrenCost) * 100) / 100;
 
     // T-08: normalize + upsert. All auction_sales SQL now lives in utils/sales.js;
     // roi_pct / net_profit come only from computeSaleMetrics.
@@ -331,22 +393,24 @@ export async function onRequestPost(context) {
       item_id,
       sale_date,
       platform,
-      buyer_handle,
-      ebay_order_id,
+      buyer_handle: buyer_handle !== undefined ? buyer_handle : priorSale?.buyer_handle,
+      ebay_order_id: ebay_order_id !== undefined ? ebay_order_id : priorSale?.ebay_order_id,
+      ebay_order_id_legacy: ebay_order_id_legacy !== undefined ? ebay_order_id_legacy : priorSale?.ebay_order_id_legacy,
+      ebay_order_id_source: ebay_order_id_source !== undefined ? ebay_order_id_source : priorSale?.ebay_order_id_source,
+      fee_reconciled_at: fee_reconciled_at !== undefined ? fee_reconciled_at : priorSale?.fee_reconciled_at,
+      fee_reconciled,
       gross_sale_price: vGrossSalePrice,
       buyer_shipping_paid: bShippingPaid,
       actual_shipping_cost: aShippingCost,
       platform_fee_pct: feePct,
       platform_flat_fee: flatFee,
+      platform_fees_amt: directPlatformFees,
       payment_processing_amt: pProcessingAmt,
       promoted_listing_fee: pListingFee,
       net_proceeds: directNetProceeds,
-      true_total_cost: combinedCost
+      true_total_cost: combinedCost,
+      days_to_sell
     }, item);
-
-    const priorSale = await env.DB.prepare(
-      'SELECT id FROM auction_sales WHERE item_id = ? AND user_id = ?'
-    ).bind(item_id, payload.userId).first();
 
     const savedSale = await upsertSale(env, payload.userId, record);
     const saleId = savedSale.id;
@@ -388,6 +452,7 @@ export async function onRequestPost(context) {
     }
 
     const saleOpId = createOperationId('sale');
+    const idempotencyKey = extractIdempotencyKey(request, body);
     await writeSyncAuditSafe(env, {
       operation_id: saleOpId,
       phase: 'single',
@@ -397,12 +462,14 @@ export async function onRequestPost(context) {
       operation: SYNC_OPERATIONS.SALE_CREATE,
       direction: 'local_only',
       route: 'POST /api/sales',
+      idempotency_key: idempotencyKey,
       changes: [
         { field: 'status', before: item.status, after: 'Sold' },
         { field: 'sale_id', before: priorSale?.id || null, after: saleId },
         { field: 'gross_sale_price', before: item.actual_sell_price, after: record.gross_sale_price },
         { field: 'sale_date', before: item.date_sold, after: record.sale_date },
         { field: 'platform', before: item.platform, after: record.platform },
+        { field: 'ebay_order_id', before: priorSale?.ebay_order_id || null, after: record.ebay_order_id },
         { field: 'net_profit', before: null, after: record.net_profit }
       ],
       result: 'applied',
@@ -418,7 +485,16 @@ export async function onRequestPost(context) {
         item_id,
         sale_date: record.sale_date,
         platform: record.platform,
+        buyer_handle: record.buyer_handle,
+        ebay_order_id: record.ebay_order_id,
+        ebay_order_id_legacy: record.ebay_order_id_legacy,
+        ebay_order_id_source: record.ebay_order_id_source,
+        fee_reconciled_at: record.fee_reconciled_at,
         gross_sale_price: record.gross_sale_price,
+        buyer_shipping_paid: record.buyer_shipping_paid,
+        actual_shipping_cost: record.actual_shipping_cost,
+        platform_fees_amt: record.platform_fees_amt,
+        promoted_listing_fee: record.promoted_listing_fee,
         net_profit: record.net_profit,
         roi_pct: record.roi_pct,
         net_proceeds: record.net_proceeds,

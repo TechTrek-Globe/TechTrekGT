@@ -118,6 +118,10 @@ const ERROR_EXTRA_KEYS = [
   'code',
   'missing',
   'missing_descriptor_ids',
+  'unknown_fields',
+  'new_ebay_listing_id',
+  'ebay_offer_id',
+  'sku',
   'details',
   'operation_id',
   'preview_token',
@@ -126,6 +130,33 @@ const ERROR_EXTRA_KEYS = [
   'ebay_errors',
   'ebay_http_status'
 ];
+
+/**
+ * Rejects any unknown or disallowed top-level keys on write payloads with HTTP 400
+ * naming the offending keys (never silently ignores unknown fields).
+ */
+export function assertAllowedKeys(body, allowedSet, label = 'request') {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return {
+      ok: false,
+      unknownKeys: [],
+      response: err(`Invalid JSON object in ${label}`, 400, { code: 'INVALID_BODY' })
+    };
+  }
+  const unknownKeys = Object.keys(body).filter(k => !allowedSet.has(k));
+  if (unknownKeys.length > 0) {
+    return {
+      ok: false,
+      unknownKeys,
+      response: err(
+        `Unknown or disallowed field(s) in ${label}: ${unknownKeys.join(', ')}`,
+        400,
+        { code: 'UNKNOWN_FIELDS', unknown_fields: unknownKeys }
+      )
+    };
+  }
+  return { ok: true, unknownKeys: [] };
+}
 
 /** Standard JSON error response. */
 export function err(message, status = 400, extra = null) {

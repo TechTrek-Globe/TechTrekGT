@@ -1,8 +1,33 @@
-import { requireAuth, withAuth, ok, err, isValidPrefixedId } from '../../utils/guard.js';
+import { requireAuth, withAuth, ok, err, isValidPrefixedId, assertAllowedKeys } from '../../utils/guard.js';
 import { validateNonNegativeMoney, validatePercentage, validateSignedMoney } from '../../utils/auction.js';
 import { normalizeSaleInput, upsertSale } from '../../utils/sales.js';
-import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
-import { resolveActor, createOperationId, writeSyncAuditSafe, diffSnapshotsForAudit } from '../../utils/syncAudit.js';
+import { SYNC_OPERATIONS, createPreviewToken, verifyPreviewToken, sha256Hex } from '../../utils/syncModel.js';
+import { resolveActor, createOperationId, writeSyncAuditSafe, diffSnapshotsForAudit, extractIdempotencyKey } from '../../utils/syncAudit.js';
+
+const ALLOWED_SALE_PUT_KEYS = new Set([
+  'sale_date',
+  'platform',
+  'buyer_handle',
+  'gross_sale_price',
+  'buyer_shipping_paid',
+  'actual_shipping_cost',
+  'platform_fee_pct',
+  'platform_flat_fee',
+  'platform_fees_amt',
+  'payment_processing_amt',
+  'promoted_listing_fee',
+  'net_proceeds',
+  'net_earnings',
+  'shipping_fee',
+  'true_total_cost',
+  'days_to_sell',
+  'ebay_order_id',
+  'ebay_order_id_legacy',
+  'ebay_order_id_source',
+  'fee_reconciled_at',
+  'fee_reconciled',
+  'idempotency_key'
+]);
 
 // ============================================================
 // GET    /api/sales/:id - retrieve single sale with item info
@@ -78,11 +103,29 @@ export async function onRequestPut(context) {
 
     if (!item) return err('Associated item not found', 404);
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    const keyCheck = assertAllowedKeys(body, ALLOWED_SALE_PUT_KEYS, 'PUT /api/sales/:id');
+    if (!keyCheck.ok) return keyCheck.response;
 
     const sale_date = body.sale_date ?? existing.sale_date;
     const platform = body.platform ?? existing.platform;
-    const buyer_handle = body.buyer_handle !== undefined ? body.buyer_handle : existing.buyer_handle;
+    const buyer_handle = body.buyer_handle !== undefined
+      ? (body.buyer_handle ? String(body.buyer_handle).trim() : null)
+      : existing.buyer_handle;
+    const ebay_order_id = body.ebay_order_id !== undefined
+      ? (body.ebay_order_id ? String(body.ebay_order_id).trim() : null)
+      : existing.ebay_order_id;
+    const ebay_order_id_legacy = body.ebay_order_id_legacy !== undefined
+      ? (body.ebay_order_id_legacy ? String(body.ebay_order_id_legacy).trim() : null)
+      : existing.ebay_order_id_legacy;
+    const ebay_order_id_source = body.ebay_order_id_source !== undefined
+      ? (body.ebay_order_id_source ? String(body.ebay_order_id_source).trim() : null)
+      : existing.ebay_order_id_source;
+    const fee_reconciled_at = body.fee_reconciled_at !== undefined
+      ? (body.fee_reconciled_at ? String(body.fee_reconciled_at).trim() : null)
+      : (body.fee_reconciled === true
+        ? new Date().toISOString().replace('T', ' ').slice(0, 19)
+        : (body.fee_reconciled === false ? null : existing.fee_reconciled_at));
 
     let gross_sale_price = existing.gross_sale_price;
     let buyer_shipping_paid = existing.buyer_shipping_paid;
@@ -91,6 +134,9 @@ export async function onRequestPut(context) {
     let platform_flat_fee = existing.platform_flat_fee;
     let payment_processing_amt = existing.payment_processing_amt;
     let promoted_listing_fee = existing.promoted_listing_fee;
+    let true_total_cost = item.true_total_cost;
+    let days_to_sell = body.days_to_sell !== undefined ? body.days_to_sell : undefined;
+    let directPlatformFees;
     // Left undefined so normalizeSaleInput derives net_proceeds from the (possibly
     // changed) gross/percentages. Seeding this with existing.net_proceeds made a
     // partial PUT keep the OLD net proceeds next to a NEW gross price, so the row
@@ -114,11 +160,17 @@ export async function onRequestPut(context) {
       if (body.platform_flat_fee !== undefined) {
         platform_flat_fee = validateNonNegativeMoney(body.platform_flat_fee, 'platform_flat_fee') ?? 0;
       }
+      if (body.platform_fees_amt !== undefined) {
+        directPlatformFees = validateNonNegativeMoney(body.platform_fees_amt, 'platform_fees_amt');
+      }
       if (body.payment_processing_amt !== undefined) {
         payment_processing_amt = validateNonNegativeMoney(body.payment_processing_amt, 'payment_processing_amt') ?? 0;
       }
       if (body.promoted_listing_fee !== undefined) {
         promoted_listing_fee = validateNonNegativeMoney(body.promoted_listing_fee, 'promoted_listing_fee') ?? 0;
+      }
+      if (body.true_total_cost !== undefined) {
+        true_total_cost = validateNonNegativeMoney(body.true_total_cost, 'true_total_cost') ?? item.true_total_cost;
       }
       if (body.shipping_fee !== undefined) {
         validateNonNegativeMoney(body.shipping_fee, 'shipping_fee');
@@ -140,18 +192,24 @@ export async function onRequestPut(context) {
       sale_date,
       platform,
       buyer_handle,
+      ebay_order_id,
+      ebay_order_id_legacy,
+      ebay_order_id_source,
+      fee_reconciled_at,
       gross_sale_price,
       buyer_shipping_paid,
       actual_shipping_cost,
       platform_fee_pct,
       platform_flat_fee,
+      platform_fees_amt: directPlatformFees,
       payment_processing_amt,
       promoted_listing_fee,
       net_proceeds: directNetProceeds,
-      true_total_cost: item.true_total_cost
+      true_total_cost,
+      days_to_sell
     }, item);
 
-    await upsertSale(env, payload.userId, record);
+    const savedSale = await upsertSale(env, payload.userId, record, { explicitNulls: true });
 
     try {
       // Update item actual_sell_price, date_sold, platform & days_on_market
@@ -181,11 +239,14 @@ export async function onRequestPut(context) {
     }
 
     const saleEditOpId = createOperationId('sale');
+    const idempotencyKey = extractIdempotencyKey(request, body);
     const saleChanges = diffSnapshotsForAudit(existing, record, [
-      'sale_date', 'platform', 'buyer_handle', 'gross_sale_price',
-      'buyer_shipping_paid', 'actual_shipping_cost', 'platform_fee_pct',
-      'platform_flat_fee', 'platform_fees_amt', 'promoted_listing_fee',
-      'net_proceeds', 'net_profit', 'roi_pct'
+      'sale_date', 'platform', 'buyer_handle', 'ebay_order_id',
+      'ebay_order_id_legacy', 'ebay_order_id_source', 'fee_reconciled_at',
+      'gross_sale_price', 'buyer_shipping_paid', 'actual_shipping_cost',
+      'platform_fee_pct', 'platform_flat_fee', 'platform_fees_amt',
+      'promoted_listing_fee', 'true_total_cost', 'net_proceeds',
+      'net_profit', 'roi_pct', 'days_to_sell'
     ]);
     await writeSyncAuditSafe(env, {
       operation_id: saleEditOpId,
@@ -196,13 +257,19 @@ export async function onRequestPut(context) {
       operation: SYNC_OPERATIONS.SALE_UPDATE,
       direction: 'local_only',
       route: 'PUT /api/sales/:id',
+      idempotency_key: idempotencyKey,
       changes: saleChanges,
       result: saleChanges.length > 0 ? 'applied' : 'no_changes',
       reversible: false,
       irreversible_reason: 'Sale ledger edits are audited; edit directly to make corrections.'
     });
 
-    return ok({ success: true, operation_id: saleEditOpId, message: 'Sale updated successfully' });
+    return ok({
+      success: true,
+      operation_id: saleEditOpId,
+      sale: savedSale,
+      message: 'Sale updated successfully'
+    });
   });
 }
 
@@ -216,7 +283,67 @@ export async function onRequestDelete(context) {
     const id = getSaleId(url);
     if (!id) return err('Sale ID required', 400);
 
-    const body = await request.json().catch(() => ({}));
+    const body = await request.json().catch(() => ({})) || {};
+    const actor = resolveActor(request);
+    const idempotencyKey = extractIdempotencyKey(request, body);
+    const existing = await env.DB.prepare(
+      'SELECT * FROM auction_sales WHERE id = ? AND user_id = ?'
+    ).bind(id, payload.userId).first();
+
+    if (!existing) return err('Sale not found', 404);
+
+    const stateHash = await sha256Hex({
+      sale_id: id,
+      item_id: existing.item_id,
+      gross_sale_price: existing.gross_sale_price ?? null
+    });
+
+    if (body.dry_run === true) {
+      const previewToken = await createPreviewToken(env, {
+        item_id: id,
+        user_id: payload.userId,
+        actor,
+        direction: 'local_only',
+        operation: SYNC_OPERATIONS.SALE_DELETE,
+        payload_hash: stateHash,
+        selected_fields: ['delete'],
+        outpost_hash: stateHash,
+        ebay_hash: ''
+      });
+      return ok({
+        success: true,
+        dry_run: true,
+        sale_id: id,
+        item_id: existing.item_id,
+        gross_sale_price: existing.gross_sale_price,
+        preview_token: previewToken
+      });
+    }
+
+    const hasConfirm = body.confirm === true || url.searchParams.get('confirm') === 'true';
+    const previewToken = String(body.preview_token || url.searchParams.get('preview_token') || '').trim();
+    if (!hasConfirm) {
+      if (!previewToken) {
+        return err('Destructive delete requires confirm: true or a valid preview_token.', 400, {
+          code: 'CONFIRMATION_REQUIRED'
+        });
+      }
+      const verified = await verifyPreviewToken(env, previewToken, {
+        user_id: payload.userId,
+        item_id: id,
+        actor,
+        operation: SYNC_OPERATIONS.SALE_DELETE,
+        payload_hash: stateHash,
+        selected_fields: ['delete'],
+        outpost_hash: stateHash
+      });
+      if (!verified.ok) {
+        return err(verified.error, verified.code === 'PREVIEW_TOKEN_MISSING' ? 400 : 409, {
+          code: verified.code
+        });
+      }
+    }
+
     const mode = String(url.searchParams.get('mode') || body.mode || 'cancel').trim().toLowerCase();
     const isReturnMode = mode === 'return';
     const rawTargetStatus = String(url.searchParams.get('target_status') || body.target_status || 'Returned').trim();
@@ -231,12 +358,6 @@ export async function onRequestDelete(context) {
       }
       shippingLoss = Math.round(parsedLoss * 100) / 100;
     }
-
-    const existing = await env.DB.prepare(
-      'SELECT id, item_id FROM auction_sales WHERE id = ? AND user_id = ?'
-    ).bind(id, payload.userId).first();
-
-    if (!existing) return err('Sale not found', 404);
 
     // Delete linked fee reconciliations, delete sale, and revert/return item status atomically
     const deleteReconStmt = env.DB.prepare(
@@ -310,12 +431,15 @@ export async function onRequestDelete(context) {
       phase: 'single',
       user_id: payload.userId,
       item: delItemMeta || { id: existing.item_id },
-      actor: resolveActor(request),
+      actor,
       operation: SYNC_OPERATIONS.SALE_DELETE,
       direction: 'local_only',
       route: 'DELETE /api/sales/:id',
+      preview_token: previewToken || null,
+      idempotency_key: idempotencyKey,
       changes: [
         { field: 'sale_id', before: id, after: null },
+        { field: 'gross_sale_price', before: existing.gross_sale_price ?? null, after: null },
         { field: 'status', before: delItemMeta?.status || 'Sold', after: isReturnMode ? targetStatus : 'Listed/Available' },
         ...(isReturnMode && shippingLoss > 0 ? [{ field: 'shipping_loss', before: 0, after: shippingLoss }] : [])
       ],

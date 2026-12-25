@@ -168,7 +168,7 @@ describe('Phase 3: Cost Basis, Supplies, Cross-Platform Listings, Attribution & 
     assert.equal(filteredBody.sales.length, 1);
 
     const retRes = await saleDelete({
-      request: new Request(`https://techtrekgt.com/outpost/api/sales/${saleBody.sale.id}?mode=return&target_status=Returned&shipping_loss=8.50`, {
+      request: new Request(`https://techtrekgt.com/outpost/api/sales/${saleBody.sale.id}?mode=return&target_status=Returned&shipping_loss=8.50&confirm=true`, {
         method: 'DELETE',
         headers: { Cookie: cookie }
       }),

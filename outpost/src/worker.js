@@ -12,11 +12,11 @@ import { getAllTokensFromRequest }               from '../functions/utils/auth.j
 import { resolveIntegrationUserId }              from '../functions/utils/apiIntegrations.js';
 import { onRequestGet as invoicesListHandler, onRequestPost as invoicesCreateHandler } from '../functions/api/invoices/index.js';
 import { onRequestGet as invoiceGetHandler, onRequestPut as invoicePutHandler, onRequestDelete as invoiceDeleteHandler } from '../functions/api/invoices/[id].js';
-import { onRequestGet as itemsListHandler } from '../functions/api/items/index.js';
+import { onRequestGet as itemsListHandler, onRequestPost as itemsCreateHandler } from '../functions/api/items/index.js';
 import { onRequestGet as itemsEnrichedHandler } from '../functions/api/items/enriched.js';
 import { onRequestPost as itemsAutoSkuHandler } from '../functions/api/items/auto-sku.js';
 import { onRequestGet as itemImagePreviewHandler, onRequestPost as itemImagePreviewPostHandler } from '../functions/api/items/image-preview.js';
-import { onRequestGet as itemGetHandler, onRequestPut as itemPutHandler, onRequestDelete as itemDeleteHandler } from '../functions/api/items/[id].js';
+import { onRequestGet as itemGetHandler, onRequestPut as itemPutHandler, onRequestDelete as itemDeleteHandler, onRequestDuplicate as itemDuplicateHandler } from '../functions/api/items/[id].js';
 import { onRequestGet as itemHistoryHandler } from '../functions/api/items/[id]/history.js';
 import {
   onRequestSummaryGet as photosSummaryHandler,
@@ -68,6 +68,7 @@ import { onRequestGet as ebayAccountPoliciesHandler } from '../functions/api/eba
 import { onRequestPost as ebayCreateListingHandler } from '../functions/api/ebay/create-listing.js';
 import { onRequestPost as ebayMigrateListingsHandler } from '../functions/api/ebay/migrate-listings.js';
 import { onRequestPost as ebayMigrateItemHandler } from '../functions/api/ebay/migrate-item.js';
+import { onRequestPost as ebayRelistItemHandler } from '../functions/api/ebay/relist-item.js';
 import { onRequestPost as reviseItemHandler } from '../functions/api/ebay/revise-item.js';
 import { onRequestPost as ebayReconcileHandler } from '../functions/api/ebay/reconcile.js';
 import {
@@ -123,6 +124,7 @@ import { onRequestGet as vinescoutInventoryExportHandler } from '../functions/ap
 import { onRequestGet as vinescoutCatalogHandler } from '../functions/api/sync/vinescout-catalog.js';
 import { onRequestPost as vinescoutCatalogPostHandler } from '../functions/api/sync/vinescout-catalog.js';
 import { onRequestGet as syncSettingsGetHandler, onRequestPut as syncSettingsPutHandler } from '../functions/api/sync/settings.js';
+import { onRequestPost as syncAllHandler, executeSyncAllPipeline } from '../functions/api/sync/all.js';
 import { onRequestGet as integrationsListHandler, onRequestPost as integrationsCreateHandler } from '../functions/api/integrations/index.js';
 import { onRequestPost as integrationRevokeHandler, onRequestDelete as integrationDeleteHandler } from '../functions/api/integrations/[id].js';
 import { onRequestPost as generateEbayDetailsHandler } from '../functions/api/ai/generate-ebay-details.js';
@@ -299,7 +301,9 @@ export const ROUTES = [
   { method: 'POST',   pattern: '/api/items/reprice-apply',      handler: repriceApplyHandler,       auth: 'session' },
   { method: 'POST',   pattern: '/api/items/bulk-update',        handler: itemsBulkUpdateHandler,    auth: 'session' },
   { method: 'GET',    pattern: '/api/items',                  handler: itemsListHandler,            auth: 'session' },
+  { method: 'POST',   pattern: '/api/items',                  handler: itemsCreateHandler,          auth: 'session' },
   { method: 'GET',    pattern: '/api/items/:id/history',      handler: itemHistoryHandler,          auth: 'session' },
+  { method: 'POST',   pattern: '/api/items/:id/duplicate',    handler: itemDuplicateHandler,        auth: 'session' },
   { method: 'POST',   pattern: '/api/items/:id/photo-verify', handler: itemPhotoVerifyHandler,      auth: 'session' },
   { method: 'PUT',    pattern: '/api/items/:id/photo-review', handler: itemPhotoReviewHandler,      auth: 'session' },
   { method: 'GET',    pattern: '/api/items/:id',              handler: itemGetHandler,              auth: 'session' },
@@ -386,6 +390,7 @@ export const ROUTES = [
   { method: 'POST',   pattern: '/api/ebay/reconcile-runs/dismiss', handler: ebayReconcileDismissHandler, auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/migrate-listings',  handler: ebayMigrateListingsHandler, auth: 'session' },
   { method: 'POST',   pattern: '/api/items/:id/ebay/migrate',  handler: ebayMigrateItemHandler,     auth: 'session' },
+  { method: 'POST',   pattern: '/api/items/:id/ebay/relist',   handler: ebayRelistItemHandler,      auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/sync-item',         handler: ebaySyncItemHandler,       auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/sync-all',          handler: ebaySyncAllHandler,        auth: 'session' },
   { method: 'GET',    pattern: '/api/ebay/match-sold-vinescout', handler: matchSoldVinescoutGetHandler, auth: 'session' },
@@ -404,6 +409,7 @@ export const ROUTES = [
   { method: 'POST',   pattern: '/api/sync/vinescout-catalog', handler: vinescoutCatalogPostHandler, auth: 'session' },
   { method: 'GET',    pattern: '/api/sync/settings',          handler: syncSettingsGetHandler,    auth: 'session' },
   { method: 'PUT',    pattern: '/api/sync/settings',          handler: syncSettingsPutHandler,    auth: 'session' },
+  { method: 'POST',   pattern: '/api/sync/all',               handler: syncAllHandler,            auth: 'session' },
   { method: 'GET',    pattern: '/api/sync/audit',             handler: syncAuditGetHandler,       auth: 'session' },
   { method: 'POST',   pattern: '/api/sync/item',              handler: amazonImportHandler,       auth: 'bearer_or_secret' },
 
@@ -684,7 +690,7 @@ function resolveMuseUser(env) {
         headers: { 'Content-Type': 'application/json' }
       });
     }
-    if (user.status === 'Suspended') {
+    if (String(user.status || '').toLowerCase() === 'suspended') {
       return new Response(JSON.stringify({ error: 'Forbidden: Muse owner account is suspended' }), {
         status: 403,
         headers: { 'Content-Type': 'application/json' }
@@ -714,7 +720,7 @@ export function isScheduledPullDue(row, nowMs = Date.now(), graceMs = SCHEDULED_
   return (nowMs - lastSyncMs) >= (intervalM * 60 * 1000 - graceMs);
 }
 
-export async function runScheduledPullCron(env, now = new Date(), pullFn = executeEbayPull) {
+export async function runScheduledPullCron(env, now = new Date(), pullFn = executeSyncAllPipeline) {
   if (!env?.DB) return { executed: false, reason: 'no_db' };
   const nowMs = now instanceof Date ? now.getTime() : Number(now);
 
@@ -838,7 +844,12 @@ export default {
     context.isVersionedPath = norm.isVersioned;
 
     if (request.method === 'OPTIONS') {
-      return addSecurityHeaders(new Response(null, { status: 204 }), isLocalhost, requestOrigin, nonce);
+      const optHeaders = new Headers();
+      if (isApiRequest) {
+        optHeaders.set('X-Outpost-Api-Version', norm.unsupportedVersion || norm.apiVersion || '1');
+        if (!norm.isVersioned) optHeaders.set('X-Outpost-Api-Alias', 'legacy');
+      }
+      return addSecurityHeaders(new Response(null, { status: 204, headers: optHeaders }), isLocalhost, requestOrigin, nonce);
     }
 
     // Redirect non-canonical case (/Outpost, /OUTPOST, /auction) to lowercase /outpost for non-API routes (HTTP 308 preserves method)
@@ -1125,7 +1136,7 @@ export default {
     if (!env?.DB) return;
 
     const cronExpr = String(controller?.cron || '').trim();
-    const pullFn = deps.executeEbayPull || executeEbayPull;
+    const pullFn = deps.executeSyncAllPipeline || deps.executeEbayPull || executeSyncAllPipeline;
     const attentionFn = deps.runAttentionDetection || runAttentionDetection;
 
     let job;

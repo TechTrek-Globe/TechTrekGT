@@ -13,6 +13,7 @@ import { fetchCanonicalInventorySnapshots } from '../api/ebay/tokenHelper.js';
 import { getEbayAnalyticsQuota } from '../api/ebay/analytics.js';
 import { SYNC_OPERATIONS, resolveItemEffectiveFloor } from './syncModel.js';
 import { buildAuditStatement, createOperationId } from './syncAudit.js';
+import { stampPipelineFreshness } from './syncLogger.js';
 import { normalizeAuthenticatorForSnapshot, normalizeListingStatusForSnapshot } from './syncSnapshot.js';
 import { parseAttributesObject, buildEbayComparableState } from './syncPreview.js';
 import { toIsoUtc, parseUtcDate } from '../../src/utils/dateFormat.js';
@@ -658,6 +659,7 @@ export function evaluateAttentionRules({
 
     // Outpost Listed with ebay_listing_id absent from live canonical eBay fetch
     for (const it of listedItems) {
+      if (it.bundle_parent_id) continue;
       const lid = String(it.ebay_listing_id || '').trim();
       if (!lid) continue;
       if (!liveActiveByListingId.has(lid)) {
@@ -782,7 +784,15 @@ export function evaluateAttentionRules({
       const diffObj = safeJsonParse(ri.diff_json, {});
       const fields = Array.isArray(diffObj.three_way_fields) ? diffObj.three_way_fields : (Array.isArray(diffObj.fields) ? diffObj.fields : []);
       const certField = fields.find(f => f.field === 'cert_number' && f.outcome && f.outcome !== 'no_changes');
-      const authField = fields.find(f => f.field === 'authenticator' && f.outcome && f.outcome !== 'no_changes');
+      const authFieldRaw = fields.find(f => f.field === 'authenticator' && f.outcome && f.outcome !== 'no_changes');
+      let authField = null;
+      if (authFieldRaw) {
+        const opAuthNorm = (normalizeAuthenticatorForSnapshot(authFieldRaw.outpost_value) || '').toLowerCase();
+        const ebAuthNorm = (normalizeAuthenticatorForSnapshot(authFieldRaw.ebay_value) || '').toLowerCase();
+        if (opAuthNorm && ebAuthNorm && opAuthNorm !== ebAuthNorm) {
+          authField = authFieldRaw;
+        }
+      }
       if (certField || authField) {
         pushFinding({
           rule: ATTENTION_RULES.CERT_OR_AUTH_RECONCILE_MISMATCH,
@@ -1005,6 +1015,7 @@ export function evaluateAttentionRules({
     evaluatedRules.add(ATTENTION_RULES.LISTED_WITHOUT_EBAY_ID);
 
     for (const it of listedItems) {
+      if (it.bundle_parent_id) continue;
       const lid = String(it.ebay_listing_id || '').trim();
       const offerId = String(it.ebay_offer_id || '').trim();
       const invSku = String(it.ebay_inventory_sku || '').trim();
@@ -1184,7 +1195,7 @@ export function evaluateAttentionRules({
         });
       }
 
-      if (!String(attrs.ebay_title || '').trim()) {
+      if (!it.bundle_parent_id && !String(attrs.ebay_title || '').trim()) {
         missingEbayTitleRows.push({
           item_id: it.id,
           sku: it.sku || null,
@@ -1678,6 +1689,12 @@ export function evaluateAttentionRules({
           });
         }
       } else if (!s.fee_reconciled_at && s.sale_date && daysSince(s.sale_date, nowMs) >= 7) {
+        const hasLinkedOrder = Boolean(String(s.ebay_order_id || '').trim());
+        const hasRecordedFees = Number(s.platform_fees_amt || 0) > 0;
+        if (hasLinkedOrder && hasRecordedFees) {
+          // Linked order already has recorded platform fees and no mismatch row in ebay_fee_reconciliations.
+          continue;
+        }
         pushFinding({
           rule: ATTENTION_RULES.SALE_FEE_DISCREPANCY,
           severity: 'warning',
@@ -2883,6 +2900,8 @@ export async function runAttentionDetection(env, userId, options = {}) {
     errors,
     subrequest_count: subrequestCount
   };
+
+  await stampPipelineFreshness(env, userId, 'attention', errors.length > 0 ? 'partial' : 'success').catch(() => {});
 
   // Future notification hook (no-op in v1)
   await onAttentionRunCompleted({

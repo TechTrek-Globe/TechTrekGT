@@ -532,9 +532,17 @@ CREATE TABLE IF NOT EXISTS outpost_sync_settings (
   ebay_sync_interval_m   INTEGER NOT NULL DEFAULT 30,
   vscout_auto_sync       INTEGER NOT NULL DEFAULT 0,
   vscout_sync_interval_m INTEGER NOT NULL DEFAULT 60,
-  last_ebay_sync_at      TEXT,
-  last_vscout_sync_at    TEXT,
-  updated_at             TEXT NOT NULL DEFAULT (datetime('now')),
+  last_ebay_sync_at            TEXT,
+  last_vscout_sync_at          TEXT,
+  last_operations_sync_at      TEXT,
+  last_operations_sync_status  TEXT,
+  last_reconcile_at            TEXT,
+  last_reconcile_status        TEXT,
+  last_attention_run_at        TEXT,
+  last_attention_run_status    TEXT,
+  last_sync_all_at             TEXT,
+  last_sync_all_status         TEXT,
+  updated_at                   TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_sync_settings_user ON outpost_sync_settings(user_id);

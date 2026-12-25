@@ -20,6 +20,8 @@ import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { resolveActor } from '../../utils/syncAudit.js';
 import {
   pullEbayOperations,
+  backfillHistoricalOrders,
+  getOldestCachedOrderDate,
   getOperationsSummary,
   listOperationsOrders,
   listOperationsCases,
@@ -32,6 +34,8 @@ import {
   createOffer,
   updateOffer
 } from '../../utils/ebayOperations.js';
+
+const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export async function onRequestSummary({ request, env }) {
   return withAuth(async () => {
@@ -52,6 +56,8 @@ export async function onRequestPull({ request, env }) {
       const result = await pullEbayOperations(env, auth.userId, {
         actor,
         sinceDays: body.since_days,
+        from: body.from,
+        to: body.to,
         probePostOrder: body.probe_post_order !== false
       });
       return ok(result);
@@ -67,12 +73,53 @@ export async function onRequestOrders({ request, env }) {
     const auth = await requireAuth(request, env);
     if (!env.DB) return err('Database not available', 500);
     const url = new URL(request.url);
+    const fromParam = (url.searchParams.get('from') || '').trim();
+    const toParam = (url.searchParams.get('to') || '').trim();
+    const refreshParam = (url.searchParams.get('refresh') || '').toLowerCase();
+    const backfillParam = (url.searchParams.get('backfill') || '').toLowerCase();
+    const forceBackfill = refreshParam === 'true' || refreshParam === '1' || backfillParam === 'true' || backfillParam === '1';
+    const hasValidFrom = ISO_DATE_ONLY_RE.test(fromParam);
+
+    let backfillRan = false;
+    let backfilledCount = 0;
+    let backfillError = null;
+
+    if (forceBackfill || hasValidFrom) {
+      const oldest = await getOldestCachedOrderDate(env.DB, auth.userId);
+      const fromPredatesCache = hasValidFrom && (oldest.count === 0 || !oldest.oldest_date || fromParam < oldest.oldest_date);
+      if (forceBackfill || fromPredatesCache) {
+        const defaultFrom = new Date(Date.now() - 180 * 86400000).toISOString().slice(0, 10);
+        const backfillFrom = hasValidFrom ? fromParam : defaultFrom;
+        try {
+          const bf = await backfillHistoricalOrders(env, auth.userId, {
+            from: backfillFrom,
+            to: ISO_DATE_ONLY_RE.test(toParam) ? toParam : '',
+            maxPages: 6
+          });
+          backfillRan = true;
+          backfilledCount = bf.backfilled_count;
+        } catch (e) {
+          backfillRan = false;
+          backfillError = e?.message || 'Historical orders backfill failed';
+        }
+      }
+    }
+
     const data = await listOperationsOrders(env.DB, auth.userId, {
       status: url.searchParams.get('status') || 'all',
       q: url.searchParams.get('q') || '',
-      limit: url.searchParams.get('limit') || '100'
+      from: fromParam,
+      to: toParam,
+      page: url.searchParams.get('page') || '1',
+      offset: url.searchParams.get('offset') ?? '',
+      limit: url.searchParams.get('limit') || '50'
     });
-    return ok(data);
+    return ok({
+      ...data,
+      backfill_ran: backfillRan,
+      backfilled_count: backfilledCount,
+      ...(backfillError ? { backfill_error: backfillError } : {})
+    });
   });
 }
 
@@ -83,7 +130,13 @@ export async function onRequestCases({ request, env }) {
     const url = new URL(request.url);
     const data = await listOperationsCases(env.DB, auth.userId, {
       status: url.searchParams.get('status') || 'all',
-      type: url.searchParams.get('type') || 'all'
+      type: url.searchParams.get('type') || 'all',
+      q: url.searchParams.get('q') || '',
+      from: url.searchParams.get('from') || '',
+      to: url.searchParams.get('to') || '',
+      page: url.searchParams.get('page') || '1',
+      offset: url.searchParams.get('offset') ?? '',
+      limit: url.searchParams.get('limit') || '50'
     });
     return ok(data);
   });

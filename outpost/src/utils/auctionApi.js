@@ -141,7 +141,7 @@ export const updateItem = (id, body) =>
   });
 
 export const deleteItem = (id) =>
-  apiFetch(`/api/items/${id}`, { method: 'DELETE' });
+  apiFetch(`/api/items/${id}?confirm=true`, { method: 'DELETE' });
 
 
 // --- Sales ---
@@ -171,6 +171,7 @@ export const updateSale = (id, body) =>
 
 export const deleteSale = (id, options = {}) => {
   const params = new URLSearchParams();
+  params.set('confirm', 'true');
   if (options.mode) params.set('mode', options.mode);
   if (options.target_status) params.set('target_status', options.target_status);
   if (options.shipping_loss != null) params.set('shipping_loss', String(options.shipping_loss));
@@ -520,6 +521,14 @@ export const generateAiPlatformListingApi = (payload) =>
     headers: JSON_HEADERS,
     timeoutMs: 30000,
     body: JSON.stringify({ ...payload, mode: 'platform_listing' })
+  });
+
+export const syncAllPipelines = (options = {}) =>
+  apiFetch('/api/v1/sync/all', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 60000,
+    body: JSON.stringify(options)
   });
 
 export const interpretListingPhotosApi = (images, context = {}, options = {}) =>
@@ -981,6 +990,28 @@ export const executeMigrateEbayListing = (itemId, previewToken) =>
     headers: JSON_HEADERS,
     timeoutMs: 30000,
     body: JSON.stringify({ mode: 'execute', preview_token: previewToken })
+  });
+
+// --- Single-Listing Inventory API Relist (Preview-First) ---
+export const previewRelistEbayItem = (itemId, options = {}) =>
+  apiFetch(`/api/v1/items/${encodeURIComponent(itemId)}/ebay/relist`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 30000,
+    body: JSON.stringify({ mode: 'preview', dry_run: true, ...options })
+  });
+
+export const executeRelistEbayItem = (itemId, previewToken, idempotencyKey, options = {}) =>
+  apiFetch(`/api/v1/items/${encodeURIComponent(itemId)}/ebay/relist`, {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 30000,
+    body: JSON.stringify({
+      mode: 'execute',
+      preview_token: previewToken,
+      ...(idempotencyKey ? { idempotency_key: idempotencyKey } : {}),
+      ...options
+    })
   });
 
 // --- Webhooks Status (Read-Only, Rec #7) ---

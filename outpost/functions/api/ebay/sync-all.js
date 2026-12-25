@@ -90,8 +90,10 @@ export async function executeEbayPull(env, userId, options = {}) {
   const isAutoPoll = options.isAutoPoll !== false;
   const actor = options.actor || (isAutoPoll ? 'system_job' : 'user');
   const forceAnalytics = Boolean(options.forceAnalytics);
+  const skipPostPullAttention = Boolean(options.skipPostPullAttention);
   const cooldownMs = Number.isFinite(options.cooldownMs) ? options.cooldownMs : 3 * 60 * 1000;
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
+  let subrequestCount = 0;
 
   if (isAutoPoll && cooldownMs > 0) {
     try {
@@ -151,6 +153,7 @@ export async function executeEbayPull(env, userId, options = {}) {
 
   let accessToken;
   try {
+    subrequestCount += 1;
     accessToken = await getEbayUserToken(env, userId);
   } catch (e) {
     console.error('[sync-all] eBay authentication failed:', e);
@@ -191,14 +194,18 @@ export async function executeEbayPull(env, userId, options = {}) {
     liveListings = listingsResult.value?.activeListings || [];
     rawByListingId = listingsResult.value?.rawByListingId || new Map();
     rawBySku = listingsResult.value?.rawBySku || new Map();
+    subrequestCount += Number(listingsResult.value?.stats?.subrequests || 28);
   } else {
+    subrequestCount += 2;
     console.error('[sync-all] Active listings fetch error:', listingsResult.reason);
     fetchErrors.push(`Active listings: ${listingsResult.reason?.message || 'fetch failed'}`);
   }
 
   if (ordersResult.status === 'fulfilled') {
     recentOrders = ordersResult.value || [];
+    subrequestCount += 1;
   } else {
+    subrequestCount += 1;
     console.error('[sync-all] Recent orders fetch error:', ordersResult.reason);
     fetchErrors.push(`Recent orders: ${ordersResult.reason?.message || 'fetch failed'}`);
   }
@@ -572,6 +579,7 @@ export async function executeEbayPull(env, userId, options = {}) {
       return isNaN(ts) || (nowMs - ts > ttlMs);
     });
     if (needsStoreTrafficSync && activeLinkedItems.length > 0) {
+      subrequestCount += 1;
       await ingestListingTraffic(env, userId, null, null, 30);
     }
   } catch (trafficErr) {
@@ -601,26 +609,35 @@ export async function executeEbayPull(env, userId, options = {}) {
   });
 
   // Post-pull lightweight Attention evaluation reusing already-fetched canonical snapshots (0 extra eBay subrequests)
-  try {
-    const preloadedCanonical = listingsResult.status === 'fulfilled' ? listingsResult.value : null;
-    await runAttentionDetection(env, userId, {
-      trigger: 'post_pull',
-      actor,
-      mode: 'post_pull',
-      preloadedCanonical,
-      nowMs
-    });
-  } catch (attErr) {
-    console.warn('[sync-all] post_pull attention detection skipped:', attErr?.message || attErr);
+  const preloadedCanonical = listingsResult.status === 'fulfilled' ? listingsResult.value : null;
+  if (!skipPostPullAttention) {
+    try {
+      await runAttentionDetection(env, userId, {
+        trigger: 'post_pull',
+        actor,
+        mode: 'post_pull',
+        preloadedCanonical,
+        nowMs
+      });
+    } catch (attErr) {
+      console.warn('[sync-all] post_pull attention detection skipped:', attErr?.message || attErr);
+    }
   }
 
   return {
     httpStatus: 200,
+    _pipelineContext: {
+      accessToken,
+      preloadedCanonical,
+      recentOrders,
+      subrequestCount
+    },
     body: {
       success: syncStatus !== 'failed',
       operation: SYNC_OPERATIONS.PULL_FROM_EBAY,
       direction: 'pull',
       status: syncStatus,
+      subrequest_count: subrequestCount,
       message: (conflictCount > 0 || soldRecordedCount > 0)
         ? `Pull from eBay complete: ${updatedCount} updated, ${soldRecordedCount} sale(s) recorded, ${conflictCount} conflict(s) parked for review.`
         : `Pull from eBay complete: ${updatedCount} of ${totalItems} linked items updated.`,

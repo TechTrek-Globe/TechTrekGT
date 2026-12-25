@@ -16,7 +16,8 @@ import {
   enforceMinShippingCost
 } from '../../../functions/utils/constants.js';
 import { MarginHealthBadge } from '../inventory/MarginHealthBadge';
-import { createEbayListingApi, previewMigrateEbayListing, executeMigrateEbayListing } from '../../utils/auctionApi';
+import { createEbayListingApi, previewMigrateEbayListing, executeMigrateEbayListing, previewRelistEbayItem, executeRelistEbayItem } from '../../utils/auctionApi';
+import { getEbayPublishAction } from '../../../functions/utils/syncModel';
 import { formatEbayPublishError } from '../../utils/ebayAspectsForm';
 import { BundleTieCard } from './BundleTieCard';
 import { PlatformListingsCard } from './PlatformListingsCard';
@@ -63,6 +64,11 @@ export function EditTabFinancials({
   const [migratePreview, setMigratePreview] = useState(null);
   const [migrateMsg, setMigrateMsg] = useState(null);
   const migrateTriggerRef = useRef(null);
+  const [relistPreviewLoading, setRelistPreviewLoading] = useState(false);
+  const [relistExecuting, setRelistExecuting] = useState(false);
+  const [relistPreview, setRelistPreview] = useState(null);
+  const [relistMsg, setRelistMsg] = useState(null);
+  const relistTriggerRef = useRef(null);
 
   useEffect(() => {
     if (!migratePreview) return;
@@ -76,6 +82,51 @@ export function EditTabFinancials({
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [migratePreview, migrateExecuting]);
+
+  const handlePreviewRelist = async () => {
+    if (!item?.id) return;
+    setRelistPreviewLoading(true);
+    setRelistMsg(null);
+    try {
+      const preview = await previewRelistEbayItem(item.id);
+      setRelistPreview(preview);
+    } catch (e) {
+      setRelistMsg({ type: 'error', text: e?.message || 'Failed to preview eBay relist.' });
+    } finally {
+      setRelistPreviewLoading(false);
+    }
+  };
+
+  const handleExecuteRelist = async () => {
+    if (!item?.id || !relistPreview?.preview_token) return;
+    setRelistExecuting(true);
+    setRelistMsg(null);
+    try {
+      const idempKey = `ui_relist_${item.id}_${Date.now()}`;
+      const res = await executeRelistEbayItem(item.id, relistPreview.preview_token, idempKey);
+      if (res?.ebay_listing_id) updateField('ebay_listing_id', res.ebay_listing_id);
+      if (res?.ebay_offer_id) updateField('ebay_offer_id', res.ebay_offer_id);
+      if (res?.ebay_inventory_sku) updateField('ebay_inventory_sku', res.ebay_inventory_sku);
+      updateField('status', 'Listed');
+      updateField('listing_status', 'Active');
+      if (res?.quantity != null) updateField('quantity', res.quantity);
+      setRelistPreview(null);
+      setRelistMsg({
+        type: 'success',
+        text: `Relisted on eBay as #${res?.ebay_listing_id} (SKU ${res?.ebay_inventory_sku || form.sku || ''} preserved).`
+      });
+    } catch (e) {
+      setRelistMsg({ type: 'error', text: e?.message || 'Relist failed.' });
+    } finally {
+      setRelistExecuting(false);
+    }
+  };
+
+  const isRelistEligible = !isSold && getEbayPublishAction({
+    ebay_listing_id: form.ebay_listing_id || item?.ebay_listing_id,
+    listing_status: form.listing_status || item?.listing_status,
+    status: form.status || item?.status
+  }).mode === 'republish';
 
   const handlePreviewMigration = async () => {
     if (!item?.id) return;
@@ -800,7 +851,21 @@ export function EditTabFinancials({
                     <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />
                     <span className="text-xs font-bold text-emerald-300">Live eBay Store Listing Connected</span>
                     <span className="text-[10px] text-slate-400 font-mono">({form.status || 'Active'})</span>
-                    {!isSold && !String(form.ebay_offer_id || item?.ebay_offer_id || '').trim() && (
+                    {isRelistEligible && (
+                  <button
+                    ref={relistTriggerRef}
+                    type="button"
+                    disabled={relistPreviewLoading || relistExecuting}
+                    onClick={handlePreviewRelist}
+                    className="px-3 py-1.5 rounded-xl text-xs font-semibold text-amber-200 hover:text-white bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    title="Preview and relist this ended item on eBay via Inventory API"
+                  >
+                    {relistPreviewLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                    <span>{relistPreviewLoading ? 'Checking...' : 'Relist on eBay'}</span>
+                  </button>
+                )}
+
+                {!isSold && !String(form.ebay_offer_id || item?.ebay_offer_id || '').trim() && (
                       <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-amber-500/15 text-amber-200 border border-amber-500/35">
                         Seller Hub (Legacy)
                       </span>
@@ -827,6 +892,20 @@ export function EditTabFinancials({
               </div>
 
               <div className="flex items-center gap-2 flex-wrap flex-shrink-0">
+                {isRelistEligible && (
+                  <button
+                    ref={relistTriggerRef}
+                    type="button"
+                    disabled={relistPreviewLoading || relistExecuting}
+                    onClick={handlePreviewRelist}
+                    className="px-3 py-1.5 rounded-xl text-xs font-semibold text-amber-200 hover:text-white bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                    title="Preview and relist this ended item on eBay via Inventory API"
+                  >
+                    {relistPreviewLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+                    <span>{relistPreviewLoading ? 'Checking...' : 'Relist on eBay'}</span>
+                  </button>
+                )}
+
                 {!isSold && !String(form.ebay_offer_id || item?.ebay_offer_id || '').trim() && (
                   <button
                     ref={migrateTriggerRef}
@@ -873,6 +952,81 @@ export function EditTabFinancials({
                 </button>
               </div>
             </div>
+
+            {relistMsg && (
+              <div
+                role="status"
+                className={`p-2.5 rounded-lg border text-xs flex items-start justify-between gap-2 ${
+                  relistMsg.type === 'success'
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                    : 'bg-rose-500/10 border-rose-500/30 text-rose-200'
+                }`}
+              >
+                <span className="break-words">{relistMsg.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setRelistMsg(null)}
+                  className="text-slate-400 hover:text-white flex-shrink-0 cursor-pointer"
+                  aria-label="Dismiss relist message"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {relistPreview && (
+              <div className="p-3 rounded-xl bg-slate-900/90 border border-amber-500/40 space-y-2.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="space-y-0.5">
+                    <div className="text-xs font-bold text-amber-200 flex items-center gap-1.5">
+                      <RefreshCw className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+                      <span>Confirm eBay Inventory API Relist</span>
+                    </div>
+                    <p className="text-[11px] text-slate-300">
+                      Old Listing <span className="font-mono text-white">#{relistPreview.old_ebay_listing_id || 'none'}</span>
+                      {' | '}SKU <span className="font-mono text-amber-300">{relistPreview.ebay_inventory_sku || relistPreview.sku}</span>
+                      {' | '}Offer <span className="font-mono text-slate-200">{relistPreview.ebay_offer_id}</span>
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={relistExecuting}
+                    onClick={() => {
+                      setRelistPreview(null);
+                      setTimeout(() => relistTriggerRef.current?.focus?.(), 10);
+                    }}
+                    className="text-slate-400 hover:text-white cursor-pointer"
+                    aria-label="Close relist preview"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                {relistPreview.planned_quantity_bump && (
+                  <p className="text-[11px] text-amber-300">
+                    Quantity will bump from 0 to {relistPreview.planned_quantity} before publishing.
+                  </p>
+                )}
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={relistExecuting}
+                    onClick={() => setRelistPreview(null)}
+                    className="px-3 py-1.5 rounded-lg text-xs text-slate-300 hover:text-white bg-slate-800 hover:bg-slate-700 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={relistExecuting}
+                    onClick={handleExecuteRelist}
+                    className="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-950 bg-amber-400 hover:bg-amber-300 flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+                  >
+                    {relistExecuting ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
+                    <span>{relistExecuting ? 'Relisting...' : 'Confirm Relist'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             {migrateMsg && (
               <div

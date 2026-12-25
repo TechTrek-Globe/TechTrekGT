@@ -1,5 +1,5 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
-import { ensureSyncHistoryTable } from '../../utils/syncLogger.js';
+import { ensureSyncHistoryTable, readPipelineFreshness } from '../../utils/syncLogger.js';
 import { getListedCountsBreakdown } from '../ebay/reconcile-inventory.js';
 
 const DEFAULTS = {
@@ -51,7 +51,8 @@ export async function onRequestGet(context) {
     } : { ...DEFAULTS };
 
     const listedCounts = await getListedCountsBreakdown(env.DB, userId).catch(() => null);
-    return ok({ settings, sync_history: historyRows.results || [], listed_counts: listedCounts });
+    const freshness = await readPipelineFreshness(env.DB, userId).catch(() => null);
+    return ok({ settings, sync_history: historyRows.results || [], listed_counts: listedCounts, freshness });
   });
 }
 

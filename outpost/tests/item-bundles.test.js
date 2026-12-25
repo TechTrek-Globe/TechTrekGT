@@ -134,7 +134,7 @@ describe('Non-Destructive Item Bundling (bundle_parent_id)', () => {
     assert.equal(childSold.status, 'Sold');
     assert.equal(childSold.actual_sell_price, 0);
 
-    const delReq = new Request(`https://techtrekgt.com/outpost/api/sales/${saleBody.sale.id}`, {
+    const delReq = new Request(`https://techtrekgt.com/outpost/api/sales/${saleBody.sale.id}?confirm=true`, {
       method: 'DELETE',
       headers: { Cookie: cookie }
     });

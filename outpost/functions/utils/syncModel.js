@@ -50,7 +50,12 @@ export const SYNC_OPERATIONS = Object.freeze({
   PHOTO_REVIEW_UPDATED: 'photo_review_updated',
   FACEBOOK_CHANNEL_UPDATED: 'facebook_channel_updated',
   FACEBOOK_CHANNEL_RENEWED: 'facebook_channel_renewed',
-  FACEBOOK_CHANNEL_REMOVED: 'facebook_channel_removed'
+  FACEBOOK_CHANNEL_REMOVED: 'facebook_channel_removed',
+  ITEM_CREATE: 'item_create',
+  ITEM_DELETE: 'item_delete',
+  ITEM_DUPLICATE: 'item_duplicate',
+  RELIST_ON_EBAY: 'relist_on_ebay',
+  SYNC_ALL: 'sync_all'
 });
 
 export const OPERATION_LABELS = Object.freeze({
@@ -92,7 +97,12 @@ export const OPERATION_LABELS = Object.freeze({
   [SYNC_OPERATIONS.PHOTO_REVIEW_UPDATED]: 'Photo visual review updated',
   [SYNC_OPERATIONS.FACEBOOK_CHANNEL_UPDATED]: 'Facebook channel updated',
   [SYNC_OPERATIONS.FACEBOOK_CHANNEL_RENEWED]: 'Facebook listing marked renewed',
-  [SYNC_OPERATIONS.FACEBOOK_CHANNEL_REMOVED]: 'Facebook channel removed'
+  [SYNC_OPERATIONS.FACEBOOK_CHANNEL_REMOVED]: 'Facebook channel removed',
+  [SYNC_OPERATIONS.ITEM_CREATE]: 'Item created',
+  [SYNC_OPERATIONS.ITEM_DELETE]: 'Item deleted',
+  [SYNC_OPERATIONS.ITEM_DUPLICATE]: 'Item duplicated',
+  [SYNC_OPERATIONS.RELIST_ON_EBAY]: 'Relist on eBay',
+  [SYNC_OPERATIONS.SYNC_ALL]: 'Sync all pipelines'
 });
 
 export const DIRECTION_LABELS = Object.freeze({

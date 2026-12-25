@@ -102,21 +102,70 @@ export function normalizeAuthenticatorForSnapshot(raw) {
   const s = String(raw).replace(/\s+/g, ' ').trim();
   if (!s) return null;
   const lower = s.toLowerCase();
-  if (lower === 'jsa' || lower === 'james spence' || lower === 'james spence (jsa)' || lower === 'james spence authentication' || lower === 'james spence authentication (jsa)') {
+  if (
+    lower === 'jsa' ||
+    lower === 'james spence' ||
+    lower === 'james spence (jsa)' ||
+    lower === 'james spence authentication' ||
+    lower === 'james spence authentication (jsa)' ||
+    lower === 'jsa - james spence authentication' ||
+    lower === 'jsa authentication'
+  ) {
     return 'JSA';
   }
-  if (lower === 'bas' || lower === 'beckett' || lower === 'beckett authentication' || lower === 'beckett authentication services' || lower === 'beckett authentication services (bas)' || lower === 'beckett witnessed' || lower === 'beckett witnessing') {
+  if (
+    lower === 'bas' ||
+    lower === 'bgs' ||
+    lower === 'bvg' ||
+    lower === 'beckett' ||
+    lower === 'beckett (bas)' ||
+    lower === 'beckett authentication' ||
+    lower === 'beckett authentication (bas)' ||
+    lower === 'beckett authentication services' ||
+    lower === 'beckett authentication services (bas)' ||
+    lower === 'beckett witnessed' ||
+    lower === 'beckett witnessing' ||
+    lower === 'beckett grading' ||
+    lower === 'beckett grading services'
+  ) {
     return 'Beckett';
   }
-  if (lower === 'psa' || lower === 'psa/dna' || lower === 'psa dna' || lower === 'psa/dna authentication' || lower === 'psa/dna authentication services') {
+  if (
+    lower === 'psa' ||
+    lower === 'psa/dna' ||
+    lower === 'psa dna' ||
+    lower === 'psa/dna authentication' ||
+    lower === 'psa/dna authentication services' ||
+    lower === 'professional sports' ||
+    lower === 'professional sports (psa)' ||
+    lower === 'professional sports (psa/dna)' ||
+    lower === 'professional sports authenticator' ||
+    lower === 'professional sports authenticator (psa)' ||
+    lower === 'professional sports authenticator (psa/dna)'
+  ) {
     return 'PSA/DNA';
   }
   if (lower === 'fanatics' || lower === 'fanatics authentic') return 'Fanatics';
   if (lower === 'steiner' || lower === 'steiner sports') return 'Steiner';
-  if (lower === 'schwartz' || lower === 'schwartz sports' || lower === 'schwartz sports memorabilia') return 'Schwartz';
+  if (
+    lower === 'schwartz' ||
+    lower === 'schwartz sports' ||
+    lower === 'schwartz sports memorabilia' ||
+    lower === 'schwartz sports authentic' ||
+    lower === 'schwartz sports authentics'
+  ) {
+    return 'Schwartz';
+  }
   if (lower === 'leaf' || lower === 'leaf authentics') return 'Leaf';
   if (lower === 'tristar' || lower === 'tristar productions') return 'TriStar';
-  if (lower === 'cojo') return 'COJO';
+  if (
+    lower === 'cojo' ||
+    lower === 'cojo sports' ||
+    lower === 'cojo sportscards' ||
+    lower === 'cojo memorabilia'
+  ) {
+    return 'COJO';
+  }
   return s;
 }
 

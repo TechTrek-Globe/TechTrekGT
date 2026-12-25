@@ -215,3 +215,181 @@ export async function recordSyncRun(env, userId, {
 
   return { runId };
 }
+
+const PIPELINE_UPSERT_SQL = Object.freeze({
+  operations: `
+    INSERT INTO outpost_sync_settings (
+      user_id, ebay_auto_sync, ebay_sync_interval_m, vscout_auto_sync, vscout_sync_interval_m,
+      last_operations_sync_at, last_operations_sync_status, updated_at
+    ) VALUES (
+      ?,
+      COALESCE((SELECT ebay_auto_sync FROM outpost_sync_settings WHERE user_id = ?), 0),
+      COALESCE((SELECT ebay_sync_interval_m FROM outpost_sync_settings WHERE user_id = ?), 30),
+      COALESCE((SELECT vscout_auto_sync FROM outpost_sync_settings WHERE user_id = ?), 0),
+      COALESCE((SELECT vscout_sync_interval_m FROM outpost_sync_settings WHERE user_id = ?), 60),
+      datetime('now'),
+      ?,
+      datetime('now')
+    )
+    ON CONFLICT(user_id) DO UPDATE SET
+      last_operations_sync_at = datetime('now'),
+      last_operations_sync_status = ?,
+      updated_at = datetime('now')
+  `,
+  reconcile: `
+    INSERT INTO outpost_sync_settings (
+      user_id, ebay_auto_sync, ebay_sync_interval_m, vscout_auto_sync, vscout_sync_interval_m,
+      last_reconcile_at, last_reconcile_status, updated_at
+    ) VALUES (
+      ?,
+      COALESCE((SELECT ebay_auto_sync FROM outpost_sync_settings WHERE user_id = ?), 0),
+      COALESCE((SELECT ebay_sync_interval_m FROM outpost_sync_settings WHERE user_id = ?), 30),
+      COALESCE((SELECT vscout_auto_sync FROM outpost_sync_settings WHERE user_id = ?), 0),
+      COALESCE((SELECT vscout_sync_interval_m FROM outpost_sync_settings WHERE user_id = ?), 60),
+      datetime('now'),
+      ?,
+      datetime('now')
+    )
+    ON CONFLICT(user_id) DO UPDATE SET
+      last_reconcile_at = datetime('now'),
+      last_reconcile_status = ?,
+      updated_at = datetime('now')
+  `,
+  attention: `
+    INSERT INTO outpost_sync_settings (
+      user_id, ebay_auto_sync, ebay_sync_interval_m, vscout_auto_sync, vscout_sync_interval_m,
+      last_attention_run_at, last_attention_run_status, updated_at
+    ) VALUES (
+      ?,
+      COALESCE((SELECT ebay_auto_sync FROM outpost_sync_settings WHERE user_id = ?), 0),
+      COALESCE((SELECT ebay_sync_interval_m FROM outpost_sync_settings WHERE user_id = ?), 30),
+      COALESCE((SELECT vscout_auto_sync FROM outpost_sync_settings WHERE user_id = ?), 0),
+      COALESCE((SELECT vscout_sync_interval_m FROM outpost_sync_settings WHERE user_id = ?), 60),
+      datetime('now'),
+      ?,
+      datetime('now')
+    )
+    ON CONFLICT(user_id) DO UPDATE SET
+      last_attention_run_at = datetime('now'),
+      last_attention_run_status = ?,
+      updated_at = datetime('now')
+  `,
+  sync_all: `
+    INSERT INTO outpost_sync_settings (
+      user_id, ebay_auto_sync, ebay_sync_interval_m, vscout_auto_sync, vscout_sync_interval_m,
+      last_sync_all_at, last_sync_all_status, updated_at
+    ) VALUES (
+      ?,
+      COALESCE((SELECT ebay_auto_sync FROM outpost_sync_settings WHERE user_id = ?), 0),
+      COALESCE((SELECT ebay_sync_interval_m FROM outpost_sync_settings WHERE user_id = ?), 30),
+      COALESCE((SELECT vscout_auto_sync FROM outpost_sync_settings WHERE user_id = ?), 0),
+      COALESCE((SELECT vscout_sync_interval_m FROM outpost_sync_settings WHERE user_id = ?), 60),
+      datetime('now'),
+      ?,
+      datetime('now')
+    )
+    ON CONFLICT(user_id) DO UPDATE SET
+      last_sync_all_at = datetime('now'),
+      last_sync_all_status = ?,
+      updated_at = datetime('now')
+  `
+});
+
+/**
+ * Stamps per-pipeline freshness timestamps on outpost_sync_settings.
+ * NEVER touches last_ebay_sync_at (which is reserved strictly for 100% listing pull success).
+ */
+export async function stampPipelineFreshness(env, userId, pipeline, status = 'success') {
+  if (!env?.DB || !userId) return;
+  const sql = PIPELINE_UPSERT_SQL[pipeline];
+  if (!sql) return;
+  await ensureSyncHistoryTable(env.DB);
+  const cleanStatus = String(status || 'success').slice(0, 40);
+  try {
+    await env.DB.prepare(sql).bind(userId, userId, userId, userId, userId, cleanStatus, cleanStatus).run();
+  } catch (err) {
+    const msg = String(err?.message || '');
+    if (!msg.includes('no such column')) {
+      console.warn(`[syncLogger] stampPipelineFreshness(${pipeline}) failed:`, msg);
+    }
+  }
+}
+
+/**
+ * Reads unified per-pipeline freshness timestamps for dashboard and settings views,
+ * with fallbacks to existing operational tables if Migration 0030 columns are null/absent.
+ */
+export async function readPipelineFreshness(db, userId) {
+  const out = {
+    last_listing_pull_at: null,
+    last_listing_pull_status: null,
+    last_operations_pull_at: null,
+    last_operations_pull_status: null,
+    last_reconcile_at: null,
+    last_reconcile_status: null,
+    last_attention_run_at: null,
+    last_attention_run_status: null,
+    last_sync_all_at: null,
+    last_sync_all_status: null,
+    cron_interval_minutes: 30,
+    server_side_cron: true,
+    ebay_auto_sync: 0
+  };
+  if (!db || !userId) return out;
+
+  try {
+    const row = await db.prepare('SELECT * FROM outpost_sync_settings WHERE user_id = ?').bind(userId).first();
+    if (row) {
+      out.ebay_auto_sync = Number(row.ebay_auto_sync || 0);
+      out.cron_interval_minutes = Math.max(5, Number(row.ebay_sync_interval_m || 30));
+      out.last_listing_pull_at = row.last_ebay_sync_at || null;
+      out.last_listing_pull_status = row.last_ebay_sync_status || null;
+      out.last_operations_pull_at = row.last_operations_sync_at || null;
+      out.last_operations_pull_status = row.last_operations_sync_status || null;
+      out.last_reconcile_at = row.last_reconcile_at || null;
+      out.last_reconcile_status = row.last_reconcile_status || null;
+      out.last_attention_run_at = row.last_attention_run_at || null;
+      out.last_attention_run_status = row.last_attention_run_status || null;
+      out.last_sync_all_at = row.last_sync_all_at || null;
+      out.last_sync_all_status = row.last_sync_all_status || null;
+    }
+  } catch (_) {}
+
+  if (!out.last_operations_pull_at) {
+    try {
+      const snap = await db.prepare(
+        'SELECT synced_at, last_pull_status FROM ebay_funds_snapshots WHERE user_id = ? LIMIT 1'
+      ).bind(userId).first();
+      if (snap?.synced_at) {
+        out.last_operations_pull_at = snap.synced_at;
+        out.last_operations_pull_status = out.last_operations_pull_status || snap.last_pull_status || 'success';
+      }
+    } catch (_) {}
+  }
+
+  if (!out.last_reconcile_at) {
+    try {
+      const rec = await db.prepare(
+        'SELECT completed_at, status FROM sync_reconcile_runs WHERE user_id = ? ORDER BY completed_at DESC LIMIT 1'
+      ).bind(userId).first();
+      if (rec?.completed_at) {
+        out.last_reconcile_at = rec.completed_at;
+        out.last_reconcile_status = out.last_reconcile_status || rec.status || 'reviewed';
+      }
+    } catch (_) {}
+  }
+
+  if (!out.last_attention_run_at) {
+    try {
+      const det = await db.prepare(
+        'SELECT completed_at, status FROM detection_runs WHERE user_id = ? ORDER BY completed_at DESC LIMIT 1'
+      ).bind(userId).first();
+      if (det?.completed_at) {
+        out.last_attention_run_at = det.completed_at;
+        out.last_attention_run_status = out.last_attention_run_status || det.status || 'success';
+      }
+    } catch (_) {}
+  }
+
+  return out;
+}

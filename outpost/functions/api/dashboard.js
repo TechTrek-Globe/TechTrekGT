@@ -1,6 +1,7 @@
 import { requireAuth, withAuth, ok, err } from '../utils/guard.js';
 import { round2 } from '../utils/auction.js';
 import { buildNonVinePnlStatements, formatNonVinePnlSummary } from '../utils/nonVinePnl.js';
+import { readPipelineFreshness } from '../utils/syncLogger.js';
 
 /**
  * GET /api/dashboard
@@ -348,7 +349,10 @@ export async function onRequestGet(context) {
       }
     } catch (_) {}
 
+    const freshness = await readPipelineFreshness(db, userId).catch(() => null);
+
     return ok({
+      freshness,
       channels_summary: channelsSummary,
       inventory: {
         total_items: invStats?.total_items || 0,

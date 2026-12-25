@@ -210,7 +210,7 @@ describe('[AUDIT-001] Backend Data Integrity and Compensating Rollback Audit', (
       VALUES ('recon-del-test', 'sale-del-test', '${testUserId}', '12-34567-89012', 26.50, 30.00, 27.00, 3.00, 70.00, datetime('now'));
     `);
 
-    const req = new Request('https://techtrekgt.com/api/sales/sale-del-test', {
+    const req = new Request('https://techtrekgt.com/api/sales/sale-del-test?confirm=true', {
       method: 'DELETE',
       headers: {
         'Cookie': authCookie

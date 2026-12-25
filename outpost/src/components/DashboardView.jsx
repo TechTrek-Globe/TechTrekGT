@@ -5,7 +5,7 @@ import {
   ShieldCheck, ShoppingBag, Layers, Tag, ArrowRight,
   TrendingDown, Sparkles, Plus, Lock, CheckCircle2
 } from 'lucide-react';
-import { getDashboard, runAttentionDetection, getOperationsSummary, verifyPhotosBatch } from '../utils/auctionApi';
+import { getDashboard, runAttentionDetection, getOperationsSummary, verifyPhotosBatch, syncAllPipelines } from '../utils/auctionApi';
 import { fmtCurrency, fmtPct } from '../utils/formulaPreview';
 import { formatEasternDate, formatEasternDateTime } from '../utils/dateFormat';
 import { MarketAlertsPanel } from './dashboard/MarketAlertsPanel';
@@ -45,6 +45,8 @@ export function DashboardView({ onNavigate }) {
   const [photoBatchMsg, setPhotoBatchMsg] = useState(null);
   const [opsSummary, setOpsSummary] = useState(null);
   const opsReqIdRef = useRef(0);
+  const [syncingAll, setSyncingAll] = useState(false);
+  const [syncAllMsg, setSyncAllMsg] = useState(null);
 
   const loadOpsSummary = useCallback(async () => {
     const reqId = ++opsReqIdRef.current;
@@ -116,6 +118,28 @@ export function DashboardView({ onNavigate }) {
 
   const onTriggerEbaySync = () => {
     setReconcileOpen(true);
+  };
+
+  const handleSyncAll = async () => {
+    setSyncingAll(true);
+    setSyncAllMsg(null);
+    try {
+      const res = await syncAllPipelines();
+      const s = res?.steps || {};
+      setSyncAllMsg({
+        type: res?.status === 'failed' ? 'error' : 'success',
+        text: `Sync All (${res?.status || 'success'}): Listings ${s.listing_pull?.status || 'ok'}, Ops ${s.operations_pull?.status || 'ok'}, Reconcile ${s.reconcile?.status || 'ok'}, Attention ${s.attention?.status || 'ok'} (${res?.total_subrequests ?? 0}/${res?.subrequest_ceiling ?? 50} subrequests).`
+      });
+      await Promise.all([
+        fetchDashboard(),
+        loadOpsSummary(),
+        refreshAttentionSummary?.()
+      ]);
+    } catch (e) {
+      setSyncAllMsg({ type: 'error', text: e?.message || 'Sync All failed.' });
+    } finally {
+      setSyncingAll(false);
+    }
   };
 
   if (loading && !data) {
@@ -220,6 +244,18 @@ export function DashboardView({ onNavigate }) {
             </button>
           )}
 
+          {/* Sync All 4-Step Pipeline */}
+          <button
+            id="dash-sync-all-btn"
+            onClick={handleSyncAll}
+            disabled={syncingAll}
+            className="px-3 py-1.5 rounded-xl text-xs font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 flex items-center gap-1.5 transition-all disabled:opacity-50 cursor-pointer"
+            title="Run Listing Pull, Operations Pull, Reconcile, and Attention Detection in sequence"
+          >
+            <RefreshCw className={`w-3.5 h-3.5 text-amber-400 ${syncingAll ? 'animate-spin' : ''}`} />
+            <span>{syncingAll ? 'Syncing All...' : 'Sync All'}</span>
+          </button>
+
           {/* Reconcile Outpost vs eBay */}
           <button
             onClick={onTriggerEbaySync}
@@ -261,6 +297,63 @@ export function DashboardView({ onNavigate }) {
           {error}
         </div>
       )}
+
+      {syncAllMsg && (
+        <div
+          role="status"
+          className={`p-3 rounded-xl border text-xs flex items-center justify-between gap-2 ${
+            syncAllMsg.type === 'success'
+              ? 'bg-emerald-950/35 border-emerald-500/35 text-emerald-200'
+              : 'bg-rose-950/35 border-rose-500/35 text-rose-200'
+          }`}
+        >
+          <span>{syncAllMsg.text}</span>
+          <button
+            type="button"
+            onClick={() => setSyncAllMsg(null)}
+            className="text-slate-400 hover:text-white text-xs font-semibold cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
+
+      {/* 1a. Pipeline Freshness & Server-Side Cron Strip */}
+      {(() => {
+        const f = data?.freshness || {};
+        const fmtTs = (ts) => (ts ? formatEasternDateTime(ts) : 'Never');
+        return (
+          <div className="rounded-2xl p-3.5 bg-slate-900/60 border border-slate-800 space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-semibold text-slate-200">
+                <Clock className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+                <span>Sync &amp; Pipeline Freshness</span>
+              </div>
+              <span className="text-[11px] text-slate-400">
+                Automated sync runs server-side every {f.cron_interval_minutes || 30} minutes via Cloudflare Worker cron (no login or computer required).
+              </span>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 text-[11px]">
+              <div className="rounded-xl bg-slate-950/60 border border-slate-800/80 px-3 py-2">
+                <div className="text-slate-400 font-semibold">Listing Pull</div>
+                <div className="text-slate-100 font-mono mt-0.5">{fmtTs(f.last_listing_pull_at)}</div>
+              </div>
+              <div className="rounded-xl bg-slate-950/60 border border-slate-800/80 px-3 py-2">
+                <div className="text-slate-400 font-semibold">Operations Pull</div>
+                <div className="text-slate-100 font-mono mt-0.5">{fmtTs(f.last_operations_pull_at)}</div>
+              </div>
+              <div className="rounded-xl bg-slate-950/60 border border-slate-800/80 px-3 py-2">
+                <div className="text-slate-400 font-semibold">Reconcile</div>
+                <div className="text-slate-100 font-mono mt-0.5">{fmtTs(f.last_reconcile_at)}</div>
+              </div>
+              <div className="rounded-xl bg-slate-950/60 border border-slate-800/80 px-3 py-2">
+                <div className="text-slate-400 font-semibold">Attention Detection</div>
+                <div className="text-slate-100 font-mono mt-0.5">{fmtTs(f.last_attention_run_at)}</div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* 1b. Unified Attention Queue Summary */}
       {(() => {

@@ -969,7 +969,7 @@ export function SettingsView() {
                     eBay Scheduled Pull
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Periodically pulls authoritative eBay listing status and flags ended/sold conflicts for review without inventing sales.
+                    Runs server-side every 30 minutes via Cloudflare Worker cron (Listing Pull, Operations Pull, Reconcile, and Attention Detection) with no login or computer required.
                   </p>
                 </div>
                 {/* Toggle */}

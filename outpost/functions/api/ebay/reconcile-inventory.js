@@ -2,6 +2,7 @@ import { requireAuth, withAuth, ok, err, isValidPrefixedId } from '../../utils/g
 import { getEbayUserToken, fetchCanonicalInventorySnapshots, fetchEbayRecentOrders } from './tokenHelper.js';
 import { SYNC_OPERATIONS, checkDuplicateItemConflicts } from '../../utils/syncModel.js';
 import { resolveActor, createOperationId, writeSyncAudit } from '../../utils/syncAudit.js';
+import { stampPipelineFreshness } from '../../utils/syncLogger.js';
 import {
   parseAttributesObject,
   buildOutpostComparableState,
@@ -27,13 +28,13 @@ export async function getListedCountsBreakdown(db, userId) {
   if (!db || !userId) return null;
   const rows = (await db.prepare(`
     SELECT id, sku, item_name, status, listing_status, current_list_price,
-           ebay_listing_id, ebay_offer_id, ebay_inventory_sku
+           ebay_listing_id, ebay_offer_id, ebay_inventory_sku, bundle_parent_id
     FROM auction_items
     WHERE user_id = ? AND status IN ('Listed', 'Available', 'Draft')
     ORDER BY sku ASC
   `).bind(userId).all())?.results || [];
 
-  const listedRows = rows.filter(r => r.status === 'Listed');
+  const listedRows = rows.filter(r => r.status === 'Listed' && !r.bundle_parent_id);
   const withId = listedRows.filter(r => String(r.ebay_listing_id || '').trim() !== '');
   const withoutId = listedRows.filter(r => String(r.ebay_listing_id || '').trim() === '');
   const pushEligible = rows.filter(r => String(r.ebay_listing_id || '').trim() !== '');
@@ -183,58 +184,67 @@ async function loadSnapshotsMap(db, userId) {
  *     or inventory SKU changed) group as `baseline_missing` with an explicit reason.
  *   - Persists the review queue snapshot in sync_reconcile_runs / sync_reconcile_items.
  */
-export async function onRequestPost(context) {
-  const { request, env } = context;
-  return withAuth(async () => {
-    const payload = await requireAuth(request, env);
-    if (!env.DB) return err('Database not available', 500);
-    const actor = resolveActor(request);
+export async function executeReconcileInventory(env, userId, options = {}) {
+  if (!env?.DB) return { httpStatus: 500, body: { error: 'Database not available' } };
+  if (!userId) return { httpStatus: 400, body: { error: 'Missing userId' } };
 
-    const body = await request.json().catch(() => ({}));
-    const itemIdFilter = Array.isArray(body?.item_ids)
-      ? body.item_ids.map(id => String(id || '').trim()).filter(Boolean)
-      : null;
-    // Default to full Sell Inventory item + offer reads so descriptions, aspects, category, and photos compare accurately.
-    const deepCheck = body?.deep !== false;
+  const actor = options.actor || 'jon_ui';
+  const itemIdFilter = Array.isArray(options.itemIdFilter) && options.itemIdFilter.length > 0
+    ? options.itemIdFilter
+    : null;
+  const deepCheck = options.deep !== false;
 
-    let accessToken;
+  let accessToken = options.accessToken || null;
+  let tokenSubreq = 0;
+  if (!accessToken && (!options.preloadedCanonical || !options.preloadedOrders)) {
     try {
-      accessToken = await getEbayUserToken(env, payload.userId);
+      tokenSubreq = 1;
+      accessToken = await getEbayUserToken(env, userId);
     } catch (e) {
-      if (e?.statusCode === 503) return err(e.message, 503);
-      return err('eBay authentication failed. Please reconnect your eBay account.', 401);
+      if (e?.statusCode === 503) return { httpStatus: 503, body: { error: e.message } };
+      return { httpStatus: 401, body: { error: 'eBay authentication failed. Please reconnect your eBay account.' } };
     }
+  }
 
-    let query = `
-      SELECT * FROM auction_items
-      WHERE user_id = ? AND status = 'Listed' AND ebay_listing_id IS NOT NULL AND ebay_listing_id != ''
-    `;
-    const binds = [payload.userId];
-    if (itemIdFilter && itemIdFilter.length > 0) {
-      query += ` AND id IN (${itemIdFilter.map(() => '?').join(',')})`;
-      binds.push(...itemIdFilter);
-    }
-    query += ' ORDER BY updated_at DESC LIMIT 200';
+  let query = `
+    SELECT * FROM auction_items
+    WHERE user_id = ? AND status = 'Listed' AND ebay_listing_id IS NOT NULL AND ebay_listing_id != ''
+  `;
+  const binds = [userId];
+  if (itemIdFilter && itemIdFilter.length > 0) {
+    query += ` AND id IN (${itemIdFilter.map(() => '?').join(',')})`;
+    binds.push(...itemIdFilter);
+  }
+  query += ' ORDER BY updated_at DESC LIMIT 200';
 
-    const items = (await env.DB.prepare(query).bind(...binds).all())?.results || [];
-    const runId = `rec_${crypto.randomUUID()}`;
-    const operationId = createOperationId('reconcile');
+  const items = (await env.DB.prepare(query).bind(...binds).all())?.results || [];
+  const runId = `rec_${crypto.randomUUID()}`;
+  const operationId = createOperationId('reconcile');
 
-    const [canonicalRes, ordersRes, snapshotsMap, listedCounts] = await Promise.all([
-      fetchCanonicalInventorySnapshots(env, accessToken, { strict: true }).then(
-        v => ({ status: 'fulfilled', value: v }),
-        r => ({ status: 'rejected', reason: r })
-      ),
-      fetchEbayRecentOrders(env, accessToken, 100).then(
-        v => ({ status: 'fulfilled', value: v || [] }),
-        r => ({ status: 'rejected', reason: r })
-      ),
-      loadSnapshotsMap(env.DB, payload.userId),
-      getListedCountsBreakdown(env.DB, payload.userId).catch(() => null)
-    ]);
+  const canonicalPromise = options.preloadedCanonical
+    ? Promise.resolve({ status: 'fulfilled', value: options.preloadedCanonical })
+    : fetchCanonicalInventorySnapshots(env, accessToken, { strict: true }).then(
+      v => ({ status: 'fulfilled', value: v }),
+      r => ({ status: 'rejected', reason: r })
+    );
+  const ordersPromise = options.preloadedOrders
+    ? Promise.resolve({ status: 'fulfilled', value: options.preloadedOrders })
+    : fetchEbayRecentOrders(env, accessToken, 100).then(
+      v => ({ status: 'fulfilled', value: v || [] }),
+      r => ({ status: 'rejected', reason: r })
+    );
 
-    const canonical = canonicalRes.status === 'fulfilled' ? canonicalRes.value : null;
-    const recentOrders = ordersRes.status === 'fulfilled' ? ordersRes.value : [];
+  const [canonicalRes, ordersRes, snapshotsMap, listedCounts] = await Promise.all([
+    canonicalPromise,
+    ordersPromise,
+    loadSnapshotsMap(env.DB, userId),
+    getListedCountsBreakdown(env.DB, userId).catch(() => null)
+  ]);
+
+  const canonical = canonicalRes.status === 'fulfilled' ? canonicalRes.value : null;
+  const recentOrders = ordersRes.status === 'fulfilled' ? ordersRes.value : [];
+  const subrequestCount = (options.preloadedCanonical ? 0 : (tokenSubreq + Number(canonical?.stats?.subrequests || 28)))
+    + (options.preloadedOrders ? 0 : 1);
     const orderByListingId = new Map();
     for (const o of recentOrders) {
       for (const li of (o.lineItems || [])) {
@@ -254,7 +264,7 @@ export async function onRequestPost(context) {
       let errorMsg = null;
 
       try {
-        const dupCheck = await checkDuplicateItemConflicts(env.DB, payload.userId, item);
+        const dupCheck = await checkDuplicateItemConflicts(env.DB, userId, item);
         const rawRecord = findCanonicalRecord(canonical, item);
         const activeMatch = rawRecord?.activeListing || null;
         const soldOrder = orderByListingId.get(listingId) || null;
@@ -338,7 +348,7 @@ export async function onRequestPost(context) {
             } else {
               const preview = await buildPullPreview({
                 env,
-                userId: payload.userId,
+                userId,
                 actor,
                 item,
                 liveInventory: liveInv,
@@ -376,7 +386,7 @@ export async function onRequestPost(context) {
       return {
         id: `reci_${crypto.randomUUID()}`,
         run_id: runId,
-        user_id: payload.userId,
+        user_id: userId,
         item_id: item.id,
         sku_snapshot: item.sku || null,
         title_snapshot: item.item_name || null,
@@ -404,7 +414,7 @@ export async function onRequestPost(context) {
         `).bind(
           rowObj.id,
           runId,
-          payload.userId,
+          userId,
           rowObj.item_id,
           rowObj.sku_snapshot,
           rowObj.title_snapshot,
@@ -428,7 +438,7 @@ export async function onRequestPost(context) {
       ) VALUES (?, ?, ?, 'reviewed', ?, ?, ?, ?, ?, ?, 0, ?, 0, 0, ?, datetime('now'), datetime('now'), datetime('now'))
     `).bind(
       runId,
-      payload.userId,
+      userId,
       actor,
       items.length,
       groups.no_changes.length,
@@ -447,15 +457,18 @@ export async function onRequestPost(context) {
 
     await env.DB.batch([runInsert, ...itemStmts]);
 
+    const reconcileStatus = groups.error.length > 0 ? 'partial' : (groups.conflict.length > 0 ? 'conflict' : 'applied');
+    await stampPipelineFreshness(env, userId, 'reconcile', reconcileStatus === 'partial' ? 'partial' : 'success').catch(() => {});
+
     await writeSyncAudit(env, {
       operation_id: operationId,
       phase: 'single',
-      user_id: payload.userId,
+      user_id: userId,
       actor,
       operation: SYNC_OPERATIONS.RECONCILE,
       direction: 'read_only',
       route: '/api/ebay/reconcile-inventory',
-      result: groups.error.length > 0 ? 'partial' : (groups.conflict.length > 0 ? 'conflict' : 'applied'),
+      result: reconcileStatus,
       changes: [{
         field: 'reconcile_summary',
         before: null,
@@ -475,45 +488,72 @@ export async function onRequestPost(context) {
     });
 
     const nowIso = new Date().toISOString();
-    return ok({
-      success: true,
-      read_only: true,
-      run_id: runId,
-      operation_id: operationId,
-      run: {
-        id: runId,
-        status: 'reviewed',
-        total_items: items.length,
-        baseline_missing_count: groups.baseline_missing.length,
-        dismissed_count: 0,
-        no_changes_count: groups.no_changes.length,
-        pull_count: groups.pull_available.length,
-        push_count: groups.push_available.length,
-        conflict_count: groups.conflict.length,
-        error_count: groups.error.length,
-        applied_count: 0,
-        failed_count: 0,
-        started_at: nowIso,
-        completed_at: nowIso,
-        updated_at: nowIso
-      },
-      run_age_seconds: 0,
-      stale: false,
-      counts: {
-        total: items.length,
-        baseline_missing: groups.baseline_missing.length,
-        no_changes: groups.no_changes.length,
-        pull_available: groups.pull_available.length,
-        push_available: groups.push_available.length,
-        conflict: groups.conflict.length,
-        error: groups.error.length,
-        dismissed: 0
-      },
-      listed_counts: listedCounts,
-      fetch_stats: canonical?.stats || null,
-      groups,
-      message: `Reconcile complete (read-only): ${groups.no_changes.length} unchanged, ${groups.pull_available.length} pull available, ${groups.push_available.length} push available, ${groups.conflict.length} conflict(s), ${groups.baseline_missing.length} missing baseline, ${groups.error.length} error(s).`
+    return {
+      httpStatus: 200,
+      body: {
+        success: true,
+        read_only: true,
+        run_id: runId,
+        operation_id: operationId,
+        subrequest_count: subrequestCount,
+        run: {
+          id: runId,
+          status: 'reviewed',
+          total_items: items.length,
+          baseline_missing_count: groups.baseline_missing.length,
+          dismissed_count: 0,
+          no_changes_count: groups.no_changes.length,
+          pull_count: groups.pull_available.length,
+          push_count: groups.push_available.length,
+          conflict_count: groups.conflict.length,
+          error_count: groups.error.length,
+          applied_count: 0,
+          failed_count: 0,
+          started_at: nowIso,
+          completed_at: nowIso,
+          updated_at: nowIso
+        },
+        run_age_seconds: 0,
+        stale: false,
+        counts: {
+          total: items.length,
+          baseline_missing: groups.baseline_missing.length,
+          no_changes: groups.no_changes.length,
+          pull_available: groups.pull_available.length,
+          push_available: groups.push_available.length,
+          conflict: groups.conflict.length,
+          error: groups.error.length,
+          dismissed: 0
+        },
+        listed_counts: listedCounts,
+        fetch_stats: canonical?.stats || null,
+        groups,
+        message: `Reconcile complete (read-only): ${groups.no_changes.length} unchanged, ${groups.pull_available.length} pull available, ${groups.push_available.length} push available, ${groups.conflict.length} conflict(s), ${groups.baseline_missing.length} missing baseline, ${groups.error.length} error(s).`
+      }
+    };
+}
+
+export async function onRequestPost(context) {
+  const { request, env } = context;
+  return withAuth(async () => {
+    const payload = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+    const actor = resolveActor(request);
+    const body = await request.json().catch(() => ({}));
+    const itemIdFilter = Array.isArray(body?.item_ids)
+      ? body.item_ids.map(id => String(id || '').trim()).filter(Boolean)
+      : null;
+    const deepCheck = body?.deep !== false;
+
+    const result = await executeReconcileInventory(env, payload.userId, {
+      actor,
+      itemIdFilter,
+      deep: deepCheck
     });
+    if (result.httpStatus !== 200) {
+      return err(result.body?.error || 'Reconcile failed', result.httpStatus);
+    }
+    return ok(result.body);
   });
 }
 

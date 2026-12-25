@@ -1,7 +1,32 @@
-import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
-import { cleanItemName, cleanAthleteName } from '../../utils/auction.js';
-import { enforceMinShippingCost } from '../../utils/constants.js';
-import { resolveItemType, getSmartShippingDefault } from '../../utils/itemTypeSchema.js';
+import { requireAuth, withAuth, ok, err, assertAllowedKeys } from '../../utils/guard.js';
+import {
+  cleanItemName,
+  cleanAthleteName,
+  computePricingFloors,
+  round2,
+  round2Nullable,
+  validateNonNegativeMoney,
+  validatePercentage
+} from '../../utils/auction.js';
+import {
+  DEFAULT_PLATFORM_FEE_PCT,
+  DEFAULT_PLATFORM_FLAT_FEE,
+  normalizeItemStatus,
+  invalidStatusError,
+  enforceMinShippingCost
+} from '../../utils/constants.js';
+import {
+  PHASE2_ATTR_KEYS,
+  CLIENT_SETTABLE_ATTR_KEYS,
+  ITEM_TYPE_IDS,
+  resolveItemType,
+  computeAddonCost,
+  sanitizeItemAttributes,
+  getSmartShippingDefault
+} from '../../utils/itemTypeSchema.js';
+import { generateUniqueSku } from '../utils/sku.js';
+import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
+import { resolveActor, createOperationId, buildAuditStatement, extractIdempotencyKey } from '../../utils/syncAudit.js';
 
 // ============================================================
 // GET /api/items  - list all items for authenticated user
@@ -103,5 +128,405 @@ export async function onRequestGet(context) {
         pages: Math.ceil((countRow?.total || 0) / limit)
       }
     });
+  });
+}
+
+export const ALLOWED_ITEM_WRITE_KEYS = new Set([
+  'invoice_id',
+  'item_name',
+  'category',
+  'sport_genre',
+  'athlete_person',
+  'authenticator',
+  'cert_number',
+  'unit_price',
+  'true_total_cost',
+  'status',
+  'platform',
+  'platform_fee_pct',
+  'platform_flat_fee',
+  'est_shipping_cost',
+  'boost_pct',
+  'target_margin_pct',
+  'current_list_price',
+  'actual_sell_price',
+  'date_acquired',
+  'date_listed',
+  'date_sold',
+  'notes',
+  'best_listing_window',
+  'ebay_listing_id',
+  'cert_verification_url',
+  'other_platform_listing_ids',
+  'ebay_promoted_rate',
+  'sku',
+  'listing_format',
+  'listing_status',
+  'quantity',
+  'purchase_date',
+  'floor_price',
+  'buy_it_now_price',
+  'buyer_shipping_cost',
+  'item_subtype',
+  'item_condition',
+  'condition',
+  'condition_notes',
+  'auth_type',
+  'prep_status',
+  'framing_status',
+  'source_vendor',
+  'source',
+  'storage_location',
+  'item_type',
+  'addon_cost',
+  'bundle_parent_id',
+  'reprice_locked',
+  'image_url',
+  'image_urls',
+  'attributes',
+  'idempotency_key',
+  ...CLIENT_SETTABLE_ATTR_KEYS
+]);
+
+// ============================================================
+// POST /api/items  - create a new standalone or invoice-linked item
+// ============================================================
+
+export async function onRequestPost(context) {
+  const { request, env } = context;
+  return withAuth(async () => {
+    const payload = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+
+    const body = await request.json().catch(() => null);
+    const keyCheck = assertAllowedKeys(body, ALLOWED_ITEM_WRITE_KEYS, 'POST /api/items');
+    if (!keyCheck.ok) return keyCheck.response;
+
+    const itemName = String(body.item_name || '').trim();
+    if (!itemName) return err('item_name is required', 400);
+
+    let unitPrice = 0;
+    let trueTotalCost = null;
+    let estShippingCost = null;
+    let platformFeePct = DEFAULT_PLATFORM_FEE_PCT;
+    let platformFlatFee = DEFAULT_PLATFORM_FLAT_FEE;
+    let boostPct = 0;
+    let targetMarginPct = 0.15;
+    let currentListPrice = null;
+    let floorPrice = null;
+    let buyItNowPrice = null;
+    let buyerShippingCost = 0;
+    let ebayPromotedRate = null;
+
+    try {
+      if (body.unit_price !== undefined) unitPrice = validateNonNegativeMoney(body.unit_price, 'unit_price') ?? 0;
+      if (body.true_total_cost !== undefined) trueTotalCost = validateNonNegativeMoney(body.true_total_cost, 'true_total_cost');
+      if (body.est_shipping_cost !== undefined) estShippingCost = validateNonNegativeMoney(body.est_shipping_cost, 'est_shipping_cost');
+      if (body.platform_fee_pct !== undefined) platformFeePct = validatePercentage(body.platform_fee_pct, 'platform_fee_pct') ?? DEFAULT_PLATFORM_FEE_PCT;
+      if (body.platform_flat_fee !== undefined) platformFlatFee = validateNonNegativeMoney(body.platform_flat_fee, 'platform_flat_fee') ?? DEFAULT_PLATFORM_FLAT_FEE;
+      if (body.boost_pct !== undefined) boostPct = validatePercentage(body.boost_pct, 'boost_pct') ?? 0;
+      if (body.target_margin_pct !== undefined) targetMarginPct = validatePercentage(body.target_margin_pct, 'target_margin_pct') ?? 0.15;
+      if (body.current_list_price !== undefined) currentListPrice = validateNonNegativeMoney(body.current_list_price, 'current_list_price');
+      if (body.floor_price !== undefined) floorPrice = validateNonNegativeMoney(body.floor_price, 'floor_price');
+      if (body.buy_it_now_price !== undefined) buyItNowPrice = validateNonNegativeMoney(body.buy_it_now_price, 'buy_it_now_price');
+      if (body.buyer_shipping_cost !== undefined) buyerShippingCost = validateNonNegativeMoney(body.buyer_shipping_cost, 'buyer_shipping_cost', 10000) ?? 0;
+      if (body.ebay_promoted_rate !== undefined && body.ebay_promoted_rate !== null && body.ebay_promoted_rate !== '') {
+        ebayPromotedRate = validateNonNegativeMoney(body.ebay_promoted_rate, 'ebay_promoted_rate', 100);
+        if (ebayPromotedRate != null && body.boost_pct === undefined) {
+          boostPct = Math.round((ebayPromotedRate / 100) * 10000) / 10000;
+        }
+      }
+      if (body.etv !== undefined) validateNonNegativeMoney(body.etv, 'etv');
+      if (body.tax_cost !== undefined) validateNonNegativeMoney(body.tax_cost, 'tax_cost');
+    } catch (e) {
+      return err(e.message, 400);
+    }
+
+    let status = 'Available';
+    if (body.status !== undefined) {
+      const canonical = normalizeItemStatus(body.status);
+      if (!canonical) return err(invalidStatusError(body.status).error, 400);
+      status = canonical;
+    } else if (body.ebay_listing_id) {
+      status = 'Listed';
+    }
+
+    const category = body.category ? String(body.category).trim() : null;
+    let itemType = body.item_type ? String(body.item_type).trim() : null;
+    if (itemType && !ITEM_TYPE_IDS.includes(itemType)) {
+      return err('Invalid item_type', 400);
+    }
+
+    const bodyAttrObj = (body.attributes && typeof body.attributes === 'object' && !Array.isArray(body.attributes))
+      ? body.attributes
+      : {};
+    if (body.attributes !== undefined && (!body.attributes || typeof body.attributes !== 'object' || Array.isArray(body.attributes))) {
+      return err('Invalid attributes object', 400);
+    }
+    const disallowedAttrKeys = Object.keys(bodyAttrObj).filter(k => !CLIENT_SETTABLE_ATTR_KEYS.includes(k));
+    if (disallowedAttrKeys.length > 0) {
+      return err(`Disallowed attribute key(s): ${disallowedAttrKeys.join(', ')}`, 400);
+    }
+
+    const phase2Input = {};
+    for (const key of PHASE2_ATTR_KEYS) {
+      if (body[key] !== undefined) phase2Input[key] = body[key];
+      else if (bodyAttrObj[key] !== undefined) phase2Input[key] = bodyAttrObj[key];
+    }
+    const phase2Result = sanitizeItemAttributes(phase2Input);
+    if (phase2Result.errors.length > 0) {
+      return err(phase2Result.errors.join('; '), 400);
+    }
+
+    const nextAttrs = { ...bodyAttrObj };
+    for (const key of Object.keys(phase2Input)) {
+      nextAttrs[key] = phase2Result.attributes[key] ?? null;
+    }
+    if (body.source !== undefined) nextAttrs.source = body.source ? String(body.source).trim() : null;
+    if (body.asin !== undefined) nextAttrs.asin = body.asin ? String(body.asin).trim().toUpperCase() : null;
+    if (body.order_id !== undefined) nextAttrs.order_id = body.order_id ? String(body.order_id).trim() : null;
+    if (body.etv !== undefined) nextAttrs.etv = body.etv !== '' && body.etv != null ? Number(body.etv) : null;
+    if (body.tax_cost !== undefined) nextAttrs.tax_cost = body.tax_cost !== '' && body.tax_cost != null ? Number(body.tax_cost) : null;
+    if (body.is_vinescout !== undefined) nextAttrs.is_vinescout = Boolean(body.is_vinescout);
+    if (body.cert_verified !== undefined) {
+      nextAttrs.cert_verified = Boolean(body.cert_verified);
+      if (nextAttrs.cert_verified && !nextAttrs.cert_verified_at) nextAttrs.cert_verified_at = new Date().toISOString();
+    }
+    if (body.image_url !== undefined) {
+      const cleanImg = body.image_url ? String(body.image_url).trim() : null;
+      nextAttrs.image_url = (cleanImg && /^https?:\/\//i.test(cleanImg)) ? cleanImg : null;
+    }
+    if (Array.isArray(body.image_urls)) {
+      nextAttrs.image_urls = Array.from(new Set(
+        body.image_urls.map(u => String(u || '').trim()).filter(u => /^https?:\/\//i.test(u))
+      )).slice(0, 24);
+      if (!nextAttrs.image_url && nextAttrs.image_urls.length > 0) nextAttrs.image_url = nextAttrs.image_urls[0];
+    }
+
+    const isVine = Boolean(nextAttrs.is_vinescout || nextAttrs.source === 'amazon_vinescout');
+    if (!itemType) itemType = resolveItemType(category, itemName, isVine);
+
+    const addonCost = body.addon_cost !== undefined
+      ? (validateNonNegativeMoney(body.addon_cost, 'addon_cost') ?? 0)
+      : computeAddonCost(nextAttrs);
+    const resolvedCost = trueTotalCost != null ? trueTotalCost : round2(unitPrice + addonCost);
+
+    const framingStatus = body.framing_status ? String(body.framing_status).trim() : null;
+    const effShipping = enforceMinShippingCost(
+      estShippingCost,
+      getSmartShippingDefault(itemType, category, framingStatus).est_shipping_cost
+    );
+
+    const pricing = computePricingFloors({
+      true_total_cost: resolvedCost,
+      est_shipping_cost: effShipping,
+      platform_flat_fee: platformFlatFee,
+      platform_fee_pct: platformFeePct,
+      boost_pct: boostPct,
+      target_margin_pct: targetMarginPct
+    });
+    if (pricing.pricing_error) return err(pricing.pricing_error, 400);
+
+    const dateAcquired = body.date_acquired ? String(body.date_acquired).trim() : new Date().toISOString().split('T')[0];
+    const suppliedSku = body.sku ? String(body.sku).trim() : null;
+    if (suppliedSku) {
+      const existingSku = await env.DB.prepare(
+        'SELECT id, item_name FROM auction_items WHERE sku = ? LIMIT 1'
+      ).bind(suppliedSku).first();
+      if (existingSku) {
+        return err(`SKU "${suppliedSku}" is already assigned to item "${existingSku.item_name}".`, 400);
+      }
+    }
+    const sku = suppliedSku || await generateUniqueSku(env.DB, payload.userId, dateAcquired);
+
+    const ebayListingId = body.ebay_listing_id ? String(body.ebay_listing_id).trim() : null;
+    if (ebayListingId) {
+      const existingListing = await env.DB.prepare(
+        'SELECT id, sku, item_name FROM auction_items WHERE ebay_listing_id = ? LIMIT 1'
+      ).bind(ebayListingId).first();
+      if (existingListing) {
+        return err(`eBay listing #${ebayListingId} is already linked to another item.`, 400);
+      }
+    }
+
+    let invoiceId = body.invoice_id ? String(body.invoice_id).trim() : null;
+    let autoInvoiceStmt = null;
+    const sourceVendor = body.source_vendor ? String(body.source_vendor).trim() : (nextAttrs.source && nextAttrs.source !== 'amazon_vinescout' ? nextAttrs.source : null);
+    if (invoiceId) {
+      const inv = await env.DB.prepare(
+        'SELECT id FROM auction_invoices WHERE id = ? AND user_id = ? LIMIT 1'
+      ).bind(invoiceId, payload.userId).first();
+      if (!inv) return err('Invoice not found', 404);
+    } else {
+      invoiceId = `inv-${crypto.randomUUID()}`;
+      autoInvoiceStmt = env.DB.prepare(`
+        INSERT INTO auction_invoices (
+          id, user_id, invoice_ref, description, base_total, discount, shipping, tax, date_acquired, created_at
+        ) VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?, datetime('now'))
+      `).bind(
+        invoiceId,
+        payload.userId,
+        sourceVendor || 'Manual Intake',
+        'Auto-created intake invoice for standalone item',
+        round2(unitPrice),
+        dateAcquired
+      );
+    }
+
+    const itemId = `item-${crypto.randomUUID()}`;
+    const platform = body.platform ? String(body.platform).trim() : (ebayListingId ? 'eBay' : null);
+    const dateListed = body.date_listed ? String(body.date_listed).trim() : (status === 'Listed' ? new Date().toISOString().split('T')[0] : null);
+    const quantity = body.quantity != null ? Math.max(0, parseInt(body.quantity, 10) || 1) : 1;
+    const primaryImg = nextAttrs.image_url || nextAttrs.ebay_image_url || null;
+    const attributesJson = JSON.stringify(nextAttrs);
+
+    const insertItemStmt = env.DB.prepare(`
+      INSERT INTO auction_items (
+        id, user_id, invoice_id, item_name, category, sport_genre, athlete_person,
+        authenticator, cert_number, unit_price, item_base_total, proration_weight,
+        prorated_discount, prorated_shipping, prorated_tax, true_total_cost,
+        status, platform, platform_fee_pct, platform_flat_fee, est_shipping_cost,
+        buyer_shipping_cost, boost_pct, min_sell_price, suggested_list_price,
+        current_list_price, actual_sell_price, target_margin_pct,
+        date_acquired, date_listed, date_sold, notes, best_listing_window,
+        ebay_listing_id, cert_verification_url, other_platform_listing_ids, ebay_promoted_rate,
+        sku, listing_format, listing_status, quantity, purchase_date,
+        floor_price, buy_it_now_price, attributes,
+        asin, order_id, image_url, is_vinescout, etv, tax_cost, cert_verified, cert_verified_at,
+        item_subtype, item_condition, condition_notes, auth_type, prep_status,
+        framing_status, source_vendor, storage_location, item_type, addon_cost,
+        bundle_parent_id, reprice_locked, created_at, updated_at
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, 1,
+        0, 0, 0, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, NULL, ?,
+        ?, ?, NULL, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, datetime('now'), datetime('now')
+      )
+    `).bind(
+      itemId,
+      payload.userId,
+      invoiceId,
+      itemName,
+      category,
+      body.sport_genre ? String(body.sport_genre).trim() : null,
+      body.athlete_person ? String(body.athlete_person).trim() : null,
+      body.authenticator ? String(body.authenticator).trim() : null,
+      body.cert_number ? String(body.cert_number).trim() : null,
+      round2(unitPrice),
+      round2(unitPrice),
+      round2(resolvedCost),
+      status,
+      platform,
+      platformFeePct,
+      platformFlatFee,
+      effShipping,
+      buyerShippingCost,
+      boostPct,
+      pricing.min_sell_price,
+      pricing.suggested_list_price,
+      round2Nullable(currentListPrice),
+      targetMarginPct,
+      dateAcquired,
+      dateListed,
+      body.notes ? String(body.notes).trim() : null,
+      body.best_listing_window ? String(body.best_listing_window).trim() : null,
+      ebayListingId,
+      body.cert_verification_url ? String(body.cert_verification_url).trim() : null,
+      body.other_platform_listing_ids ? String(body.other_platform_listing_ids).trim() : null,
+      ebayPromotedRate,
+      sku,
+      body.listing_format ? String(body.listing_format).trim() : null,
+      body.listing_status ? String(body.listing_status).trim() : (ebayListingId ? 'Active' : null),
+      quantity,
+      body.purchase_date ? String(body.purchase_date).trim() : dateAcquired,
+      round2Nullable(floorPrice),
+      round2Nullable(buyItNowPrice),
+      attributesJson,
+      nextAttrs.asin || null,
+      nextAttrs.order_id || null,
+      primaryImg,
+      isVine ? 1 : 0,
+      nextAttrs.etv != null ? Number(nextAttrs.etv) : null,
+      nextAttrs.tax_cost != null ? Number(nextAttrs.tax_cost) : null,
+      nextAttrs.cert_verified ? 1 : 0,
+      nextAttrs.cert_verified ? (nextAttrs.cert_verified_at || new Date().toISOString()) : null,
+      body.item_subtype ? String(body.item_subtype).trim() : null,
+      (body.item_condition ?? body.condition) ? String(body.item_condition ?? body.condition).trim() : null,
+      body.condition_notes ? String(body.condition_notes).trim() : null,
+      body.auth_type ? String(body.auth_type).trim() : null,
+      body.prep_status ? String(body.prep_status).trim() : 'Ready',
+      framingStatus,
+      sourceVendor,
+      body.storage_location ? String(body.storage_location).trim() : null,
+      itemType,
+      addonCost,
+      body.bundle_parent_id ? String(body.bundle_parent_id).trim() : null,
+      body.reprice_locked ? 1 : 0
+    );
+
+    const opId = createOperationId('create');
+    const actor = resolveActor(request);
+    const idempotencyKey = extractIdempotencyKey(request, body);
+    const auditStmt = buildAuditStatement(env.DB, {
+      operation_id: opId,
+      phase: 'single',
+      user_id: payload.userId,
+      item: { id: itemId, sku, item_name: itemName, ebay_listing_id: ebayListingId },
+      actor,
+      operation: SYNC_OPERATIONS.ITEM_CREATE,
+      direction: 'local_only',
+      route: 'POST /api/items',
+      idempotency_key: idempotencyKey,
+      changes: [
+        { field: 'item_name', before: null, after: itemName },
+        { field: 'sku', before: null, after: sku },
+        { field: 'status', before: null, after: status },
+        { field: 'true_total_cost', before: null, after: round2(resolvedCost) }
+      ],
+      result: 'applied',
+      reversible: false,
+      irreversible_reason: 'Item creation can be removed via DELETE /api/items/:id.'
+    });
+
+    const batchStmts = autoInvoiceStmt
+      ? [autoInvoiceStmt, insertItemStmt, auditStmt]
+      : [insertItemStmt, auditStmt];
+
+    if (typeof env.DB.batch === 'function') {
+      await env.DB.batch(batchStmts);
+    } else {
+      for (const s of batchStmts) await s.run();
+    }
+
+    const createdItem = await env.DB.prepare(
+      'SELECT * FROM auction_items WHERE id = ? AND user_id = ?'
+    ).bind(itemId, payload.userId).first();
+
+    return ok({
+      success: true,
+      operation_id: opId,
+      item: createdItem || {
+        id: itemId,
+        user_id: payload.userId,
+        invoice_id: invoiceId,
+        item_name: itemName,
+        sku,
+        status,
+        true_total_cost: round2(resolvedCost),
+        min_sell_price: pricing.min_sell_price,
+        suggested_list_price: pricing.suggested_list_price,
+        attributes: attributesJson
+      }
+    }, 201);
   });
 }

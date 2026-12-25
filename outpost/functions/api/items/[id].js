@@ -1,5 +1,5 @@
-import { requireAuth, withAuth, ok, err, isValidPrefixedId } from '../../utils/guard.js';
-import { computePricingFloors, daysBetween, markItemSold, round2Nullable, validateNonNegativeMoney, validatePercentage } from '../../utils/auction.js';
+import { requireAuth, withAuth, ok, err, isValidPrefixedId, assertAllowedKeys } from '../../utils/guard.js';
+import { computePricingFloors, daysBetween, markItemSold, round2, round2Nullable, validateNonNegativeMoney, validatePercentage } from '../../utils/auction.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
@@ -16,11 +16,18 @@ import {
   sanitizeItemAttributes,
   getSmartShippingDefault
 } from '../../utils/itemTypeSchema.js';
-import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
-import { resolveActor, createOperationId, buildAuditStatement, writeSyncAuditSafe, diffSnapshotsForAudit } from '../../utils/syncAudit.js';
+import { generateUniqueSku } from '../utils/sku.js';
+import { ALLOWED_ITEM_WRITE_KEYS } from './index.js';
+import { SYNC_OPERATIONS, createPreviewToken, verifyPreviewToken, sha256Hex } from '../../utils/syncModel.js';
+import { resolveActor, createOperationId, buildAuditStatement, writeSyncAuditSafe, diffSnapshotsForAudit, extractIdempotencyKey } from '../../utils/syncAudit.js';
 import { buildLocalDiff } from '../../utils/syncPreview.js';
 
 export { CLIENT_SETTABLE_ATTR_KEYS };
+
+const ALLOWED_ITEM_PUT_KEYS = new Set([
+  ...ALLOWED_ITEM_WRITE_KEYS,
+  'dry_run'
+]);
 
 // ============================================================
 // GET    /api/items/:id  - get single item
@@ -185,7 +192,9 @@ export async function onRequestPut(context) {
     ).bind(id, payload.userId).first();
     if (!item) return err('Item not found', 404);
 
-    const body = await request.json();
+    const body = await request.json().catch(() => null);
+    const keyCheck = assertAllowedKeys(body, ALLOWED_ITEM_PUT_KEYS, 'PUT /api/items/:id');
+    if (!keyCheck.ok) return keyCheck.response;
 
     try {
       if (body.unit_price !== undefined) {
@@ -551,6 +560,14 @@ export async function onRequestPut(context) {
     }
 
     let nextAttrs = { ...existingAttrs };
+    if (body.source !== undefined) {
+      nextAttrs.source = body.source ? String(body.source).trim() : null;
+      if (nextAttrs.source === 'amazon_vinescout') {
+        nextAttrs.is_vinescout = true;
+      } else if (body.source_vendor === undefined && nextAttrs.source && !updated.source_vendor) {
+        updated.source_vendor = nextAttrs.source;
+      }
+    }
     if (body.asin !== undefined) {
       nextAttrs.asin = body.asin ? String(body.asin).trim().toUpperCase() : null;
     }
@@ -761,7 +778,8 @@ export async function onRequestPut(context) {
     // Include all CLIENT_SETTABLE_ATTR_KEYS (ebay_title, ebay_description, ebay_aspects, weight_oz, pkg_*, etc.)
     // without duplicating top-level columns already covered in auditedFields.
     const topLevelAuditedSet = new Set(auditedFields);
-    const attrAuditKeys = Array.from(new Set(CLIENT_SETTABLE_ATTR_KEYS)).filter(k => !topLevelAuditedSet.has(k));
+    const attrAuditKeys = Array.from(new Set([...CLIENT_SETTABLE_ATTR_KEYS, 'source', 'image_url', 'image_urls']))
+      .filter(k => !topLevelAuditedSet.has(k));
     const allAuditedFields = [...auditedFields, ...attrAuditKeys];
 
     let beforeAttrsForAudit = {};
@@ -1045,13 +1063,65 @@ export async function onRequestDelete(context) {
     const payload = await requireAuth(request, env);
     if (!env.DB) return err('Database not available', 500);
 
-    const id = getItemId(new URL(request.url));
+    const url = new URL(request.url);
+    const id = getItemId(url);
     if (!id) return err('Item ID required', 400);
 
     const item = await env.DB.prepare(
       'SELECT id, sku, item_name, status, ebay_listing_id, ebay_offer_id, ebay_inventory_sku FROM auction_items WHERE id = ? AND user_id = ?'
     ).bind(id, payload.userId).first();
     if (!item) return err('Item not found', 404);
+
+    const body = await request.json().catch(() => ({})) || {};
+    const actor = resolveActor(request);
+    const idempotencyKey = extractIdempotencyKey(request, body);
+    const stateHash = await sha256Hex({ item_id: id, sku: item.sku || null, status: item.status || null });
+
+    if (body.dry_run === true) {
+      const previewToken = await createPreviewToken(env, {
+        item_id: id,
+        user_id: payload.userId,
+        actor,
+        direction: 'local_only',
+        operation: SYNC_OPERATIONS.ITEM_DELETE,
+        payload_hash: stateHash,
+        selected_fields: ['delete'],
+        outpost_hash: stateHash,
+        ebay_hash: ''
+      });
+      return ok({
+        success: true,
+        dry_run: true,
+        item_id: id,
+        sku: item.sku || null,
+        item_name: item.item_name || null,
+        preview_token: previewToken
+      });
+    }
+
+    const hasConfirm = body.confirm === true || url.searchParams.get('confirm') === 'true';
+    const previewToken = String(body.preview_token || url.searchParams.get('preview_token') || '').trim();
+    if (!hasConfirm) {
+      if (!previewToken) {
+        return err('Destructive delete requires confirm: true or a valid preview_token.', 400, {
+          code: 'CONFIRMATION_REQUIRED'
+        });
+      }
+      const verified = await verifyPreviewToken(env, previewToken, {
+        user_id: payload.userId,
+        item_id: id,
+        actor,
+        operation: SYNC_OPERATIONS.ITEM_DELETE,
+        payload_hash: stateHash,
+        selected_fields: ['delete'],
+        outpost_hash: stateHash
+      });
+      if (!verified.ok) {
+        return err(verified.error, verified.code === 'PREVIEW_TOKEN_MISSING' ? 400 : 409, {
+          code: verified.code
+        });
+      }
+    }
 
     // Guard: cannot delete if a sale references this item
     const saleCheck = await env.DB.prepare(
@@ -1093,16 +1163,265 @@ export async function onRequestDelete(context) {
       phase: 'single',
       user_id: payload.userId,
       item,
-      actor: resolveActor(request),
-      operation: SYNC_OPERATIONS.LOCAL_EDIT,
+      actor,
+      operation: SYNC_OPERATIONS.ITEM_DELETE,
       direction: 'local_only',
       route: 'DELETE /api/items/:id',
-      changes: [{ field: 'deleted', before: false, after: true }],
+      preview_token: previewToken || null,
+      idempotency_key: idempotencyKey,
+      changes: [
+        { field: 'deleted', before: false, after: true },
+        { field: 'status', before: item.status, after: null }
+      ],
       result: 'applied',
       reversible: false,
       irreversible_reason: 'Item deletion cannot be undone; audit snapshot preserved.'
     });
 
     return ok({ success: true, operation_id: deleteOpId });
+  });
+}
+
+// ============================================================
+// POST /api/items/:id/duplicate  - clone item for multi-unit inventory
+// ============================================================
+
+const ALLOWED_DUPLICATE_KEYS = new Set([
+  ...ALLOWED_ITEM_WRITE_KEYS,
+  'overrides'
+]);
+
+export async function onRequestDuplicate(context) {
+  const { request, env, params } = context;
+  return withAuth(async () => {
+    const payload = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+
+    const url = new URL(request.url);
+    const parts = url.pathname.split('/').filter(Boolean);
+    const candidateId = params?.id || (parts.length >= 2 ? parts[parts.length - 2] : null);
+    const sourceId = isValidPrefixedId(candidateId, 'item') ? candidateId : null;
+    if (!sourceId) return err('Item ID required', 400);
+
+    const rawBody = await request.text();
+    let body = {};
+    if (rawBody && rawBody.trim()) {
+      try {
+        body = JSON.parse(rawBody);
+      } catch (_) {
+        return err('Invalid JSON in POST /api/items/:id/duplicate', 400);
+      }
+      const keyCheck = assertAllowedKeys(body, ALLOWED_DUPLICATE_KEYS, 'POST /api/items/:id/duplicate');
+      if (!keyCheck.ok) return keyCheck.response;
+    }
+
+    const overrides = (body.overrides && typeof body.overrides === 'object' && !Array.isArray(body.overrides))
+      ? body.overrides
+      : body;
+    if (body.overrides !== undefined) {
+      const ovCheck = assertAllowedKeys(body.overrides, ALLOWED_ITEM_WRITE_KEYS, 'POST /api/items/:id/duplicate overrides');
+      if (!ovCheck.ok) return ovCheck.response;
+    }
+
+    const source = await env.DB.prepare(
+      'SELECT * FROM auction_items WHERE id = ? AND user_id = ?'
+    ).bind(sourceId, payload.userId).first();
+    if (!source) return err('Item not found', 404);
+
+    let nextStatus = 'Available';
+    if (overrides.status !== undefined) {
+      const canonical = normalizeItemStatus(overrides.status);
+      if (!canonical) return err(invalidStatusError(overrides.status).error, 400);
+      nextStatus = canonical;
+    }
+
+    const suppliedSku = overrides.sku ? String(overrides.sku).trim() : null;
+    if (suppliedSku) {
+      const dupSku = await env.DB.prepare(
+        'SELECT id, item_name FROM auction_items WHERE sku = ? LIMIT 1'
+      ).bind(suppliedSku).first();
+      if (dupSku) return err(`SKU "${suppliedSku}" is already assigned to item "${dupSku.item_name}".`, 400);
+    }
+
+    const dateAcquired = overrides.date_acquired !== undefined
+      ? (overrides.date_acquired ? String(overrides.date_acquired).trim() : null)
+      : (source.date_acquired || new Date().toISOString().split('T')[0]);
+    const newSku = suppliedSku || await generateUniqueSku(env.DB, payload.userId, dateAcquired || new Date());
+    const newId = `item-${crypto.randomUUID()}`;
+
+    let clonedAttrs = {};
+    if (source.attributes) {
+      try {
+        clonedAttrs = typeof source.attributes === 'string' ? JSON.parse(source.attributes) : { ...source.attributes };
+      } catch (_) {}
+    }
+    if (overrides.source !== undefined) clonedAttrs.source = overrides.source ? String(overrides.source).trim() : null;
+    if (overrides.asin !== undefined) clonedAttrs.asin = overrides.asin ? String(overrides.asin).trim().toUpperCase() : null;
+    if (overrides.order_id !== undefined) clonedAttrs.order_id = overrides.order_id ? String(overrides.order_id).trim() : null;
+
+    const unitPrice = overrides.unit_price !== undefined
+      ? (validateNonNegativeMoney(overrides.unit_price, 'unit_price') ?? 0)
+      : (Number(source.unit_price) || 0);
+    const addonCost = overrides.addon_cost !== undefined
+      ? (validateNonNegativeMoney(overrides.addon_cost, 'addon_cost') ?? 0)
+      : (Number(source.addon_cost) || 0);
+    const trueTotalCost = overrides.true_total_cost !== undefined
+      ? (validateNonNegativeMoney(overrides.true_total_cost, 'true_total_cost') ?? 0)
+      : (overrides.unit_price !== undefined ? round2(unitPrice + addonCost) : (Number(source.true_total_cost) || round2(unitPrice + addonCost)));
+
+    const estShipping = overrides.est_shipping_cost !== undefined
+      ? (validateNonNegativeMoney(overrides.est_shipping_cost, 'est_shipping_cost') ?? Number(source.est_shipping_cost || 6.95))
+      : Number(source.est_shipping_cost || 6.95);
+    const pricing = computePricingFloors({
+      true_total_cost: trueTotalCost,
+      est_shipping_cost: estShipping,
+      platform_flat_fee: Number(source.platform_flat_fee ?? DEFAULT_PLATFORM_FLAT_FEE),
+      platform_fee_pct: Number(source.platform_fee_pct ?? DEFAULT_PLATFORM_FEE_PCT),
+      boost_pct: Number(source.boost_pct || 0),
+      target_margin_pct: Number(source.target_margin_pct ?? 0.15)
+    });
+
+    const itemName = (overrides.item_name !== undefined && String(overrides.item_name).trim())
+      ? String(overrides.item_name).trim()
+      : source.item_name;
+    const notes = overrides.notes !== undefined ? (overrides.notes || null) : source.notes;
+    const currentListPrice = overrides.current_list_price !== undefined
+      ? round2Nullable(validateNonNegativeMoney(overrides.current_list_price, 'current_list_price'))
+      : round2Nullable(source.current_list_price);
+    const quantity = overrides.quantity != null ? Math.max(1, parseInt(overrides.quantity, 10) || 1) : 1;
+
+    const insertCloneStmt = env.DB.prepare(`
+      INSERT INTO auction_items (
+        id, user_id, invoice_id, item_name, category, sport_genre, athlete_person,
+        authenticator, cert_number, unit_price, item_base_total, proration_weight,
+        prorated_discount, prorated_shipping, prorated_tax, true_total_cost,
+        status, platform, platform_fee_pct, platform_flat_fee, est_shipping_cost,
+        buyer_shipping_cost, boost_pct, min_sell_price, suggested_list_price,
+        current_list_price, actual_sell_price, target_margin_pct,
+        date_acquired, date_listed, date_sold, notes, best_listing_window,
+        ebay_listing_id, cert_verification_url, other_platform_listing_ids, ebay_promoted_rate,
+        sku, listing_format, listing_status, quantity, purchase_date,
+        floor_price, buy_it_now_price, attributes,
+        asin, order_id, image_url, is_vinescout, etv, tax_cost, cert_verified, cert_verified_at,
+        item_subtype, item_condition, condition_notes, auth_type, prep_status,
+        framing_status, source_vendor, storage_location, item_type, addon_cost,
+        bundle_parent_id, reprice_locked, created_at, updated_at
+      ) VALUES (
+        ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?,
+        ?, NULL, ?,
+        ?, NULL, NULL, ?, ?,
+        NULL, ?, NULL, ?,
+        ?, ?, NULL, ?, ?,
+        ?, ?, ?,
+        ?, ?, ?, ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        ?, ?, ?, ?, ?,
+        NULL, ?, datetime('now'), datetime('now')
+      )
+    `).bind(
+      newId,
+      payload.userId,
+      source.invoice_id,
+      itemName,
+      overrides.category !== undefined ? (overrides.category || null) : source.category,
+      overrides.sport_genre !== undefined ? (overrides.sport_genre || null) : source.sport_genre,
+      overrides.athlete_person !== undefined ? (overrides.athlete_person || null) : source.athlete_person,
+      overrides.authenticator !== undefined ? (overrides.authenticator || null) : source.authenticator,
+      overrides.cert_number !== undefined ? (overrides.cert_number || null) : null,
+      round2(unitPrice),
+      round2(unitPrice),
+      Number(source.proration_weight || 1),
+      Number(source.prorated_discount || 0),
+      Number(source.prorated_shipping || 0),
+      Number(source.prorated_tax || 0),
+      round2(trueTotalCost),
+      nextStatus,
+      overrides.platform !== undefined ? (overrides.platform || null) : source.platform,
+      Number(source.platform_fee_pct ?? DEFAULT_PLATFORM_FEE_PCT),
+      Number(source.platform_flat_fee ?? DEFAULT_PLATFORM_FLAT_FEE),
+      estShipping,
+      Number(source.buyer_shipping_cost || 0),
+      Number(source.boost_pct || 0),
+      pricing.pricing_error ? Number(source.min_sell_price || 0) : pricing.min_sell_price,
+      pricing.pricing_error ? Number(source.suggested_list_price || 0) : pricing.suggested_list_price,
+      currentListPrice,
+      Number(source.target_margin_pct ?? 0.15),
+      dateAcquired,
+      notes,
+      source.best_listing_window || null,
+      source.cert_verification_url || null,
+      source.ebay_promoted_rate ?? null,
+      newSku,
+      source.listing_format || null,
+      quantity,
+      source.purchase_date || dateAcquired,
+      round2Nullable(source.floor_price),
+      round2Nullable(source.buy_it_now_price),
+      JSON.stringify(clonedAttrs),
+      clonedAttrs.asin || source.asin || null,
+      clonedAttrs.order_id || null,
+      source.image_url || null,
+      Number(source.is_vinescout || 0),
+      source.etv ?? null,
+      source.tax_cost ?? null,
+      Number(source.cert_verified || 0),
+      source.cert_verified_at || null,
+      source.item_subtype || null,
+      overrides.item_condition !== undefined ? overrides.item_condition : source.item_condition,
+      source.condition_notes || null,
+      source.auth_type || null,
+      source.prep_status || 'Ready',
+      source.framing_status || null,
+      overrides.source_vendor !== undefined ? overrides.source_vendor : source.source_vendor,
+      overrides.storage_location !== undefined ? overrides.storage_location : source.storage_location,
+      source.item_type || null,
+      addonCost,
+      Number(source.reprice_locked || 0)
+    );
+
+    const dupOpId = createOperationId('dup');
+    const actor = resolveActor(request);
+    const idempotencyKey = extractIdempotencyKey(request, body);
+    const auditStmt = buildAuditStatement(env.DB, {
+      operation_id: dupOpId,
+      phase: 'single',
+      user_id: payload.userId,
+      item: { id: newId, sku: newSku, item_name: itemName },
+      actor,
+      operation: SYNC_OPERATIONS.ITEM_DUPLICATE,
+      direction: 'local_only',
+      route: 'POST /api/items/:id/duplicate',
+      idempotency_key: idempotencyKey,
+      changes: [
+        { field: 'duplicated_from_item_id', before: sourceId, after: newId },
+        { field: 'sku', before: source.sku || null, after: newSku },
+        { field: 'status', before: source.status, after: nextStatus }
+      ],
+      result: 'applied',
+      reversible: false,
+      irreversible_reason: 'Duplicated item can be deleted independently via DELETE /api/items/:id.'
+    });
+
+    if (typeof env.DB.batch === 'function') {
+      await env.DB.batch([insertCloneStmt, auditStmt]);
+    } else {
+      await insertCloneStmt.run();
+      await auditStmt.run();
+    }
+
+    const clonedItem = await env.DB.prepare(
+      'SELECT * FROM auction_items WHERE id = ? AND user_id = ?'
+    ).bind(newId, payload.userId).first();
+
+    return ok({
+      success: true,
+      operation_id: dupOpId,
+      duplicated_from: sourceId,
+      item: clonedItem || { id: newId, sku: newSku, item_name: itemName, status: nextStatus }
+    }, 201);
   });
 }

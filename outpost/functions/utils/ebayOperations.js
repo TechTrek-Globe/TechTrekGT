@@ -25,9 +25,12 @@ import {
   writeSyncAuditSafe,
   findIdempotentAudit
 } from './syncAudit.js';
+import { stampPipelineFreshness } from './syncLogger.js';
 import { toIsoUtc, parseUtcDate } from '../../src/utils/dateFormat.js';
 import {
   getEbayUserToken,
+  getEbayApiBase,
+  fetchWithTimeout,
   scanFulfillmentOrders,
   fetchEbayOrderById,
   fetchEbayOrderShippingFulfillments,
@@ -45,6 +48,9 @@ import {
 export const MAX_TRACKING_FETCHES_PER_PULL = 6;
 export const MAX_CANCEL_DETAIL_FETCHES_PER_PULL = 2;
 export const OPS_PULL_SUBREQUEST_HARD_CAP = 16;
+export const MAX_BACKFILL_ORDER_PAGES = 6;
+export const MAX_OPS_SINCE_DAYS = 730;
+const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 const OPEN_CASE_STATUSES = new Set([
   'OPEN',
@@ -167,6 +173,265 @@ async function execBatchChunked(db, stmts, chunkSize = 75) {
   }
 }
 
+function buildOrderAndCaseUpserts(db, userId, order, fin, sale, item_id) {
+  const oid = normalizeEbayOrderId(order?.orderId);
+  if (!oid) return { orderStmt: null, caseStmts: [] };
+
+  const cancelState = String(order?.cancelStatus?.cancelState || 'NONE_REQUESTED').toUpperCase();
+  const paymentStatus = String(order?.orderPaymentStatus || 'UNKNOWN').toUpperCase();
+  const fulfillmentStatus = String(order?.orderFulfillmentStatus || 'UNKNOWN').toUpperCase();
+  const buyerHandle = order?.buyer?.username || null;
+  const orderCreatedAt = order?.creationDate || null;
+  const orderLastMod = order?.lastModifiedDate || null;
+  const rawSummary = JSON.stringify({
+    cancelRequests: order?.cancelStatus?.cancelRequests || [],
+    refunds: fin.refunds,
+    fulfillmentStatus,
+    paymentStatus
+  });
+
+  const orderStmt = db.prepare(`
+    INSERT INTO ebay_orders (
+      id, user_id, ebay_order_id, legacy_order_id, sale_id, item_id,
+      ebay_listing_id, sku, title_snapshot, buyer_handle,
+      order_created_at, order_last_modified_at,
+      order_payment_status, order_fulfillment_status,
+      ship_by_date, max_estimated_delivery_date,
+      cancel_state, shipping_service_code,
+      gross_item_amount, buyer_shipping_amount, refund_total_amount,
+      currency, line_item_count, raw_summary_json, synced_at, updated_at
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+    ON CONFLICT(user_id, ebay_order_id) DO UPDATE SET
+      legacy_order_id             = COALESCE(excluded.legacy_order_id, ebay_orders.legacy_order_id),
+      sale_id                     = COALESCE(excluded.sale_id, ebay_orders.sale_id),
+      item_id                     = COALESCE(excluded.item_id, ebay_orders.item_id),
+      ebay_listing_id             = COALESCE(excluded.ebay_listing_id, ebay_orders.ebay_listing_id),
+      sku                         = COALESCE(excluded.sku, ebay_orders.sku),
+      title_snapshot              = COALESCE(excluded.title_snapshot, ebay_orders.title_snapshot),
+      buyer_handle                = COALESCE(excluded.buyer_handle, ebay_orders.buyer_handle),
+      order_last_modified_at      = excluded.order_last_modified_at,
+      order_payment_status        = excluded.order_payment_status,
+      order_fulfillment_status    = excluded.order_fulfillment_status,
+      ship_by_date                = COALESCE(excluded.ship_by_date, ebay_orders.ship_by_date),
+      max_estimated_delivery_date = COALESCE(excluded.max_estimated_delivery_date, ebay_orders.max_estimated_delivery_date),
+      cancel_state                = excluded.cancel_state,
+      shipping_service_code       = COALESCE(excluded.shipping_service_code, ebay_orders.shipping_service_code),
+      gross_item_amount           = excluded.gross_item_amount,
+      buyer_shipping_amount       = excluded.buyer_shipping_amount,
+      refund_total_amount         = excluded.refund_total_amount,
+      raw_summary_json            = excluded.raw_summary_json,
+      synced_at                   = datetime('now'),
+      updated_at                  = datetime('now')
+  `).bind(
+    `eord_${userId.slice(-6)}_${oid.replace(/[^a-zA-Z0-9_-]/g, '')}`,
+    userId, oid, order?.legacyOrderId || null, sale?.id || null, item_id || null,
+    fin.firstListingId, fin.firstSku, fin.firstTitle, buyerHandle,
+    orderCreatedAt, orderLastMod,
+    paymentStatus, fulfillmentStatus,
+    fin.shipByDate, fin.maxEstDelivery,
+    cancelState, fin.shippingService,
+    fin.grossItem, fin.buyerShip, fin.refundTotal,
+    fin.currency, fin.lineItemCount, rawSummary
+  );
+
+  const caseStmts = [];
+  // Extract Fulfillment cancellation cases
+  if (cancelState !== 'NONE_REQUESTED') {
+    const reqInfo = order?.cancelStatus?.cancelRequests?.[0] || {};
+    const reqAction = cancelState === 'IN_PROGRESS' ? 1 : 0;
+    caseStmts.push(
+      db.prepare(`
+        INSERT INTO ebay_post_order_cases (
+          id, user_id, case_source, external_case_id, case_type,
+          ebay_order_id, sale_id, item_id, buyer_handle,
+          case_status, requires_action, reason, claim_amount, refund_amount,
+          currency, response_due_at, opened_at, closed_at, raw_summary_json, synced_at, updated_at
+        ) VALUES (?, ?, 'fulfillment_cancel', ?, 'cancellation', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+        ON CONFLICT(user_id, case_source, external_case_id) DO UPDATE SET
+          case_status      = excluded.case_status,
+          requires_action  = excluded.requires_action,
+          sale_id          = COALESCE(excluded.sale_id, ebay_post_order_cases.sale_id),
+          item_id          = COALESCE(excluded.item_id, ebay_post_order_cases.item_id),
+          reason           = COALESCE(excluded.reason, ebay_post_order_cases.reason),
+          refund_amount    = MAX(ebay_post_order_cases.refund_amount, excluded.refund_amount),
+          raw_summary_json = excluded.raw_summary_json,
+          synced_at        = datetime('now'),
+          updated_at       = datetime('now')
+      `).bind(
+        `case_fc_${oid.replace(/[^a-zA-Z0-9_-]/g, '')}`,
+        userId, oid, oid, sale?.id || null, item_id || null, buyerHandle,
+        cancelState, reqAction, reqInfo.cancelReason || 'Order cancellation',
+        fin.grossItem, fin.refundTotal, fin.currency,
+        reqInfo.responseDueDate || null, reqInfo.cancelRequestedDate || orderLastMod,
+        cancelState === 'CANCELED' ? (reqInfo.cancelCompletedDate || orderLastMod) : null,
+        JSON.stringify({ cancelState, cancelRequests: order?.cancelStatus?.cancelRequests || [] })
+      )
+    );
+  }
+
+  // Extract Fulfillment refund cases
+  for (let rIdx = 0; rIdx < fin.refunds.length; rIdx++) {
+    const ref = fin.refunds[rIdx];
+    const refId = String(ref?.refundId || ref?.refundReferenceId || `${oid}-ref-${rIdx}`);
+    const refAmt = Math.abs(parseFloat(ref?.amount?.value || '0') || 0);
+    const refStatus = String(ref?.refundStatus || 'REFUNDED').toUpperCase();
+    caseStmts.push(
+      db.prepare(`
+        INSERT INTO ebay_post_order_cases (
+          id, user_id, case_source, external_case_id, case_type,
+          ebay_order_id, sale_id, item_id, buyer_handle,
+          case_status, requires_action, reason, claim_amount, refund_amount,
+          currency, opened_at, raw_summary_json, synced_at, updated_at
+        ) VALUES (?, ?, 'fulfillment_refund', ?, 'refund', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+        ON CONFLICT(user_id, case_source, external_case_id) DO UPDATE SET
+          case_status      = excluded.case_status,
+          requires_action  = excluded.requires_action,
+          sale_id          = COALESCE(excluded.sale_id, ebay_post_order_cases.sale_id),
+          item_id          = COALESCE(excluded.item_id, ebay_post_order_cases.item_id),
+          refund_amount    = excluded.refund_amount,
+          raw_summary_json = excluded.raw_summary_json,
+          synced_at        = datetime('now'),
+          updated_at       = datetime('now')
+      `).bind(
+        `case_fr_${refId.replace(/[^a-zA-Z0-9_-]/g, '')}`,
+        userId, refId, oid, sale?.id || null, item_id || null, buyerHandle,
+        refStatus, refStatus === 'PENDING' ? 1 : 0, ref?.reasonForRefund || 'Order refund',
+        refAmt, refAmt, ref?.amount?.currency || fin.currency,
+        ref?.refundDate || orderLastMod, JSON.stringify(ref)
+      )
+    );
+  }
+
+  return { orderStmt, caseStmts };
+}
+
+/**
+ * Fetches historical Fulfillment API orders using creationdate:[from..to]
+ * with bounded pagination (max 6 pages / up to 600 orders per call).
+ */
+export async function fetchFulfillmentOrdersByDateRange(env, accessToken, options = {}) {
+  const fromDate = String(options.fromDate || '').trim();
+  const toDate = String(options.toDate || '').trim();
+  if (!ISO_DATE_ONLY_RE.test(fromDate)) {
+    throw new Error('from date must use YYYY-MM-DD format');
+  }
+  const safeLimit = Math.min(Math.max(parseInt(options.limit || '100', 10) || 100, 1), 200);
+  const maxPages = Math.min(Math.max(parseInt(options.maxPages || String(MAX_BACKFILL_ORDER_PAGES), 10) || MAX_BACKFILL_ORDER_PAGES, 1), MAX_BACKFILL_ORDER_PAGES);
+  const fromIso = `${fromDate}T00:00:00.000Z`;
+  const toIso = ISO_DATE_ONLY_RE.test(toDate) ? `${toDate}T23:59:59.999Z` : new Date().toISOString();
+  if (fromIso > toIso) {
+    return { orders: [], subrequests: 0 };
+  }
+
+  const base = getEbayApiBase(env);
+  const filter = `creationdate:[${fromIso}..${toIso}]`;
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    Accept: 'application/json',
+    'Content-Type': 'application/json'
+  };
+
+  const orders = [];
+  let offset = 0;
+  let subrequests = 0;
+
+  for (let page = 0; page < maxPages; page++) {
+    const url = `${base}/sell/fulfillment/v1/order?limit=${safeLimit}&offset=${offset}&filter=${encodeURIComponent(filter)}`;
+    const res = await fetchWithTimeout(url, { method: 'GET', headers }, 15000);
+    subrequests++;
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      const e = new Error(`Fulfillment API historical orders error (${res.status}): ${errText.slice(0, 200)}`);
+      e.statusCode = res.status;
+      throw e;
+    }
+    const data = await res.json().catch(() => ({}));
+    const pageOrders = Array.isArray(data?.orders) ? data.orders : [];
+    orders.push(...pageOrders);
+    offset += pageOrders.length;
+    if (!data?.next || pageOrders.length === 0 || (data?.total != null && offset >= Number(data.total))) {
+      break;
+    }
+  }
+
+  return { orders, subrequests };
+}
+
+export async function getOldestCachedOrderDate(db, userId) {
+  const row = await db.prepare(
+    'SELECT MIN(substr(order_created_at, 1, 10)) AS oldest_date, COUNT(*) AS cnt FROM ebay_orders WHERE user_id = ?'
+  ).bind(userId).first();
+  return {
+    oldest_date: row?.oldest_date && ISO_DATE_ONLY_RE.test(String(row.oldest_date)) ? String(row.oldest_date) : null,
+    count: Number(row?.cnt || 0)
+  };
+}
+
+/**
+ * Backfills historical Fulfillment API orders for a date range into D1
+ * without modifying outpost_sync_settings.last_ebay_sync_at.
+ */
+export async function backfillHistoricalOrders(env, userId, options = {}) {
+  const db = env?.DB;
+  if (!db) throw new Error('Database binding unavailable');
+
+  const fromDate = String(options.from || '').trim();
+  const toDate = String(options.to || '').trim();
+  if (!ISO_DATE_ONLY_RE.test(fromDate)) {
+    throw new Error('from date must use YYYY-MM-DD format');
+  }
+
+  let subrequestCount = 0;
+  let accessToken = options.accessToken || null;
+  if (!accessToken) {
+    subrequestCount++;
+    accessToken = await getEbayUserToken(env, userId);
+  }
+
+  const fetched = await fetchFulfillmentOrdersByDateRange(env, accessToken, {
+    fromDate,
+    toDate,
+    limit: options.limit || 100,
+    maxPages: options.maxPages || MAX_BACKFILL_ORDER_PAGES
+  });
+  subrequestCount += fetched.subrequests;
+
+  if (fetched.orders.length === 0) {
+    return { backfilled_count: 0, subrequest_count: subrequestCount };
+  }
+
+  const [salesRes, itemsRes] = await db.batch([
+    db.prepare('SELECT id, item_id, ebay_order_id, ebay_order_id_legacy FROM auction_sales WHERE user_id = ?').bind(userId),
+    db.prepare('SELECT id, sku, ebay_listing_id, ebay_inventory_sku FROM auction_items WHERE user_id = ?').bind(userId)
+  ]);
+
+  const sales = salesRes?.results || [];
+  const items = itemsRes?.results || [];
+  const itemsByListingId = new Map();
+  const itemsBySku = new Map();
+  for (const it of items) {
+    if (it.ebay_listing_id) itemsByListingId.set(String(it.ebay_listing_id).trim(), it);
+    if (it.sku) itemsBySku.set(String(it.sku).trim().toLowerCase(), it);
+    if (it.ebay_inventory_sku) itemsBySku.set(String(it.ebay_inventory_sku).trim().toLowerCase(), it);
+  }
+
+  const orderWriteStmts = [];
+  const caseWriteStmts = [];
+  for (const order of fetched.orders) {
+    const fin = extractOrderFinancials(order);
+    const { sale, item_id } = matchSaleForOrder(order, sales, itemsByListingId, itemsBySku);
+    const built = buildOrderAndCaseUpserts(db, userId, order, fin, sale, item_id);
+    if (built.orderStmt) orderWriteStmts.push(built.orderStmt);
+    if (built.caseStmts.length > 0) caseWriteStmts.push(...built.caseStmts);
+  }
+
+  await execBatchChunked(db, [...orderWriteStmts, ...caseWriteStmts]);
+  return {
+    backfilled_count: orderWriteStmts.length,
+    subrequest_count: subrequestCount
+  };
+}
+
 /**
  * Pulls Fulfillment orders, bounded uncached tracking, Finances 90d transactions,
  * payouts, seller funds summary, and optional Post-Order IAF return probe.
@@ -179,7 +444,13 @@ export async function pullEbayOperations(env, userId, options = {}) {
   if (!db) throw new Error('Database binding unavailable');
 
   const actor = options.actor || 'jon_ui';
-  const sinceDays = Math.min(Math.max(Number(options.sinceDays) || 90, 1), 180);
+  const rawFrom = String(options.from || '').trim();
+  const rawTo = String(options.to || '').trim();
+  const explicitFrom = ISO_DATE_ONLY_RE.test(rawFrom) ? rawFrom : '';
+  const explicitTo = ISO_DATE_ONLY_RE.test(rawTo) ? rawTo : '';
+  const sinceDays = Math.min(Math.max(Number(options.sinceDays) || 90, 1), MAX_OPS_SINCE_DAYS);
+  const financesSinceDays = Math.min(sinceDays, 365);
+  const maxOrderPages = sinceDays > 90 ? Math.min(MAX_BACKFILL_ORDER_PAGES, 4) : 2;
   const probePostOrder = options.probePostOrder !== false;
   const maxTrackingFetches = Number.isFinite(Number(options.maxTrackingFetches))
     ? Math.max(0, Math.min(MAX_TRACKING_FETCHES_PER_PULL, Number(options.maxTrackingFetches)))
@@ -234,8 +505,19 @@ export async function pullEbayOperations(env, userId, options = {}) {
   const reconWriteStmts = [];
 
   try {
-    orders = await scanFulfillmentOrders(env, accessToken, { limit: 200, maxPages: 2, sinceDays });
-    subrequestCount += Math.max(1, Math.min(2, Math.ceil(Math.max(1, orders.length) / 200)));
+    if (explicitFrom) {
+      const rangeRes = await fetchFulfillmentOrdersByDateRange(env, accessToken, {
+        fromDate: explicitFrom,
+        toDate: explicitTo,
+        limit: 100,
+        maxPages: MAX_BACKFILL_ORDER_PAGES
+      });
+      orders = rangeRes.orders;
+      subrequestCount += Math.max(1, rangeRes.subrequests);
+    } else {
+      orders = await scanFulfillmentOrders(env, accessToken, { limit: 200, maxPages: maxOrderPages, sinceDays });
+      subrequestCount += Math.max(1, Math.min(maxOrderPages, Math.ceil(Math.max(1, orders.length) / 200)));
+    }
     pillarStatus.orders.ok = true;
     pillarStatus.orders.count = orders.length;
   } catch (e) {
@@ -271,130 +553,10 @@ export async function pullEbayOperations(env, userId, options = {}) {
       const { sale, item_id } = matchSaleForOrder(order, sales, itemsByListingId, itemsBySku);
       orderMatchMap.set(oid, { sale, item_id, order });
 
-      const paymentStatus = String(order?.orderPaymentStatus || 'UNKNOWN').toUpperCase();
       const fulfillmentStatus = String(order?.orderFulfillmentStatus || 'UNKNOWN').toUpperCase();
-      const buyerHandle = order?.buyer?.username || null;
-      const orderCreatedAt = order?.creationDate || null;
-      const orderLastMod = order?.lastModifiedDate || null;
-      const rawSummary = JSON.stringify({
-        cancelRequests: order?.cancelStatus?.cancelRequests || [],
-        refunds: fin.refunds,
-        fulfillmentStatus,
-        paymentStatus
-      });
-
-      orderWriteStmts.push(
-        db.prepare(`
-          INSERT INTO ebay_orders (
-            id, user_id, ebay_order_id, legacy_order_id, sale_id, item_id,
-            ebay_listing_id, sku, title_snapshot, buyer_handle,
-            order_created_at, order_last_modified_at,
-            order_payment_status, order_fulfillment_status,
-            ship_by_date, max_estimated_delivery_date,
-            cancel_state, shipping_service_code,
-            gross_item_amount, buyer_shipping_amount, refund_total_amount,
-            currency, line_item_count, raw_summary_json, synced_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-          ON CONFLICT(user_id, ebay_order_id) DO UPDATE SET
-            legacy_order_id             = COALESCE(excluded.legacy_order_id, ebay_orders.legacy_order_id),
-            sale_id                     = COALESCE(excluded.sale_id, ebay_orders.sale_id),
-            item_id                     = COALESCE(excluded.item_id, ebay_orders.item_id),
-            ebay_listing_id             = COALESCE(excluded.ebay_listing_id, ebay_orders.ebay_listing_id),
-            sku                         = COALESCE(excluded.sku, ebay_orders.sku),
-            title_snapshot              = COALESCE(excluded.title_snapshot, ebay_orders.title_snapshot),
-            buyer_handle                = COALESCE(excluded.buyer_handle, ebay_orders.buyer_handle),
-            order_last_modified_at      = excluded.order_last_modified_at,
-            order_payment_status        = excluded.order_payment_status,
-            order_fulfillment_status    = excluded.order_fulfillment_status,
-            ship_by_date                = COALESCE(excluded.ship_by_date, ebay_orders.ship_by_date),
-            max_estimated_delivery_date = COALESCE(excluded.max_estimated_delivery_date, ebay_orders.max_estimated_delivery_date),
-            cancel_state                = excluded.cancel_state,
-            shipping_service_code       = COALESCE(excluded.shipping_service_code, ebay_orders.shipping_service_code),
-            gross_item_amount           = excluded.gross_item_amount,
-            buyer_shipping_amount       = excluded.buyer_shipping_amount,
-            refund_total_amount         = excluded.refund_total_amount,
-            raw_summary_json            = excluded.raw_summary_json,
-            synced_at                   = datetime('now'),
-            updated_at                  = datetime('now')
-        `).bind(
-          `eord_${userId.slice(-6)}_${oid.replace(/[^a-zA-Z0-9_-]/g, '')}`,
-          userId, oid, order?.legacyOrderId || null, sale?.id || null, item_id || null,
-          fin.firstListingId, fin.firstSku, fin.firstTitle, buyerHandle,
-          orderCreatedAt, orderLastMod,
-          paymentStatus, fulfillmentStatus,
-          fin.shipByDate, fin.maxEstDelivery,
-          cancelState, fin.shippingService,
-          fin.grossItem, fin.buyerShip, fin.refundTotal,
-          fin.currency, fin.lineItemCount, rawSummary
-        )
-      );
-
-      // Extract Fulfillment cancellation cases
-      if (cancelState !== 'NONE_REQUESTED') {
-        const reqInfo = order?.cancelStatus?.cancelRequests?.[0] || {};
-        const reqAction = cancelState === 'IN_PROGRESS' ? 1 : 0;
-        caseWriteStmts.push(
-          db.prepare(`
-            INSERT INTO ebay_post_order_cases (
-              id, user_id, case_source, external_case_id, case_type,
-              ebay_order_id, sale_id, item_id, buyer_handle,
-              case_status, requires_action, reason, claim_amount, refund_amount,
-              currency, response_due_at, opened_at, closed_at, raw_summary_json, synced_at, updated_at
-            ) VALUES (?, ?, 'fulfillment_cancel', ?, 'cancellation', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-            ON CONFLICT(user_id, case_source, external_case_id) DO UPDATE SET
-              case_status      = excluded.case_status,
-              requires_action  = excluded.requires_action,
-              sale_id          = COALESCE(excluded.sale_id, ebay_post_order_cases.sale_id),
-              item_id          = COALESCE(excluded.item_id, ebay_post_order_cases.item_id),
-              reason           = COALESCE(excluded.reason, ebay_post_order_cases.reason),
-              refund_amount    = MAX(ebay_post_order_cases.refund_amount, excluded.refund_amount),
-              raw_summary_json = excluded.raw_summary_json,
-              synced_at        = datetime('now'),
-              updated_at       = datetime('now')
-          `).bind(
-            `case_fc_${oid.replace(/[^a-zA-Z0-9_-]/g, '')}`,
-            userId, oid, oid, sale?.id || null, item_id || null, buyerHandle,
-            cancelState, reqAction, reqInfo.cancelReason || 'Order cancellation',
-            fin.grossItem, fin.refundTotal, fin.currency,
-            reqInfo.responseDueDate || null, reqInfo.cancelRequestedDate || orderLastMod,
-            cancelState === 'CANCELED' ? (reqInfo.cancelCompletedDate || orderLastMod) : null,
-            JSON.stringify({ cancelState, cancelRequests: order?.cancelStatus?.cancelRequests || [] })
-          )
-        );
-      }
-
-      // Extract Fulfillment refund cases
-      for (let rIdx = 0; rIdx < fin.refunds.length; rIdx++) {
-        const ref = fin.refunds[rIdx];
-        const refId = String(ref?.refundId || ref?.refundReferenceId || `${oid}-ref-${rIdx}`);
-        const refAmt = Math.abs(parseFloat(ref?.amount?.value || '0') || 0);
-        const refStatus = String(ref?.refundStatus || 'REFUNDED').toUpperCase();
-        caseWriteStmts.push(
-          db.prepare(`
-            INSERT INTO ebay_post_order_cases (
-              id, user_id, case_source, external_case_id, case_type,
-              ebay_order_id, sale_id, item_id, buyer_handle,
-              case_status, requires_action, reason, claim_amount, refund_amount,
-              currency, opened_at, raw_summary_json, synced_at, updated_at
-            ) VALUES (?, ?, 'fulfillment_refund', ?, 'refund', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
-            ON CONFLICT(user_id, case_source, external_case_id) DO UPDATE SET
-              case_status      = excluded.case_status,
-              requires_action  = excluded.requires_action,
-              sale_id          = COALESCE(excluded.sale_id, ebay_post_order_cases.sale_id),
-              item_id          = COALESCE(excluded.item_id, ebay_post_order_cases.item_id),
-              refund_amount    = excluded.refund_amount,
-              raw_summary_json = excluded.raw_summary_json,
-              synced_at        = datetime('now'),
-              updated_at       = datetime('now')
-          `).bind(
-            `case_fr_${refId.replace(/[^a-zA-Z0-9_-]/g, '')}`,
-            userId, refId, oid, sale?.id || null, item_id || null, buyerHandle,
-            refStatus, refStatus === 'PENDING' ? 1 : 0, ref?.reasonForRefund || 'Order refund',
-            refAmt, refAmt, ref?.amount?.currency || fin.currency,
-            ref?.refundDate || orderLastMod, JSON.stringify(ref)
-          )
-        );
-      }
+      const built = buildOrderAndCaseUpserts(db, userId, order, fin, sale, item_id);
+      if (built.orderStmt) orderWriteStmts.push(built.orderStmt);
+      if (built.caseStmts.length > 0) caseWriteStmts.push(...built.caseStmts);
 
       // Bounded shipping_fulfillment tracking fetch ONLY for uncached shipped orders
       if (fulfillmentStatus === 'FULFILLED' || fulfillmentStatus === 'IN_PROGRESS') {
@@ -453,7 +615,7 @@ export async function pullEbayOperations(env, userId, options = {}) {
   // 3. Finances 90d transactions (range query: zero per-order fetch loops!)
   let txns = [];
   if (subrequestCount < OPS_PULL_SUBREQUEST_HARD_CAP) {
-    const tRes = await fetchEbayFinancesTransactionsRange(env, accessToken, { sinceDays, limit: 200, maxPages: 2 });
+    const tRes = await fetchEbayFinancesTransactionsRange(env, accessToken, { sinceDays: financesSinceDays, limit: 200, maxPages: 2 });
     subrequestCount += tRes.subrequests;
     if (tRes.ok) {
       txns = tRes.transactions;
@@ -822,6 +984,8 @@ export async function pullEbayOperations(env, userId, options = {}) {
     }
   }
 
+  await stampPipelineFreshness(env, userId, 'operations', pullStatus).catch(() => {});
+
   return {
     success: pullStatus !== 'failed',
     operation_id: opId,
@@ -966,23 +1130,56 @@ export async function getOperationsSummary(db, userId, nowMs = Date.now()) {
 export async function listOperationsOrders(db, userId, filters = {}) {
   const statusFilter = String(filters.status || 'all').toLowerCase();
   const q = String(filters.q || '').trim().toLowerCase();
-  const limit = Math.min(200, Math.max(1, parseInt(filters.limit || '100', 10)));
+  const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(String(filters.from || '').trim()) ? String(filters.from).trim() : '';
+  const toDate = /^\d{4}-\d{2}-\d{2}$/.test(String(filters.to || '').trim()) ? String(filters.to).trim() : '';
+  const limit = Math.min(200, Math.max(1, parseInt(filters.limit || '50', 10) || 50));
+  const rawOffset = filters.offset != null && filters.offset !== '' ? Math.max(0, parseInt(filters.offset, 10) || 0) : null;
+  const page = rawOffset != null ? (Math.floor(rawOffset / limit) + 1) : Math.max(1, parseInt(filters.page || '1', 10) || 1);
+  const offset = rawOffset != null ? rawOffset : (page - 1) * limit;
   const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
 
-  const [ordersRes, fulfillRes] = await db.batch([
-    db.prepare(`
-      SELECT eo.*,
-             i.item_name, i.image_url,
-             s.sale_date, s.gross_sale_price AS sale_gross_price, s.net_profit AS sale_net_profit
-      FROM ebay_orders eo
-      LEFT JOIN auction_items i ON i.id = eo.item_id AND i.user_id = eo.user_id
-      LEFT JOIN auction_sales s ON s.id = eo.sale_id AND s.user_id = eo.user_id
-      WHERE eo.user_id = ?
-      ORDER BY
-        CASE WHEN eo.order_fulfillment_status IN ('NOT_STARTED', 'IN_PROGRESS') THEN 0 ELSE 1 END ASC,
-        COALESCE(eo.ship_by_date, eo.order_created_at) DESC
-      LIMIT ?
-    `).bind(userId, limit),
+  const conditions = ['eo.user_id = ?'];
+  const binds = [userId];
+
+  if (statusFilter === 'needs_ship') {
+    conditions.push("eo.order_fulfillment_status IN ('NOT_STARTED', 'IN_PROGRESS') AND COALESCE(eo.cancel_state, '') != 'CANCELED'");
+  } else if (statusFilter === 'overdue') {
+    conditions.push("eo.order_fulfillment_status IN ('NOT_STARTED', 'IN_PROGRESS') AND COALESCE(eo.cancel_state, '') != 'CANCELED' AND eo.ship_by_date IS NOT NULL AND eo.ship_by_date < ?");
+    binds.push(nowIso);
+  } else if (statusFilter === 'shipped') {
+    conditions.push("eo.order_fulfillment_status = 'FULFILLED'");
+  } else if (statusFilter === 'cancelled') {
+    conditions.push("eo.cancel_state IN ('CANCELED', 'IN_PROGRESS')");
+  }
+
+  if (fromDate) {
+    conditions.push("COALESCE(substr(eo.order_created_at, 1, 10), '') >= ?");
+    binds.push(fromDate);
+  }
+  if (toDate) {
+    conditions.push("COALESCE(substr(eo.order_created_at, 1, 10), '') <= ?");
+    binds.push(toDate);
+  }
+  if (q) {
+    const like = `%${q}%`;
+    conditions.push("(LOWER(COALESCE(eo.ebay_order_id, '')) LIKE ? OR LOWER(COALESCE(eo.sku, '')) LIKE ? OR LOWER(COALESCE(eo.title_snapshot, '')) LIKE ? OR LOWER(COALESCE(i.item_name, '')) LIKE ? OR LOWER(COALESCE(eo.buyer_handle, '')) LIKE ?)");
+    binds.push(like, like, like, like, like);
+  }
+
+  const whereSql = conditions.join(' AND ');
+  const ordersCountSql = 'SELECT COUNT(*) AS total FROM ebay_orders eo LEFT JOIN auction_items i ON i.id = eo.item_id AND i.user_id = eo.user_id WHERE ' + whereSql;
+  const ordersRowsSql = 'SELECT eo.*, i.item_name, i.image_url, s.sale_date, s.gross_sale_price AS sale_gross_price, s.net_profit AS sale_net_profit '
+    + 'FROM ebay_orders eo '
+    + 'LEFT JOIN auction_items i ON i.id = eo.item_id AND i.user_id = eo.user_id '
+    + 'LEFT JOIN auction_sales s ON s.id = eo.sale_id AND s.user_id = eo.user_id '
+    + 'WHERE ' + whereSql + ' '
+    + "ORDER BY CASE WHEN eo.order_fulfillment_status IN ('NOT_STARTED', 'IN_PROGRESS') THEN 0 ELSE 1 END ASC, COALESCE(eo.order_created_at, eo.ship_by_date) DESC "
+    + 'LIMIT ? OFFSET ?';
+
+  const [countRow, ordersRes, fulfillRes] = await db.batch([
+    db.prepare(ordersCountSql).bind(...binds),
+    db.prepare(ordersRowsSql).bind(...binds, limit, offset),
     db.prepare(`
       SELECT ebay_order_id, fulfillment_id, tracking_number, shipping_carrier_code, shipped_date
       FROM ebay_order_fulfillments
@@ -991,6 +1188,7 @@ export async function listOperationsOrders(db, userId, filters = {}) {
     `).bind(userId)
   ]);
 
+  const totalCount = Number(countRow?.results?.[0]?.total || 0);
   const fulfillByOrder = new Map();
   for (const f of (fulfillRes?.results || [])) {
     if (!fulfillByOrder.has(f.ebay_order_id)) fulfillByOrder.set(f.ebay_order_id, []);
@@ -1000,7 +1198,7 @@ export async function listOperationsOrders(db, userId, filters = {}) {
     });
   }
 
-  const rows = (ordersRes?.results || []).map(o => {
+  const orders = (ordersRes?.results || []).map(o => {
     const shipments = fulfillByOrder.get(o.ebay_order_id) || [];
     const dueMs = o.ship_by_date ? parseUtcDate(o.ship_by_date)?.getTime() : null;
     const hoursUntil = dueMs != null ? Math.round(((dueMs - nowMs) / 3600000) * 10) / 10 : null;
@@ -1022,62 +1220,108 @@ export async function listOperationsOrders(db, userId, filters = {}) {
     };
   });
 
-  const filtered = rows.filter(o => {
-    if (statusFilter === 'needs_ship' && !(['NOT_STARTED', 'IN_PROGRESS'].includes(o.order_fulfillment_status) && o.cancel_state !== 'CANCELED')) return false;
-    if (statusFilter === 'overdue' && !o.is_overdue) return false;
-    if (statusFilter === 'shipped' && o.order_fulfillment_status !== 'FULFILLED') return false;
-    if (statusFilter === 'cancelled' && o.cancel_state !== 'CANCELED' && o.cancel_state !== 'IN_PROGRESS') return false;
-    if (q) {
-      const hay = `${o.ebay_order_id} ${o.sku || ''} ${o.title_snapshot || ''} ${o.item_name || ''} ${o.buyer_handle || ''}`.toLowerCase();
-      if (!hay.includes(q)) return false;
+  const pages = Math.max(1, Math.ceil(totalCount / limit));
+  return {
+    orders,
+    total: totalCount,
+    pagination: {
+      total: totalCount,
+      page,
+      limit,
+      offset,
+      pages,
+      has_more: offset + orders.length < totalCount
     }
-    return true;
-  });
-
-  return { orders: filtered, total: filtered.length };
+  };
 }
 
 export async function listOperationsCases(db, userId, filters = {}) {
   const statusFilter = String(filters.status || 'all').toLowerCase();
   const typeFilter = String(filters.type || 'all').toLowerCase();
+  const q = String(filters.q || '').trim().toLowerCase();
+  const fromDate = /^\d{4}-\d{2}-\d{2}$/.test(String(filters.from || '').trim()) ? String(filters.from).trim() : '';
+  const toDate = /^\d{4}-\d{2}-\d{2}$/.test(String(filters.to || '').trim()) ? String(filters.to).trim() : '';
+  const limit = Math.min(200, Math.max(1, parseInt(filters.limit || '50', 10) || 50));
+  const rawOffset = filters.offset != null && filters.offset !== '' ? Math.max(0, parseInt(filters.offset, 10) || 0) : null;
+  const page = rawOffset != null ? (Math.floor(rawOffset / limit) + 1) : Math.max(1, parseInt(filters.page || '1', 10) || 1);
+  const offset = rawOffset != null ? rawOffset : (page - 1) * limit;
 
-  const [casesRes, snapRes] = await db.batch([
-    db.prepare(`
-      SELECT c.*, i.item_name, i.sku, i.status AS item_status,
-             s.gross_sale_price, s.net_profit, s.sale_date
-      FROM ebay_post_order_cases c
-      LEFT JOIN auction_items i ON i.id = c.item_id AND i.user_id = c.user_id
-      LEFT JOIN auction_sales s ON s.id = c.sale_id AND s.user_id = c.user_id
-      WHERE c.user_id = ?
-      ORDER BY c.requires_action DESC, COALESCE(c.response_due_at, c.opened_at, c.created_at) DESC
-    `).bind(userId),
+  const conditions = ['c.user_id = ?'];
+  const binds = [userId];
+
+  if (typeFilter !== 'all') {
+    conditions.push('LOWER(COALESCE(c.case_type, \'\')) = ?');
+    binds.push(typeFilter);
+  }
+  if (statusFilter === 'action_required') {
+    conditions.push('c.requires_action = 1');
+  } else if (statusFilter === 'open') {
+    const openList = Array.from(OPEN_CASE_STATUSES);
+    conditions.push('UPPER(COALESCE(c.case_status, \'\')) IN (' + openList.map(() => '?').join(',') + ')');
+    binds.push(...openList);
+  } else if (statusFilter === 'reconciled') {
+    conditions.push('c.local_reconciled_at IS NOT NULL');
+  }
+  if (fromDate) {
+    conditions.push("COALESCE(substr(COALESCE(c.opened_at, c.created_at), 1, 10), '') >= ?");
+    binds.push(fromDate);
+  }
+  if (toDate) {
+    conditions.push("COALESCE(substr(COALESCE(c.opened_at, c.created_at), 1, 10), '') <= ?");
+    binds.push(toDate);
+  }
+  if (q) {
+    const like = `%${q}%`;
+    conditions.push("(LOWER(COALESCE(c.ebay_order_id, '')) LIKE ? OR LOWER(COALESCE(c.external_case_id, '')) LIKE ? OR LOWER(COALESCE(i.item_name, '')) LIKE ? OR LOWER(COALESCE(i.sku, '')) LIKE ?)");
+    binds.push(like, like, like, like);
+  }
+
+  const whereSql = conditions.join(' AND ');
+  const casesCountSql = 'SELECT COUNT(*) AS total FROM ebay_post_order_cases c LEFT JOIN auction_items i ON i.id = c.item_id AND i.user_id = c.user_id WHERE ' + whereSql;
+  const casesRowsSql = 'SELECT c.*, i.item_name, i.sku, i.status AS item_status, s.gross_sale_price, s.net_profit, s.sale_date '
+    + 'FROM ebay_post_order_cases c '
+    + 'LEFT JOIN auction_items i ON i.id = c.item_id AND i.user_id = c.user_id '
+    + 'LEFT JOIN auction_sales s ON s.id = c.sale_id AND s.user_id = c.user_id '
+    + 'WHERE ' + whereSql + ' '
+    + 'ORDER BY c.requires_action DESC, COALESCE(c.response_due_at, c.opened_at, c.created_at) DESC '
+    + 'LIMIT ? OFFSET ?';
+
+  const [countRow, casesRes, snapRes] = await db.batch([
+    db.prepare(casesCountSql).bind(...binds),
+    db.prepare(casesRowsSql).bind(...binds, limit, offset),
     db.prepare('SELECT capabilities_json FROM ebay_funds_snapshots WHERE user_id = ?').bind(userId)
   ]);
 
+  const totalCount = Number(countRow?.results?.[0]?.total || 0);
   const capabilities = safeJsonParse(snapRes?.results?.[0]?.capabilities_json, {});
-  const cases = (casesRes?.results || [])
-    .filter(c => {
-      if (typeFilter !== 'all' && c.case_type !== typeFilter) return false;
-      if (statusFilter === 'action_required' && Number(c.requires_action) !== 1) return false;
-      if (statusFilter === 'open' && !OPEN_CASE_STATUSES.has(String(c.case_status || '').toUpperCase())) return false;
-      if (statusFilter === 'reconciled' && !c.local_reconciled_at) return false;
-      return true;
-    })
-    .map(c => ({
-      ...c,
-      response_due_at: toIsoUtc(c.response_due_at),
-      opened_at: toIsoUtc(c.opened_at),
-      closed_at: toIsoUtc(c.closed_at),
-      local_reconciled_at: toIsoUtc(c.local_reconciled_at),
-      synced_at: toIsoUtc(c.synced_at),
-      seller_hub_url: c.case_type === 'return'
-        ? 'https://www.ebay.com/sh/ord/return'
-        : (c.ebay_order_id
-          ? `https://www.ebay.com/sh/ord/details?orderid=${encodeURIComponent(c.ebay_order_id)}`
-          : 'https://www.ebay.com/sh/ord/return')
-    }));
+  const cases = (casesRes?.results || []).map(c => ({
+    ...c,
+    response_due_at: toIsoUtc(c.response_due_at),
+    opened_at: toIsoUtc(c.opened_at),
+    closed_at: toIsoUtc(c.closed_at),
+    local_reconciled_at: toIsoUtc(c.local_reconciled_at),
+    synced_at: toIsoUtc(c.synced_at),
+    seller_hub_url: c.case_type === 'return'
+      ? 'https://www.ebay.com/sh/ord/return'
+      : (c.ebay_order_id
+        ? `https://www.ebay.com/sh/ord/details?orderid=${encodeURIComponent(c.ebay_order_id)}`
+        : 'https://www.ebay.com/sh/ord/return')
+  }));
 
-  return { cases, total: cases.length, capabilities };
+  const pages = Math.max(1, Math.ceil(totalCount / limit));
+  return {
+    cases,
+    total: totalCount,
+    capabilities,
+    pagination: {
+      total: totalCount,
+      page,
+      limit,
+      offset,
+      pages,
+      has_more: offset + cases.length < totalCount
+    }
+  };
 }
 
 export async function getOperationsPayoutsAndFees(db, userId) {

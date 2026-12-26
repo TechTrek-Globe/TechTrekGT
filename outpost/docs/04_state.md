@@ -1039,3 +1039,16 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - Unauth `GET https://techtrekgt.com/outpost/api/v1/attention` -> `401`.
   - Remote D1 verified volume at deploy time: `verified_15m = 19` (`< 60`), `verified_60m = 79` (`< 200`); pre-existing `open` `attention_items` row (`9/15m, 83/60m`, `last_seen_at: 2026-12-26 12:14:13`) will auto-clear on the next Attention evaluation cycle.
 - **Follow-up noted**: `functions/api/ebay/webhook-status.js` (out of scope for this tranche) inherits the new `60`/`200` constants automatically, but its `webhook_events` flood count query does not yet include `AND verification_status = 'verified'`.
+
+## Legacy eBay Snapshot URL Reconstruction State [ACTION ID: PHOTO-FIX-001]
+
+- **Zero D1 schema migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **Root cause & fix (`functions/utils/photoVerification.js`)**: `reconstructEbayDisplayUrl()` previously only handled `ebayimg:/images/g/<id>` tokens, returning `null` for legacy scheme-less `i.ebayimg.com/00/s/.../z/.../$_<digits>.<ext>` tokens stored in `ebay_sync_snapshots.ebay_snapshot_json.image_urls`. Updated with strict validation rejecting whitespace, `..`, query/fragment injection, credentials, non-`i.ebayimg.com` hosts, and non-image extensions, while allowing `=`/`==`-padded base64-like dimension segments (`[A-Za-z0-9+_-]+={0,2}`).
+- **Regression tests (`tests/photo-verification-rec5.test.js`)**: Added assertions for legacy `.PNG` and `.JPG` (with `=` padding) tokens, existing `ebayimg:/images/g/<id>` tokens, and rejection cases (non-`i.ebayimg.com`, credentials, `..` traversal, query/fragment injection, whitespace, `.svg`).
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`258 files syntax-checked, 278 files em-dash scanned, 0 errors`).
+  - `npm test`: PASS (`1,298 / 1,298` passing across `256` suites, `0` failures, `0` skipped, `duration_ms 15011.0364`).
+  - `npm run build`: PASS (SSR `3.94s`, client `4.45s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2796.16 KiB / gzip: 598.76 KiB`).
+  - `npx wrangler deploy`: PASS (`techtrek-outpost` Worker Version ID **`88414f0b-7e84-4ada-9220-67d80b8e5414`**, superseding `66f4b49a-612b-4812-a186-d3d803d44b02`, URL `https://techtrekgt.com/outpost/`).
+- **Follow-up noted**: `runSingleItemHealthProbe()` remains Outpost-local-only (`outpost_primary_only` design), and `buildEbayImageFallbackUrls()` in `src/utils/imageFallback.js` generates alternate size/format variants only for `/images/g/<id>/s-l<N>` paths.

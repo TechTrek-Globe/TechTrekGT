@@ -163,16 +163,27 @@ export function extractImageResolutionToken(rawUrl) {
 }
 
 /**
- * Deterministically reconstructs a displayable HTTPS URL for eBay EPS identity tokens.
+ * Deterministically reconstructs a displayable HTTPS URL for eBay EPS identity tokens
+ * and legacy scheme-less i.ebayimg.com/00/s/.../z/.../$_<digits>.<ext> snapshot tokens.
  */
 export function reconstructEbayDisplayUrl(identityToken) {
   const token = String(identityToken || '').trim();
-  if (!token.startsWith('ebayimg:/images/g/')) return null;
-  const path = token.slice('ebayimg:'.length).replace(/\/+$/, '');
-  if (!path || path.includes('..') || !/^\/images\/g\/[A-Za-z0-9_-]+$/i.test(path)) {
-    return null;
+  if (!token || /\s/.test(token) || token.includes('..')) return null;
+
+  if (token.startsWith('ebayimg:/images/g/')) {
+    const path = token.slice('ebayimg:'.length).replace(/\/+$/, '');
+    if (!path || !/^\/images\/g\/[A-Za-z0-9_-]+$/i.test(path)) {
+      return null;
+    }
+    return `https://i.ebayimg.com${path}/s-l1600.jpg`;
   }
-  return `https://i.ebayimg.com${path}/s-l1600.jpg`;
+
+  // Legacy eBay snapshot format: i.ebayimg.com/00/s/<base64-like-dim>/z/<id>/$_<digits>.<ext>
+  if (/^i\.ebayimg\.com\/00\/s\/[A-Za-z0-9+_-]+={0,2}\/z\/[A-Za-z0-9_-]+\/\$_\d+\.(?:jpe?g|png|webp|gif)$/i.test(token)) {
+    return `https://${token}`;
+  }
+
+  return null;
 }
 
 /**

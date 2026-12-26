@@ -342,7 +342,23 @@ describe('Recommendation #5: Photo Verification', () => {
     assert.deepEqual(extractImageResolutionToken('https://i.ebayimg.com/images/g/x/s-l300.jpg'), { width_hint: 300, quality: 'low' });
     assert.deepEqual(extractImageResolutionToken('https://m.media-amazon.com/images/I/x._AC_SL1500_.jpg'), { width_hint: 1500, quality: 'high' });
     assert.equal(reconstructEbayDisplayUrl('ebayimg:/images/g/AbCd_123'), 'https://i.ebayimg.com/images/g/AbCd_123/s-l1600.jpg');
+    assert.equal(
+      reconstructEbayDisplayUrl('i.ebayimg.com/00/s/MTIwMFgxNjAw/z/vKUAAeSwsQBqul7E/$_57.PNG'),
+      'https://i.ebayimg.com/00/s/MTIwMFgxNjAw/z/vKUAAeSwsQBqul7E/$_57.PNG'
+    );
+    assert.equal(
+      reconstructEbayDisplayUrl('i.ebayimg.com/00/s/OTkwWDEzMjA=/z/ASkAAeSwtctquYm1/$_57.JPG'),
+      'https://i.ebayimg.com/00/s/OTkwWDEzMjA=/z/ASkAAeSwtctquYm1/$_57.JPG'
+    );
     assert.equal(reconstructEbayDisplayUrl('amazon:/images/I/123.jpg'), null);
+    assert.equal(reconstructEbayDisplayUrl('evil.example.com/00/s/MTIwMFgxNjAw/z/abc/$_57.PNG'), null);
+    assert.equal(reconstructEbayDisplayUrl('user:pass@i.ebayimg.com/00/s/MTIwMFgxNjAw/z/abc/$_57.PNG'), null);
+    assert.equal(reconstructEbayDisplayUrl('i.ebayimg.com/00/s/MTIwMFgxNjAw/z/../$_57.PNG'), null);
+    assert.equal(reconstructEbayDisplayUrl('i.ebayimg.com/00/s/MTIwMFgxNjAw/z/abc/$_57.PNG?x=1'), null);
+    assert.equal(reconstructEbayDisplayUrl('i.ebayimg.com/00/s/MTIwMFgxNjAw/z/abc/$_57.PNG#frag'), null);
+    assert.equal(reconstructEbayDisplayUrl('i.ebayimg.com/00/s/MTIwM FxNjAw/z/abc/$_57.PNG'), null);
+    assert.equal(reconstructEbayDisplayUrl('i.ebayimg.com/00/s/MTIwMFgxNjAw/z/abc/$_57.svg'), null);
+    assert.equal(reconstructEbayDisplayUrl('ebayimg:/images/g/abc/../def'), null);
 
     const agg = summarizeProbeResults([r404, rMime]);
     assert.equal(agg.health_status, 'broken');

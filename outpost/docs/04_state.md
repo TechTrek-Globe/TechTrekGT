@@ -1256,3 +1256,16 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm test` (from canonical `E:\TechTrekGT\outpost`): PASS (`1,379 / 1,379` passing across `276` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 25957.2867`). Earlier 1-test `SyncDiffModal SSR` flake was Windows path-casing double-React under `e:\techtrekgt`.
   - `npm run build`: PASS (SSR `10.17s`, client `8.27s` on deploy build).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`120bb369-a048-4f0a-992a-ce5cb6c17f2a`**, superseding `57b1139b-9e59-4feb-8d32-15206f2d4733`, URL `https://techtrekgt.com/outpost/`).
+
+## Condition Description Post-Apply Verification & Stored Brand Placeholder Drift State [ACTION ID: SYNC-019b]
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **Active catalog placeholder Brand scan (read-only D1)**: 5 active items contain `Unbranded` in `attributes`: `OP-260626-ZFEE` (brand `null`), `OP-260707-GAY4` (brand `"Unbranded"`), `OP-260707-3USR` (brand `"Unbranded"`), `OP-260727-RPX6` (brand `null`), and `OP-260727-ZD24` (real brand `"Majestic"`, unaffected).
+- **Read-back verification state (`functions/utils/syncPreview.js`)**: `executePushWrite` now returns `unpersisted_fields` alongside `warnings` (`EBAY_WRITE_NOT_PERSISTED`) and writes `sync_audit` `result: 'partial'` when post-write `readBackInventory` / `readBackOffer` differs from proposed `condition_description`, `description`, or `aspects`.
+- **Stored Brand drift state (`functions/utils/syncSnapshot.js`, `functions/utils/syncPreview.js`)**: `computeDescriptionSyncStatus` returns additive `placeholder_brand_drift`; `buildOutpostComparableState` and `buildPushPreview` strip placeholder Brand rows when item brand is null/placeholder, surfacing `push_available` description drift in Reconcile and Push Preview without modifying D1 prior to owner approval.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`271 files syntax-checked, 289 files em-dash scanned, 0 errors`).
+  - `npm test` (from canonical `E:\TechTrekGT\outpost`): PASS (`1,384 / 1,384` passing across `277` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 19076.9271`, including 5 new tests in `tests/sync-019b-condition-readback-and-brand-drift.test.js`).
+  - `npm run build`: PASS (SSR `4.51s`, client `5.13s`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`8c6650a7-0aa9-49d1-ac12-0b7e31e17a4f`**, superseding `120bb369-a048-4f0a-992a-ce5cb6c17f2a`, URL `https://techtrekgt.com/outpost/`).
+- **Live push status**: Awaits owner approval; no unapproved live eBay writes were executed.

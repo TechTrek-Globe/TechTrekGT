@@ -431,15 +431,58 @@ export function valuesEqualNormalized(field, a, b) {
   return valuesEqual(a, b);
 }
 
+export const BRAND_PLACEHOLDER_SET = new Set(['unbranded', 'unknown', 'n/a', 'na', 'none', 'no brand']);
+
+/**
+ * Returns true when a brand value is null, empty, or a known placeholder.
+ */
+export function isPlaceholderBrandValue(raw) {
+  if (raw == null) return true;
+  const trimmed = String(raw).trim().toLowerCase();
+  return !trimmed || BRAND_PLACEHOLDER_SET.has(trimmed);
+}
+
+const PLACEHOLDER_BRAND_HTML_LI_RE = /[ \t]*<li\b[^>]*>\s*(?:<(?:strong|b)\b[^>]*>)?\s*Brand\s*:?\s*(?:<\/(?:strong|b)>)?\s*:?\s*(?:Unbranded|Unknown|N\/A|NA|None|No Brand)\s*<\/li>[ \t]*\r?\n?/gi;
+const PLACEHOLDER_BRAND_PLAIN_LINE_RE = /^[ \t]*(?:[-*\u2022]\s*)?Brand\s*:\s*(?:Unbranded|Unknown|N\/A|NA|None|No Brand)[ \t]*\r?\n?/gmi;
+
+/**
+ * Strips placeholder Brand rows from stored HTML or plain-text description copy
+ * when the item itself has no real brand (null/empty/placeholder).
+ * Preserves all other bytes verbatim.
+ */
+export function stripPlaceholderBrandFromDescription(description, itemBrand = null) {
+  const original = String(description ?? '');
+  if (!original || !isPlaceholderBrandValue(itemBrand)) {
+    return { cleaned: original, changed: false, removedCount: 0 };
+  }
+  let removedCount = 0;
+  let cleaned = original.replace(PLACEHOLDER_BRAND_HTML_LI_RE, () => {
+    removedCount += 1;
+    return '';
+  });
+  cleaned = cleaned.replace(PLACEHOLDER_BRAND_PLAIN_LINE_RE, () => {
+    removedCount += 1;
+    return '';
+  });
+  return {
+    cleaned,
+    changed: cleaned !== original,
+    removedCount
+  };
+}
+
 /**
  * Computes read-only description sync state comparing Outpost attributes.ebay_description
+ * (with placeholder Brand rows stripped when item brand is null/placeholder)
  * against the last-synced eBay baseline snapshot using normalized snapshot equality.
  */
 export function computeDescriptionSyncStatus(item = {}, ebaySnapshot = null, baselineMeta = null) {
   const attrs = safeParseJson(item?.attributes, {});
-  const outpostRaw = attrs.ebay_description != null
+  const rawOutpost = attrs.ebay_description != null
     ? String(attrs.ebay_description)
     : (item?.ebay_description != null ? String(item.ebay_description) : '');
+  const itemBrand = item?.brand ?? attrs?.brand ?? null;
+  const { cleaned: outpostRaw, changed: placeholderBrandRemoved } = stripPlaceholderBrandFromDescription(rawOutpost, itemBrand);
   const hasEbayLink = Boolean(String(item?.ebay_listing_id || '').trim());
   const hasSnapshot = Boolean(
     ebaySnapshot &&
@@ -456,7 +499,8 @@ export function computeDescriptionSyncStatus(item = {}, ebaySnapshot = null, bas
       status: 'unknown',
       outpost_length: outpostLen,
       ebay_length: hasSnapshot ? ebayLen : null,
-      baseline_at: baselineAt
+      baseline_at: baselineAt,
+      placeholder_brand_drift: placeholderBrandRemoved
     };
   }
   const inSync = valuesEqualNormalized('description', outpostRaw, ebayRaw);
@@ -464,7 +508,8 @@ export function computeDescriptionSyncStatus(item = {}, ebaySnapshot = null, bas
     status: inSync ? 'in_sync' : 'differs',
     outpost_length: outpostLen,
     ebay_length: ebayLen,
-    baseline_at: baselineAt
+    baseline_at: baselineAt,
+    placeholder_brand_drift: placeholderBrandRemoved
   };
 }
 

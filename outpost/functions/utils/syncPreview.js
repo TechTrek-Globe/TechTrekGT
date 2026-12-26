@@ -38,7 +38,8 @@ import {
   normalizeSnapshotFieldValue,
   getHashPayloadForField,
   valuesEqualNormalized,
-  normalizeAspectKeyAlias
+  normalizeAspectKeyAlias,
+  stripPlaceholderBrandFromDescription
 } from './syncSnapshot.js';
 import {
   getInventoryItemBySku,
@@ -55,6 +56,11 @@ export const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'forma
 export const INVENTORY_DESCRIPTION_MAX_CHARS = 4000;
 export const CONDITION_DESCRIPTION_MAX_CHARS = 1000;
 const MAX_ASPECT_VALUES_PER_NAME = 10;
+const NEW_CONDITION_ENUMS = new Set(['NEW', 'NEW_OTHER', 'NEW_WITH_TAGS', 'NEW_WITHOUT_TAGS', 'BRAND_NEW']);
+
+function isConditionDescriptionUnsupported(liveCondUpper) {
+  return !liveCondUpper || NEW_CONDITION_ENUMS.has(liveCondUpper);
+}
 
 export const PULL_ALLOWED_DIRECT_FIELDS = new Set([
   'listing_status',
@@ -476,7 +482,10 @@ export function buildOutpostComparableState(item, attrs = {}) {
     // Internal item_name is NOT the eBay title: linked items compare strictly against attributes.ebay_title
     // (seeded from live eBay title at baseline establishment). Unlisted items fall back to item_name.
     title: String(attrs.ebay_title || '').trim() || (item.ebay_listing_id ? '' : String(item.item_name || '').trim()),
-    description: attrs.ebay_description != null ? String(attrs.ebay_description) : '',
+    description: stripPlaceholderBrandFromDescription(
+      attrs.ebay_description != null ? String(attrs.ebay_description) : '',
+      item?.brand ?? attrs?.brand ?? null
+    ).cleaned,
     condition_description: String(item.condition_notes || attrs.condition_subheader || '').trim(),
     aspects,
     category_id: String(attrs.category_id || '').trim() || null,
@@ -1049,8 +1058,16 @@ export async function buildPushPreview({
   let descriptionMatches = [];
   const warnings = [];
   if (hasDescription) {
-    const rawNext = String(patch.description !== undefined ? patch.description : implicitDescription);
+    const rawInput = String(patch.description !== undefined ? patch.description : implicitDescription);
+    const brandCleaned = stripPlaceholderBrandFromDescription(rawInput, item?.brand ?? attrsParsed.value?.brand ?? null);
+    const rawNext = brandCleaned.cleaned;
     nextDescription = sanitizeEbayDescription(rawNext);
+    if (brandCleaned.changed) {
+      warnings.push({
+        code: 'PLACEHOLDER_BRAND_REMOVED',
+        message: `Removed ${brandCleaned.removedCount} placeholder Brand row(s) from description copy because item brand is missing or placeholder.`
+      });
+    }
     if (nextDescription !== rawNext) {
       warnings.push({
         code: 'EBAY_DESCRIPTION_SANITIZED',
@@ -1170,11 +1187,23 @@ export async function buildPushPreview({
     });
   }
   const liveCondUpper = String(ebayState.condition || '').toUpperCase();
-  if (conditionDescriptionChanged && nextConditionDescription && liveCondUpper === 'NEW') {
-    warnings.push({
-      code: 'CONDITION_DESCRIPTION_NEW_IGNORED',
-      message: 'eBay does not allow Condition Description on items listed as NEW; eBay may ignore this field.'
-    });
+  if (conditionDescriptionChanged && nextConditionDescription && isConditionDescriptionUnsupported(liveCondUpper)) {
+    if (liveCondUpper === 'NEW') {
+      warnings.push({
+        code: 'CONDITION_DESCRIPTION_NEW_IGNORED',
+        message: 'eBay does not allow Condition Description on items listed as NEW; eBay may ignore this field.'
+      });
+    } else if (!liveCondUpper) {
+      warnings.push({
+        code: 'CONDITION_DESCRIPTION_CONDITION_MISSING',
+        message: 'eBay returned no condition enum for this inventory item/category; eBay Sell Inventory API may silently drop conditionDescription on write.'
+      });
+    } else {
+      warnings.push({
+        code: 'CONDITION_DESCRIPTION_UNSUPPORTED_BY_CONDITION',
+        message: `eBay does not allow Condition Description on items listed as ${liveCondUpper}; eBay may silently drop this field.`
+      });
+    }
   }
   const condDescRawDiffers = snapshotValuesDiffer('condition_description', outpostState.condition_description, liveConditionDescription);
   if (hasConditionDescription || condDescRawDiffers) {
@@ -1798,6 +1827,50 @@ export async function executePushWrite({
     };
   }
 
+  const readBackEbayState = buildEbayComparableState(readBackInventory, readBackOffer);
+  const unpersistedFields = [];
+  if (conditionDescriptionChanged && readBackInvOk && snapshotValuesDiffer('condition_description', nextConditionDescription, readBackEbayState.condition_description)) {
+    unpersistedFields.push({
+      field: 'condition_description',
+      proposed: nextConditionDescription,
+      read_back: readBackEbayState.condition_description
+    });
+    warnings.push({
+      code: 'EBAY_WRITE_NOT_PERSISTED',
+      field: 'condition_description',
+      severity: 'warning',
+      proposed: nextConditionDescription,
+      read_back: readBackEbayState.condition_description,
+      message: 'eBay did not persist condition_description after write (read-back value differs from proposed). Verify the category/condition supports conditionDescription.'
+    });
+  }
+  if (descriptionChanged && (readBackOfferOk || (!inventoryDescriptionSkipped && readBackInvOk)) && snapshotValuesDiffer('description', nextDescription, readBackEbayState.description)) {
+    unpersistedFields.push({
+      field: 'description',
+      proposed: nextDescription,
+      read_back: readBackEbayState.description
+    });
+    warnings.push({
+      code: 'EBAY_WRITE_NOT_PERSISTED',
+      field: 'description',
+      severity: 'warning',
+      message: 'eBay did not persist description after write (read-back value differs from proposed).'
+    });
+  }
+  if (aspectsChanged && readBackInvOk && snapshotValuesDiffer('aspects', mergedAspects, readBackEbayState.aspects)) {
+    unpersistedFields.push({
+      field: 'aspects',
+      proposed: mergedAspects,
+      read_back: readBackEbayState.aspects
+    });
+    warnings.push({
+      code: 'EBAY_WRITE_NOT_PERSISTED',
+      field: 'aspects',
+      severity: 'warning',
+      message: 'eBay did not persist aspects after write (read-back value differs from proposed).'
+    });
+  }
+
   let snapshot = null;
   let snapshotError = null;
   try {
@@ -1907,7 +1980,10 @@ export async function executePushWrite({
     idempotency_key: idempotencyKey,
     payload_hash: payloadHash,
     changes,
-    result: 'applied',
+    result: unpersistedFields.length > 0 ? 'partial' : 'applied',
+    ebay_error: unpersistedFields.length > 0
+      ? { code: 'EBAY_WRITE_NOT_PERSISTED', unpersisted_fields: unpersistedFields }
+      : null,
     reversible: true,
     undo_of: undoOf
   });
@@ -1932,7 +2008,6 @@ export async function executePushWrite({
       attributes: attrsParsed.ok && attrsDirty ? JSON.stringify(nextAttrs) : item.attributes
     };
     const postOutpostState = buildOutpostComparableState(postItem, postAttrs);
-    const readBackEbayState = buildEbayComparableState(readBackInventory, readBackOffer);
     const baselineUpdates = changes.map(ch => {
       const fallbackVal = ch.field === 'aspects' ? mergedAspects : ch.after;
       let ebayVal = fallbackVal;
@@ -2019,6 +2094,7 @@ export async function executePushWrite({
     snapshot,
     snapshot_error: snapshotError,
     warnings,
+    unpersisted_fields: unpersistedFields,
     description_matches: descriptionMatches,
     merged_aspects: aspectsChanged ? mergedAspects : null,
     inventory_description_skipped: inventoryDescriptionSkipped,

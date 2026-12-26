@@ -1251,8 +1251,8 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `compareThreeWay` (`functions/utils/syncSnapshot.js`) treats old baselines missing `condition_description` as `baseline_unknown: true` (`no_changes`), preserving baseline validity.
   - `EditItemModal.jsx` passes `conditionDescriptionSync` to `EditTabFinancials.jsx` (`section="listing"`). `ListingDetailsForm.jsx` renders live `0/1000` counter and over-limit warning.
 - **Your cost (COGS) stop**: No sanctioned public eBay API write field exists for Seller Hub `Your cost`; stopped on this item only per spec (no Seller Hub automation).
-- **Local gates**:
+- **Local gates & deploy**:
   - `npm run lint`: PASS (`270 files syntax-checked, 289 files em-dash scanned, 0 errors`).
-  - Targeted tests (`tests/brand-omission-and-condition-desc.test.js`, `tests/ebay-aspects-form.test.js`, `tests/phase3-ebay-enrichment.test.js`, `tests/platform-listing-rules.test.js`, `tests/listing-creator-save-and-push.test.js`): PASS (`49 / 50` in combined run; 1 Vite SSR double-React casing flake in `tests/pull-ebay-checkbox-and-inscription-diff.test.js` unrelated to edits). Full suite prior to updating 6 old placeholder assertions: `1,371 / 1,379` passed.
-  - `npm run build`: PASS (SSR `4.72s`, client `5.03s`).
-  - Deploy: Pending owner review / approval (not deployed in this turn).
+  - `npm test` (from canonical `E:\TechTrekGT\outpost`): PASS (`1,379 / 1,379` passing across `276` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 25957.2867`). Earlier 1-test `SyncDiffModal SSR` flake was Windows path-casing double-React under `e:\techtrekgt`.
+  - `npm run build`: PASS (SSR `10.17s`, client `8.27s` on deploy build).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`120bb369-a048-4f0a-992a-ce5cb6c17f2a`**, superseding `57b1139b-9e59-4feb-8d32-15206f2d4733`, URL `https://techtrekgt.com/outpost/`).

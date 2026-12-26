@@ -3,7 +3,7 @@ import { getEbayUserToken, createEbayListing } from './tokenHelper.js';
 import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
 import { generateUniqueSku } from '../utils/sku.js';
 import { generateAiListingDetails } from '../ai/generate-ebay-details.js';
-import { generateEbayListingHtml } from '../../../src/utils/ebayTemplate.js';
+import { generateEbayListingHtml, sanitizeEbayDescription } from '../../../src/utils/ebayTemplate.js';
 import { generateEbayCopy } from '../../../src/utils/listingCopyGenerator.js';
 import { resolveDefaultItemCondition, resolveDefaultConditionNotes } from '../../../src/utils/itemCategories.js';
 import { INVENTORY_CONDITION_ENUMS } from '../../utils/ebayConditionPolicy.js';
@@ -352,7 +352,7 @@ export async function onRequestPost(context) {
     }
 
     // 6. Resolve HTML Description & Title
-    let descriptionHtml = String(body.description_html || '').trim();
+    let descriptionHtml = sanitizeEbayDescription(String(body.description_html || '').trim());
     const useAi = body.use_ai !== false;
     const effectiveCondition = bodyCondition || item.item_condition || item.condition || attrs.condition || resolveDefaultItemCondition(item) || '';
 
@@ -417,13 +417,13 @@ export async function onRequestPost(context) {
         }
       }
 
-      descriptionHtml = generateEbayListingHtml({
+      descriptionHtml = sanitizeEbayDescription(generateEbayListingHtml({
         ...item,
         ...attrs,
         included_in_sale: attrs.included_in_sale || (bundleChildren.length > 0 ? `Includes ${[item.item_name, ...bundleChildren.map(b => b.item_name)].join(' + ')}` : ''),
         title: body.title || item.item_name,
         aiGeneratedMiddleSection: aiMiddleSection
-      });
+      }));
     }
 
     // 7. Resolve Optimized eBay Title (<= 80 chars)

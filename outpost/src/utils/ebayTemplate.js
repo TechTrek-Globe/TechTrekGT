@@ -67,10 +67,102 @@ export function escapeHtml(val) {
     .replace(/'/g, '&#39;');
 }
 
+const EBAY_EPS_IMG_SRC_RE = /^https?:\/\/i\.ebayimg\.com\/[^\s"'<>]+$/i;
+const URL_IN_TEXT_RE = /(?:https?|ftp):\/\/[^\s<>"')\]}]+|(?:mailto|tel):[^\s<>"')\]}]+/gi;
+const WWW_IN_TEXT_RE = /\bwww\.[a-z0-9-]+(?:\.[a-z0-9-]+)+(?:\/[^\s<>"')\]}]*)?/gi;
+const BARE_DOMAIN_IN_TEXT_RE = /\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|io|co|us|info|biz|shop|store|app|dev|gov|edu|tv|me|gg)(?:[/?#][^\s<>"')\]}]*)?(?=$|[\s.,;:!?)}\]])/gi;
+const EMAIL_IN_TEXT_RE = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/gi;
+const PHONE_IN_TEXT_RE = /(?<!\d)(?:\+?1[-.\s]?)?(?:\(\d{3}\)|\d{3})[-.\s]\d{3}[-.\s]\d{4}(?!\d)/g;
+const OFF_PLATFORM_CONTACT_RE = /\b(?:(?:text|call|dm|email|contact|message|reach)\s+(?:me|us)\s+(?:at|on|via)\b[^\n\r<.;!?]*|(?:venmo|zelle|cash\s*app|whatsapp|telegram|signal|instagram|snapchat)\b\s*[:@]?\s*[^\s<,.;!?)]*)/gi;
+
+function isPolicyTriggerText(str) {
+  const plain = String(str || '').replace(/<[^>]*>/g, '').trim();
+  if (!plain) return true;
+  if (/(?:https?|ftp):\/\/|(?:mailto|tel):|\bwww\./i.test(plain)) return true;
+  if (/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/i.test(plain)) return true;
+  if (/\b(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:com|net|org|io|co|us|info|biz|shop|store|app|dev|gov|edu|tv|me|gg)(?:[/?#]|$|\b)/i.test(plain)) return true;
+  return false;
+}
+
+function scrubOffEbayTextNode(text) {
+  if (!text) return text;
+  let cleaned = text;
+  cleaned = cleaned.replace(EMAIL_IN_TEXT_RE, '');
+  cleaned = cleaned.replace(URL_IN_TEXT_RE, '');
+  cleaned = cleaned.replace(WWW_IN_TEXT_RE, '');
+  cleaned = cleaned.replace(BARE_DOMAIN_IN_TEXT_RE, '');
+  cleaned = cleaned.replace(PHONE_IN_TEXT_RE, '');
+  cleaned = cleaned.replace(OFF_PLATFORM_CONTACT_RE, '');
+  if (cleaned !== text) {
+    cleaned = cleaned
+      .replace(/\(\s*(?:Verify|Link|URL|Website|Email|Call|Text|Contact)?\s*:?\s*\)/gi, '')
+      .replace(/\b(?:at|on|via|visit)\s+(?=[.,;:!?)}\]]|$)/gi, '')
+      .replace(/ {2,}/g, ' ')
+      .replace(/ +([.,;:!?])/g, '$1');
+  }
+  return cleaned;
+}
+
+/**
+ * Strips off-eBay policy triggers (anchors, external URLs, www. links, bare domains,
+ * emails, phone numbers, and off-platform contact strings) while preserving clean
+ * listing HTML layout, inline styles, and eBay-hosted i.ebayimg.com <img> tags.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+export function stripOffEbayPolicyTriggers(raw) {
+  if (!raw || typeof raw !== 'string') return '';
+  let out = raw;
+
+  // 1. Strip vocab="https://..." RDFa attributes that embed off-eBay URLs
+  out = out.replace(/\s+vocab\s*=\s*(?:'https?:\/\/[^']*'|"https?:\/\/[^"]*"|https?:\/\/[^\s>]+)/gi, '');
+
+  // 2. Neutralize <a href="...">...</a>: keep safe visible text, drop href and URL-like labels
+  out = out.replace(/<a\b[^>]*>([\s\S]*?)<\/a>/gi, (_match, inner) => {
+    if (isPolicyTriggerText(inner)) return '';
+    return inner;
+  });
+  // Drop any stray unclosed/orphan <a> or </a> tags
+  out = out.replace(/<\/?a\b[^>]*>/gi, '');
+
+  // 3. Protect only eBay-hosted EPS <img src="https://i.ebayimg.com/..."> tags; strip non-eBay img src
+  const protectedTags = [];
+  out = out.replace(/<img\b[^>]*>/gi, (tag) => {
+    const srcMatch = tag.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
+    const srcVal = srcMatch ? (srcMatch[1] ?? srcMatch[2] ?? srcMatch[3] ?? '').trim() : '';
+    if (srcVal && EBAY_EPS_IMG_SRC_RE.test(srcVal)) {
+      const normalizedTag = tag.replace(/\bsrc\s*=\s*(["']?)http:\/\//i, 'src=$1https://');
+      const idx = protectedTags.push(normalizedTag) - 1;
+      return `\uE000IMG${idx}\uE001`;
+    }
+    return '';
+  });
+
+  // 4. Tokenize remaining HTML tags so text-level regexes never corrupt inline styles or attributes
+  const htmlTags = [];
+  out = out.replace(/<!--[\s\S]*?-->|<[^>]+>/g, (tag) => {
+    const idx = htmlTags.push(tag) - 1;
+    return `\uE000TAG${idx}\uE001`;
+  });
+
+  // 5. Scrub off-eBay URLs, domains, emails, phones, and contact phrases inside visible text only
+  out = out
+    .split(/(\uE000(?:IMG|TAG)\d+\uE001)/)
+    .map((part) => (part.startsWith('\uE000') ? part : scrubOffEbayTextNode(part)))
+    .join('');
+
+  // 6. Restore protected HTML tags and eBay-hosted <img> tags
+  out = out.replace(/\uE000TAG(\d+)\uE001/g, (_m, i) => htmlTags[Number(i)] ?? '');
+  out = out.replace(/\uE000IMG(\d+)\uE001/g, (_m, i) => protectedTags[Number(i)] ?? '');
+
+  return out;
+}
+
 /**
  * Strict HTML allowlist sanitization for listing templates and AI-generated copy.
  * Strips active scripts, iframes, embed/object tags, inline event handlers (on*),
- * and dangerous URI schemes while preserving safe layout formatting.
+ * dangerous URI schemes, and off-eBay policy triggers while preserving safe layout formatting.
  *
  * @param {string} raw
  * @returns {string}
@@ -88,9 +180,22 @@ export function sanitizeListingHtml(raw) {
   out = out.replace(/\s+(?:href|src|action)\s*=\s*(?:['"]\s*(?:javascript|vbscript|data):[^'"]*['"]|[^\s>]*(?:javascript|vbscript):[^\s>]*)/gi, '');
   // 5. Strip expression() or url(javascript:...) in style attributes
   out = out.replace(/style\s*=\s*(['"])(?:(?!\1)[\s\S])*?(?:expression\(|url\s*\(\s*['"]?\s*javascript:)(?:(?!\1)[\s\S])*?\1/gi, '');
-  // 6. Zero em-dash invariant
+  // 6. Strip off-eBay URLs, <a href> links, bare domains, emails, and off-platform contact strings
+  out = stripOffEbayPolicyTriggers(out);
+  // 7. Zero em-dash invariant
   out = out.replace(/[\u2014\u2013]/g, '-');
   return out.trim();
+}
+
+/**
+ * Shared pure ESM sanitizer for every outbound eBay listing description path
+ * (listingDescription and product.description) and frontend template previews.
+ *
+ * @param {string} raw
+ * @returns {string}
+ */
+export function sanitizeEbayDescription(raw) {
+  return sanitizeListingHtml(raw);
 }
 
 /**
@@ -287,9 +392,10 @@ function normalizeAiMiddleForBlock2(rawAiHtml, { hasAuthenticationBlock = false 
  * Schema.org Product microdata, ADD/END LISTING INFO delimiters, and compact dark footer.
  */
 export const wrapEbayFullTemplate = (insertHtml, options = {}) => {
-  const storeBanner = options.storeBannerUrl || 'https://i.ebayimg.com/images/g/fe4AAeSwSO1q8G1~/s-l1600.webp';
+  const defaultBanner = 'https://i.ebayimg.com/images/g/fe4AAeSwSO1q8G1~/s-l1600.webp';
+  const candidateBanner = typeof options.storeBannerUrl === 'string' ? options.storeBannerUrl.trim() : '';
+  const storeBanner = candidateBanner && EBAY_EPS_IMG_SRC_RE.test(candidateBanner) ? candidateBanner : defaultBanner;
   const storeName = options.storeName || 'TechTrek Outpost';
-  const storeUrl = options.storeUrl || 'https://www.ebay.com/usr/tt_globetrotter';
 
   // Header Banner with dark/gold fallback bar if eBay prunes external banner image
   const headerBannerHtml = `  <!-- Header Banner -->
@@ -300,20 +406,20 @@ export const wrapEbayFullTemplate = (insertHtml, options = {}) => {
     </div>
   </div>`;
 
-  // Mobile-first responsive footer strip (stacks cleanly below 375px without nowrap table overflow)
+  // Mobile-first responsive footer strip (stacks cleanly below 375px; zero outbound links per eBay policy)
   const responsiveFooterHtml = `  <!-- Compact Dark Footer Strip -->
   <div style="width: 100%; background-color: #111111; border: 1px solid #333333; border-radius: 6px; padding: 14px 16px; margin-top: 20px; box-sizing: border-box; text-align: center;">
     <div style="color: #e0e0e0; font-size: 13px; font-family: Arial, Helvetica, sans-serif; line-height: 1.5; margin-bottom: 10px;">
       <strong style="color: #f1c15b;">${escapeHtml(storeName)}</strong> &nbsp;|&nbsp; Clear Item Details &nbsp;&#8226;&nbsp; Exact Photos &nbsp;&#8226;&nbsp; Carefully Packed
     </div>
     <div style="display: inline-block;">
-      <a href="${escapeHtml(storeUrl)}" target="_blank" rel="noopener noreferrer" style="display: inline-block; padding: 8px 16px; background-color: #b37a16; color: #ffffff !important; text-decoration: none; font-size: 12px; font-weight: bold; border-radius: 4px; font-family: Arial, Helvetica, sans-serif;">
+      <span style="display: inline-block; padding: 8px 16px; background-color: #b37a16; color: #ffffff !important; text-decoration: none; font-size: 12px; font-weight: bold; border-radius: 4px; font-family: Arial, Helvetica, sans-serif;">
         Browse All Listings
-      </a>
+      </span>
     </div>
   </div>`;
 
-  return sanitizeListingHtml(`<div vocab="https://schema.org/" typeof="Product" style="max-width: 900px; margin: 0 auto; font-family: Arial, Helvetica, sans-serif; background-color: #ffffff; color: #111111; box-sizing: border-box; line-height: 1.5;">
+  return sanitizeEbayDescription(`<div typeof="Product" style="max-width: 900px; margin: 0 auto; font-family: Arial, Helvetica, sans-serif; background-color: #ffffff; color: #111111; box-sizing: border-box; line-height: 1.5;">
 
 ${headerBannerHtml}
 

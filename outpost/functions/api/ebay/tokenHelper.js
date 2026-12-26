@@ -14,6 +14,7 @@
  */
 
 import { daysBetween, markItemSold } from '../../utils/auction.js';
+import { sanitizeEbayDescription } from '../../../src/utils/ebayTemplate.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
@@ -2518,7 +2519,7 @@ async function updateInventoryItemForRevise(env, accessToken, inventorySku, { ti
   const existingProduct = existing.product || {};
   const mergedProduct = { ...existingProduct };
   if (title) mergedProduct.title = title;
-  if (descriptionHtml) mergedProduct.description = descriptionHtml;
+  if (descriptionHtml) mergedProduct.description = sanitizeEbayDescription(descriptionHtml);
   if (Array.isArray(pictureUrls) && pictureUrls.length > 0) mergedProduct.imageUrls = pictureUrls.slice(0, 24);
   if (aspects && Object.keys(aspects).length > 0) {
     mergedProduct.aspects = { ...(existingProduct.aspects || {}), ...aspects };
@@ -2584,7 +2585,7 @@ export async function reviseEbayListing(env, accessToken, listingId, listingData
   const formattedPrice = numPrice !== null ? numPrice.toFixed(2) : null;
   const cleanSku = String(listingData.sku || '').trim().slice(0, 50);
   const rawHtml = listingData.descriptionHtml || listingData.htmlBody || listingData.description || '';
-  const descriptionHtml = rawHtml ? String(rawHtml) : '';
+  const descriptionHtml = rawHtml ? sanitizeEbayDescription(String(rawHtml)) : '';
   const quantity = listingData.quantity != null ? Math.max(1, parseInt(listingData.quantity, 10) || 1) : null;
 
   let pictureUrls = [];
@@ -2760,7 +2761,7 @@ export async function createEbayListing(env, accessToken, listingData = {}) {
     }
   }
 
-  const descriptionHtml = String(listingData.descriptionHtml || listingData.htmlBody || listingData.description || `<p>${title}</p>`);
+  const descriptionHtml = sanitizeEbayDescription(String(listingData.descriptionHtml || listingData.htmlBody || listingData.description || `<p>${title}</p>`));
   const quantity = Math.max(1, parseInt(listingData.quantity, 10) || 1);
 
   // Shipping & Policies: Sell Inventory offers require Business Policies

@@ -1,0 +1,326 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  sanitizeEbayDescription,
+  sanitizeListingHtml,
+  stripOffEbayPolicyTriggers,
+  wrapEbayFullTemplate,
+  generateEbayListingHtml
+} from '../src/utils/ebayTemplate.js';
+import { generateEbayCopy } from '../src/utils/listingCopyGenerator.js';
+import { buildPushPreview, executePushWrite, INVENTORY_DESCRIPTION_MAX_CHARS } from '../functions/utils/syncPreview.js';
+import { createEbayListing, reviseEbayListing } from '../functions/api/ebay/tokenHelper.js';
+
+function createMockDb() {
+  const rows = {
+    audit: [],
+    items: new Map()
+  };
+  return {
+    rows,
+    prepare(sql) {
+      return {
+        _sql: sql,
+        _args: [],
+        bind(...args) {
+          this._args = args;
+          return this;
+        },
+        async first() {
+          if (/SELECT \* FROM auction_items/i.test(sql)) return rows.items.get(this._args[0]) || null;
+          return null;
+        },
+        async all() {
+          return { results: [] };
+        },
+        async run() {
+          if (/INSERT INTO ebay_sync_audit/i.test(sql)) {
+            rows.audit.push({ sql, args: this._args });
+          }
+          return { meta: { changes: 1 } };
+        }
+      };
+    },
+    async batch(stmts) {
+      return stmts.map(() => ({ meta: { changes: 1 } }));
+    }
+  };
+}
+
+test('sanitizeEbayDescription strips <a href>, keeps safe visible text, drops URL labels', () => {
+  const input = [
+    '<div style="color: #111111; font-size: 13px;">',
+    '<p>Visit <a href="https://techtrekgt.com/shop" target="_blank">Our Store</a> for more.</p>',
+    '<p>Verify at <a href="https://www.spenceloa.com/verify?certificateNumber=WA123">https://www.spenceloa.com/verify</a></p>',
+    '<p>Also see <a href="https://example.org">example.org</a> and <a href="mailto:hi@techtrekgt.com">hi@techtrekgt.com</a></p>',
+    '</div>'
+  ].join('\n');
+
+  const out = sanitizeEbayDescription(input);
+  assert.equal(/<a\b/i.test(out), false, 'Must strip all <a> tags');
+  assert.equal(/href=/i.test(out), false, 'Must strip all href attributes');
+  assert.equal(/https?:\/\//i.test(out), false, 'Must strip all http/https URLs');
+  assert.equal(/techtrekgt\.com/i.test(out), false, 'Must strip techtrekgt.com');
+  assert.equal(/spenceloa\.com/i.test(out), false, 'Must strip spenceloa.com');
+  assert.equal(/example\.org/i.test(out), false, 'Must strip example.org');
+  assert.equal(/hi@techtrekgt\.com/i.test(out), false, 'Must strip email addresses');
+  assert.ok(out.includes('Our Store'), 'Must keep non-URL visible anchor text');
+  assert.ok(out.includes('<div style="color: #111111; font-size: 13px;">'), 'Must preserve inline styles');
+});
+
+test('sanitizeEbayDescription strips www URLs, bare domains, emails, phone numbers, and off-platform contact strings', () => {
+  const input = [
+    '<h3 style="color: #f1c15b;">Item Details</h3>',
+    '<ul>',
+    '<li>Check www.psacard.com/cert/123456 for records.</li>',
+    '<li>More info on techtrekgt.com and beckett-authentication.com and coolapp.io and testsite.net</li>',
+    '<li>Email seller@example.com or call (555) 123-4567 or 555-987-6543.</li>',
+    '<li>Text me at 555-222-3333 or pay via Venmo @handle or Zelle user@bank.org or WhatsApp</li>',
+    '<li>Specs: 10.5 in length, 3.5mm jack, Cert #4W782426, Listing 336816268836.</li>',
+    '</ul>'
+  ].join('\n');
+
+  const out = sanitizeEbayDescription(input);
+  assert.equal(/www\./i.test(out), false);
+  assert.equal(/psacard\.com/i.test(out), false);
+  assert.equal(/techtrekgt\.com/i.test(out), false);
+  assert.equal(/beckett-authentication\.com/i.test(out), false);
+  assert.equal(/coolapp\.io/i.test(out), false);
+  assert.equal(/testsite\.net/i.test(out), false);
+  assert.equal(/seller@example\.com/i.test(out), false);
+  assert.equal(/555[-.\s]?123[-.\s]?4567/.test(out), false);
+  assert.equal(/555[-.\s]?987[-.\s]?6543/.test(out), false);
+  assert.equal(/text me at/i.test(out), false);
+  assert.equal(/venmo|zelle|whatsapp/i.test(out), false);
+  assert.ok(out.includes('<h3 style="color: #f1c15b;">Item Details</h3>'), 'Must preserve heading and style');
+  assert.ok(out.includes('10.5 in length'), 'Must preserve decimal measurements');
+  assert.ok(out.includes('3.5mm jack'), 'Must preserve numeric specs');
+  assert.ok(out.includes('4W782426'), 'Must preserve cert numbers');
+  assert.ok(out.includes('336816268836'), 'Must preserve 12-digit listing IDs');
+  assert.equal(sanitizeEbayDescription(out), out, 'Sanitizer must be idempotent');
+});
+
+test('sanitizeListingHtml preserves i.ebayimg.com <img> while stripping external <img> and vocab URLs', () => {
+  const input = [
+    '<div vocab="https://schema.org/" typeof="Product" style="max-width: 900px;">',
+    '<img src="https://i.ebayimg.com/images/g/fe4AAeSwSO1q8G1~/s-l1600.webp" alt="">',
+    '<img src="https://cdn.example.com/tracker.png" alt="bad">',
+    '<p>Clean copy with em\u2014dash.</p>',
+    '</div>'
+  ].join('\n');
+
+  const out = sanitizeListingHtml(input);
+  assert.ok(out.includes('https://i.ebayimg.com/images/g/fe4AAeSwSO1q8G1~/s-l1600.webp'), 'Must keep eBay EPS img');
+  assert.equal(out.includes('https://schema.org/'), false, 'Must strip vocab off-eBay URL');
+  assert.equal(out.includes('cdn.example.com'), false, 'Must strip non-eBay img');
+  assert.equal(/\u2014|\u2013/.test(out), false, 'Must remove em/en dashes');
+  assert.ok(out.includes('typeof="Product"'), 'Must preserve typeof attribute');
+});
+
+test('wrapEbayFullTemplate and generateEbayCopy emit zero off-eBay URLs, domains, or <a> links', () => {
+  const wrapped = wrapEbayFullTemplate('<p>Hello <a href="https://techtrekgt.com">link</a></p>', {
+    storeUrl: 'https://techtrekgt.com/evil',
+    storeBannerUrl: 'https://techtrekgt.com/banner.png'
+  });
+  assert.equal(/<a\b/i.test(wrapped), false);
+  assert.equal(/href=/i.test(wrapped), false);
+  assert.equal(wrapped.includes('https://schema.org/'), false);
+  assert.equal(wrapped.includes('techtrekgt.com'), false);
+  assert.equal(wrapped.includes('tt_globetrotter'), false);
+  assert.ok(wrapped.includes('https://i.ebayimg.com/images/g/fe4AAeSwSO1q8G1~/s-l1600.webp'), 'Falls back to default eBay EPS banner');
+  assert.ok(wrapped.includes('Browse All Listings'), 'Preserves non-link footer badge text');
+
+  const copy = generateEbayCopy({
+    item_name: 'Brock Bowers Signed Georgia Bulldogs Jersey',
+    category: 'Sports Memorabilia',
+    athlete_person: 'Brock Bowers',
+    authenticator: 'JSA',
+    cert_number: 'WA123456',
+    notes: 'Check https://techtrekgt.com or email test@techtrekgt.com'
+  }, { enforcePlatformRules: true });
+
+  assert.equal(/<a\b/i.test(copy.htmlBody), false);
+  assert.equal(/techtrekgt\.com/i.test(copy.htmlBody), false);
+  assert.equal(/spenceloa\.com/i.test(copy.textBody), false);
+  assert.equal(/https?:\/\//i.test(copy.textBody), false);
+  assert.equal(/test@techtrekgt\.com/i.test(copy.textBody), false);
+  assert.ok(copy.textBody.includes('Verify serial number WA123456 in the JSA online certification database.'));
+  assert.equal(stripOffEbayPolicyTriggers(copy.textBody), copy.textBody);
+});
+
+test('syncPreview buildPushPreview and executePushWrite sanitize descriptions and preserve 4000-char & weight guards', async () => {
+  const db = createMockDb();
+  const env = { DB: db, JWT_SECRET: 'test-jwt-secret-1234567890' };
+  const item = {
+    id: 'item-test-1',
+    user_id: 'usr-1',
+    item_name: 'Signed Photo',
+    status: 'Listed',
+    ebay_listing_id: '336816268836',
+    ebay_offer_id: 'OFFER-1',
+    ebay_inventory_sku: 'OP-260727-RPX6',
+    current_list_price: 50,
+    quantity: 1,
+    attributes: '{}'
+  };
+  db.rows.items.set(item.id, item);
+
+  const liveInventory = {
+    sku: item.ebay_inventory_sku,
+    product: { title: 'Signed Photo', description: '<p>Old desc</p>', aspects: {} },
+    packageWeightAndSize: { weight: { value: 0, unit: 'POUND' } }
+  };
+  const liveOffer = {
+    offerId: item.ebay_offer_id,
+    sku: item.ebay_inventory_sku,
+    marketplaceId: 'EBAY_US',
+    format: 'FIXED_PRICE',
+    status: 'PUBLISHED',
+    listing: { listingId: item.ebay_listing_id, listingStatus: 'ACTIVE', soldQuantity: 0 },
+    listingDescription: '<p>Old desc</p>',
+    pricingSummary: { price: { currency: 'USD', value: '50.00' } }
+  };
+
+  const dirtyLongDescription = `<p>Buy more at <a href="https://techtrekgt.com">TechTrek</a> or www.psacard.com (email hi@techtrekgt.com)</p>${'x'.repeat(INVENTORY_DESCRIPTION_MAX_CHARS + 50)}`;
+
+  const preview = await buildPushPreview({
+    env,
+    userId: 'usr-1',
+    actor: 'muse_api',
+    item,
+    liveInventory,
+    liveOffer,
+    patch: { description: dirtyLongDescription }
+  });
+
+  const descField = preview.fields.find(f => f.field === 'description');
+  assert.ok(descField, 'Description field must be in preview');
+  assert.equal(/<a\b|href=|techtrekgt\.com|psacard\.com|hi@techtrekgt\.com/i.test(descField.proposed_value), false);
+  assert.ok(preview.warnings.some(w => w.code === 'EBAY_DESCRIPTION_SANITIZED'), 'Must emit sanitization warning');
+  assert.equal(descField.meta.inventory_description_skipped, true, 'Must preserve 4,000-char product.description guard');
+  assert.equal(preview.revise_diff.inventory_weight_dropped, true, 'Must preserve non-positive weight guard');
+
+  const capturedWrites = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const method = (init.method || 'GET').toUpperCase();
+    if (method === 'PUT' || method === 'POST') {
+      capturedWrites.push({ url: String(url), method, body: init.body ? JSON.parse(init.body) : null });
+      return new Response(null, { status: 204 });
+    }
+    return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  try {
+    const result = await executePushWrite({
+      env,
+      userId: 'usr-1',
+      actor: 'muse_api',
+      item,
+      accessToken: 'fake-token',
+      liveInventory,
+      liveOffer,
+      ebayListingId: item.ebay_listing_id,
+      ebayOfferId: item.ebay_offer_id,
+      ebayInventorySku: item.ebay_inventory_sku,
+      selectedFields: ['description'],
+      patch: { description: dirtyLongDescription },
+      previewToken: preview.preview_token,
+      payloadHash: preview.payload_hash,
+      route: '/api/ebay/revise-item',
+      operation: 'push_to_ebay'
+    });
+    assert.equal(result.ok, true, `executePushWrite failed: ${JSON.stringify(result)}`);
+    const invWrite = capturedWrites.find(w => w.url.includes('/inventory_item/'));
+    const offerWrite = capturedWrites.find(w => w.url.includes('/offer/'));
+    assert.ok(invWrite, 'Inventory write executed');
+    assert.ok(offerWrite, 'Offer write executed');
+    assert.equal(invWrite.body.product.description, undefined, '4,000-char guard skipped product.description');
+    assert.equal(invWrite.body.packageWeightAndSize.weight, undefined, 'Non-positive weight dropped');
+    assert.equal(/<a\b|href=|techtrekgt\.com|psacard\.com|hi@techtrekgt\.com/i.test(offerWrite.body.listingDescription), false, 'Offer listingDescription sanitized');
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('createEbayListing and reviseEbayListing sanitize product.description and listingDescription', async () => {
+  const dirtyHtml = '<div><p>Authentic item. Visit <a href="https://techtrekgt.com">Store</a> or www.spenceloa.com/verify or email a@b.com</p></div>';
+  const captured = [];
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init = {}) => {
+    const u = String(url);
+    const method = (init.method || 'GET').toUpperCase();
+    if (method === 'PUT' || method === 'POST') {
+      captured.push({ url: u, method, body: init.body ? JSON.parse(init.body) : null });
+    }
+    if (u.includes('/sell/account/v1/fulfillment_policy')) {
+      return new Response(JSON.stringify({ fulfillmentPolicies: [{ fulfillmentPolicyId: 'FP1', name: 'Ship', categoryTypes: [{ default: true }] }] }), { status: 200 });
+    }
+    if (u.includes('/sell/account/v1/return_policy')) {
+      return new Response(JSON.stringify({ returnPolicies: [{ returnPolicyId: 'RP1', name: 'Ret', categoryTypes: [{ default: true }] }] }), { status: 200 });
+    }
+    if (u.includes('/sell/account/v1/payment_policy')) {
+      return new Response(JSON.stringify({ paymentPolicies: [{ paymentPolicyId: 'PP1', name: 'Pay', categoryTypes: [{ default: true }] }] }), { status: 200 });
+    }
+    if (u.includes('/sell/inventory/v1/location/')) {
+      return new Response(JSON.stringify({ merchantLocationKey: 'outpost-default', merchantLocationStatus: 'ENABLED' }), { status: 200 });
+    }
+    if (method === 'GET' && u.includes('/sell/inventory/v1/offer?sku=OP-NEW-1')) {
+      return new Response(JSON.stringify({ offers: [] }), { status: 200 });
+    }
+    if (method === 'GET' && u.includes('/sell/inventory/v1/offer?sku=')) {
+      return new Response(JSON.stringify({ offers: [{ offerId: 'OFFER-1', sku: 'OP-TEST-1', listing: { listingId: '1234567890' } }] }), { status: 200 });
+    }
+    if (method === 'GET' && u.includes('/sell/inventory/v1/inventory_item/OP-TEST-1')) {
+      return new Response(JSON.stringify({ sku: 'OP-TEST-1', product: { title: 'Test', description: 'Old', aspects: {} } }), { status: 200 });
+    }
+    if (method === 'POST' && u.endsWith('/sell/inventory/v1/offer')) {
+      return new Response(JSON.stringify({ offerId: 'OFFER-NEW' }), { status: 201 });
+    }
+    if (method === 'POST' && u.includes('/publish')) {
+      return new Response(JSON.stringify({ listingId: '9999999999' }), { status: 200 });
+    }
+    return new Response(method === 'PUT' ? null : '{}', { status: method === 'PUT' ? 204 : 200 });
+  };
+
+  try {
+    await createEbayListing({ EBAY_ENV: 'sandbox' }, 'fake-token', {
+      title: 'Test Signed Item',
+      price: 49.99,
+      sku: 'OP-NEW-1',
+      categoryId: '212',
+      imageUrl: 'https://i.ebayimg.com/images/g/abc/s-l1600.jpg',
+      descriptionHtml: dirtyHtml
+    });
+    const createInv = captured.find(c => c.method === 'PUT' && c.url.includes('/inventory_item/OP-NEW-1'));
+    const createOffer = captured.find(c => c.method === 'POST' && c.url.endsWith('/sell/inventory/v1/offer'));
+    assert.ok(createInv && createOffer);
+    assert.equal(/<a\b|href=|techtrekgt\.com|spenceloa\.com|a@b\.com/i.test(createInv.body.product.description), false);
+    assert.equal(/<a\b|href=|techtrekgt\.com|spenceloa\.com|a@b\.com/i.test(createOffer.body.listingDescription), false);
+
+    captured.length = 0;
+    await reviseEbayListing({ EBAY_ENV: 'sandbox' }, 'fake-token', '1234567890', {
+      sku: 'OP-TEST-1',
+      descriptionHtml: dirtyHtml
+    });
+    const revInv = captured.find(c => c.method === 'PUT' && c.url.includes('/inventory_item/OP-TEST-1'));
+    const revOffer = captured.find(c => c.method === 'PUT' && c.url.includes('/offer/OFFER-1'));
+    assert.ok(revInv && revOffer);
+    assert.equal(/<a\b|href=|techtrekgt\.com|spenceloa\.com|a@b\.com/i.test(revInv.body.product.description), false);
+    assert.equal(/<a\b|href=|techtrekgt\.com|spenceloa\.com|a@b\.com/i.test(revOffer.body.listingDescription), false);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
+});
+
+test('generateEbayListingHtml produces clean policy-safe output with inline styles intact', () => {
+  const html = generateEbayListingHtml({
+    item_name: 'Sample Autographed Mini Helmet',
+    description: 'Clean piece from techtrekgt.com - contact me at 555-111-2222 or hi@techtrekgt.com',
+    condition: 'Like New',
+    authenticator: 'JSA',
+    cert_number: 'WA123456'
+  });
+  assert.equal(/<a\b|href=|techtrekgt\.com|555-111-2222|hi@techtrekgt\.com/i.test(html), false);
+  assert.ok(html.includes('background-color: #111111'));
+  assert.ok(html.includes('Verify serial number WA123456 directly in the JSA online certification database.'));
+});

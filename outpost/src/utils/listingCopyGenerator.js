@@ -1,5 +1,5 @@
 import { getCertVerificationUrl } from './certLookup.js';
-import { generateEbayListingHtml, wrapEbayFullTemplate, stripInternalTrackingNotes, escapeHtml, sanitizeListingHtml, scrubCustomJerseyClaims } from './ebayTemplate.js';
+import { generateEbayListingHtml, wrapEbayFullTemplate, stripInternalTrackingNotes, escapeHtml, sanitizeListingHtml, sanitizeEbayDescription, scrubCustomJerseyClaims } from './ebayTemplate.js';
 import {
   SUPPORTED_PLATFORMS,
   PLATFORM_RULES_REGISTRY,
@@ -21,6 +21,7 @@ export {
   stripInternalTrackingNotes,
   escapeHtml,
   sanitizeListingHtml,
+  sanitizeEbayDescription,
   SUPPORTED_PLATFORMS,
   PLATFORM_RULES_REGISTRY,
   getPlatformRules,
@@ -129,8 +130,8 @@ export function generateEbayCopy(item = {}, options = {}) {
   if (isCertified || certNumber) {
     textLines.push(`AUTHENTICATION: ${authenticator || 'Certified'}${certNumber ? ` (Cert #${certNumber})` : ''}`);
   }
-  if (certUrl) {
-    textLines.push(`OFFICIAL CERT VERIFICATION: ${certUrl}`);
+  if (isCertified && certNumber) {
+    textLines.push(`OFFICIAL CERT VERIFICATION: Verify serial number ${certNumber} in the ${authenticator} online certification database.`);
   }
   textLines.push('', `CONDITION: ${condition}`, '');
 
@@ -173,7 +174,7 @@ export function generateEbayCopy(item = {}, options = {}) {
     '',
     'Thank you for viewing TechTrek Outpost inventory!'
   );
-  const textBody = textLines.filter(line => line !== null).join('\n');
+  const textBody = sanitizeEbayDescription(textLines.filter(line => line !== null).join('\n'));
 
   const inscription = options.inscription || item.inscription || '';
   const authType = options.authType || item.auth_type || authenticator;

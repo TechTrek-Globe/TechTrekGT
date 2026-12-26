@@ -47,6 +47,7 @@ import {
   fetchEbayItemSnapshot,
   normalizeHttps
 } from '../api/ebay/tokenHelper.js';
+import { sanitizeEbayDescription } from '../../src/utils/ebayTemplate.js';
 
 export const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'format', 'status', 'listing'];
 export const INVENTORY_DESCRIPTION_MAX_CHARS = 4000;
@@ -979,12 +980,25 @@ export async function buildPushPreview({
   let descriptionMatches = [];
   const warnings = [];
   if (hasDescription) {
-    nextDescription = String(patch.description !== undefined ? patch.description : implicitDescription);
+    const rawNext = String(patch.description !== undefined ? patch.description : implicitDescription);
+    nextDescription = sanitizeEbayDescription(rawNext);
+    if (nextDescription !== rawNext) {
+      warnings.push({
+        code: 'EBAY_DESCRIPTION_SANITIZED',
+        message: 'Removed off-eBay URLs, links, bare domains, or contact info from listing description.'
+      });
+    }
   } else if (hasDescriptionReplace && Array.isArray(patch.description_replace)) {
     const applied = applyDescriptionReplace(liveDescription, patch.description_replace);
-    nextDescription = applied.nextDescription;
+    nextDescription = sanitizeEbayDescription(applied.nextDescription);
     descriptionMatches = applied.matches;
     warnings.push(...applied.warnings);
+    if (nextDescription !== applied.nextDescription) {
+      warnings.push({
+        code: 'EBAY_DESCRIPTION_SANITIZED',
+        message: 'Removed off-eBay URLs, links, bare domains, or contact info from listing description.'
+      });
+    }
   }
   const descriptionChanged = (hasDescription || hasDescriptionReplace) && (
     isImplicitCompare
@@ -1370,9 +1384,9 @@ export async function executePushWrite({
   let nextDescription = liveDescription;
   if (canonSelectedFields.includes('description')) {
     if (patch.description !== undefined) {
-      nextDescription = String(patch.description);
+      nextDescription = sanitizeEbayDescription(String(patch.description));
     } else if (Array.isArray(patch.description_replace)) {
-      nextDescription = applyDescriptionReplace(liveDescription, patch.description_replace).nextDescription;
+      nextDescription = sanitizeEbayDescription(applyDescriptionReplace(liveDescription, patch.description_replace).nextDescription);
     }
   }
   const descriptionChanged = canonSelectedFields.includes('description') && nextDescription !== liveDescription;

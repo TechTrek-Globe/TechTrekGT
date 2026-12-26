@@ -1098,3 +1098,19 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`2804.75 KiB / gzip: 600.36 KiB`).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`22c3f5f7-62e5-45b2-a58a-df3f8ca02dba`**, superseding `413e33af-16fd-419a-b95e-43d44840bf6c`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`api_version: "1"`, `status: "ok"`).
+
+## Off-eBay Policy Description Sanitizer State [ACTION ID: EBAY-POL-001]
+
+- **Zero D1 schema changes / zero migrations / zero new routes**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **Root cause identified**:
+  - `src/utils/ebayTemplate.js` (`wrapEbayFullTemplate`, lines 292, 310, 316) emitted `<a href="https://www.ebay.com/usr/tt_globetrotter">` (unvalidated `options.storeUrl`) and `vocab="https://schema.org/"`.
+  - `src/utils/listingCopyGenerator.js` (`generateEbayCopy`, lines 132-133) emitted `OFFICIAL CERT VERIFICATION: ${certUrl}` with off-eBay cert lookup URLs (`psacard.com`, `spenceloa.com`, `beckett-authentication.com`, etc.) into `textBody` and `platformPayload.description_plain_text`.
+  - `sanitizeListingHtml` lacked off-eBay URL/domain/contact stripping, and backend push/revise/publish paths (`syncPreview.js`, `create-listing.js`, `tokenHelper.js`) forwarded descriptions unsanitized.
+- **Sanitizer guard**: Added `stripOffEbayPolicyTriggers` and `sanitizeEbayDescription` in `src/utils/ebayTemplate.js`, invoked inside `sanitizeListingHtml`, `wrapEbayFullTemplate`, `generateEbayCopy`, `buildPushPreview`, `executePushWrite`, `create-listing.js`, and `tokenHelper.js` (`updateInventoryItemForRevise`, `reviseEbayListing`, `createEbayListing`). Emits `EBAY_DESCRIPTION_SANITIZED` warning in `buildPushPreview` when triggered; preserves 4,000-char `product.description` guard, non-positive weight guard, inline styles, and `i.ebayimg.com` EPS `<img>` tags.
+- **Local gates & deploy**:
+  - `npm test`: PASS (`1,324 / 1,324` passing across `261` suites, `0` failures, `0` skipped, `duration_ms 28431.9454`, including 7 new tests in `tests/ebay-description-sanitizer.test.js`).
+  - `npm run lint`: PASS (`262 files syntax-checked, 282 files em-dash scanned, 0 errors`).
+  - `npm run build`: PASS (SSR `7.02s`, client `12.51s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2809.00 KiB / gzip: 601.56 KiB`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`d774ce3d-a9ee-4e9b-8527-f9bef080a7cc`**, superseding `22c3f5f7-62e5-45b2-a58a-df3f8ca02dba`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`).

@@ -381,7 +381,9 @@ test('eBay HTML template and Schema.org summary adapt dynamically across electro
 
   assert.equal(electronics.validation.passed, true, `Electronics validation errors: ${electronics.validation.errors.join('; ')}`);
   assert.equal(electronics.payload.item_specifics.Signed, undefined, 'Non-signed electronics must not emit Signed: Yes');
-  assert.ok(electronics.htmlBody.includes('vocab="https://schema.org/" typeof="Product"'));
+  assert.ok(electronics.htmlBody.includes('typeof="Product"'));
+  assert.equal(electronics.htmlBody.includes('https://schema.org/'), false);
+  assert.equal(/<a\b/i.test(electronics.htmlBody), false);
   assert.ok(electronics.htmlBody.includes('alt=""'));
   assert.ok(electronics.htmlBody.includes('Brand: Sony | Model: WH-1000XM5 | Condition: Brand New'));
   assert.ok(electronics.htmlBody.includes('<strong>Brand:</strong> Sony'));

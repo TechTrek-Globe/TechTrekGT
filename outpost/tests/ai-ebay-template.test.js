@@ -200,7 +200,9 @@ test('[AI-001] eBay Listing HTML Generator with AI Middle Section', async (t) =>
       condition: 'Brand New'
     };
     const copy = generateEbayCopy(item, { enforcePlatformRules: true });
-    assert.ok(copy.htmlBody.includes('vocab="https://schema.org/" typeof="Product"'), 'Includes Schema.org Product wrapper');
+    assert.ok(copy.htmlBody.includes('typeof="Product"'), 'Includes Product microdata wrapper without off-eBay schema.org URL');
+    assert.ok(!copy.htmlBody.includes('https://schema.org/'), 'Must not emit off-eBay schema.org URL');
+    assert.ok(!/<a\b/i.test(copy.htmlBody), 'Must not emit any <a> hyperlink tags in eBay template');
     assert.ok(copy.htmlBody.includes('background-color: #ffffff; color: #111111;'), 'Outer wrapper sets #ffffff bg and #111111 text');
     assert.ok(copy.htmlBody.includes('alt=""'), 'Top store banner uses empty alt="" for SEO prioritization');
     assert.ok(copy.htmlBody.includes('https://i.ebayimg.com/images/g/fe4AAeSwSO1q8G1~/s-l1600.webp'), 'Includes header banner');

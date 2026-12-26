@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { getItem, updateItem, saveComp, getComps, fetchLiveComps, getActiveEbayListings, fetchEbayItemAnalytics, fetchEbayItemDetail } from '../utils/auctionApi';
+import { getItem, updateItem, saveComp, getComps, fetchLiveComps, getActiveEbayListings, fetchEbayItemAnalytics, fetchEbayItemDetail, getItemCompSnapshots } from '../utils/auctionApi';
 import { computeFeeBreakdown } from '../utils/feeEngine';
 import { roundPrice, round2, formatCurrencyInput } from '../utils/formulaPreview';
 import {
@@ -26,6 +26,7 @@ import { EditModalFooter } from './edit/EditModalFooter';
 import { EditTabNav } from './edit/EditTabNav';
 import { EditTabFinancials } from './edit/EditTabFinancials';
 import { EditTabDetails } from './edit/EditTabDetails';
+import { EditTabReadiness } from './edit/EditTabReadiness';
 import { EditTabComps } from './edit/EditTabComps';
 import { EditTabPerformance } from './edit/EditTabPerformance';
 import { EditTabVineScout } from './edit/EditTabVineScout';
@@ -33,6 +34,7 @@ import { EditTabHistory } from './edit/EditTabHistory';
 import { SyncDiffModal } from './sync/SyncDiffModal';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { resolvePlatformSaleDefaults } from '../utils/platformSaleDefaults';
+import { resolveGuidedFixTarget } from '../utils/completenessFixMap';
 
 const PLATFORM_FEE_PRESETS = {
   // T-10 item 3: the eBay preset uses the shared default rather than an inline
@@ -57,15 +59,19 @@ export function EditItemModal({
   onUpdated,
   onOpenCopyModal,
   initialTab = 'financial',
+  initialFixGuide = null,
+  highlightDeductionCodes = [],
   externalSyncVersion = 0,
   suppressEscape = false
 }) {
   const [activeTab, setActiveTab] = useState(initialTab === 'listing_pricing' ? 'financial' : (initialTab || 'financial'));
+  const [activeFixGuide, setActiveFixGuide] = useState(initialFixGuide || null);
   useEffect(() => {
     if (isOpen) {
       setActiveTab(initialTab === 'listing_pricing' ? 'financial' : (initialTab || 'financial'));
+      setActiveFixGuide(initialFixGuide || null);
     }
-  }, [isOpen, item?.id, initialTab]);
+  }, [isOpen, item?.id, initialTab, initialFixGuide]);
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [error, setError] = useState('');
@@ -100,6 +106,75 @@ export function EditItemModal({
   const [loadingAnalytics, setLoadingAnalytics] = useState(false);
   const [analyticsError, setAnalyticsError] = useState('');
   const [analyticsRange, setAnalyticsRange] = useState(30);
+
+  // Lifted comp snapshot + listing completeness state (shared by Readiness & Fixes + Pricing & Comps)
+  const [snapshotData, setSnapshotData] = useState(null);
+  const [snapshotLoading, setSnapshotLoading] = useState(false);
+  const [snapshotError, setSnapshotError] = useState('');
+  const snapReqIdRef = useRef(0);
+
+  const loadSnapshotData = useCallback(async () => {
+    if (!item?.id) return;
+    const reqId = ++snapReqIdRef.current;
+    setSnapshotLoading(true);
+    setSnapshotError('');
+    try {
+      const res = await getItemCompSnapshots(item.id, 5);
+      if (reqId === snapReqIdRef.current) setSnapshotData(res);
+    } catch (e) {
+      if (reqId === snapReqIdRef.current) setSnapshotError(e?.message || 'Failed to load comp snapshots.');
+    } finally {
+      if (reqId === snapReqIdRef.current) setSnapshotLoading(false);
+    }
+  }, [item?.id]);
+
+  useEffect(() => {
+    if (!isOpen || !item?.id) return;
+    setSnapshotData(null);
+    setSnapshotError('');
+    loadSnapshotData();
+  }, [isOpen, item?.id, loadSnapshotData]);
+
+  // Guided fix scroll + focus handler
+  const handleStartGuidedFix = useCallback((deduction) => {
+    const target = resolveGuidedFixTarget(deduction);
+    setActiveFixGuide(target);
+    if (target.tab) setActiveTab(target.tab);
+  }, []);
+
+  const handleDismissFixGuide = useCallback(() => {
+    setActiveFixGuide(null);
+  }, []);
+
+  const handleBackToReadiness = useCallback(() => {
+    setActiveFixGuide(null);
+    setActiveTab('readiness');
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen || !activeFixGuide?.anchorId) return;
+    const anchorId = activeFixGuide.anchorId;
+    const scrollToAnchor = () => {
+      const container = typeof document !== 'undefined' ? document.getElementById('edit-item-form') : null;
+      if (!container) return false;
+      const el = container.querySelector(`[data-fix-anchor="${anchorId}"]`);
+      if (!el) return false;
+      if (typeof el.scrollIntoView === 'function') {
+        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
+      const focusTarget = el.querySelector('[data-fix-focus="true"]');
+      if (focusTarget && typeof focusTarget.focus === 'function') {
+        try { focusTarget.focus({ preventScroll: true }); } catch (_) {}
+      }
+      return true;
+    };
+    const rafId = typeof requestAnimationFrame === 'function' ? requestAnimationFrame(scrollToAnchor) : null;
+    const timerId = setTimeout(scrollToAnchor, 60);
+    return () => {
+      if (rafId != null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+      clearTimeout(timerId);
+    };
+  }, [isOpen, activeTab, activeFixGuide?.anchorId]);
 
   // Completed sale & reconciled fee ledger state
   const [saleData, setSaleData] = useState(null);
@@ -838,6 +913,7 @@ export function EditItemModal({
       if (onUpdated) onUpdated(item.id, merged);
 
       setInitialForm(form);
+      void loadSnapshotData();
       setTimeout(() => {
         onClose();
       }, 700);
@@ -922,6 +998,7 @@ export function EditItemModal({
           activeTab={activeTab}
           setActiveTab={setActiveTab}
           form={form}
+          completeness={snapshotData?.completeness || null}
         />
 
         {/* Scrollable Form Body */}
@@ -960,6 +1037,10 @@ export function EditItemModal({
                 } catch (_) {}
               }}
               onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
+              activeFixGuide={activeFixGuide}
+              onDismissFixGuide={handleDismissFixGuide}
+              onBackToReadiness={handleBackToReadiness}
+              onSwitchTab={setActiveTab}
             />
           )}
 
@@ -971,6 +1052,23 @@ export function EditItemModal({
               allCategories={allCategories}
               item={item}
               onSwitchTab={setActiveTab}
+              activeFixGuide={activeFixGuide}
+              onDismissFixGuide={handleDismissFixGuide}
+              onBackToReadiness={handleBackToReadiness}
+              onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
+              onCompletenessRefresh={loadSnapshotData}
+            />
+          )}
+
+          {activeTab === 'readiness' && (
+            <EditTabReadiness
+              completeness={snapshotData?.completeness || null}
+              loading={snapshotLoading}
+              error={snapshotError}
+              highlightDeductionCodes={highlightDeductionCodes}
+              onFixDeduction={handleStartGuidedFix}
+              onSwitchTab={setActiveTab}
+              onRefreshCompleteness={loadSnapshotData}
             />
           )}
 
@@ -985,6 +1083,10 @@ export function EditItemModal({
               handleLookupEbayItem={handleLookupEbayItem}
               minSellPrice={livePricing.breakEvenFloor || item.min_sell_price}
               onSwitchTab={setActiveTab}
+              snapshotData={snapshotData}
+              snapshotLoading={snapshotLoading}
+              snapshotError={snapshotError}
+              onReloadSnapshots={loadSnapshotData}
               onPriceApplied={(row) => {
                 if (row?.new_price != null) {
                   const roundedNew = round2(row.new_price);

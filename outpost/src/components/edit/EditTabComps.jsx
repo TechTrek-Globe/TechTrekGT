@@ -11,7 +11,6 @@ import { buildEbayImageFallbackUrls } from '../../utils/imageFallback';
 import { getItemCompSnapshots, refreshItemComps } from '../../utils/auctionApi';
 import { filterCompOutliers, evaluateApplyPriceGuard } from '../../../functions/utils/pricingComps.js';
 import { MarketPositionCard } from '../comps/MarketPositionCard';
-import { CompletenessBreakdownCard } from '../comps/CompletenessBreakdownCard';
 
 function CompThumbImage({ url, alt, className, fallback }) {
   const candidates = useMemo(() => buildEbayImageFallbackUrls(url), [url]);
@@ -62,45 +61,62 @@ export function EditTabComps({
   handleLookupEbayItem,
   minSellPrice,
   onSwitchTab,
-  onPriceApplied
+  onPriceApplied,
+  snapshotData: liftedSnapshotData,
+  snapshotLoading: liftedSnapshotLoading,
+  snapshotError: liftedSnapshotError,
+  onReloadSnapshots
 }) {
-  const [snapshotData, setSnapshotData] = useState(null);
-  const [snapshotLoading, setSnapshotLoading] = useState(false);
+  const hasLiftedSnapshots = onReloadSnapshots !== undefined;
+  const [localSnapshotData, setLocalSnapshotData] = useState(null);
+  const [localSnapshotLoading, setLocalSnapshotLoading] = useState(false);
   const [snapshotRefreshing, setSnapshotRefreshing] = useState(false);
-  const [snapshotError, setSnapshotError] = useState('');
+  const [localSnapshotError, setLocalSnapshotError] = useState('');
   const snapReqIdRef = useRef(0);
 
   const loadSnapshotData = useCallback(async () => {
+    if (hasLiftedSnapshots) {
+      await onReloadSnapshots();
+      return;
+    }
     if (!item?.id) return;
     const reqId = ++snapReqIdRef.current;
-    setSnapshotLoading(true);
-    setSnapshotError('');
+    setLocalSnapshotLoading(true);
+    setLocalSnapshotError('');
     try {
       const res = await getItemCompSnapshots(item.id, 5);
-      if (reqId === snapReqIdRef.current) setSnapshotData(res);
+      if (reqId === snapReqIdRef.current) setLocalSnapshotData(res);
     } catch (e) {
-      if (reqId === snapReqIdRef.current) setSnapshotError(e?.message || 'Failed to load comp snapshots.');
+      if (reqId === snapReqIdRef.current) setLocalSnapshotError(e?.message || 'Failed to load comp snapshots.');
     } finally {
-      if (reqId === snapReqIdRef.current) setSnapshotLoading(false);
+      if (reqId === snapReqIdRef.current) setLocalSnapshotLoading(false);
     }
-  }, [item?.id]);
+  }, [item?.id, hasLiftedSnapshots, onReloadSnapshots]);
 
   useEffect(() => {
-    loadSnapshotData();
-  }, [loadSnapshotData]);
+    if (!hasLiftedSnapshots) {
+      loadSnapshotData();
+    }
+  }, [hasLiftedSnapshots, loadSnapshotData]);
+
+  const snapshotData = hasLiftedSnapshots ? liftedSnapshotData : localSnapshotData;
+  const snapshotLoading = hasLiftedSnapshots ? Boolean(liftedSnapshotLoading) : localSnapshotLoading;
+  const snapshotError = hasLiftedSnapshots ? (liftedSnapshotError || '') : localSnapshotError;
 
   const handleRefreshNativeComps = async (force = false) => {
     if (!item?.id) return;
     const reqId = ++snapReqIdRef.current;
     setSnapshotRefreshing(true);
-    setSnapshotError('');
+    if (!hasLiftedSnapshots) setLocalSnapshotError('');
     try {
       await refreshItemComps({ item_id: item.id, query: searchQuery.trim() || undefined, force });
       if (reqId === snapReqIdRef.current) {
         await loadSnapshotData();
       }
     } catch (e) {
-      if (reqId === snapReqIdRef.current) setSnapshotError(e?.message || 'Failed to refresh market comps.');
+      if (reqId === snapReqIdRef.current && !hasLiftedSnapshots) {
+        setLocalSnapshotError(e?.message || 'Failed to refresh market comps.');
+      }
     } finally {
       if (reqId === snapReqIdRef.current) setSnapshotRefreshing(false);
     }
@@ -285,25 +301,19 @@ export function EditTabComps({
   return (
     <div className="space-y-4">
       {item?.id && (
-        <>
-          <MarketPositionCard
-            item={item}
-            snapshotData={snapshotData}
-            loading={snapshotLoading}
-            refreshing={snapshotRefreshing}
-            error={snapshotError}
-            onRefreshComps={handleRefreshNativeComps}
-            onEntryToggled={loadSnapshotData}
-            onPriceApplied={(row) => {
-              onPriceApplied?.(row);
-              loadSnapshotData();
-            }}
-          />
-          <CompletenessBreakdownCard
-            completeness={snapshotData?.completeness || null}
-            onSwitchTab={onSwitchTab}
-          />
-        </>
+        <MarketPositionCard
+          item={item}
+          snapshotData={snapshotData}
+          loading={snapshotLoading}
+          refreshing={snapshotRefreshing}
+          error={snapshotError}
+          onRefreshComps={handleRefreshNativeComps}
+          onEntryToggled={loadSnapshotData}
+          onPriceApplied={(row) => {
+            onPriceApplied?.(row);
+            loadSnapshotData();
+          }}
+        />
       )}
 
       {/* Live Comps Intelligence Auto-Fetch Header */}

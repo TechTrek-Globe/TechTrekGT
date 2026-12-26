@@ -5,23 +5,13 @@
  */
 
 import { resolveItemEffectiveFloor, EBAY_TITLE_MAX_CHARS } from './syncModel.js';
+import { getAuthenticatorPolicy } from './authenticatorPolicy.js';
 import {
   MIN_EST_SHIPPING_COST,
   COMPLETENESS_POOR_THRESHOLD,
   COMPLETENESS_NEEDS_WORK_THRESHOLD,
   COMPLETENESS_EXCELLENT_THRESHOLD
 } from './constants.js';
-
-const UNCERTIFIED_AUTH_SET = new Set([
-  '',
-  'none',
-  'raw',
-  'uncertified',
-  'n/a',
-  'na',
-  'unlabeled',
-  'other'
-]);
 
 const LOCAL_PICKUP_PLATFORMS = new Set([
   'facebook marketplace',
@@ -175,6 +165,9 @@ export function computeListingCompleteness(item = {}, options = {}) {
   const photoInfo = (options.photoCount != null && options.photoSource)
     ? { photoCount: Number(options.photoCount) || 0, photoSource: String(options.photoSource) }
     : resolveItemPhotoInfo(item, options.snapshotJson || null);
+  const pv = options.photoVerification && typeof options.photoVerification === 'object'
+    ? options.photoVerification
+    : null;
 
   const categories = [];
 
@@ -189,7 +182,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         code: 'missing_ebay_title',
         points: 15,
         message: 'Add an eBay listing title (50 to 80 characters recommended).',
-        fix: { tab: 'financial', action: 'edit_ebay_title' }
+        fix: { tab: 'details', action: 'edit_ebay_title', anchor: 'fix-anchor-ebay-title' }
       });
     } else if (ebayTitle.length > EBAY_TITLE_MAX_CHARS) {
       earned = 0;
@@ -197,7 +190,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         code: 'title_too_long',
         points: 15,
         message: `eBay title is ${ebayTitle.length} chars (exceeds ${EBAY_TITLE_MAX_CHARS} max).`,
-        fix: { tab: 'financial', action: 'edit_ebay_title' }
+        fix: { tab: 'details', action: 'edit_ebay_title', anchor: 'fix-anchor-ebay-title' }
       });
     } else {
       earned = 10;
@@ -208,7 +201,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
           code: 'title_short',
           points: 5,
           message: `eBay title is ${ebayTitle.length} chars; 50 to 80 chars improves search reach.`,
-          fix: { tab: 'financial', action: 'edit_ebay_title' }
+          fix: { tab: 'details', action: 'edit_ebay_title', anchor: 'fix-anchor-ebay-title' }
         });
       }
     }
@@ -229,7 +222,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         code: 'description_short',
         points: 5,
         message: `Description is ${plainDesc.length} chars (200+ plain-text chars recommended).`,
-        fix: { tab: 'details', action: 'edit_ebay_description' }
+        fix: { tab: 'details', action: 'edit_ebay_description', anchor: 'fix-anchor-listing-specs' }
       });
     } else {
       earned = 0;
@@ -237,7 +230,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         code: 'description_empty',
         points: 10,
         message: 'Add a buyer-facing eBay listing description.',
-        fix: { tab: 'details', action: 'edit_ebay_description' }
+        fix: { tab: 'details', action: 'edit_ebay_description', anchor: 'fix-anchor-listing-specs' }
       });
     }
     categories.push({ key: 'description', label: 'Description', earned, max, deductions, meta: { plain_length: plainDesc.length } });
@@ -261,7 +254,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         code: 'missing_category_id',
         points: 5,
         message: 'Assign an eBay leaf category ID.',
-        fix: { tab: 'details', action: 'edit_category' }
+        fix: { tab: 'details', action: 'edit_category', anchor: 'fix-anchor-ebay-specifics' }
       });
     }
 
@@ -289,7 +282,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
           code: 'missing_required_aspects',
           points: 10 - reqPts,
           message: `Missing ${missingRequiredNames.length} required item specific(s): ${missingRequiredNames.slice(0, 4).join(', ')}.`,
-          fix: { tab: 'details', action: 'edit_aspects' },
+          fix: { tab: 'details', action: 'edit_aspects', anchor: 'fix-anchor-ebay-specifics' },
           missing_aspects: missingRequiredNames
         });
       }
@@ -301,14 +294,14 @@ export function computeListingCompleteness(item = {}, options = {}) {
         message: totalFilled > 0
           ? 'Item specifics are populated, but the category required specifics list has not been loaded yet.'
           : 'Required item specifics list has not been loaded for this category yet.',
-        fix: { tab: 'details', action: 'edit_aspects' }
+        fix: { tab: 'details', action: 'edit_aspects', anchor: 'fix-anchor-ebay-specifics' }
       });
     } else if (totalFilled === 0) {
       deductions.push({
         code: 'missing_required_aspects',
         points: 10,
         message: 'Load category item specifics and fill all required fields.',
-        fix: { tab: 'details', action: 'edit_aspects' }
+        fix: { tab: 'details', action: 'edit_aspects', anchor: 'fix-anchor-ebay-specifics' }
       });
     }
 
@@ -319,7 +312,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         code: 'few_aspects_filled',
         points: 5 - totalPts,
         message: `${totalFilled} item specific(s) filled (8+ recommended for search filters).`,
-        fix: { tab: 'details', action: 'edit_aspects' }
+        fix: { tab: 'details', action: 'edit_aspects', anchor: 'fix-anchor-ebay-specifics' }
       });
     }
 
@@ -351,7 +344,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         code: 'missing_condition',
         points: 6,
         message: 'Set an item condition.',
-        fix: { tab: 'details', action: 'edit_condition' }
+        fix: { tab: 'details', action: 'edit_condition', anchor: 'fix-anchor-condition' }
       });
     }
 
@@ -370,7 +363,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
           code: 'missing_condition_descriptors',
           points: 4,
           message: `Missing required condition descriptor(s): ${missingDesc.join(', ')}.`,
-          fix: { tab: 'details', action: 'edit_condition' },
+          fix: { tab: 'details', action: 'edit_condition', anchor: 'fix-anchor-condition' },
           missing_descriptors: missingDesc
         });
       }
@@ -392,7 +385,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         code: 'photos_under_8',
         points: 5,
         message: `${count} photo(s) recorded (8+ photos recommended).`,
-        fix: { tab: 'financial', action: 'pull_image' }
+        fix: { tab: 'details', action: 'pull_image', anchor: 'fix-anchor-photos' }
       });
     } else if (count >= 1) {
       earned = 5;
@@ -402,7 +395,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         message: photoInfo.photoSource === 'outpost_primary_only'
           ? 'Only primary image URL stored locally (multi-photo count not synced from eBay snapshot).'
           : `${count} photo(s) recorded (at least 4 recommended).`,
-        fix: { tab: 'financial', action: 'pull_image' }
+        fix: { tab: 'details', action: 'pull_image', anchor: 'fix-anchor-photos' }
       });
     } else {
       earned = 0;
@@ -410,12 +403,9 @@ export function computeListingCompleteness(item = {}, options = {}) {
         code: 'missing_photos',
         points: 15,
         message: 'No photos attached to this item.',
-        fix: { tab: 'financial', action: 'pull_image' }
+        fix: { tab: 'details', action: 'pull_image', anchor: 'fix-anchor-photos' }
       });
     }
-    const pv = options.photoVerification && typeof options.photoVerification === 'object'
-      ? options.photoVerification
-      : null;
     categories.push({
       key: 'photos',
       label: 'Photos',
@@ -443,9 +433,32 @@ export function computeListingCompleteness(item = {}, options = {}) {
     let earned = 0;
     const deductions = [];
     const rawAuth = String(item?.authenticator || attrs.authenticator || '').replace(/#.*$/, '').trim();
-    const isApplicable = Boolean(rawAuth && !UNCERTIFIED_AUTH_SET.has(rawAuth.toLowerCase()));
-    if (!isApplicable) {
+    const authPolicy = getAuthenticatorPolicy(rawAuth);
+    let authMeta = null;
+
+    if (authPolicy.isUncertified) {
       earned = 10;
+    } else if (authPolicy.isNonNumbered) {
+      const certVerified = Number(item?.cert_verified ?? attrs.cert_verified ?? 0) === 1;
+      const visualVerified = pv?.visual_status === 'verified';
+      const mismatchFlagged = pv?.visual_status === 'mismatch_flagged';
+      const coaConfirmed = (certVerified || visualVerified) && !mismatchFlagged;
+      if (coaConfirmed) {
+        earned = 10;
+      } else {
+        earned = 5;
+        deductions.push({
+          code: 'coa_unconfirmed',
+          points: 5,
+          message: `Confirm ${authPolicy.canonical} paper COA visually (no numbered hologram required).`,
+          fix: { tab: 'details', action: 'verify_coa', anchor: 'fix-anchor-auth-cert' }
+        });
+      }
+      authMeta = {
+        auth_mode: 'non_numbered_coa',
+        authenticator: authPolicy.canonical,
+        coa_confirmed: coaConfirmed
+      };
     } else {
       const certNum = String(item?.cert_number || attrs.cert_number || '').trim();
       const certVerified = Number(item?.cert_verified ?? attrs.cert_verified ?? 0) === 1;
@@ -456,7 +469,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
           code: 'missing_cert_number',
           points: 5,
           message: `Record the ${rawAuth} cert number.`,
-          fix: { tab: 'details', action: 'edit_cert' }
+          fix: { tab: 'details', action: 'edit_cert', anchor: 'fix-anchor-auth-cert' }
         });
       }
       if (certVerified) {
@@ -466,7 +479,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
           code: 'cert_unverified',
           points: 5,
           message: 'Verify the physical cert hologram with the authenticator.',
-          fix: { tab: 'details', action: 'verify_cert' }
+          fix: { tab: 'details', action: 'verify_cert', anchor: 'fix-anchor-auth-cert' }
         });
       }
     }
@@ -476,7 +489,8 @@ export function computeListingCompleteness(item = {}, options = {}) {
       earned,
       max,
       deductions,
-      not_applicable: !isApplicable
+      not_applicable: authPolicy.isUncertified,
+      ...(authMeta ? { meta: authMeta } : {})
     });
   }
 
@@ -499,7 +513,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         code: 'missing_weight_oz',
         points: 4,
         message: 'Add package weight (oz).',
-        fix: { tab: 'details', action: 'bulk_edit_shipping' }
+        fix: { tab: 'details', action: 'bulk_edit_shipping', anchor: 'fix-anchor-package-specs' }
       });
     }
     if (len > 0 && wid > 0 && hgt > 0) {
@@ -509,7 +523,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         code: 'missing_package_dims',
         points: 4,
         message: 'Add package length, width, and height (in).',
-        fix: { tab: 'details', action: 'bulk_edit_shipping' }
+        fix: { tab: 'details', action: 'bulk_edit_shipping', anchor: 'fix-anchor-package-specs' }
       });
     }
     if (isLocal || estShip >= MIN_EST_SHIPPING_COST) {
@@ -519,7 +533,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         code: 'shipping_estimate_low',
         points: 2,
         message: `Estimated outbound shipping should be at least $${MIN_EST_SHIPPING_COST.toFixed(2)}.`,
-        fix: { tab: 'financial', action: 'edit_shipping' }
+        fix: { tab: 'financial', action: 'edit_shipping', anchor: 'fix-anchor-outbound-shipping' }
       });
     }
     categories.push({ key: 'shipping_package', label: 'Shipping Package', earned, max, deductions });
@@ -540,7 +554,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         code: 'price_zero_or_missing',
         points: 4,
         message: 'Set a list price greater than $0.00.',
-        fix: { tab: 'comps', action: 'review_pricing' }
+        fix: { tab: 'financial', action: 'review_pricing', anchor: 'fix-anchor-pricing-controls' }
       });
     }
     if (floor != null && floor > 0) {
@@ -550,7 +564,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         code: 'missing_floor_price',
         points: 3,
         message: 'Set a break-even floor or cost basis.',
-        fix: { tab: 'financial', action: 'edit_pricing' }
+        fix: { tab: 'financial', action: 'edit_pricing', anchor: 'fix-anchor-floor-price' }
       });
     }
     if (price > 0 && floor != null && floor > 0 && Math.round(price * 100) >= Math.round(floor * 100)) {
@@ -560,7 +574,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         code: 'price_below_floor',
         points: 3,
         message: `List price ($${price.toFixed(2)}) is below floor ($${floor.toFixed(2)}).`,
-        fix: { tab: 'comps', action: 'review_pricing' }
+        fix: { tab: 'financial', action: 'review_pricing', anchor: 'fix-anchor-pricing-controls' }
       });
     }
     categories.push({ key: 'pricing', label: 'Pricing', earned, max, deductions });
@@ -576,10 +590,6 @@ export function computeListingCompleteness(item = {}, options = {}) {
     .flatMap(c => c.deductions)
     .sort((a, b) => b.points - a.points)
     .slice(0, 3);
-
-  const pv = options.photoVerification && typeof options.photoVerification === 'object'
-    ? options.photoVerification
-    : null;
 
   return {
     score,

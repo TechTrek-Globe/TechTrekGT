@@ -11,7 +11,8 @@ import { fmtCurrency, formatCurrencyInput, sanitizeNumericInputDisplay } from '.
 import { buildEbayImageFallbackUrls } from '../../utils/imageFallback';
 import { formatTargetNetInput } from '../../utils/ebayEnrichment';
 import { generateSku } from '../../utils/skuGenerator';
-import { pushSkuToEbay } from '../../utils/auctionApi';
+import { pushSkuToEbay, fetchEbayTaxonomyAspects, updateItem } from '../../utils/auctionApi';
+import { isNonNumberedAuthenticator } from '../../../functions/utils/authenticatorPolicy.js';
 import {
   ITEM_TYPES,
   ITEM_TYPE_PROFILES,
@@ -32,6 +33,7 @@ import { applyExtractionToForm } from '../../utils/itemFormMapper';
 import { DynamicItemFields } from '../forms/DynamicItemFields';
 import { PhotoDropExtractor } from '../listing/PhotoDropExtractor';
 import { PhotoVerificationPanel } from '../photos/PhotoVerificationPanel';
+import { GuidedFixBanner } from './GuidedFixBanner';
 import { mergeAspectsIntoSpecs } from '../../utils/ebayEnrichment';
 
 function normalizeHttps(url) {
@@ -108,11 +110,25 @@ function GalleryThumbTile({ url, idx, isPrimary, onPromote, onRemove }) {
   );
 }
 
-export function EditTabDetails({ form, updateField, onApplyFields, allCategories = [], item, onSwitchTab }) {
+export function EditTabDetails({
+  form,
+  updateField,
+  onApplyFields,
+  allCategories = [],
+  item,
+  onSwitchTab,
+  activeFixGuide = null,
+  onDismissFixGuide,
+  onBackToReadiness,
+  onOpenCopyModal,
+  onCompletenessRefresh
+}) {
   const [imgError, setImgError] = useState(false);
   const [imgCandidateIdx, setImgCandidateIdx] = useState(0);
   const [pushingSku, setPushingSku] = useState(false);
   const [skuFeedback, setSkuFeedback] = useState(null);
+  const [loadingRequiredAspects, setLoadingRequiredAspects] = useState(false);
+  const [requiredAspectsMsg, setRequiredAspectsMsg] = useState(null);
   const [recentlyAutoFilled, setRecentlyAutoFilled] = useState(() => new Set());
   const [pinnedItemType, setPinnedItemType] = useState(false);
 
@@ -190,11 +206,70 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
     ));
   }, [item?.id]);
 
+  useEffect(() => {
+    if (!activeFixGuide) return;
+    if (activeFixGuide.anchorId === 'fix-anchor-auth-cert') {
+      setForceShowMemorabilia(true);
+    }
+    if (activeFixGuide.code === 'missing_photos') {
+      setShowExtractor(true);
+    }
+  }, [activeFixGuide?.anchorId, activeFixGuide?.code]);
+
   const showMemorabiliaSections = activeProfile.isMemorabilia || forceShowMemorabilia || hasAuthOrMemData;
   const showAuthSection = showMemorabiliaSections;
   const showFrameDims = isFramedStatus(form.framing_status);
   const isAutomotive = activeItemType === ITEM_TYPES.RETAIL_AUTOMOTIVE;
   const isVineLinked = Boolean(form.is_vinescout || form.asin || form.order_id);
+  const isNonNumberedAuth = isNonNumberedAuthenticator(form.authenticator);
+
+  const ebayCategoryId = String(parsedItemAttrs?.category_id || item?.category_id || '').trim();
+  const ebayCategoryPath = String(parsedItemAttrs?.category_path || item?.category_path || '').trim();
+  const ebayAspectsObj = parsedItemAttrs?.ebay_aspects && typeof parsedItemAttrs.ebay_aspects === 'object' ? parsedItemAttrs.ebay_aspects : {};
+  const filledAspectsCount = Object.values(ebayAspectsObj).filter(v => Array.isArray(v) ? v.some(x => String(x ?? '').trim() !== '') : String(v ?? '').trim() !== '').length;
+  const loadedRequiredAspects = Array.isArray(parsedItemAttrs?.ebay_aspects_required) ? parsedItemAttrs.ebay_aspects_required.filter(Boolean) : [];
+  const hasEbayDescription = String(parsedItemAttrs?.ebay_description || item?.ebay_description || '').replace(/<[^>]*>/g, ' ').trim().length > 0;
+
+  const isAnchorActive = (id) => activeFixGuide?.anchorId === id;
+  const anchorHighlightCls = (id) => (
+    isAnchorActive(id)
+      ? 'ring-2 ring-amber-400/90 border-amber-400/80 shadow-lg shadow-amber-500/15 transition-all'
+      : ''
+  );
+
+  const handleLoadRequiredSpecifics = async () => {
+    if (!item?.id || !ebayCategoryId) return;
+    setLoadingRequiredAspects(true);
+    setRequiredAspectsMsg(null);
+    try {
+      const res = await fetchEbayTaxonomyAspects(ebayCategoryId);
+      const rawReq = Array.isArray(res?.required)
+        ? res.required
+        : (Array.isArray(res?.required_aspects)
+          ? res.required_aspects
+          : (Array.isArray(res?.aspects)
+            ? res.aspects
+              .filter(a => a?.required || a?.aspectConstraint?.aspectRequired)
+              .map(a => a?.name || a?.localizedAspectName)
+            : []));
+      const reqNames = Array.from(new Set(rawReq.map(n => String(n || '').trim()).filter(Boolean)));
+      await updateItem(item.id, { ebay_aspects_required: reqNames });
+      setRequiredAspectsMsg({
+        type: 'success',
+        text: reqNames.length > 0
+          ? `Loaded ${reqNames.length} required specific(s) for category #${ebayCategoryId}.`
+          : `Category #${ebayCategoryId} returned 0 required specifics.`
+      });
+      await onCompletenessRefresh?.();
+    } catch (err) {
+      setRequiredAspectsMsg({
+        type: 'error',
+        text: err?.message || 'Failed to load required specifics from eBay Taxonomy API.'
+      });
+    } finally {
+      setLoadingRequiredAspects(false);
+    }
+  };
 
   const certMeta = getAuthenticatorMeta(form.authenticator);
   const autoCertUrl = getCertVerificationUrl(form.authenticator, form.cert_number);
@@ -346,7 +421,20 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
   return (
     <div className="space-y-4">
       {/* CARD 1: Product Media, Gallery & Smart Photo / Pristine Intake */}
-      <div className="rounded-xl bg-slate-900/70 border border-slate-800 overflow-hidden">
+      <div
+        data-fix-anchor="fix-anchor-photos"
+        className={`rounded-xl bg-slate-900/70 border border-slate-800 overflow-hidden space-y-0 ${anchorHighlightCls('fix-anchor-photos')}`}
+      >
+        {isAnchorActive('fix-anchor-photos') && (
+          <div className="p-3 pb-0">
+            <GuidedFixBanner
+              guide={activeFixGuide}
+              anchorId="fix-anchor-photos"
+              onDismiss={onDismissFixGuide}
+              onBackToReadiness={onBackToReadiness}
+            />
+          </div>
+        )}
         <div className="flex flex-col sm:flex-row gap-4 p-3.5">
           <div className="w-full sm:w-28 h-28 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center overflow-hidden flex-shrink-0 relative">
             {activePrimaryImageUrl && !imgError ? (
@@ -464,7 +552,18 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
       </div>
 
       {/* Recommendation #5: Photo Health, eBay Parity & Memorabilia Hologram Review */}
-      <PhotoVerificationPanel item={item} form={form} />
+      <div
+        data-fix-anchor="fix-anchor-photo-verification"
+        className={`rounded-xl space-y-2 ${anchorHighlightCls('fix-anchor-photo-verification')}`}
+      >
+        <GuidedFixBanner
+          guide={activeFixGuide}
+          anchorId="fix-anchor-photo-verification"
+          onDismiss={onDismissFixGuide}
+          onBackToReadiness={onBackToReadiness}
+        />
+        <PhotoVerificationPanel item={item} form={form} />
+      </div>
 
       {/* Auto-fill banner when fields were recently populated */}
       {recentlyAutoFilled.size > 0 && (
@@ -523,7 +622,16 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
               required
             />
           </div>
-          <div>
+          <div
+            data-fix-anchor="fix-anchor-ebay-title"
+            className={`rounded-lg space-y-2 ${isAnchorActive('fix-anchor-ebay-title') ? 'p-2.5 bg-slate-950/60 border border-amber-400/70 ' + anchorHighlightCls('fix-anchor-ebay-title') : ''}`}
+          >
+            <GuidedFixBanner
+              guide={activeFixGuide}
+              anchorId="fix-anchor-ebay-title"
+              onDismiss={onDismissFixGuide}
+              onBackToReadiness={onBackToReadiness}
+            />
             <label className="flex items-center justify-between text-[11px] font-bold text-slate-200 mb-1">
               <span>eBay Title</span>
               <span className={`text-[10px] font-mono font-bold ${
@@ -534,6 +642,7 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
             </label>
             <input
               type="text"
+              data-fix-focus="true"
               value={form.ebay_title || ''}
               onChange={e => handleFieldEdit('ebay_title', e.target.value)}
               className={`input-field text-xs font-medium text-cyan-100 ${
@@ -662,12 +771,22 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
           </div>
 
           <div className="grid grid-cols-2 gap-2 lg:col-span-2">
-            <div>
+            <div
+              data-fix-anchor="fix-anchor-storage-location"
+              className={`rounded-lg space-y-1.5 ${isAnchorActive('fix-anchor-storage-location') ? 'p-2 bg-slate-950/60 border border-amber-400/70 ' + anchorHighlightCls('fix-anchor-storage-location') : ''}`}
+            >
+              <GuidedFixBanner
+                guide={activeFixGuide}
+                anchorId="fix-anchor-storage-location"
+                onDismiss={onDismissFixGuide}
+                onBackToReadiness={onBackToReadiness}
+              />
               <label className="block text-[11px] font-semibold text-slate-300 mb-1 flex items-center gap-1">
                 <MapPin className="w-3 h-3 text-slate-400" />Bin / Storage
               </label>
               <input
                 type="text"
+                data-fix-focus="true"
                 value={form.storage_location || ''}
                 onChange={e => updateField('storage_location', e.target.value)}
                 className="input-field text-xs font-mono"
@@ -841,12 +960,102 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
               )}
             </div>
           )}
+
+          {/* Compact eBay Category & Required Item Specifics Block */}
+          <div
+            data-fix-anchor="fix-anchor-ebay-specifics"
+            className={`rounded-xl bg-slate-950/60 border border-slate-800/90 p-3 space-y-2 ${anchorHighlightCls('fix-anchor-ebay-specifics')}`}
+          >
+            <GuidedFixBanner
+              guide={activeFixGuide}
+              anchorId="fix-anchor-ebay-specifics"
+              onDismiss={onDismissFixGuide}
+              onBackToReadiness={onBackToReadiness}
+              actionButton={
+                activeFixGuide?.actionType === 'load_required_specifics' && ebayCategoryId ? (
+                  <button
+                    type="button"
+                    onClick={handleLoadRequiredSpecifics}
+                    disabled={loadingRequiredAspects}
+                    className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    {loadingRequiredAspects && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>Load Required Specifics</span>
+                  </button>
+                ) : onOpenCopyModal ? (
+                  <button
+                    type="button"
+                    onClick={onOpenCopyModal}
+                    className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <span>Open Listing Builder</span>
+                  </button>
+                ) : null
+              }
+            />
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-300">
+                <span className="font-semibold text-slate-200">
+                  eBay Specifics:
+                </span>
+                <span className="font-mono text-slate-300">
+                  {ebayCategoryId ? `Cat #${ebayCategoryId}${ebayCategoryPath ? ` (${ebayCategoryPath})` : ''}` : 'No category ID'}
+                </span>
+                <span>{filledAspectsCount} filled</span>
+                <span className={loadedRequiredAspects.length > 0 ? 'text-emerald-300' : 'text-amber-300'}>
+                  {loadedRequiredAspects.length > 0
+                    ? `${loadedRequiredAspects.length} required loaded`
+                    : (ebayCategoryId ? 'Required list not loaded' : 'Assign category first')}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {ebayCategoryId && item?.id && (
+                  <button
+                    type="button"
+                    onClick={handleLoadRequiredSpecifics}
+                    disabled={loadingRequiredAspects}
+                    className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/35 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                  >
+                    {loadingRequiredAspects && <Loader2 className="w-3 h-3 animate-spin" />}
+                    <span>{loadedRequiredAspects.length > 0 ? 'Reload Required Specifics' : 'Load Required Specifics'}</span>
+                  </button>
+                )}
+                {onOpenCopyModal && (
+                  <button
+                    type="button"
+                    onClick={onOpenCopyModal}
+                    className="px-2.5 py-1 rounded-lg text-[10.5px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                  >
+                    Open Listing Builder
+                  </button>
+                )}
+              </div>
+            </div>
+            {requiredAspectsMsg && (
+              <div className={`text-[11px] px-2.5 py-1.5 rounded-lg border ${
+                requiredAspectsMsg.type === 'success'
+                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                  : 'bg-red-500/10 border-red-500/30 text-red-200'
+              }`}>
+                {requiredAspectsMsg.text}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
       {/* CARD 4: Authentication & Certification */}
       {showAuthSection && (
-        <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-3">
+        <div
+          data-fix-anchor="fix-anchor-auth-cert"
+          className={`p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-3 ${anchorHighlightCls('fix-anchor-auth-cert')}`}
+        >
+          <GuidedFixBanner
+            guide={activeFixGuide}
+            anchorId="fix-anchor-auth-cert"
+            onDismiss={onDismissFixGuide}
+            onBackToReadiness={onBackToReadiness}
+          />
           <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-800 pb-2">
             <div className="flex items-center gap-2">
               {form.cert_verified ? (
@@ -875,7 +1084,11 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
                 }`}
               >
                 <CheckCircle2 className="w-3.5 h-3.5" />
-                <span>{form.cert_verified ? 'Verified' : 'Mark Verified'}</span>
+                <span>
+                  {isNonNumberedAuth
+                    ? (form.cert_verified ? 'COA Confirmed' : 'Confirm COA')
+                    : (form.cert_verified ? 'Verified' : 'Mark Verified')}
+                </span>
               </button>
 
               {effectiveCertUrl && (
@@ -926,11 +1139,17 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
               <label className="block text-[11px] font-semibold text-slate-300 mb-1">Cert / Hologram #</label>
               <input
                 type="text"
+                data-fix-focus="true"
                 value={form.cert_number || ''}
                 onChange={e => handleFieldEdit('cert_number', e.target.value)}
                 className={`input-field text-xs font-mono ${ringClass('cert_number')}`}
-                placeholder="e.g. WA123456"
+                placeholder={isNonNumberedAuth ? 'Optional (paper COA)' : 'e.g. WA123456'}
               />
+              {isNonNumberedAuth && (
+                <p className="text-[10px] text-cyan-300/90 mt-1">
+                  Optional (non-numbered paper COA). Confirm via COA Confirmed or Photo Visual Review.
+                </p>
+              )}
             </div>
 
             <div>
@@ -948,7 +1167,25 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
       )}
 
       {/* CARD 5: Condition, Prep, Framing & Listing Copy Specs */}
-      <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-3.5">
+      <div
+        data-fix-anchor="fix-anchor-listing-specs"
+        className={`p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-3.5 ${anchorHighlightCls('fix-anchor-listing-specs')}`}
+      >
+        <GuidedFixBanner
+          guide={activeFixGuide}
+          anchorId="fix-anchor-listing-specs"
+          onDismiss={onDismissFixGuide}
+          onBackToReadiness={onBackToReadiness}
+          actionButton={onOpenCopyModal ? (
+            <button
+              type="button"
+              onClick={onOpenCopyModal}
+              className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+            >
+              Open Listing Builder
+            </button>
+          ) : null}
+        />
         <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-800 pb-2">
           <div className="flex items-center gap-2">
             <Wrench className="w-4 h-4 text-cyan-400" />
@@ -967,10 +1204,47 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
           )}
         </div>
 
+        <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/60 border border-slate-800/80 text-[11px]">
+          <span className="text-slate-300">
+            Buyer-facing eBay description:{' '}
+            <strong className={hasEbayDescription ? 'text-emerald-300' : 'text-amber-300'}>
+              {hasEbayDescription ? 'Populated' : 'Empty'}
+            </strong>
+          </span>
+          {onOpenCopyModal && (
+            <button
+              type="button"
+              onClick={onOpenCopyModal}
+              className="text-[10.5px] font-bold text-amber-300 hover:text-amber-200 cursor-pointer"
+            >
+              Edit in Listing Builder
+            </button>
+          )}
+        </div>
+
         <div className={`grid grid-cols-1 sm:grid-cols-2 ${showFrameDims ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-3`}>
-          <div>
+          <div
+            data-fix-anchor="fix-anchor-condition"
+            className={`rounded-lg space-y-1.5 ${isAnchorActive('fix-anchor-condition') ? 'p-2 bg-slate-950/60 border border-amber-400/70 ' + anchorHighlightCls('fix-anchor-condition') : ''}`}
+          >
+            <GuidedFixBanner
+              guide={activeFixGuide}
+              anchorId="fix-anchor-condition"
+              onDismiss={onDismissFixGuide}
+              onBackToReadiness={onBackToReadiness}
+              actionButton={activeFixGuide?.actionType === 'open_listing_builder' && onOpenCopyModal ? (
+                <button
+                  type="button"
+                  onClick={onOpenCopyModal}
+                  className="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+                >
+                  Open Listing Builder
+                </button>
+              ) : null}
+            />
             <label className="block text-[11px] font-semibold text-slate-300 mb-1">Item Condition</label>
             <select
+              data-fix-focus="true"
               value={form.item_condition || ''}
               onChange={e => handleFieldEdit('item_condition', e.target.value)}
               className={`input-field text-xs text-slate-200 ${ringClass('item_condition')}`}
@@ -1246,6 +1520,9 @@ export function EditTabDetails({ form, updateField, onApplyFields, allCategories
         highlightedKeys={recentlyAutoFilled}
         forceShowAddons={showMemorabiliaSections}
         excludeKeys={['upc']}
+        activeFixGuide={activeFixGuide}
+        onDismissFixGuide={onDismissFixGuide}
+        onBackToReadiness={onBackToReadiness}
         onChange={(key, val) => {
           handleFieldEdit(key, val);
           if (key === 'addon_auth_cost' || key === 'addon_framing_cost' || key === 'addon_case_cost') {

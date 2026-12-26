@@ -1,18 +1,23 @@
 import React from 'react';
-import { Tag, DollarSign, TrendingUp, BarChart2, ShoppingBag, Sparkles, History } from 'lucide-react';
+import { Tag, DollarSign, TrendingUp, BarChart2, ShoppingBag, Sparkles, History, ClipboardCheck } from 'lucide-react';
 
 export const TABS = [
   { id: 'financial',       label: 'Listing & Financials',    icon: ShoppingBag },
   { id: 'details',         label: 'Item Details',            icon: Tag },
+  { id: 'readiness',       label: 'Readiness & Fixes',       icon: ClipboardCheck },
   { id: 'comps',           label: 'Pricing & Comps',         icon: TrendingUp },
   { id: 'performance',     label: 'Performance & Traffic',   icon: BarChart2 },
   { id: 'vinescout',       label: '🔗 VineScout / Vine',      icon: Sparkles },
   { id: 'history',         label: 'History',                 icon: History },
 ];
 
-export function EditTabNav({ activeTab, setActiveTab, form }) {
+export function EditTabNav({ activeTab, setActiveTab, form, completeness = null }) {
   const isSold = form?.status === 'Sold';
   const effectiveActiveTab = activeTab === 'listing_pricing' ? 'financial' : activeTab;
+  const readinessDeductionCount = (!isSold && completeness && Array.isArray(completeness.categories))
+    ? completeness.categories.reduce((sum, c) => sum + (Array.isArray(c.deductions) ? c.deductions.length : 0), 0)
+    : null;
+  const readinessScore = completeness && Number.isFinite(Number(completeness.score)) ? Number(completeness.score) : null;
 
   return (
     <div className="flex items-center border-b border-slate-800 bg-slate-950/60 px-4 sm:px-6 gap-2 overflow-x-auto scrollbar-thin scrollbar-thumb-slate-800 flex-shrink-0">
@@ -55,6 +60,25 @@ export function EditTabNav({ activeTab, setActiveTab, form }) {
                 className="w-2 h-2 rounded-full bg-cyan-400 shadow-sm"
                 title="Details & Auth configured"
               />
+            )}
+            {tab.id === 'readiness' && readinessDeductionCount !== null && (
+              readinessDeductionCount > 0 ? (
+                <span
+                  className={`px-1.5 py-0 rounded-full text-[10px] font-mono font-bold border leading-4 ${
+                    readinessScore !== null && readinessScore < 60
+                      ? 'bg-red-500/20 text-red-300 border-red-500/40'
+                      : 'bg-amber-500/20 text-amber-300 border-amber-500/40'
+                  }`}
+                  title={`${readinessDeductionCount} actionable fix(es) remaining`}
+                >
+                  {readinessDeductionCount}
+                </span>
+              ) : (
+                <span
+                  className="w-2 h-2 rounded-full bg-emerald-400 shadow-sm"
+                  title="Listing completeness 100/100"
+                />
+              )
             )}
             {showCompsDot && (
               <span

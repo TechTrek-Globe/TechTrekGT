@@ -6,6 +6,7 @@
 
 import { DISPLAY_TIMEZONE, formatEasternDateTime, parseUtcDate } from './dateFormat.js';
 import { fmtCurrency } from './formulaPreview.js';
+import { resolveGuidedFixTarget } from './completenessFixMap.js';
 
 export const EVIDENCE_SKIP_KEYS = new Set([
   'items', 'pair', 'clears_when', 'grouped', 'bulk_edit_supported',
@@ -124,6 +125,90 @@ function evidenceSortRank(key) {
   if (humanIdx !== -1) return humanIdx;
   if (EVIDENCE_ID_KEYS.has(key)) return 1000 + Array.from(EVIDENCE_ID_KEYS).indexOf(key);
   return 500;
+}
+
+const READINESS_RULE_DEFAULTS = Object.freeze({
+  listing_specifics_incomplete: [],
+  missing_ebay_title: ['missing_ebay_title', 'title_too_long', 'title_short'],
+  outpost_description_empty_ebay_present: ['description_empty', 'description_short'],
+  missing_package_weight_dims: ['missing_weight_oz', 'missing_package_dims'],
+  missing_storage_location: ['storage_location'],
+  missing_cert_on_signed: ['missing_cert_number', 'coa_unconfirmed'],
+  cert_unverified_aged: ['cert_unverified', 'coa_unconfirmed']
+});
+
+const DETAILS_GUIDED_FIX_RULES = new Set([
+  'photo_url_broken',
+  'photo_duplicate_across_items',
+  'photo_ebay_parity_drift',
+  'photo_hologram_mismatch',
+  'cert_or_auth_reconcile_mismatch'
+]);
+
+const COMPS_DIRECT_RULES = new Set([
+  'price_above_market',
+  'price_below_market',
+  'comp_snapshot_stale',
+  'aging_listed_180d',
+  'aging_listed_90d'
+]);
+
+const FINANCIAL_GUIDED_FIX_RULES = new Set([
+  'price_below_floor',
+  'price_zero_or_missing'
+]);
+
+/**
+ * Maps an Attention Queue rule key + affected row/item evidence to an Item Modal
+ * deep-link target (tab, highlighted completeness deduction codes, optional initial fix guide).
+ * @param {string} rule
+ * @param {object} [rowOrItem]
+ * @returns {{ tab: string, highlightDeductionCodes: string[], initialFixGuide: object|null }}
+ */
+export function resolveAttentionOpenTarget(rule, rowOrItem = {}) {
+  const key = String(rule || '').trim();
+  const row = rowOrItem && typeof rowOrItem === 'object' ? rowOrItem : {};
+
+  if (Object.prototype.hasOwnProperty.call(READINESS_RULE_DEFAULTS, key)) {
+    const highlightDeductionCodes = key === 'listing_specifics_incomplete' && Array.isArray(row.missing_codes)
+      ? row.missing_codes.filter(Boolean)
+      : [...READINESS_RULE_DEFAULTS[key]];
+    return {
+      tab: 'readiness',
+      highlightDeductionCodes,
+      initialFixGuide: null
+    };
+  }
+
+  if (DETAILS_GUIDED_FIX_RULES.has(key)) {
+    return {
+      tab: 'details',
+      highlightDeductionCodes: [],
+      initialFixGuide: resolveGuidedFixTarget(key)
+    };
+  }
+
+  if (COMPS_DIRECT_RULES.has(key)) {
+    return {
+      tab: 'comps',
+      highlightDeductionCodes: [],
+      initialFixGuide: null
+    };
+  }
+
+  if (FINANCIAL_GUIDED_FIX_RULES.has(key)) {
+    return {
+      tab: 'financial',
+      highlightDeductionCodes: [],
+      initialFixGuide: resolveGuidedFixTarget(key)
+    };
+  }
+
+  return {
+    tab: 'financial',
+    highlightDeductionCodes: [],
+    initialFixGuide: null
+  };
 }
 
 export function getEbayItemUrl(ebayListingId) {

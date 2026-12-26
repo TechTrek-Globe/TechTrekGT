@@ -1,4 +1,5 @@
 import { isLocalPickupPlatform } from './platformSaleDefaults.js';
+import { isNonNumberedAuthenticator } from '../../functions/utils/authenticatorPolicy.js';
 
 /**
  * Returns smart outbound shipping estimate defaults by category and framing status.
@@ -100,12 +101,13 @@ export function computeListingReadiness(item = {}) {
   if (condition) passed.push('Condition assigned');
   else missing.push('Missing condition');
 
-  // 5. COA cert # recorded when authenticator is set
+  // 5. COA cert # recorded when authenticator is set (exempt non-numbered paper COAs like COJO)
   const rawAuth = String(item?.authenticator || attrs?.authenticator || '').replace(/#.*$/, '').trim();
   const cleanAuthLower = rawAuth.toLowerCase();
-  const requiresCert = Boolean(cleanAuthLower && !UNCERTIFIED_AUTH_NAMES.has(cleanAuthLower));
+  const isNonNumbered = isNonNumberedAuthenticator(rawAuth);
+  const requiresCert = Boolean(cleanAuthLower && !UNCERTIFIED_AUTH_NAMES.has(cleanAuthLower) && !isNonNumbered);
   const cert = !requiresCert || Boolean(String(item?.cert_number || attrs?.cert_number || '').trim());
-  if (cert) passed.push(requiresCert ? 'COA cert # recorded' : 'No COA required');
+  if (cert) passed.push(requiresCert ? 'COA cert # recorded' : (isNonNumbered ? 'Paper COA (no cert # required)' : 'No COA required'));
   else missing.push('Missing COA cert #');
 
   // 6. Asking/Target price meets break-even floor

@@ -18,6 +18,7 @@ import { normalizeAuthenticatorForSnapshot, normalizeListingStatusForSnapshot } 
 import { parseAttributesObject, buildEbayComparableState } from './syncPreview.js';
 import { toIsoUtc, parseUtcDate } from '../../src/utils/dateFormat.js';
 import { computeListingCompleteness, resolveItemPhotoInfo, getNonOverlappingSpecificsDetails } from './listingCompleteness.js';
+import { isNonNumberedAuthenticator } from './authenticatorPolicy.js';
 import { findDuplicatePrimaryPhotos, reconstructEbayDisplayUrl } from './photoVerification.js';
 import { evaluatePricingGuidance } from './pricingComps.js';
 import {
@@ -471,6 +472,12 @@ export function evaluateAttentionRules({
       if (ss?.item_id && ss?.ebay_snapshot_json && !itemSnapRawById.has(ss.item_id)) {
         itemSnapRawById.set(ss.item_id, ss.ebay_snapshot_json);
       }
+    }
+  }
+  const photoVerifByItem = new Map();
+  if (Array.isArray(photoVerifications)) {
+    for (const vr of photoVerifications) {
+      if (vr?.item_id) photoVerifByItem.set(vr.item_id, vr);
     }
   }
   const getItemImageUrl = (item) => {
@@ -1172,6 +1179,10 @@ export function evaluateAttentionRules({
       const cert = String(it.cert_number || '').trim();
       const verified = Boolean(Number(it.cert_verified || 0));
       const daysListed = daysSince(it.date_listed || it.created_at, nowMs);
+      const pv = photoVerifByItem.get(it.id) || null;
+      if (isNonNumberedAuthenticator(it.authenticator) && pv?.visual_status === 'verified') {
+        continue;
+      }
       if (cert && !verified && daysListed > 14) {
         pushFinding({
           rule: ATTENTION_RULES.CERT_UNVERIFIED_AGED,
@@ -1303,7 +1314,7 @@ export function evaluateAttentionRules({
 
       const authStr = String(it.authenticator || '').trim();
       const hasCert = String(it.cert_number || '').trim() !== '';
-      if (authStr && !UNCERTIFIED_AUTH_SET.has(authStr.toLowerCase()) && !hasCert) {
+      if (authStr && !UNCERTIFIED_AUTH_SET.has(authStr.toLowerCase()) && !isNonNumberedAuthenticator(authStr) && !hasCert) {
         missingCertRows.push({
           item_id: it.id,
           sku: it.sku || null,
@@ -1893,6 +1904,7 @@ export function evaluateAttentionRules({
       const photoInfo = resolveItemPhotoInfo(it, syncSnapByItem.get(it.id) || null);
       const comp = computeListingCompleteness(it, {
         ...photoInfo,
+        photoVerification: photoVerifByItem.get(it.id) || null,
         trackShippingPackage: trackShippingPackageForComp,
         trackStorageLocation: trackStorageLocationForComp,
         nowIso: new Date(nowMs).toISOString().replace(/\.000Z$/, 'Z')
@@ -2131,10 +2143,7 @@ export function evaluateAttentionRules({
 
     // 8b. Table-backed photo verification rules (gracefully skip when Migration 0027 absent)
     if (photoVerifTableAvailable) {
-      const verifByItem = new Map();
-      for (const vr of photoVerifications) {
-        if (vr?.item_id) verifByItem.set(vr.item_id, vr);
-      }
+      const verifByItem = photoVerifByItem;
 
       const baselineByItem = new Map();
       for (const ss of syncSnapshots) {

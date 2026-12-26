@@ -22,6 +22,7 @@ import { getEbayPublishAction } from '../../../functions/utils/syncModel';
 import { formatEbayPublishError } from '../../utils/ebayAspectsForm';
 import { BundleTieCard } from './BundleTieCard';
 import { PlatformListingsCard } from './PlatformListingsCard';
+import { GuidedFixBanner } from './GuidedFixBanner';
 
 export function EditTabFinancials({
   form,
@@ -44,8 +45,18 @@ export function EditTabFinancials({
   fetchActiveListings,
   handlePairEbayListing,
   onBundleUpdated,
-  onOpenCopyModal
+  onOpenCopyModal,
+  activeFixGuide = null,
+  onDismissFixGuide,
+  onBackToReadiness,
+  onSwitchTab
 }) {
+  const isFinAnchorActive = (id) => activeFixGuide?.anchorId === id;
+  const finAnchorRing = (id) => (
+    isFinAnchorActive(id)
+      ? 'ring-2 ring-amber-400/90 border-amber-400/80 shadow-lg shadow-amber-500/15 transition-all'
+      : ''
+  );
   const [showFormulas, setShowFormulas] = useState(false);
   const [appliedSuggested, setAppliedSuggested] = useState(false);
 
@@ -1551,7 +1562,29 @@ export function EditTabFinancials({
             )}
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+          <div
+            data-fix-anchor="fix-anchor-pricing-controls"
+            className={`grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-xl ${isFinAnchorActive('fix-anchor-pricing-controls') ? 'p-2.5 bg-slate-950/60 border border-amber-400/70 ' + finAnchorRing('fix-anchor-pricing-controls') : ''}`}
+          >
+            {isFinAnchorActive('fix-anchor-pricing-controls') && (
+              <div className="sm:col-span-3">
+                <GuidedFixBanner
+                  guide={activeFixGuide}
+                  anchorId="fix-anchor-pricing-controls"
+                  onDismiss={onDismissFixGuide}
+                  onBackToReadiness={onBackToReadiness}
+                  actionButton={onSwitchTab ? (
+                    <button
+                      type="button"
+                      onClick={() => onSwitchTab('comps')}
+                      className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/40 cursor-pointer"
+                    >
+                      Open Comps
+                    </button>
+                  ) : null}
+                />
+              </div>
+            )}
             <div>
               <label className="block text-xs font-bold text-slate-300 mb-1.5 flex items-center justify-between">
                 <span>Active Asking Price ($)</span>
@@ -1562,6 +1595,7 @@ export function EditTabFinancials({
                 <input
                   type="number"
                   step="0.01"
+                  data-fix-focus="true"
                   value={sanitizeNumericInputDisplay(form.current_list_price, 2, true)}
                   onChange={e => updateField('current_list_price', e.target.value)}
                   onBlur={e => {
@@ -1593,7 +1627,16 @@ export function EditTabFinancials({
               </div>
             </div>
 
-            <div>
+            <div
+              data-fix-anchor="fix-anchor-floor-price"
+              className={`rounded-lg space-y-1.5 ${isFinAnchorActive('fix-anchor-floor-price') ? 'p-2 bg-slate-950/60 border border-amber-400/70 ' + finAnchorRing('fix-anchor-floor-price') : ''}`}
+            >
+              <GuidedFixBanner
+                guide={activeFixGuide}
+                anchorId="fix-anchor-floor-price"
+                onDismiss={onDismissFixGuide}
+                onBackToReadiness={onBackToReadiness}
+              />
               <label className="block text-xs font-bold text-slate-300 mb-1.5 flex items-center justify-between">
                 <span>Hard Floor Price ($)</span>
                 <span className="text-[10px] text-red-400 font-normal">Min Accepted</span>
@@ -1603,6 +1646,7 @@ export function EditTabFinancials({
                 <input
                   type="number"
                   step="0.01"
+                  data-fix-focus="true"
                   value={sanitizeNumericInputDisplay(form.floor_price, 2, true)}
                   onChange={e => updateField('floor_price', e.target.value)}
                   onBlur={e => {
@@ -1662,7 +1706,16 @@ export function EditTabFinancials({
             </div>
 
             {/* Outbound Shipping Label Cost */}
-            <div className="space-y-2">
+            <div
+              data-fix-anchor="fix-anchor-outbound-shipping"
+              className={`space-y-2 rounded-lg ${isFinAnchorActive('fix-anchor-outbound-shipping') ? 'p-2 bg-slate-950/60 border border-amber-400/70 ' + finAnchorRing('fix-anchor-outbound-shipping') : ''}`}
+            >
+              <GuidedFixBanner
+                guide={activeFixGuide}
+                anchorId="fix-anchor-outbound-shipping"
+                onDismiss={onDismissFixGuide}
+                onBackToReadiness={onBackToReadiness}
+              />
               <label className="block text-xs font-bold text-slate-300 flex items-center justify-between">
                 <span>Est. Outbound Label Cost ($)</span>
                 <span className="text-[10px] text-amber-400/90 font-mono">
@@ -1693,6 +1746,7 @@ export function EditTabFinancials({
                   type="number"
                   step="0.01"
                   min="6.95"
+                  data-fix-focus="true"
                   value={form.est_shipping_cost ?? ''}
                   onChange={e => updateField('est_shipping_cost', e.target.value)}
                   onBlur={() => {

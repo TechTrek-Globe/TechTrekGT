@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback, useRef, useMemo } from 'react'
 import { Bell, BellRing, Check, TrendingUp, TrendingDown, RefreshCw, AlertCircle, ExternalLink, ShieldAlert, Truck } from 'lucide-react';
 import { apiFetch } from '../../utils/auctionApi';
 import { useInventory } from '../../context/InventoryContext';
+import { isNonNumberedAuthenticator } from '../../../functions/utils/authenticatorPolicy.js';
 
 function isVisibleMarketAlert(alert) {
   if (!alert || typeof alert !== 'object') return false;
@@ -27,7 +28,7 @@ export function MarketAlertsPanel() {
   const healthAlerts = useMemo(() => {
     const active = (items || []).filter(it => it.status !== 'Sold');
     const needsDelist = active.filter(it => it.status === 'delist_pending').length;
-    const missingCert = active.filter(it => it.authenticator && it.authenticator !== 'None' && !it.cert_number).length;
+    const missingCert = active.filter(it => it.authenticator && it.authenticator !== 'None' && !isNonNumberedAuthenticator(it.authenticator) && !it.cert_number).length;
     const zeroShipping = active.filter(it => it.status === 'Listed' && (!it.est_shipping_cost || Number(it.est_shipping_cost) < 6.95)).length;
     const list = [];
     if (needsDelist > 0) list.push({ id: 'h-delist', title: `${needsDelist} item(s) require cross-platform delist`, tone: 'amber' });

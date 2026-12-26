@@ -8,11 +8,31 @@ const GRADE_STYLES = {
   Poor: 'bg-red-500/15 text-red-300 border-red-500/30'
 };
 
-export function CompletenessBreakdownCard({ completeness, onSwitchTab }) {
+export function CompletenessBreakdownCard({
+  completeness,
+  onSwitchTab,
+  onFixDeduction,
+  highlightDeductionCodes = [],
+  showAllDeductions = true
+}) {
   if (!completeness) return null;
   const gradeCls = GRADE_STYLES[completeness.grade] || GRADE_STYLES.Poor;
   const categories = Array.isArray(completeness.categories) ? completeness.categories : [];
-  const deductions = categories.flatMap(c => c.deductions || []);
+  const highlightSet = new Set(
+    Array.isArray(highlightDeductionCodes)
+      ? highlightDeductionCodes.map(c => String(c || '').trim()).filter(Boolean)
+      : []
+  );
+
+  const rawDeductions = categories.flatMap(c => c.deductions || []);
+  const sortedDeductions = [...rawDeductions].sort((a, b) => {
+    const aHit = highlightSet.has(a.code) ? 1 : 0;
+    const bHit = highlightSet.has(b.code) ? 1 : 0;
+    if (aHit !== bHit) return bHit - aHit;
+    return (Number(b.points) || 0) - (Number(a.points) || 0);
+  });
+  const visibleDeductions = showAllDeductions ? sortedDeductions : sortedDeductions.slice(0, 6);
+  const canFix = Boolean(onFixDeduction || onSwitchTab);
 
   return (
     <div className="rounded-xl bg-slate-900/90 border border-slate-700/70 p-3.5 sm:p-4 space-y-3">
@@ -50,6 +70,9 @@ export function CompletenessBreakdownCard({ completeness, onSwitchTab }) {
                 <span className="text-slate-300 font-medium">
                   {cat.label}
                   {cat.not_applicable ? <span className="text-slate-500 ml-1">(N/A)</span> : null}
+                  {cat.meta?.auth_mode === 'non_numbered_coa' ? (
+                    <span className="text-cyan-400/90 ml-1 text-[10px]">(Paper COA)</span>
+                  ) : null}
                 </span>
                 <span className="font-mono font-semibold text-slate-200">{cat.earned}/{cat.max}</span>
               </div>
@@ -61,28 +84,47 @@ export function CompletenessBreakdownCard({ completeness, onSwitchTab }) {
         })}
       </div>
 
-      {deductions.length > 0 && (
+      {visibleDeductions.length > 0 && (
         <div className="space-y-1.5 pt-1">
           <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-400">
-            Actionable Fixes ({deductions.length})
+            Actionable Fixes ({sortedDeductions.length})
           </div>
-          {deductions.slice(0, 6).map((d, idx) => (
-            <div key={`${d.code}-${idx}`} className="flex items-center justify-between gap-2 text-[11px] px-2.5 py-1.5 rounded-lg bg-slate-950/50 border border-slate-800/80">
-              <span className="text-slate-300 min-w-0 truncate">
-                <strong className="font-mono text-amber-300 mr-1.5">-{d.points}</strong>
-                {d.message}
-              </span>
-              {d.fix?.tab && d.fix.tab !== 'comps' && onSwitchTab && (
-                <button
-                  type="button"
-                  onClick={() => onSwitchTab(d.fix.tab)}
-                  className="text-[10px] font-bold text-cyan-300 hover:text-cyan-200 flex items-center gap-0.5 shrink-0"
-                >
-                  Fix <ArrowRight className="w-3 h-3" />
-                </button>
-              )}
-            </div>
-          ))}
+          {visibleDeductions.map((d, idx) => {
+            const isHighlighted = highlightSet.has(d.code);
+            return (
+              <div
+                key={`${d.code}-${idx}`}
+                data-deduction-code={d.code}
+                className={`flex items-center justify-between gap-2 text-[11px] px-2.5 py-2 rounded-lg border transition-colors ${
+                  isHighlighted
+                    ? 'bg-cyan-500/10 border-cyan-400/60 ring-1 ring-cyan-400/40'
+                    : 'bg-slate-950/50 border-slate-800/80'
+                }`}
+              >
+                <span className="text-slate-200 min-w-0 flex-1 break-words flex flex-wrap items-center gap-1.5">
+                  <strong className="font-mono text-amber-300 shrink-0">-{d.points}</strong>
+                  {isHighlighted && (
+                    <span className="px-1.5 py-0 rounded bg-cyan-500/20 text-cyan-200 border border-cyan-400/40 text-[9.5px] font-bold uppercase shrink-0">
+                      From Attention
+                    </span>
+                  )}
+                  <span className="min-w-0">{d.message}</span>
+                </span>
+                {canFix && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (onFixDeduction) onFixDeduction(d);
+                      else if (d.fix?.tab && onSwitchTab) onSwitchTab(d.fix.tab);
+                    }}
+                    className="text-[10.5px] font-bold text-cyan-300 hover:text-cyan-200 flex items-center gap-0.5 shrink-0 cursor-pointer px-2 py-0.5 rounded hover:bg-cyan-500/10"
+                  >
+                    Fix <ArrowRight className="w-3 h-3" />
+                  </button>
+                )}
+              </div>
+            );
+          })}
         </div>
       )}
 

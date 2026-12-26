@@ -1,6 +1,7 @@
 import React, { useId } from 'react';
 import { Package, DollarSign, Layers } from 'lucide-react';
 import { formatCurrencyInput, formatDecimalInput, sanitizeNumericInputDisplay } from '../../utils/formulaPreview';
+import { GuidedFixBanner } from '../edit/GuidedFixBanner';
 import {
   ITEM_TYPE_PROFILES,
   PREP_STATUSES,
@@ -55,7 +56,10 @@ export function DynamicItemFields({
   onChange,
   excludeKeys = [],
   highlightedKeys,
-  forceShowAddons = false
+  forceShowAddons = false,
+  activeFixGuide = null,
+  onDismissFixGuide,
+  onBackToReadiness
 }) {
   const uid = useId();
   const excluded = new Set(excludeKeys);
@@ -297,9 +301,22 @@ export function DynamicItemFields({
   const addonTotal = computeAddonCost(values);
   const showAddons = profile.isMemorabilia || forceShowAddons || addonTotal > 0;
 
+  const pkgAnchorActive = activeFixGuide?.anchorId === 'fix-anchor-package-specs';
+
   return (
     <div className="space-y-4">
-      <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3">
+      <div
+        data-fix-anchor="fix-anchor-package-specs"
+        className={`p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3 ${
+          pkgAnchorActive ? 'ring-2 ring-amber-400/90 border-amber-400/80 shadow-lg shadow-amber-500/15 transition-all' : ''
+        }`}
+      >
+        <GuidedFixBanner
+          guide={activeFixGuide}
+          anchorId="fix-anchor-package-specs"
+          onDismiss={onDismissFixGuide}
+          onBackToReadiness={onBackToReadiness}
+        />
         <div className="flex items-center justify-between flex-wrap gap-2 border-b border-slate-800 pb-2">
           <div className="flex items-center gap-2">
             <Package className="w-4 h-4 text-cyan-400" />
@@ -331,6 +348,7 @@ export function DynamicItemFields({
               type="number"
               step="0.1"
               min="0"
+              data-fix-focus="true"
               value={sanitizeNumericInputDisplay(values.weight_oz, 2, false)}
               onChange={e => onChange('weight_oz', e.target.value)}
               onBlur={e => {

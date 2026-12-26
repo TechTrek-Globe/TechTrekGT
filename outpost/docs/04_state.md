@@ -1071,3 +1071,17 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run build` + `npx wrangler deploy --dry-run`: PASS (`2800.98 KiB / gzip: 599.73 KiB`).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`b2cfd174-c445-408d-ac03-f7a4a810d000`**, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`api_version: "1"`, `status: "ok"`).
+
+## Dedicated Readiness & Fixes Tab, Guided Inline Fixes & COJO COA Scoring State [ACTION ID: RDY-001 / AUTH-004]
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **Lifted modal snapshot state (`EditItemModal.jsx`)**: `getItemCompSnapshots(item.id, 5)` state (`snapshotData`, `snapshotLoading`, `snapshotError`, `loadSnapshotData`) is lifted into `EditItemModal` and shared across `EditTabNav` (live deduction pill badge), `EditTabReadiness`, and `EditTabComps` (zero duplicate fetches when switching tabs).
+- **Additive API contract deltas (backward-compatible)**:
+  - `GET /api/v1/comps/snapshots` and `GET /api/v1/items/completeness`: `completeness.categories[].deductions[].fix` includes additive `anchor` string and corrected `tab` (`details` for title/photos, `financial` for pricing).
+  - Non-numbered authenticators (`COJO` and aliases, `In-Person COA`, `Store COA`, `Promoter COA`, `Gallery COA`) emit `meta: { auth_mode: 'non_numbered_coa', authenticator, coa_confirmed }` on the `authentication` category, score `10/10` when `cert_verified = 1` or `photoVerification.visual_status = 'verified'` (unless `mismatch_flagged`), and emit `coa_unconfirmed` (`-5` pts) when unconfirmed.
+- **Local gates & deploy**:
+  - `npm test`: PASS (`1,316 / 1,316` passing across `261` suites, `0` failures, including new `tests/readiness-tab-guided-fixes-cojo.test.js`).
+  - `npm run lint`: PASS (`261 files syntax-checked, 283 files em-dash scanned, 0 errors`).
+  - `npm run build` + `npx wrangler deploy --dry-run`: PASS (`2804.08 KiB / gzip: 600.27 KiB`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`413e33af-16fd-419a-b95e-43d44840bf6c`**, superseding `b2cfd174-c445-408d-ac03-f7a4a810d000`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`api_version: "1"`, `status: "ok"`).

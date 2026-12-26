@@ -18,7 +18,7 @@ import {
 } from '../utils/auctionApi';
 import { formatEasternDateTime } from '../utils/dateFormat';
 import { fmtCurrency } from '../utils/formulaPreview';
-import { formatEvidenceEntries, getEbayItemUrl, runCompRefreshFlow } from '../utils/attentionHelpers';
+import { formatEvidenceEntries, getEbayItemUrl, resolveAttentionOpenTarget, runCompRefreshFlow } from '../utils/attentionHelpers';
 import { useInventory } from '../context/InventoryContext';
 import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
 import { ReviewPriceChangeModal } from './comps/ReviewPriceChangeModal';
@@ -384,6 +384,23 @@ export function AttentionView({ onNavigate }) {
     if (onNavigate) onNavigate('inventory');
   };
 
+  const handleOpenItemInModal = (rule, itemId, sku, rowOrItem = null) => {
+    if (setPendingCommandAction && itemId) {
+      const target = resolveAttentionOpenTarget(rule, rowOrItem || {});
+      setPendingCommandAction({
+        type: 'open_item_tab',
+        item_id: itemId,
+        sku: sku || null,
+        tab: target.tab,
+        highlightDeductionCodes: target.highlightDeductionCodes,
+        initialFixGuide: target.initialFixGuide
+      });
+      if (onNavigate) onNavigate('inventory');
+      return;
+    }
+    handleOpenItem(itemId, sku);
+  };
+
   const handleBulkEditDeepLink = (rows) => {
     const ids = (rows || []).map(r => r.item_id).filter(Boolean);
     if (setStatusInvFilter) setStatusInvFilter('Listed');
@@ -671,17 +688,7 @@ export function AttentionView({ onNavigate }) {
                     {isSingleItem && (
                       <button
                         type="button"
-                        onClick={() => {
-                          if (['price_above_market', 'price_below_market'].includes(item.rule) && setPendingCommandAction) {
-                            setPendingCommandAction({ type: 'open_item_tab', item_id: item.item_id, sku: item.sku, tab: 'comps' });
-                            onNavigate?.('inventory');
-                          } else if (['photo_url_broken', 'photo_duplicate_across_items', 'photo_ebay_parity_drift', 'photo_hologram_mismatch'].includes(item.rule) && setPendingCommandAction) {
-                            setPendingCommandAction({ type: 'open_item_tab', item_id: item.item_id, sku: item.sku, tab: 'details' });
-                            onNavigate?.('inventory');
-                          } else {
-                            handleOpenItem(item.item_id, item.sku);
-                          }
-                        }}
+                        onClick={() => handleOpenItemInModal(item.rule, item.item_id, item.sku, ev)}
                         className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 flex items-center gap-1 cursor-pointer"
                       >
                         <ExternalLink className="w-3 h-3" /> Open Item
@@ -957,7 +964,7 @@ export function AttentionView({ onNavigate }) {
                           </div>
                           <button
                             type="button"
-                            onClick={() => handleOpenItem(p.item_id, p.sku)}
+                            onClick={() => handleOpenItemInModal(item.rule, p.item_id, p.sku, p)}
                             className="text-cyan-300 hover:text-cyan-200 text-[10.5px] font-semibold underline cursor-pointer"
                           >
                             Open Item
@@ -1066,7 +1073,7 @@ export function AttentionView({ onNavigate }) {
                                 <td className="py-1.5 px-2.5 text-right whitespace-nowrap">
                                   <button
                                     type="button"
-                                    onClick={() => handleOpenItem(row.item_id, row.sku)}
+                                    onClick={() => handleOpenItemInModal(item.rule, row.item_id, row.sku, row)}
                                     className="text-cyan-300 hover:text-cyan-200 font-semibold underline cursor-pointer"
                                   >
                                     Open

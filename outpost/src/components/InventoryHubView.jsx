@@ -111,6 +111,8 @@ export function InventoryHubView({ onNavigate }) {
   const [agingModalOpen, setAgingModalOpen] = useState(false);
   const [editModalItem, setEditModalItem] = useState(null);
   const [editModalTab, setEditModalTab] = useState('financial');
+  const [editModalFixGuide, setEditModalFixGuide] = useState(null);
+  const [editModalHighlightCodes, setEditModalHighlightCodes] = useState([]);
   const [copyModalItem, setCopyModalItem] = useState(null);
   const [copyModalFromEdit, setCopyModalFromEdit] = useState(false);
   const [copyModalHasDraft, setCopyModalHasDraft] = useState(false);
@@ -137,12 +139,28 @@ export function InventoryHubView({ onNavigate }) {
       setPendingCommandAction(null);
     } else if (pendingCommandAction.type === 'open_edit_item' && pendingCommandAction.item) {
       setEditModalTab('financial');
+      setEditModalFixGuide(null);
+      setEditModalHighlightCodes([]);
       setEditModalItem(pendingCommandAction.item);
       setPendingCommandAction(null);
     } else if (pendingCommandAction.type === 'open_item_tab' && pendingCommandAction.item_id) {
-      const target = items.find(it => it.id === pendingCommandAction.item_id) || { id: pendingCommandAction.item_id, sku: pendingCommandAction.sku || null };
-      setEditModalTab(pendingCommandAction.tab || 'comps');
-      setEditModalItem(target);
+      const targetId = pendingCommandAction.item_id;
+      const found = items.find(it => it.id === targetId);
+      setEditModalTab(pendingCommandAction.tab || 'readiness');
+      setEditModalFixGuide(pendingCommandAction.initialFixGuide || null);
+      setEditModalHighlightCodes(Array.isArray(pendingCommandAction.highlightDeductionCodes) ? pendingCommandAction.highlightDeductionCodes : []);
+      if (found) {
+        setEditModalItem(found);
+      } else {
+        setEditModalItem({ id: targetId, sku: pendingCommandAction.sku || null });
+        getItem(targetId)
+          .then(res => {
+            if (res?.item) {
+              setEditModalItem(prev => (prev?.id === targetId ? res.item : prev));
+            }
+          })
+          .catch(() => {});
+      }
       setPendingCommandAction(null);
     } else if (pendingCommandAction.type === 'select_bulk_items' && Array.isArray(pendingCommandAction.item_ids)) {
       setSelectedIds(pendingCommandAction.item_ids.slice(0, 100));
@@ -549,15 +567,15 @@ export function InventoryHubView({ onNavigate }) {
             deleting={deleting}
             onUpdateItem={handleItemLocalUpdate}
             onDelete={handleDelete}
-            onOpenEditModal={(it) => { setEditModalTab('financial'); setEditModalItem(it); }}
-            onOpenQuickEdit={(it) => { setEditModalTab('financial'); setEditModalItem(it); }}
+            onOpenEditModal={(it) => { setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
+            onOpenQuickEdit={(it) => { setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
             onOpenCopyModal={(it) => {
               setCopyModalFromEdit(false);
               setCopyModalHasDraft(false);
               setCopyModalItem(it);
             }}
             onOpenSaleModal={handleMarkSold}
-            onOpenListingIdModal={(it) => { setEditModalTab('financial'); setEditModalItem(it); }}
+            onOpenListingIdModal={(it) => { setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
             onMarkSold={handleMarkSold}
             onOpenInvoiceModal={(ref, id) => setViewingInvoice({ invoiceRef: ref, invoiceId: id })}
             onUpdateItemSync={handleUpdateItemSync}
@@ -584,9 +602,9 @@ export function InventoryHubView({ onNavigate }) {
             }}
             onOpenQueryEdit={handleOpenQueryEdit}
             onItemUpdated={handleItemLocalUpdate}
-            onOpenQuickEdit={(it) => { setEditModalTab('financial'); setEditModalItem(it); }}
-            onOpenEditModal={(it) => { setEditModalTab('financial'); setEditModalItem(it); }}
-            onOpenListingIdModal={(it) => { setEditModalTab('financial'); setEditModalItem(it); }}
+            onOpenQuickEdit={(it) => { setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
+            onOpenEditModal={(it) => { setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
+            onOpenListingIdModal={(it) => { setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
           />
         )}
       </div>
@@ -619,11 +637,17 @@ export function InventoryHubView({ onNavigate }) {
         isOpen={Boolean(editModalItem)}
         item={editModalItem}
         initialTab={editModalTab}
+        initialFixGuide={editModalFixGuide}
+        highlightDeductionCodes={editModalHighlightCodes}
         categoryOptions={categoryOptions}
         platformOptions={platformOptions}
         externalSyncVersion={editSyncVersion}
         suppressEscape={Boolean(copyModalItem)}
-        onClose={() => setEditModalItem(null)}
+        onClose={() => {
+          setEditModalItem(null);
+          setEditModalFixGuide(null);
+          setEditModalHighlightCodes([]);
+        }}
         onOpenCopyModal={(draftItem, hasUnsaved) => {
           setCopyModalFromEdit(true);
           setCopyModalHasDraft(Boolean(hasUnsaved));

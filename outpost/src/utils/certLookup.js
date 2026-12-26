@@ -20,6 +20,7 @@ export const AUTHENTICATORS = [
   { id: 'SGC', name: 'SGC (Sportscard Guaranty)', badgeColor: 'bg-purple-500/10 text-purple-400 border-purple-500/30' },
   { id: 'CGC', name: 'CGC (Certified Guaranty Company)', badgeColor: 'bg-cyan-500/10 text-cyan-400 border-cyan-500/30' },
   { id: 'Tristar', name: 'Tristar Productions', badgeColor: 'bg-indigo-500/10 text-indigo-400 border-indigo-500/30' },
+  { id: 'COJO', name: 'COJO Sport Collectables (Paper COA - No Cert #)', badgeColor: 'bg-cyan-500/10 text-cyan-300 border-cyan-500/30', nonNumbered: true },
   { id: 'Other', name: 'Other / Custom', badgeColor: 'bg-slate-800 text-slate-400 border-slate-700' }
 ];
 

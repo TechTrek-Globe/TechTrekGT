@@ -1020,3 +1020,22 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Unblocking edits**: Escaped 8 literal U+2014 regex characters to `\u2014` in `src/utils/spreadsheetParser.js` (lines 69, 72, 73, 170, 171, 208, 209, 273) and replaced literal U+2014 on `docs/plan-dedicated-outpost-d1.md` line 183 with `-`.
 - **Failure log**: Removed promoted static clauses from `docs/agent-failures.md` (`Tranche 1 #9`, `Tranche 2 #5`, `Tranche 3 #15`).
 - **Deploy**: Not deployed (regex escape is behavior-identical; dev tooling and docs only).
+
+## Webhook Account Deletion Flood Calibration State [ACTION ID: WHK-FLOOD-001]
+
+- **Zero D1 schema migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes (`ATTENTION_RULES` remains `51`).
+- **Thresholds (`functions/utils/constants.js`)**: `WEBHOOK_DELETION_FLOOD_THRESHOLD_15M = 60` (was `10`), `WEBHOOK_DELETION_FLOOD_THRESHOLD_60M = 200` (was `20`).
+- **Hardened queries & copy**: `functions/utils/attentionEngine.js` and `functions/api/ebay/webhook.js` both filter `AND verification_status = 'verified'` on `webhook_events` flood counts; `attentionEngine.js` interpolates both thresholds into `clears_when`; `webhook.js` skips the inline flood warning query when `isDuplicate === true`.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`258 files syntax-checked, 278 files em-dash scanned, 0 errors`).
+  - `npm test`: PASS (`1,298 / 1,298` passing across `256` suites, `0` failures, `0` skipped, `duration_ms 33828.493`).
+  - `npm run build`: PASS (SSR `6.32s`, client `13.61s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2795.94 KiB / gzip: 598.68 KiB`).
+  - `npx wrangler deploy`: PASS (`techtrek-outpost` Worker Version ID **`66f4b49a-612b-4812-a186-d3d803d44b02`**, superseding `f1115379-98ac-4ed9-87bf-49384e40e584`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**:
+  - `GET https://techtrekgt.com/outpost/` -> `200` (SPA root `<div id="root"></div>` present).
+  - `GET https://techtrekgt.com/outpost/api/v1/version` -> `200` (`api_version: "1"`, `status: "ok"`).
+  - Unauth `GET https://techtrekgt.com/outpost/api/v1/webhooks/status` -> `401`.
+  - Unauth `GET https://techtrekgt.com/outpost/api/v1/attention` -> `401`.
+  - Remote D1 verified volume at deploy time: `verified_15m = 19` (`< 60`), `verified_60m = 79` (`< 200`); pre-existing `open` `attention_items` row (`9/15m, 83/60m`, `last_seen_at: 2026-12-26 12:14:13`) will auto-clear on the next Attention evaluation cycle.
+- **Follow-up noted**: `functions/api/ebay/webhook-status.js` (out of scope for this tranche) inherits the new `60`/`200` constants automatically, but its `webhook_events` flood count query does not yet include `AND verification_status = 'verified'`.

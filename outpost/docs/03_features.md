@@ -2011,3 +2011,10 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
   5. JSX missing-space copy guard in `src/**/*.jsx` catching `}items` / `}item` without an intervening space.
 - Escaped 8 literal U+2014 regex characters to `\u2014` in `src/utils/spreadsheetParser.js` and replaced the prose em dash in `docs/plan-dedicated-outpost-d1.md` line 183 with a hyphen.
 - Removed promoted static clauses from `docs/agent-failures.md`, retaining unpromoted runtime/behavioral entries.
+
+## Webhook Account Deletion Flood Calibration [ACTION ID: WHK-FLOOD-001]
+- Raised `WEBHOOK_DELETION_FLOOD_THRESHOLD_15M` from `10` to `60` and `WEBHOOK_DELETION_FLOOD_THRESHOLD_60M` from `20` to `200` in `functions/utils/constants.js` to accommodate normal global eBay `MARKETPLACE_ACCOUNT_DELETION` volume (~44 to 113 unique verified events/hour).
+- Updated `functions/utils/attentionEngine.js` to interpolate `WEBHOOK_DELETION_FLOOD_THRESHOLD_15M` and `WEBHOOK_DELETION_FLOOD_THRESHOLD_60M` dynamically into the `WEBHOOK_ACCOUNT_DELETION_FLOOD` `clears_when` text (eliminating hardcoded `10` / `20`).
+- Added `AND verification_status = 'verified'` to both `webhook_events` flood queries (`functions/utils/attentionEngine.js` and `functions/api/ebay/webhook.js`) so rejected replay/unverified rows cannot inflate verified volume counts.
+- Updated `functions/api/ebay/webhook.js` to skip the inline flood warning query when `isDuplicate === true`.
+- Expanded `tests/audit-tranche-1-regressions.test.js` to cover the `60`/`200` thresholds, dynamic `clears_when` interpolation, normal global volume quietness (`28/15m`, `113/60m`), `verified`-only filtering, and duplicate skip behavior.

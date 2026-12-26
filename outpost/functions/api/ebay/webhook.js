@@ -854,13 +854,14 @@ export async function onRequestPost(context) {
       api_version: apiVersionLabel
     }));
 
-    if (env?.DB) {
+    if (env?.DB && !isDuplicate) {
       try {
         const floodRow = await env.DB.prepare(`
           SELECT COUNT(*) AS count_15m
           FROM webhook_events
           WHERE provider = 'ebay'
             AND topic = 'MARKETPLACE_ACCOUNT_DELETION'
+            AND verification_status = 'verified'
             AND received_at >= datetime('now', '-15 minutes')
         `).first();
         const count15m = Number(floodRow?.count_15m || 0);

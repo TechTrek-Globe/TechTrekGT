@@ -57,6 +57,10 @@ import {
   bufferToBase64
 } from '../functions/api/ebay/webhook.js';
 import { onRequestGet as webhookStatusGetHandler } from '../functions/api/ebay/webhook-status.js';
+import {
+  WEBHOOK_DELETION_FLOOD_THRESHOLD_15M,
+  WEBHOOK_DELETION_FLOOD_THRESHOLD_60M
+} from '../functions/utils/constants.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -641,27 +645,46 @@ describe('Tranche 1 #9: Finance Bridge, VScout copy, Poll Interval bounds, and W
     assert.equal(persisted.last_reconcile_status, 'success');
   });
 
-  it('logs structured JSON and flags MARKETPLACE_ACCOUNT_DELETION flood in webhook-status and Attention engine', async () => {
+  it('logs structured JSON and flags MARKETPLACE_ACCOUNT_DELETION flood with verified-only, duplicate-skip, and dynamic clears_when', async () => {
+    assert.equal(WEBHOOK_DELETION_FLOOD_THRESHOLD_15M, 60);
+    assert.equal(WEBHOOK_DELETION_FLOOD_THRESHOLD_60M, 200);
+
     const db = createMockD1();
     const env = { DB: db, JWT_SECRET, EBAY_WEBHOOK_SECRET: WEBHOOK_SECRET };
 
-    // Seed 10 recent MARKETPLACE_ACCOUNT_DELETION events within 15m
-    for (let i = 0; i < 10; i++) {
+    // Seed 59 verified events (just below 60/15m threshold) + 10 unverified rejected_replay rows
+    for (let i = 0; i < 59; i++) {
       db._raw.prepare(`
         INSERT INTO webhook_events (id, provider, delivery_id, topic, api_version, signature_scheme, verification_status, processing_outcome, http_status, payload_sha256, received_at)
         VALUES (?, 'ebay', ?, 'MARKETPLACE_ACCOUNT_DELETION', 'v1', 'hmac_sha256', 'verified', 'test_notification_ok', 200, ?, datetime('now'))
       `).run(`whk_seed_${i}`, `del_seed_${i}`, `hash_${i}`);
     }
+    for (let i = 0; i < 10; i++) {
+      db._raw.prepare(`
+        INSERT INTO webhook_events (id, provider, delivery_id, topic, api_version, signature_scheme, verification_status, processing_outcome, http_status, payload_sha256, received_at)
+        VALUES (?, 'ebay', ?, 'MARKETPLACE_ACCOUNT_DELETION', 'v1', 'hmac_sha256', 'rejected_replay', 'rejected', 401, ?, datetime('now'))
+      `).run(`whk_rej_${i}`, `rej_seed_${i}`, `hash_rej_${i}`);
+    }
 
-    // Trigger one more verified webhook and verify structured flood log with zero secret leakage
-    const payloadStr = JSON.stringify({
+    const makeSignedDeletionPayload = (notificationId) => JSON.stringify({
       metadata: { topic: 'MARKETPLACE_ACCOUNT_DELETION' },
       notification: {
-        notificationId: 'notif-flood-test-11',
+        notificationId,
         eventDate: '2021-03-19T20:43:59.462Z',
         data: { username: 'test_user' }
       }
     });
+
+    // 1. 59 verified + 10 rejected_replay should NOT trigger flood in webhook_events query
+    const preFloodRow = db._raw.prepare(`
+      SELECT COUNT(*) AS cnt FROM webhook_events
+      WHERE provider = 'ebay' AND topic = 'MARKETPLACE_ACCOUNT_DELETION'
+        AND verification_status = 'verified' AND received_at >= datetime('now', '-15 minutes')
+    `).get();
+    assert.equal(preFloodRow.cnt, 59);
+
+    // 2. Deliver 60th verified webhook -> triggers webhook_anomaly_flood with zero secret leakage
+    const payloadStr = makeSignedDeletionPayload('notif-flood-test-60');
     const sigBuf = await computeWebhookSignature(payloadStr, WEBHOOK_SECRET);
     const sigHeader = bufferToBase64(sigBuf);
 
@@ -685,27 +708,115 @@ describe('Tranche 1 #9: Finance Bridge, VScout copy, Poll Interval bounds, and W
     assert.ok(capturedLogs.some(l => l.includes('webhook_anomaly_flood')));
     assert.ok(capturedLogs.every(l => !l.includes(WEBHOOK_SECRET)), 'Secret must never appear in logs');
 
-    // Check webhook-status anomaly_alert
+    // 3. Re-deliver duplicate notificationId -> must skip inline flood query and NOT emit webhook_anomaly_flood
+    const dupLogs = [];
+    let floodQueryCount = 0;
+    const origPrepare = db.prepare.bind(db);
+    const spyingDb = {
+      ...db,
+      prepare(sql) {
+        if (/SELECT\s+COUNT\(\*\)\s+AS\s+count_15m/i.test(sql)) {
+          floodQueryCount += 1;
+        }
+        return origPrepare(sql);
+      }
+    };
+    console.warn = (...args) => dupLogs.push(args.join(' '));
+    try {
+      const dupRes = await webhookPostHandler({
+        request: makeReq('https://x/api/v1/ebay/webhook', {
+          body: payloadStr,
+          headers: { 'X-EBAY-SIGNATURE': sigHeader }
+        }),
+        env: { ...env, DB: spyingDb },
+        isVersionedPath: true
+      });
+      assert.equal(dupRes.status, 200);
+      const dupJson = await dupRes.json();
+      assert.equal(dupJson.duplicate, true);
+    } finally {
+      console.warn = origWarn;
+    }
+    assert.equal(floodQueryCount, 0, 'Duplicate delivery must skip inline flood query');
+    assert.equal(dupLogs.some(l => l.includes('webhook_anomaly_flood')), false);
+
+    // 4. Verify attentionEngine.js SQL filters verified-only and clears_when interpolates constants
+    const attentionSrc = fs.readFileSync(path.join(outpostRoot, 'functions/utils/attentionEngine.js'), 'utf8');
+    assert.match(attentionSrc, /FROM webhook_events[\s\S]*?verification_status = 'verified'/);
+    const webhookSrc = fs.readFileSync(path.join(outpostRoot, 'functions/api/ebay/webhook.js'), 'utf8');
+    assert.match(webhookSrc, /if\s*\(\s*env\?\.DB\s*&&\s*!isDuplicate\s*\)/);
+    assert.match(webhookSrc, /FROM webhook_events[\s\S]*?verification_status = 'verified'/);
+
+    // 5. Check webhook-status anomaly_alert uses updated thresholds
     const statusRes = await webhookStatusGetHandler({ env });
     const statusJson = await statusRes.json();
     assert.equal(statusJson.anomaly_alert?.active, true);
     assert.equal(statusJson.anomaly_alert?.code, 'WEBHOOK_ACCOUNT_DELETION_FLOOD');
-    assert.ok(statusJson.anomaly_alert.count_15m >= 10);
+    assert.equal(statusJson.anomaly_alert?.threshold_15m, 60);
+    assert.equal(statusJson.anomaly_alert?.threshold_60m, 200);
+    assert.ok(statusJson.anomaly_alert.count_15m >= 60);
 
-    // Check Attention rule #51 fires when flooded and stays quiet when normal
-    const flooded = evaluateAttentionRules({
+    // 6. Check Attention rule #51 fires at >=60/15m or >=200/60m, stays quiet at normal global volume, and interpolates clears_when
+    const flooded15 = evaluateAttentionRules({
       items: [],
       sales: [],
-      webhookFloodStats: { count_15m: 11, count_60m: 11 }
+      webhookFloodStats: { count_15m: 60, count_60m: 60 }
     });
-    assert.ok(flooded.findings.some(f => f.rule === ATTENTION_RULES.WEBHOOK_ACCOUNT_DELETION_FLOOD));
+    const floodFinding15 = flooded15.findings.find(f => f.rule === ATTENTION_RULES.WEBHOOK_ACCOUNT_DELETION_FLOOD);
+    assert.ok(floodFinding15);
+    assert.equal(
+      floodFinding15.evidence.clears_when,
+      'MARKETPLACE_ACCOUNT_DELETION delivery rate drops below 60 per 15m and 200 per 60m.'
+    );
+    assert.equal(floodFinding15.evidence.threshold_15m, 60);
+    assert.equal(floodFinding15.evidence.threshold_60m, 200);
 
-    const normal = evaluateAttentionRules({
+    const flooded60 = evaluateAttentionRules({
       items: [],
       sales: [],
-      webhookFloodStats: { count_15m: 1, count_60m: 2 }
+      webhookFloodStats: { count_15m: 15, count_60m: 200 }
     });
-    assert.equal(normal.findings.some(f => f.rule === ATTENTION_RULES.WEBHOOK_ACCOUNT_DELETION_FLOOD), false);
+    assert.ok(flooded60.findings.some(f => f.rule === ATTENTION_RULES.WEBHOOK_ACCOUNT_DELETION_FLOOD));
+
+    const normalGlobal = evaluateAttentionRules({
+      items: [],
+      sales: [],
+      webhookFloodStats: { count_15m: 28, count_60m: 113 }
+    });
+    assert.equal(normalGlobal.findings.some(f => f.rule === ATTENTION_RULES.WEBHOOK_ACCOUNT_DELETION_FLOOD), false);
+
+    // 7. Verify rejected_replay-only rows do not cause false positives when verified count < 60
+    const unverifiedDb = createMockD1();
+    for (let i = 0; i < 55; i++) {
+      unverifiedDb._raw.prepare(`
+        INSERT INTO webhook_events (id, provider, delivery_id, topic, api_version, signature_scheme, verification_status, processing_outcome, http_status, payload_sha256, received_at)
+        VALUES (?, 'ebay', ?, 'MARKETPLACE_ACCOUNT_DELETION', 'v1', 'hmac_sha256', 'verified', 'test_notification_ok', 200, ?, datetime('now'))
+      `).run(`whk_v_${i}`, `del_v_${i}`, `hash_v_${i}`);
+    }
+    for (let i = 0; i < 15; i++) {
+      unverifiedDb._raw.prepare(`
+        INSERT INTO webhook_events (id, provider, delivery_id, topic, api_version, signature_scheme, verification_status, processing_outcome, http_status, payload_sha256, received_at)
+        VALUES (?, 'ebay', ?, 'MARKETPLACE_ACCOUNT_DELETION', 'v1', 'hmac_sha256', 'rejected_replay', 'rejected', 401, ?, datetime('now'))
+      `).run(`whk_u_${i}`, `del_u_${i}`, `hash_u_${i}`);
+    }
+    const unverifiedWarnLogs = [];
+    const payload56 = makeSignedDeletionPayload('notif-flood-verified-56');
+    const sig56 = bufferToBase64(await computeWebhookSignature(payload56, WEBHOOK_SECRET));
+    console.warn = (...args) => unverifiedWarnLogs.push(args.join(' '));
+    try {
+      const res56 = await webhookPostHandler({
+        request: makeReq('https://x/api/v1/ebay/webhook', {
+          body: payload56,
+          headers: { 'X-EBAY-SIGNATURE': sig56 }
+        }),
+        env: { ...env, DB: unverifiedDb },
+        isVersionedPath: true
+      });
+      assert.equal(res56.status, 200);
+    } finally {
+      console.warn = origWarn;
+    }
+    assert.equal(unverifiedWarnLogs.some(l => l.includes('webhook_anomaly_flood')), false, 'Unverified rows must not inflate verified flood count');
   });
 });
 

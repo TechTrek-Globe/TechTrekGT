@@ -612,7 +612,7 @@ export function evaluateAttentionRules({
             threshold_15m: WEBHOOK_DELETION_FLOOD_THRESHOLD_15M,
             threshold_60m: WEBHOOK_DELETION_FLOOD_THRESHOLD_60M,
             source: 'webhooks',
-            clears_when: 'MARKETPLACE_ACCOUNT_DELETION delivery rate drops below 10 per 15m and 20 per 60m.'
+            clears_when: `MARKETPLACE_ACCOUNT_DELETION delivery rate drops below ${WEBHOOK_DELETION_FLOOD_THRESHOLD_15M} per 15m and ${WEBHOOK_DELETION_FLOOD_THRESHOLD_60M} per 60m.`
           }
         });
       }
@@ -2709,6 +2709,7 @@ export async function runAttentionDetection(env, userId, options = {}) {
         SUM(CASE WHEN received_at >= datetime('now', '-60 minutes') THEN 1 ELSE 0 END) AS count_60m
       FROM webhook_events
       WHERE provider = 'ebay' AND topic = 'MARKETPLACE_ACCOUNT_DELETION'
+        AND verification_status = 'verified'
         AND received_at >= datetime('now', '-60 minutes')
     `).first();
     webhookFloodStats = {

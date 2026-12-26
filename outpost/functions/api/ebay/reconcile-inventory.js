@@ -22,7 +22,11 @@ import {
 import { runAttentionDetection } from '../../utils/attentionEngine.js';
 import { toIsoUtc, parseUtcDate } from '../../../src/utils/dateFormat.js';
 import { validateAspectSemantics } from '../../../src/utils/aiGuardrails.js';
-import { cleanBrandValue } from '../../../src/utils/ebayTemplate.js';
+import {
+  resolveEffectiveItemBrand,
+  isBrandRequiredByCategory,
+  stripPlaceholderBrandFromAspects
+} from '../../utils/ebayAspects.js';
 
 /**
  * Computes an exact, reconciled breakdown of Listed items, Reconcile-eligible items,
@@ -491,11 +495,45 @@ export async function executeReconcileInventory(env, userId, options = {}) {
                 }
               }
 
-              // AI-004: classify aspects semantics & placeholder Brand drift for Reconcile queue safety
-              const semanticCheck = validateAspectSemantics(ebayState.aspects || {}, item, attrsParsed.value || {});
-              const itemBrandClean = cleanBrandValue(item?.brand ?? attrsParsed.value?.brand ?? '');
-              const placeholderRemovals = !itemBrandClean ? semanticCheck.placeholderBrands : [];
-              const reviewWarnings = semanticCheck.warnings.filter(w => w.severity === 'warning');
+              // AI-004 / AI-004b: classify aspects semantics & placeholder Brand drift for Reconcile queue safety
+              const attrsObj = attrsParsed.value || {};
+              const semanticCheck = validateAspectSemantics(ebayState.aspects || {}, item, attrsObj);
+              const effectiveBrand = resolveEffectiveItemBrand(item, attrsObj);
+              const brandRequiredByCategory = isBrandRequiredByCategory(item, attrsObj);
+              const liveBrandStrip = stripPlaceholderBrandFromAspects(ebayState.aspects || {});
+              const storedPlaceholderKeys = stripPlaceholderBrandFromAspects(
+                attrsObj.ebay_aspects && typeof attrsObj.ebay_aspects === 'object' && !Array.isArray(attrsObj.ebay_aspects)
+                  ? attrsObj.ebay_aspects
+                  : {}
+              ).removedKeys;
+              const allPlaceholderBrandKeys = Array.from(new Set([
+                ...(Array.isArray(semanticCheck.placeholderBrands) ? semanticCheck.placeholderBrands : []),
+                ...liveBrandStrip.removedKeys,
+                ...storedPlaceholderKeys
+              ]));
+              const placeholderRemovals = (!effectiveBrand && !brandRequiredByCategory)
+                ? allPlaceholderBrandKeys
+                : [];
+              const extraWarnings = [];
+              const hasRealBrandLive = Object.keys(liveBrandStrip.aspects).some(
+                k => String(k || '').trim().toLowerCase() === 'brand'
+              );
+              const hasAnyBrandPlaceholder = liveBrandStrip.removedKeys.length > 0 || storedPlaceholderKeys.length > 0;
+              if (brandRequiredByCategory && !hasRealBrandLive && (hasAnyBrandPlaceholder || !effectiveBrand)) {
+                extraWarnings.push({
+                  code: 'BRAND_REQUIRED_BY_CATEGORY',
+                  severity: 'warning',
+                  field: 'aspects',
+                  aspect: 'Brand',
+                  value: hasAnyBrandPlaceholder ? 'placeholder' : '',
+                  message: 'Category requires Brand aspect, but item only has a placeholder or empty Brand. Verify category or real brand before pushing.'
+                });
+              }
+              const semanticWarnings = Array.isArray(semanticCheck.warnings) ? semanticCheck.warnings : [];
+              const reviewWarnings = [
+                ...semanticWarnings.filter(w => w.severity === 'warning'),
+                ...extraWarnings
+              ];
               const safeAdditions = Array.isArray(fieldSummary?.pull_fields)
                 ? fieldSummary.pull_fields.filter(f => f !== 'aspects' || reviewWarnings.length === 0)
                 : [];
@@ -516,7 +554,8 @@ export async function executeReconcileInventory(env, userId, options = {}) {
                 outcome,
                 warnings: [
                   ...(Array.isArray(preview.warnings) ? preview.warnings : []),
-                  ...semanticCheck.warnings
+                  ...semanticWarnings,
+                  ...extraWarnings
                 ],
                 classification: fieldSummary?.classification || { safe_additions: [], placeholder_removals: [], warnings: [] },
                 three_way_fields: threeWay.fields,

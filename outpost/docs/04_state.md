@@ -1347,3 +1347,18 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`2929.79 KiB / gzip: 627.80 KiB`, `3` Worker modules).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`1db928aa-9ba6-48a2-b5b1-a61ed33f037c`**, superseding `f8fe68a0-71b2-4b44-8afd-ee35d49f9b1c`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`). No live eBay writes were executed.
+
+## Reconcile Queue Brand Placeholder Gate State [ACTION ID: AI-004c / SYNC-022c]
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero UI component changes / zero new npm dependencies**: `outpost-db` remains at `43` tables, `src/worker.js` remains at `150` routes, and `package.json` is unchanged.
+- **Canonical Brand gate in Reconcile (`functions/api/ebay/reconcile-inventory.js`)**: Replaced the legacy `!cleanBrandValue(item?.brand ?? attrsParsed.value?.brand ?? '')` gate with `resolveEffectiveItemBrand`, `isBrandRequiredByCategory`, and `stripPlaceholderBrandFromAspects` from `functions/utils/ebayAspects.js`.
+  - Custom jerseys (`is_custom_jersey`), pickguard guitars (`is_pickguard_guitar`), and explicit stored `attributes.ebay_aspects` placeholders now produce `placeholder_removals: ['Brand']` matching `buildPushPreview()` (preserving string-array format expected by `ReconcileQueueModal.jsx`).
+  - Required-Brand categories (`ebay_aspects_required` includes `brand`) suppress `placeholder_removals` and emit `BRAND_REQUIRED_BY_CATEGORY` warning when live eBay lacks a real Brand and either a placeholder exists or effective brand is empty.
+  - Non-custom real-brand items retain `placeholder_removals: []`; Coldplay (`SEMANTIC_SPORT_POLLUTION` / `SEMANTIC_TEAM_POLLUTION`) and Grayson Allen (placeholder Brand removal) behavior is unchanged.
+- **Local gates & deploy**:
+  - `npm test` (from canonical `E:\TechTrekGT\outpost`): PASS (`1,424 / 1,424` passing across `287` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 47364.7963`, including 6 tests in `tests/acuna-brand-placeholder-contract.test.js`).
+  - `npm run lint`: PASS (`276 files syntax-checked, 292 files em-dash scanned, 0 errors`).
+  - `npm run build`: PASS (SSR `4.87s`, client `12.71s`; deploy build SSR `8.25s`, client `19.92s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2931.58 KiB / gzip: 628.23 KiB`, `3` Worker modules).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`4d6db861-8869-45a6-919f-b4eb680bd019`**, superseding `1db928aa-9ba6-48a2-b5b1-a61ed33f037c`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`). No live eBay writes were executed.

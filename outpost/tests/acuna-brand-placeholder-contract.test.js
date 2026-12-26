@@ -14,10 +14,11 @@ import {
   normalizePatchForHash,
   executePushWrite
 } from '../functions/utils/syncPreview.js';
+import { executeReconcileInventory } from '../functions/api/ebay/reconcile-inventory.js';
 import { sha256Hex } from '../functions/utils/syncModel.js';
 import { validateAspectSemantics } from '../src/utils/aiGuardrails.js';
 import { cleanBrandValue } from '../src/utils/ebayTemplate.js';
-import { isPlaceholderBrandValue } from '../functions/utils/syncSnapshot.js';
+import { isPlaceholderBrandValue, buildSnapshotPair } from '../functions/utils/syncSnapshot.js';
 
 const SECRET = 'test-secret-acuna-brand-contract-1234567890';
 
@@ -401,5 +402,235 @@ describe('OP-260727-ZD24 (Acuna) Brand placeholder contract regressions', () => 
     assert.ok(writtenAspects);
     assert.equal('Brand' in writtenAspects, false);
     assert.deepEqual(writtenAspects.Type, ['Jersey']);
+  });
+
+  it('executeReconcileInventory aligns placeholder_removals and BRAND_REQUIRED_BY_CATEGORY with buildPushPreview()', async () => {
+    const makeReconcileMockDb = (items, snapshots = []) => ({
+      prepare(sql) {
+        return {
+          sql,
+          binds: [],
+          bind(...args) {
+            this.binds = args;
+            return this;
+          },
+          async first() {
+            if (sql.includes('FROM auction_items')) return items[0] || null;
+            return null;
+          },
+          async all() {
+            if (sql.includes('FROM ebay_sync_snapshots')) return { results: snapshots };
+            if (sql.includes('SELECT * FROM auction_items')) return { results: items };
+            return { results: [] };
+          },
+          async run() {
+            return { success: true, meta: { changes: 1 } };
+          }
+        };
+      },
+      async batch(stmts) {
+        return Promise.all(stmts.map(s => s.run()));
+      }
+    });
+
+    const makeSnapshot = async (item, ebayAspects) => {
+      const attrs = JSON.parse(item.attributes);
+      const base = {
+        title: attrs.ebay_title || item.item_name,
+        description: attrs.ebay_description || '',
+        aspects: ebayAspects,
+        category_id: item.category_id || attrs.category_id || null,
+        condition: 'Brand New',
+        current_list_price: item.current_list_price,
+        quantity: item.quantity,
+        image_urls: [],
+        listing_status: 'Active'
+      };
+      const pair = await buildSnapshotPair(base, base);
+      return {
+        user_id: 'usr-1',
+        item_id: item.id,
+        ebay_listing_id: item.ebay_listing_id,
+        ebay_offer_id: item.ebay_offer_id,
+        ebay_inventory_sku: item.ebay_inventory_sku,
+        outpost_snapshot_json: JSON.stringify(pair.outpost_snapshot),
+        ebay_snapshot_json: JSON.stringify(pair.ebay_snapshot),
+        outpost_field_hashes_json: JSON.stringify(pair.outpost_field_hashes),
+        ebay_field_hashes_json: JSON.stringify(pair.ebay_field_hashes),
+        outpost_hash: pair.outpost_hash,
+        ebay_hash: pair.ebay_hash,
+        baseline_established_at: '2026-12-22 03:23:44',
+        last_advanced_at: '2026-12-22 03:23:44'
+      };
+    };
+
+    // 1. Acuna custom jersey (attributes.brand: Majestic, is_custom_jersey: 1, live & stored Brand: Unbranded)
+    const acuna = makeAcunaItem({ is_custom_jersey: 1 });
+    const acunaInv = makeAcunaLiveInventory();
+    const acunaOffer = makeAcunaLiveOffer();
+
+    // 2. Pickguard guitar (attributes.brand: Fender, is_pickguard_guitar: 1, stored Brand: Does Not Apply, live omits Brand)
+    const guitar = makeAcunaItem({
+      brand: 'Fender',
+      is_custom_jersey: 0,
+      is_pickguard_guitar: 1,
+      ebay_aspects: { Brand: ['Does Not Apply'], Type: ['Guitar'] }
+    }, {
+      id: 'item-guitar-1',
+      sku: 'OP-GUITAR-1',
+      ebay_listing_id: '336796769216',
+      ebay_offer_id: '426197060012',
+      ebay_inventory_sku: 'OP-GUITAR-1'
+    });
+    const guitarInv = makeAcunaLiveInventory({ Type: ['Guitar'] });
+    guitarInv.sku = 'OP-GUITAR-1';
+    const guitarOffer = { ...makeAcunaLiveOffer(), offerId: '426197060012', sku: 'OP-GUITAR-1', listing: { listingId: '336796769216', listingStatus: 'ACTIVE', soldQuantity: 0 } };
+
+    // 3. Required-Brand category with placeholder Brand on custom jersey
+    const reqBrandItem = makeAcunaItem({
+      is_custom_jersey: 1,
+      ebay_aspects_required: ['Brand']
+    }, {
+      id: 'item-reqbrand-1',
+      sku: 'OP-REQBRAND-1',
+      ebay_listing_id: '336796769217',
+      ebay_offer_id: '426197060013',
+      ebay_inventory_sku: 'OP-REQBRAND-1'
+    });
+    const reqBrandInv = makeAcunaLiveInventory();
+    reqBrandInv.sku = 'OP-REQBRAND-1';
+    const reqBrandOffer = { ...makeAcunaLiveOffer(), offerId: '426197060013', sku: 'OP-REQBRAND-1', listing: { listingId: '336796769217', listingStatus: 'ACTIVE', soldQuantity: 0 } };
+
+    // 4. Non-custom real-brand item (keeps real Brand intact; placeholder_removals empty)
+    const realBrand = makeAcunaItem({
+      brand: 'Majestic',
+      is_custom_jersey: 0,
+      is_pickguard_guitar: 0,
+      ebay_aspects: { Brand: ['Majestic'], Type: ['Jersey'] }
+    }, {
+      id: 'item-realbrand-1',
+      sku: 'OP-REALBRAND-1',
+      ebay_listing_id: '336796769218',
+      ebay_offer_id: '426197060014',
+      ebay_inventory_sku: 'OP-REALBRAND-1'
+    });
+    const realBrandInv = makeAcunaLiveInventory({ Brand: ['Unbranded'], Type: ['Jersey'] });
+    realBrandInv.sku = 'OP-REALBRAND-1';
+    const realBrandOffer = { ...makeAcunaLiveOffer(), offerId: '426197060014', sku: 'OP-REALBRAND-1', listing: { listingId: '336796769218', listingStatus: 'ACTIVE', soldQuantity: 0 } };
+
+    // 5. Grayson Allen placeholder Brand removal (brand null, live Brand: Unbranded)
+    const grayson = makeAcunaItem({
+      brand: null,
+      is_custom_jersey: 0,
+      is_pickguard_guitar: 0,
+      ebay_aspects: { Brand: ['Unbranded'], Type: ['Jersey'] }
+    }, {
+      id: 'item-grayson-1',
+      sku: 'OP-GRAYSON-1',
+      item_name: 'Grayson Allen Signed Suns Jersey',
+      ebay_listing_id: '336796769219',
+      ebay_offer_id: '426197060015',
+      ebay_inventory_sku: 'OP-GRAYSON-1'
+    });
+    const graysonInv = makeAcunaLiveInventory({ Brand: ['Unbranded'], Type: ['Jersey'] });
+    graysonInv.sku = 'OP-GRAYSON-1';
+    const graysonOffer = { ...makeAcunaLiveOffer(), offerId: '426197060015', sku: 'OP-GRAYSON-1', listing: { listingId: '336796769219', listingStatus: 'ACTIVE', soldQuantity: 0 } };
+
+    // 6. Coldplay semantic sport/team pollution
+    const coldplay = makeAcunaItem({
+      brand: null,
+      is_custom_jersey: 0,
+      is_pickguard_guitar: 0,
+      item_type: 'memorabilia',
+      sport_genre: 'Music',
+      ebay_aspects: { Type: ['Album'] }
+    }, {
+      id: 'item-coldplay-1',
+      sku: 'OP-COLDPLAY-1',
+      item_name: 'Coldplay Signed Vinyl Record Album',
+      category_id: '176985',
+      ebay_listing_id: '336796769220',
+      ebay_offer_id: '426197060016',
+      ebay_inventory_sku: 'OP-COLDPLAY-1'
+    });
+    const coldplayInv = makeAcunaLiveInventory({ Sport: ['Football'], Team: ['NFL'], Type: ['Album'] });
+    coldplayInv.sku = 'OP-COLDPLAY-1';
+    const coldplayOffer = { ...makeAcunaLiveOffer(), offerId: '426197060016', sku: 'OP-COLDPLAY-1', listing: { listingId: '336796769220', listingStatus: 'ACTIVE', soldQuantity: 0 } };
+
+    const allItems = [acuna, guitar, reqBrandItem, realBrand, grayson, coldplay];
+    const allSnaps = await Promise.all([
+      makeSnapshot(acuna, acunaInv.product.aspects),
+      makeSnapshot(guitar, guitarInv.product.aspects),
+      makeSnapshot(reqBrandItem, reqBrandInv.product.aspects),
+      makeSnapshot(realBrand, realBrandInv.product.aspects),
+      makeSnapshot(grayson, graysonInv.product.aspects),
+      makeSnapshot(coldplay, coldplayInv.product.aspects)
+    ]);
+
+    const canonical = {
+      fetchedAt: '2026-12-26T20:00:00Z',
+      stats: { subrequests: 0 },
+      rawByListingId: new Map([
+        [acuna.ebay_listing_id, { liveInventory: acunaInv, liveOffer: acunaOffer, activeListing: { listing_id: acuna.ebay_listing_id, status: 'Active' }, offerError: null }],
+        [guitar.ebay_listing_id, { liveInventory: guitarInv, liveOffer: guitarOffer, activeListing: { listing_id: guitar.ebay_listing_id, status: 'Active' }, offerError: null }],
+        [reqBrandItem.ebay_listing_id, { liveInventory: reqBrandInv, liveOffer: reqBrandOffer, activeListing: { listing_id: reqBrandItem.ebay_listing_id, status: 'Active' }, offerError: null }],
+        [realBrand.ebay_listing_id, { liveInventory: realBrandInv, liveOffer: realBrandOffer, activeListing: { listing_id: realBrand.ebay_listing_id, status: 'Active' }, offerError: null }],
+        [grayson.ebay_listing_id, { liveInventory: graysonInv, liveOffer: graysonOffer, activeListing: { listing_id: grayson.ebay_listing_id, status: 'Active' }, offerError: null }],
+        [coldplay.ebay_listing_id, { liveInventory: coldplayInv, liveOffer: coldplayOffer, activeListing: { listing_id: coldplay.ebay_listing_id, status: 'Active' }, offerError: null }]
+      ]),
+      rawBySku: new Map()
+    };
+
+    const run = await executeReconcileInventory(
+      { DB: makeReconcileMockDb(allItems, allSnaps), JWT_SECRET: SECRET },
+      'usr-1',
+      { preloadedCanonical: canonical, preloadedOrders: [] }
+    );
+    assert.equal(run.httpStatus, 200);
+
+    const flatRows = Object.values(run.body.groups || {}).flat();
+    const byId = new Map(flatRows.map(r => [r.item_id, r]));
+
+    // Acuna matches buildPushPreview()
+    const acunaPreview = await buildPushPreview({
+      env: { DB: makeReconcileMockDb([acuna], allSnaps), JWT_SECRET: SECRET },
+      userId: 'usr-1',
+      actor: 'muse',
+      item: acuna,
+      liveInventory: acunaInv,
+      liveOffer: acunaOffer,
+      patch: {},
+      includeStoredAspectsWhenOmitted: true
+    });
+    const acunaRow = byId.get(acuna.id);
+    assert.ok(acunaRow.field_summary, `acunaRow missing field_summary: outcome=${acunaRow.outcome} error=${acunaRow.error_message} conflicts=${JSON.stringify(acunaRow.diff?.conflicts)}`);
+    assert.deepEqual(acunaRow.field_summary.classification.placeholder_removals, ['Brand']);
+    assert.equal(acunaPreview.classification.placeholder_removals.some(p => p.field === 'aspects' && p.aspect === 'Brand'), true);
+    assert.equal(acunaRow.diff.warnings.some(w => w.code === 'BRAND_REQUIRED_BY_CATEGORY'), false);
+
+    // Pickguard guitar with stored-only placeholder Brand
+    const guitarRow = byId.get(guitar.id);
+    assert.deepEqual(guitarRow.field_summary.classification.placeholder_removals, ['Brand']);
+
+    // Required-Brand category suppresses placeholder_removals and emits BRAND_REQUIRED_BY_CATEGORY
+    const reqRow = byId.get(reqBrandItem.id);
+    assert.deepEqual(reqRow.field_summary.classification.placeholder_removals, []);
+    assert.equal(reqRow.field_summary.classification.warnings.some(w => w.code === 'BRAND_REQUIRED_BY_CATEGORY'), true);
+
+    // Non-custom real-brand item keeps real Brand intact
+    const realRow = byId.get(realBrand.id);
+    assert.deepEqual(realRow.field_summary.classification.placeholder_removals, []);
+    assert.equal(realRow.field_summary.classification.warnings.some(w => w.code === 'BRAND_REQUIRED_BY_CATEGORY'), false);
+
+    // Grayson Allen placeholder Brand removal unchanged
+    const graysonRow = byId.get(grayson.id);
+    assert.deepEqual(graysonRow.field_summary.classification.placeholder_removals, ['Brand']);
+
+    // Coldplay semantic sport/team pollution unchanged
+    const coldplayRow = byId.get(coldplay.id);
+    assert.equal(
+      coldplayRow.field_summary.classification.warnings.some(w => w.code === 'SEMANTIC_SPORT_POLLUTION' || w.code === 'SEMANTIC_TEAM_POLLUTION'),
+      true
+    );
   });
 });

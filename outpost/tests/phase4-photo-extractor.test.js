@@ -73,7 +73,7 @@ describe('Photo Drop-In Multimodal Item Interpreter', () => {
         headers: { 'Content-Type': 'application/json', Cookie: cookie },
         body: JSON.stringify({
           mode: 'extract_from_photos',
-          images: [1, 2, 3, 4].map(() => ({ mimeType: 'image/png', data: VALID_PNG_BASE64 }))
+          images: Array.from({ length: MAX_VISION_PHOTOS + 1 }, () => ({ mimeType: 'image/png', data: VALID_PNG_BASE64 }))
         })
       }),
       env
@@ -112,7 +112,9 @@ describe('Photo Drop-In Multimodal Item Interpreter', () => {
                 specs: { 'Equipment Model': 'Riddell Speed Mini', 'Ink Color': 'Silver Paint Pen' },
                 included_in_sale: 'Signed mini helmet with JSA COA sticker',
                 description: 'Hand-signed Mike Singletary mini helmet — authentic display piece.',
-                confidence_notes: 'Read JSA sticker WC827885 clearly from photo 2.'
+                confidence_notes: 'Read JSA sticker WC827885 clearly from photo 2.',
+                photo_types: ['front', 'auth_sticker'],
+                auth_photo_inspected: true
               })
             }]
           }
@@ -162,7 +164,7 @@ describe('Photo Drop-In Multimodal Item Interpreter', () => {
   });
 
   it('validates client resize helper constraints, auctionApi export, and Item Details integration', async () => {
-    assert.equal(MAX_VISION_PHOTOS, 3);
+    assert.equal(MAX_VISION_PHOTOS, 12);
     assert.equal(typeof auctionApi.interpretListingPhotosApi, 'function');
     assert.ok(CLIENT_SETTABLE_ATTR_KEYS.includes('compatibility'));
     await assert.rejects(

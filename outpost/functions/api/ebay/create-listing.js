@@ -3,7 +3,7 @@ import { getEbayUserToken, createEbayListing } from './tokenHelper.js';
 import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
 import { generateUniqueSku } from '../utils/sku.js';
 import { generateAiListingDetails } from '../ai/generate-ebay-details.js';
-import { generateEbayListingHtml, sanitizeEbayDescription } from '../../../src/utils/ebayTemplate.js';
+import { generateEbayListingHtml, sanitizeEbayDescription, cleanBrandValue } from '../../../src/utils/ebayTemplate.js';
 import { generateEbayCopy } from '../../../src/utils/listingCopyGenerator.js';
 import { resolveDefaultItemCondition, resolveDefaultConditionNotes } from '../../../src/utils/itemCategories.js';
 import { INVENTORY_CONDITION_ENUMS } from '../../utils/ebayConditionPolicy.js';
@@ -473,7 +473,7 @@ export async function onRequestPost(context) {
       categoryId: body.category_id || item.category_id || attrs.category_id,
       imageUrl: pictureUrls[0] || null,
       pictureUrls,
-      brand: (attrs.is_custom_jersey || attrs.is_pickguard_guitar) ? 'Unbranded' : (item.brand || attrs.brand),
+      brand: (attrs.is_custom_jersey || attrs.is_pickguard_guitar) ? '' : cleanBrandValue(item.brand || attrs.brand),
       productType: item.item_subtype || item.category || attrs.product_type,
       sport: item.sport_genre || attrs.sport,
       athlete: item.athlete_person || attrs.athlete,

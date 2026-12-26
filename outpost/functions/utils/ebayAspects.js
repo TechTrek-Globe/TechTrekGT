@@ -2,6 +2,8 @@
  * Pure helpers for category-driven eBay Item Specifics (aspects) on the Worker side.
  * No env, DB, or network access so the module is trivially unit testable.
  */
+import { cleanBrandValue } from '../../src/utils/ebayTemplate.js';
+import { resolveSemanticAspectTarget } from '../../src/utils/aiGuardrails.js';
 
 const MAX_ASPECT_NAME_LENGTH = 65;
 const MAX_ASPECT_VALUE_LENGTH = 65;
@@ -114,9 +116,23 @@ export function resolveOutpostComparableAspects(item = {}, attrs = {}) {
 
   const out = {};
   const coveredFields = new Set();
+  const realItemBrand = cleanBrandValue(item?.brand ?? safeAttrs?.brand ?? '');
   for (const [rawKey, rawVal] of Object.entries(explicit)) {
     const key = String(rawKey || '').trim();
     if (!key) continue;
+    const keyLower = key.toLowerCase();
+    // AI-004 / SYNC-019: omit placeholder Brand from Outpost comparable aspects when item has no real brand
+    if (keyLower === 'brand') {
+      const vals = (Array.isArray(rawVal) ? rawVal : [rawVal])
+        .map(v => String(v == null ? '' : v).trim())
+        .filter(v => Boolean(cleanBrandValue(v)));
+      if (vals.length === 0 && !realItemBrand) continue;
+      if (vals.length > 0) {
+        out[key] = vals;
+        coveredFields.add('brand');
+      }
+      continue;
+    }
     out[key] = Array.isArray(rawVal) ? [...rawVal] : rawVal;
     const mappedField = resolveAspectFieldForName(key);
     if (mappedField) coveredFields.add(mappedField);
@@ -124,10 +140,16 @@ export function resolveOutpostComparableAspects(item = {}, attrs = {}) {
 
   for (const entry of ASPECT_TO_ITEM_FIELD) {
     if (coveredFields.has(entry.field)) continue;
-    const canonicalName = CANONICAL_ASPECT_NAME_BY_FIELD[entry.field];
-    if (!canonicalName) continue;
     const val = getStructuredAspectFieldValue(entry.field, item, safeAttrs);
     if (!val) continue;
+    let canonicalName = CANONICAL_ASPECT_NAME_BY_FIELD[entry.field];
+    if (entry.field === 'sport_genre' || entry.field === 'team_or_band') {
+      const target = resolveSemanticAspectTarget(entry.field, item, safeAttrs);
+      canonicalName = target.key;
+    }
+    if (!canonicalName) continue;
+    // Do not duplicate if canonical semantic key was already explicitly provided
+    if (Object.keys(out).some(k => k.toLowerCase() === canonicalName.toLowerCase())) continue;
     out[canonicalName] = [val];
   }
 

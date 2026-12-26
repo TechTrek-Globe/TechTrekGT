@@ -49,9 +49,10 @@ import {
   fetchEbayItemSnapshot,
   normalizeHttps
 } from '../api/ebay/tokenHelper.js';
-import { sanitizeEbayDescription } from '../../src/utils/ebayTemplate.js';
+import { sanitizeEbayDescription, cleanBrandValue } from '../../src/utils/ebayTemplate.js';
 import { EBAY_FIELD_LIMITS } from '../../src/utils/ebayFieldLimits.js';
 import { resolveOutpostComparableAspects } from './ebayAspects.js';
+import { validateAspectSemantics } from '../../src/utils/aiGuardrails.js';
 
 export const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'format', 'status', 'listing'];
 export const INVENTORY_DESCRIPTION_MAX_CHARS = EBAY_FIELD_LIMITS.inventoryDescription;
@@ -1105,16 +1106,65 @@ export async function buildPushPreview({
     !Array.isArray(liveInventory.product.aspects)
     ? liveInventory.product.aspects
     : {};
-  let mergedAspects = liveAspects;
-  let aspectsDiff = { added: [], updated: [], unchanged_names: Object.keys(liveAspects).length };
+  const itemBrandClean = cleanBrandValue(item?.brand ?? attrsParsed.value?.brand ?? '');
+  const requiredAspectsList = Array.isArray(attrsParsed.value?.ebay_aspects_required)
+    ? attrsParsed.value.ebay_aspects_required.map(a => String(a || '').trim().toLowerCase())
+    : [];
+  const brandRequiredByCategory = requiredAspectsList.includes('brand');
+  let mergedAspects = { ...liveAspects };
+  let aspectsDiff = { added: [], updated: [], removed: [], unchanged_names: Object.keys(liveAspects).length };
   let aspectsChanged = false;
+  const placeholderBrandRemovals = [];
   const aspectsInput = patch.aspects !== undefined ? patch.aspects : implicitAspects;
   if (hasAspects && aspectsInput) {
     const merged = mergeAspects(liveAspects, aspectsInput);
     mergedAspects = merged.mergedAspects;
-    aspectsDiff = { added: merged.added, updated: merged.updated, unchanged_names: merged.unchanged };
-    aspectsChanged = snapshotValuesDiffer('aspects', mergedAspects, liveAspects);
+    aspectsDiff = { added: merged.added, updated: merged.updated, removed: [], unchanged_names: merged.unchanged };
   }
+  // AI-004 / SYNC-019: remove placeholder Brand aspects from mergedAspects when item brand is null/placeholder
+  if (!itemBrandClean) {
+    for (const k of Object.keys(mergedAspects)) {
+      if (k.trim().toLowerCase() !== 'brand') continue;
+      const vals = (Array.isArray(mergedAspects[k]) ? mergedAspects[k] : [mergedAspects[k]])
+        .map(v => String(v == null ? '' : v).trim())
+        .filter(Boolean);
+      const allPlaceholder = vals.length > 0 && vals.every(v => !cleanBrandValue(v));
+      if (!allPlaceholder) continue;
+      if (brandRequiredByCategory) {
+        warnings.push({
+          code: 'BRAND_REQUIRED_BY_CATEGORY',
+          severity: 'warning',
+          field: 'aspects',
+          aspect: k,
+          value: vals.join(', '),
+          message: `Category requires Brand aspect; placeholder "${vals.join(', ')}" will not be auto-removed. Verify category or real brand.`
+        });
+      } else {
+        delete mergedAspects[k];
+        placeholderBrandRemovals.push(k);
+        if (!aspectsDiff.removed.includes(k)) aspectsDiff.removed.push(k);
+        warnings.push({
+          code: 'PLACEHOLDER_BRAND_ASPECT_REMOVAL',
+          severity: 'info',
+          field: 'aspects',
+          aspect: k,
+          value: vals.join(', '),
+          message: `Proposed removal of placeholder Brand aspect ("${vals.join(', ')}") because item has no real brand.`
+        });
+      }
+    }
+  }
+  const aspectSemanticCheck = validateAspectSemantics(mergedAspects, item, attrsParsed.value);
+  const aspectsRiskFlags = [];
+  if (aspectSemanticCheck.hasWarnings) {
+    for (const sw of aspectSemanticCheck.warnings) {
+      if (sw.severity === 'warning') {
+        warnings.push(sw);
+        aspectsRiskFlags.push(sw);
+      }
+    }
+  }
+  aspectsChanged = snapshotValuesDiffer('aspects', mergedAspects, liveAspects);
 
   const requestedPrice = hasPrice
     ? Number(patch.current_list_price !== undefined ? patch.current_list_price : (patch.price !== undefined ? patch.price : implicitPrice))
@@ -1236,18 +1286,26 @@ export async function buildPushPreview({
   }
 
   // Aspects
+  const hasBlockingAspectWarning = aspectSemanticCheck.hasWarnings ||
+    warnings.some(w => w.code === 'BRAND_REQUIRED_BY_CATEGORY');
   const aspectsField = makeDiffField({
     field: 'aspects',
-    outpost_value: hasAspects ? mergedAspects : outpostState.aspects,
+    outpost_value: (hasAspects || placeholderBrandRemovals.length > 0) ? mergedAspects : outpostState.aspects,
     ebay_value: liveAspects,
     proposed_value: aspectsChanged ? mergedAspects : liveAspects,
     winning_side: aspectsChanged ? 'outpost' : 'none',
     direction: 'push',
-    default_selected: aspectsChanged && (!explicitSelectedSet || explicitSelectedSet.has('aspects')),
-    meta: aspectsDiff
+    risk_flags: aspectsRiskFlags,
+    default_selected: aspectsChanged && !hasBlockingAspectWarning && (!explicitSelectedSet || explicitSelectedSet.has('aspects')),
+    meta: {
+      ...aspectsDiff,
+      placeholder_brand_removals: placeholderBrandRemovals,
+      semantic_warnings: aspectSemanticCheck.warnings.filter(w => w.severity === 'warning')
+    }
   });
   if (isImplicitCompare && !aspectsChanged) aspectsField.changed = false;
   fields.push(aspectsField);
+  if (aspectsRiskFlags.length > 0) allRiskFlags.push(...aspectsRiskFlags);
 
   // Push-protected fields (always visible in diff; default UNCHECKED unless explicitly passed in selectedFields or patch)
   const priceDiffers = hasPrice && (isImplicitCompare
@@ -1394,6 +1452,16 @@ export async function buildPushPreview({
     inventory_weight_dropped: inventoryWeightDropped
   };
 
+  const safeAdditions = [
+    ...aspectsDiff.added.map(k => ({ field: 'aspects', aspect: k })),
+    ...changedFields.filter(f => f.default_selected && f.field !== 'aspects' && !(f.risk_flags || []).some(r => r.severity === 'warning')).map(f => ({ field: f.field }))
+  ];
+  const placeholderRemovals = [
+    ...placeholderBrandRemovals.map(k => ({ field: 'aspects', aspect: k, reason: 'placeholder_brand' })),
+    ...(warnings.some(w => w.code === 'PLACEHOLDER_BRAND_REMOVED') ? [{ field: 'description', aspect: 'Brand', reason: 'placeholder_brand' }] : [])
+  ];
+  const reviewWarnings = warnings.filter(w => w.severity === 'warning' || w.code === 'BRAND_REQUIRED_BY_CATEGORY' || w.code === 'SEMANTIC_SPORT_POLLUTION' || w.code === 'SEMANTIC_TEAM_POLLUTION');
+
   return {
     success: true,
     operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
@@ -1423,7 +1491,12 @@ export async function buildPushPreview({
     revise_diff: reviseDiff,
     description_matches: descriptionMatches,
     warnings,
-    aspects_merged: hasAspects ? mergedAspects : null,
+    classification: {
+      safe_additions: safeAdditions,
+      placeholder_removals: placeholderRemovals,
+      warnings: reviewWarnings
+    },
+    aspects_merged: (hasAspects || placeholderBrandRemovals.length > 0) ? mergedAspects : null,
     inventory_description_skipped: inventoryDescriptionSkipped,
     inventory_weight_dropped: inventoryWeightDropped,
     no_changes: changedFields.length === 0
@@ -1489,6 +1562,7 @@ export async function executePushWrite({
   undoOf = null,
   descriptionMatches = [],
   warnings = [],
+  aiSourcedFields = [],
   forceSkipTokenVerify = false
 }) {
   const operationId = createOperationId(operation === SYNC_OPERATIONS.UNDO ? 'undo' : 'push');
@@ -1569,17 +1643,33 @@ export async function executePushWrite({
   const liveWeight = liveInventory?.packageWeightAndSize?.weight;
   const inventoryWeightDropped = Boolean(liveWeight) && !(Number(liveWeight.value) > 0);
 
-  let mergedAspects = liveAspects;
+  let mergedAspects = { ...liveAspects };
   let aspectsChanged = false;
-  if (canonSelectedFields.includes('aspects') && patch.aspects) {
-    if (patch._replaceAspectsExact === true) {
+  if (canonSelectedFields.includes('aspects')) {
+    if (patch._replaceAspectsExact === true && patch.aspects) {
       // Used strictly by guarded undo to restore the exact prior aspects object
       mergedAspects = patch.aspects;
-      aspectsChanged = canonicalAspectsJson(mergedAspects) !== canonicalAspectsJson(liveAspects);
-    } else {
+    } else if (patch.aspects) {
       mergedAspects = mergeAspects(liveAspects, patch.aspects).mergedAspects;
-      aspectsChanged = snapshotValuesDiffer('aspects', mergedAspects, liveAspects);
     }
+    if (patch._replaceAspectsExact !== true) {
+      const realItemBrand = cleanBrandValue(item?.brand ?? attrsParsed.value?.brand ?? '');
+      const reqList = Array.isArray(attrsParsed.value?.ebay_aspects_required)
+        ? attrsParsed.value.ebay_aspects_required.map(a => String(a || '').trim().toLowerCase())
+        : [];
+      if (!realItemBrand && !reqList.includes('brand')) {
+        for (const k of Object.keys(mergedAspects)) {
+          if (k.trim().toLowerCase() !== 'brand') continue;
+          const vals = (Array.isArray(mergedAspects[k]) ? mergedAspects[k] : [mergedAspects[k]])
+            .map(v => String(v == null ? '' : v).trim())
+            .filter(Boolean);
+          if (vals.length > 0 && vals.every(v => !cleanBrandValue(v))) {
+            delete mergedAspects[k];
+          }
+        }
+      }
+    }
+    aspectsChanged = snapshotValuesDiffer('aspects', mergedAspects, liveAspects);
   }
 
   const priceChanged = canonSelectedFields.includes('current_list_price') &&
@@ -2015,7 +2105,10 @@ export async function executePushWrite({
       ? { code: 'EBAY_WRITE_NOT_PERSISTED', unpersisted_fields: unpersistedFields }
       : null,
     reversible: true,
-    undo_of: undoOf
+    undo_of: undoOf,
+    notes: Array.isArray(aiSourcedFields) && aiSourcedFields.length > 0
+      ? `AI-sourced fields: ${aiSourcedFields.join(', ')}`
+      : null
   });
   statements.push(outcomeAuditStmt);
 

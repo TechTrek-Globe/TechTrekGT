@@ -30,6 +30,8 @@ import {
   matchDescriptorValueId
 } from '../../functions/utils/ebayConditionPolicy.js';
 import { applyExtractionToForm } from '../utils/itemFormMapper';
+import { cleanBrandValue } from '../utils/ebayTemplate';
+import { validateSpecsAgainstCanonical } from '../utils/aiGuardrails';
 import { parseAmazonProductContent } from '../utils/amazonParser';
 import { getFbPickupArea, setFbPickupArea as persistFbPickupArea } from '../utils/userSettings';
 import {
@@ -793,6 +795,23 @@ export function ListingCopyModal({
         }
       }
 
+      // AI-004: client-side mirror of canonical specs check (blocks save on divergent cert/team/player/brand/condition)
+      if (specs && specs.trim()) {
+        const specsCheck = validateSpecsAgainstCanonical(specs, {
+          cert_number: certNumber?.trim() || item.cert_number || '',
+          team_or_band: teamOrBand?.trim() || item.team_or_band || '',
+          athlete_person: athlete?.trim() || item.athlete_person || '',
+          brand: cleanBrandValue(brand?.trim() || item.brand || ''),
+          item_condition: condition?.trim() || item.item_condition || ''
+        });
+        if (!specsCheck.ok) {
+          const msg = `Specs conflict with canonical record fields: ${specsCheck.conflicts.map(c => c.message).join(' ')}`;
+          setSaveError(msg);
+          setSavingItem(false);
+          return { ok: false, error: msg };
+        }
+      }
+
       const listingFields = {
         item_name: title?.trim() || item.item_name,
         item_type: itemType || item.item_type || undefined,
@@ -1165,7 +1184,7 @@ export function ListingCopyModal({
     setSpecs(prev => upsertSpecLine(prev, specKey, specVal));
   };
 
-  const handleApplyPhotoExtraction = (extracted, overwrite = false) => {
+  const handleApplyPhotoExtraction = (extracted, overwrite = false, applyOpts = {}) => {
     if (!extracted) return;
     const currentSnapshot = {
       item_name: title,
@@ -1180,6 +1199,7 @@ export function ListingCopyModal({
       sport_genre: sportOrGenre,
       authenticator,
       cert_number: certNumber,
+      cert_verified: Boolean(item?.cert_verified),
       inscription,
       size,
       is_wearable: isWearable,
@@ -1195,7 +1215,8 @@ export function ListingCopyModal({
     };
     const { patch } = applyExtractionToForm(currentSnapshot, extracted, {
       overwrite,
-      mergeAspectsIntoSpecs
+      mergeAspectsIntoSpecs,
+      ...(applyOpts && typeof applyOpts === 'object' ? applyOpts : {})
     });
 
     if (patch.item_type) handleChangeItemType(patch.item_type);
@@ -1454,7 +1475,11 @@ export function ListingCopyModal({
         },
         diffs,
         ignored_out_of_scope_fields: Array.isArray(res.ignored_out_of_scope_fields) ? res.ignored_out_of_scope_fields : [],
-        clamped_fields: Array.isArray(res.clamped_fields) ? res.clamped_fields : []
+        clamped_fields: Array.isArray(res.clamped_fields) ? res.clamped_fields : [],
+        title_token_diff: res.title_token_diff || null,
+        semantic_warnings: Array.isArray(res.semantic_warnings) ? res.semantic_warnings : [],
+        specs_notices: Array.isArray(res.specs_notices) ? res.specs_notices : [],
+        model_output_hash: res.model_output_hash || ''
       });
     } catch (err) {
       if (reqId !== aiRequestIdRef.current) return;

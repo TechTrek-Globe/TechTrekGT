@@ -4,6 +4,7 @@
  * without clobbering higher-confidence values.
  */
 import { normalizeExtractedItemPayload } from '../../functions/utils/extractionNormalizer.js';
+import { cleanBrandValue } from './ebayTemplate.js';
 
 /** Fields where Pristine lot metadata is higher confidence than photo inference. */
 const PRISTINE_PRIORITY_KEYS = new Set([
@@ -207,5 +208,26 @@ export function mergeExtractionSources(pristineRaw, visionRaw) {
   combined.confidence_notes = [p.confidence_notes, v.confidence_notes].filter(Boolean).join(' | ');
 
   const normalized = normalizeExtractedItemPayload(combined);
+  normalized.brand = cleanBrandValue(normalized.brand);
+  if (v.field_confidence || p.field_confidence) {
+    normalized.field_confidence = { ...(p.field_confidence || {}), ...(v.field_confidence || {}) };
+  }
+  if (v.photo_evidence || p.photo_evidence) {
+    normalized.photo_evidence = { ...(p.photo_evidence || {}), ...(v.photo_evidence || {}) };
+  }
+  if (v.coverage || p.coverage) {
+    normalized.coverage = v.coverage || p.coverage;
+  }
+  if (v.cert_fill_blocked !== undefined) {
+    normalized.cert_fill_blocked = Boolean(v.cert_fill_blocked);
+  }
+  if (v.model_output_hash || p.model_output_hash) {
+    normalized.model_output_hash = v.model_output_hash || p.model_output_hash;
+  }
+  const mergedWarnings = [
+    ...(Array.isArray(p.semantic_warnings) ? p.semantic_warnings : []),
+    ...(Array.isArray(v.semantic_warnings) ? v.semantic_warnings : [])
+  ];
+  if (mergedWarnings.length > 0) normalized.semantic_warnings = mergedWarnings;
   return { merged: normalized, fieldSources };
 }

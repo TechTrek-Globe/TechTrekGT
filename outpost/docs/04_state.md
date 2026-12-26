@@ -1318,3 +1318,16 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`31dffef3-85db-418d-92d1-f4c20ddefec8`**, superseding `20deb324-18fa-4314-8fba-b04d968d784e`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`).
 
+
+## Outpost AI Guardrails & Sync Safety State [ACTION ID: AI-004 / SYNC-022]
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables, `src/worker.js` remains at `150` routes, and `package.json` is unchanged.
+- **Photo extraction state (`PhotoDropExtractor.jsx`)**: Added `selectedOverrides` (`Set`, reset on item switch and new vision run) and `conflictReport` memo driven by `evaluateExtractionConflicts`; `allRemoteUrls` prioritizes up to `MAX_VISION_PHOTOS = 12` gallery photos. Unconditional `Overwrite & Apply All` removed; default action is `Fill Blank Fields` and overrides require explicit per-field selection (verified cert and OCR near-miss fields are hard-locked).
+- **AI workspace proposal state (`ListingCopyModal.jsx`, `WorkspaceAiPanel.jsx`)**: `aiPendingProposal` now stores additive `title_token_diff`, `semantic_warnings`, `specs_notices`, and `model_output_hash`. `handleSaveItem` mirrors server-side `validateSpecsAgainstCanonical` before `PUT /api/items/:id`.
+- **Sync preview / Reconcile classification state (`syncPreview.js`, `reconcile-inventory.js`, `SyncDiffModal.jsx`, `ReconcileQueueModal.jsx`)**: Additive `classification: { safe_additions, placeholder_removals, warnings }` split surfaced in both modals; items with warnings are excluded from default-selection and bulk pull. Read-back verification (`EBAY_WRITE_NOT_PERSISTED`) retained unchanged.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`275 files syntax-checked, 292 files em-dash scanned, 0 errors`).
+  - `npm test` (from canonical `E:\TechTrekGT\outpost`): PASS (`1,418 / 1,418` passing across `286` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 21685.8614`).
+  - `npm run build`: PASS (SSR `5.79s`, client `7.17s`; deploy build SSR `4.79s`, client `6.66s`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`f8fe68a0-71b2-4b44-8afd-ee35d49f9b1c`**, superseding `82d8dca0-ec79-4e7a-8c9d-7c8b29e38f6f`, URL `https://techtrekgt.com/outpost/`).
+- **Live push status**: Smoke-checked site load and API version endpoint; no live eBay pushes executed (MUSE verifies live behavior separately).

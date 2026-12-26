@@ -2251,3 +2251,27 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
 - **Tests & deploy**: Added `tests/ebay-limits-desc-push-dedupe.test.js` (`9` tests). Full suite `1,411 / 1,411` passing across `285` suites; deployed on `techtrek-outpost` Version ID `82d8dca0-ec79-4e7a-8c9d-7c8b29e38f6f`.
 
 
+
+## Outpost AI Correctness Guardrails & Sync Safety [ACTION ID: AI-004 / SYNC-022]
+- **Shared pure-ESM guardrails (`src/utils/aiGuardrails.js`)**: Single source of truth imported by Workers and React UI covering:
+  - Controlled sport vocabulary (`CONTROLLED_SPORTS`) and entertainment genre/franchise detectors (`classifyItemDomain`, `resolveSemanticAspectTarget`, `validateAspectSemantics`) preventing `Sport=Movie/Music/Alternative` and `Team=Coldplay/Friday the 13th/The Simpsons` pollution (routing entertainment items to `Genre`/`Band`/`Franchise`).
+  - Exact matching and OCR near-miss blocking (`editDistance`, `normalizeOcrSkeleton`, `isNearMissOcr`) for `cert_number`, `jersey_number`, `size`, `card_year`, and `inscription` (e.g., `B043036` vs `BQ43036` Q/0 confusion).
+  - Verified record precedence (`evaluateExtractionConflicts`) ensuring `cert_number` (when `cert_verified`), OCR near-misses, low-confidence proposals, and uninspected auth stickers are hard-blocked or suggestion-only.
+  - Canonical `specs` validation and sanitization (`validateSpecsAgainstCanonical`, `sanitizeSpecsWithCanonical`) preventing divergent cert/team/player/brand/condition between Details, Workspace specs, and save payloads.
+  - Photo interpretation coverage and prioritization (`PHOTO_INTERPRETATION_CAP = 12`, `prioritizeGalleryPhotos`, `summarizePhotoCoverage`) ordering auth sticker/COA, size tag, signature close-up, front, back.
+  - Title token-drop and conflicting cert transparency (`analyzeTitleTokenChanges`) flagging dropped `Custom Stitched`, cert, authenticator, size, and inscription tokens.
+  - Audit helpers (`hashAiOutput`, `buildAiApplyAuditSummary`).
+- **Server-side Brand omission & semantic routing (`functions/api/ebay/tokenHelper.js`, `functions/api/ebay/create-listing.js`, `functions/utils/ebayAspects.js`, `src/utils/ebayAspectsForm.js`)**:
+  - Removed unconditional `'Unbranded'` fallback from `buildEbayItemSpecificsList` and `create-listing.js`; stripped placeholder Brand from `buildInventoryAspects`, `resolveOutpostComparableAspects`, and `buildPushAspectsPatch` when item brand is null/placeholder.
+  - Routed `sport_genre`/`team_or_band` through `resolveSemanticAspectTarget` so entertainment items emit `Genre`/`Band`/`Franchise` instead of `Sport`/`Team`.
+- **AI endpoint & extraction hardening (`functions/api/ai/generate-ebay-details.js`, `src/utils/imageResize.js`, `src/utils/extractionMerge.js`, `src/utils/itemFormMapper.js`)**:
+  - Raised `MAX_VISION_PHOTOS` / `MAX_VISION_IMAGES` from `3` to `12`, prioritized gallery URLs, reported `N of M photos inspected` + `inspected_photo_types`, enforced `field_confidence`, `photo_evidence`, `cert_fill_blocked` when auth photo uninspected, `cleanBrandValue`, semantic checks, `title_token_diff`, `specs_notices`, and `model_output_hash`.
+  - `applyExtractionToForm` now gates non-blank overrides behind explicit `allowedOverrideFields`, hard-blocks verified `cert_number` and OCR near-misses, blocks low-confidence fills, omits placeholder Brand, and sanitizes `specs` against canonical record values.
+- **Sync preview, Reconcile safety, specs save block, and audit (`functions/utils/syncPreview.js`, `functions/api/ebay/reconcile-inventory.js`, `functions/api/ebay/sync-apply.js`, `functions/api/items/[id].js`)**:
+  - `buildPushPreview` removes placeholder Brand aspects from `mergedAspects` when item brand is null/placeholder and category does not require Brand (`BRAND_REQUIRED_BY_CATEGORY` warning otherwise), runs `validateAspectSemantics` (preventing default-selection on semantic warnings), splits counts into `classification: { safe_additions, placeholder_removals, warnings }`, and retains `EBAY_WRITE_NOT_PERSISTED` read-back verification (`SYNC-019b`).
+  - `reconcile-inventory.js` attaches `classification` and moves polluted `pull_available` rows into `conflict` review.
+  - `PUT /api/items/:id` rejects divergent `specs` with HTTP `400` (`SPECS_CANONICAL_CONFLICT`) and records optional `ai_apply_audit` in `sync_audit`; `sync-apply.js` / `executePushWrite` log optional `ai_sourced_fields` in push audit notes.
+- **UI updates (`PhotoDropExtractor.jsx`, `WorkspaceAiPanel.jsx`, `ListingCopyModal.jsx`, `EditTabDetails.jsx`, `ReconcileQueueModal.jsx`, `SyncDiffModal.jsx`)**:
+  - Replaced blind `Overwrite & Apply All` button with default `Fill Blank Fields` and gated `Apply Selected Overrides (K)` per-field checkboxes (locked/unselectable for verified cert and OCR near-misses).
+  - Surfaced photo coverage badges, conflict/blocked banners, `title_token_diff` warnings, semantic aspect warnings, canonical specs notices, and Reconcile classification splits (`safe_additions`, `placeholder_removals`, `warnings`); skipped warned rows in bulk pull.
+- **Tests & deploy**: Full suite `1,418 / 1,418` passing across `286` suites (`0` failures); deployed on `techtrek-outpost` Version ID `f8fe68a0-71b2-4b44-8afd-ee35d49f9b1c`.

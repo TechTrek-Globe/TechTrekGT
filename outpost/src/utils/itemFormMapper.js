@@ -20,6 +20,12 @@ import {
   normalizeExtractedItemPayload,
   deriveCertVerificationUrl
 } from '../../functions/utils/extractionNormalizer.js';
+import { cleanBrandValue } from './ebayTemplate.js';
+import {
+  evaluateExtractionConflicts,
+  sanitizeSpecsWithCanonical,
+  buildAiApplyAuditSummary
+} from './aiGuardrails.js';
 
 export const EMPTY_FORM = {
   item_name: '',
@@ -457,26 +463,98 @@ export function isItemFormDirty(form, initialForm) {
 }
 
 /**
- * Computes a safe, non-destructive (or overwrite) form patch from a normalized
+ * Computes a safe, guardrail-enforced form patch from a normalized
  * Photo Vision / Pristine extraction payload. Never pollutes private `notes`.
+ *
+ * Precedence rules (AI-004):
+ * - Verified cert_number (when cert_verified is true) can never be overwritten by AI.
+ * - Near-miss OCR values (edit distance 1-2, O/0, Q/0, I/1) are blocked on strict fields.
+ * - Low-confidence fields fill nothing (suggestion only).
+ * - cert_number cannot be filled when authPhotoInspected === false.
+ * - Placeholder Brand values are never applied.
+ * - Non-blank fields require explicit overwrite AND (when allowedOverrideFields is provided)
+ *   per-field inclusion in allowedOverrideFields.
+ * - specs free-text is sanitized against canonical record fields.
  *
  * @param {object} form
  * @param {object} rawExtracted
- * @param {{ overwrite?: boolean, mergeAspectsIntoSpecs?: Function }} [opts]
- * @returns {{ patch: object, appliedKeys: string[] }}
+ * @param {{
+ *   overwrite?: boolean,
+ *   mergeAspectsIntoSpecs?: Function,
+ *   allowedOverrideFields?: string[] | Set<string> | null,
+ *   authPhotoInspected?: boolean,
+ *   fieldConfidence?: object,
+ *   certVerified?: boolean,
+ *   modelOutputHash?: string,
+ *   coverage?: object
+ * }} [opts]
+ * @returns {{ patch: object, appliedKeys: string[], conflictsBlocked: Array, specsNotices: string[], auditSummary: object }}
  */
 export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {}) {
-  if (!rawExtracted) return { patch: {}, appliedKeys: [] };
-  const { overwrite = false, mergeAspectsIntoSpecs } = opts;
+  if (!rawExtracted) {
+    return { patch: {}, appliedKeys: [], conflictsBlocked: [], specsNotices: [], auditSummary: null };
+  }
+  const {
+    overwrite = false,
+    mergeAspectsIntoSpecs,
+    allowedOverrideFields = null,
+    authPhotoInspected = rawExtracted?.coverage?.auth_photo_inspected ?? (rawExtracted?.cert_fill_blocked ? false : true),
+    fieldConfidence = rawExtracted?.field_confidence || {},
+    certVerified = Boolean(form.cert_verified),
+    modelOutputHash = rawExtracted?.model_output_hash || '',
+    coverage = rawExtracted?.coverage || null
+  } = opts;
   const extracted = normalizeExtractedItemPayload(rawExtracted);
+  extracted.brand = cleanBrandValue(extracted.brand);
+
+  const overrideSet = allowedOverrideFields
+    ? new Set(Array.from(allowedOverrideFields))
+    : null;
+
+  const evaluation = evaluateExtractionConflicts({
+    record: { ...form, cert_verified: certVerified },
+    extracted,
+    fieldConfidence,
+    authPhotoInspected,
+    certVerified,
+    photoEvidence: rawExtracted?.photo_evidence || {}
+  });
+
+  const conflictsBlocked = [];
+  const overriddenFields = [];
+  const blockedFieldSet = new Set(evaluation.blockedFields.map(b => b.field));
+  const lowConfFieldSet = new Set(evaluation.lowConfidence.map(l => l.field));
+
+  for (const b of evaluation.blockedFields) {
+    conflictsBlocked.push(b);
+  }
+  for (const l of evaluation.lowConfidence) {
+    conflictsBlocked.push(l);
+  }
 
   const patch = {};
   const setText = (formKey, nextVal) => {
-    const cleanNext = String(nextVal || '').trim();
+    let cleanNext = String(nextVal || '').trim();
+    if (formKey === 'brand') cleanNext = cleanBrandValue(cleanNext);
     if (!cleanNext) return;
+    if (blockedFieldSet.has(formKey) || lowConfFieldSet.has(formKey)) {
+      return;
+    }
     const cur = String(form[formKey] || '').trim();
-    if (overwrite || !cur) {
-      if (cleanNext !== cur) patch[formKey] = cleanNext;
+    if (!cur) {
+      patch[formKey] = cleanNext;
+      return;
+    }
+    if (cur.toLowerCase() === cleanNext.toLowerCase()) return;
+    const allowedOverride = overwrite && (!overrideSet || overrideSet.has(formKey));
+    if (allowedOverride) {
+      patch[formKey] = cleanNext;
+      overriddenFields.push(formKey);
+    } else {
+      const existingConflict = evaluation.conflicts.find(c => c.field === formKey);
+      if (existingConflict && !conflictsBlocked.some(c => c.field === formKey)) {
+        conflictsBlocked.push(existingConflict);
+      }
     }
   };
 
@@ -527,11 +605,11 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
   setText('best_listing_window', extracted.best_listing_window);
   setText('image_url', extracted.image_url);
 
-  // Auto-derive cert_verification_url when authenticator + cert_number are present
-  const effectiveAuth = patch.authenticator || form.authenticator || extracted.authenticator;
-  const effectiveCert = patch.cert_number || form.cert_number || extracted.cert_number;
-  const derivedCertUrl = extracted.cert_verification_url || deriveCertVerificationUrl(effectiveAuth, effectiveCert);
-  if (derivedCertUrl) {
+  // Auto-derive cert_verification_url strictly from the winning canonical cert/auth
+  const effectiveAuth = patch.authenticator || form.authenticator || '';
+  const effectiveCert = patch.cert_number || form.cert_number || '';
+  const derivedCertUrl = deriveCertVerificationUrl(effectiveAuth, effectiveCert);
+  if (derivedCertUrl && !blockedFieldSet.has('cert_number')) {
     setText('cert_verification_url', derivedCertUrl);
   }
 
@@ -541,7 +619,7 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
     patch.item_name || form.item_name,
     Boolean(form.is_vinescout)
   );
-  if (targetType && (overwrite || !form.item_type)) {
+  if (targetType && (overwrite && (!overrideSet || overrideSet.has('item_type')) || !form.item_type)) {
     if (targetType !== form.item_type) patch.item_type = targetType;
   }
 
@@ -553,20 +631,47 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
 
   if (Array.isArray(extracted.features) && extracted.features.length > 0) {
     const featText = extracted.features.join('\n');
-    if (overwrite || !String(form.features || '').trim()) {
+    if ((overwrite && (!overrideSet || overrideSet.has('features'))) || !String(form.features || '').trim()) {
       patch.features = featText;
     }
   }
 
+  // Canonical record values win when writing/merging free-text specs
+  const canonicalPost = {
+    cert_number: patch.cert_number || form.cert_number || '',
+    team_or_band: patch.team_or_band || form.team_or_band || '',
+    athlete_person: patch.athlete_person || form.athlete_person || '',
+    brand: cleanBrandValue(patch.brand !== undefined ? patch.brand : form.brand),
+    item_condition: patch.item_condition || form.item_condition || ''
+  };
+  let specsNotices = [];
   if (extracted.specs && typeof extracted.specs === 'object' && Object.keys(extracted.specs).length > 0) {
-    const aspectArr = Object.entries(extracted.specs).map(([name, value]) => ({ name, value }));
-    patch.specs = (overwrite || !String(form.specs || '').trim() || !mergeAspectsIntoSpecs)
-      ? aspectArr.map(a => `${a.name}: ${a.value}`).join('\n')
-      : mergeAspectsIntoSpecs(form.specs || '', aspectArr);
+    const cleanedSpecsObj = sanitizeSpecsWithCanonical(extracted.specs, canonicalPost);
+    specsNotices = cleanedSpecsObj.notices;
+    const aspectArr = cleanedSpecsObj.specs
+      .split(/\r?\n/)
+      .map(line => {
+        const idx = line.indexOf(':');
+        if (idx <= 0) return null;
+        return { name: line.slice(0, idx).trim(), value: line.slice(idx + 1).trim() };
+      })
+      .filter(Boolean);
+    if (aspectArr.length > 0) {
+      const mergedSpecs = (overwrite && (!overrideSet || overrideSet.has('specs')) || !String(form.specs || '').trim() || !mergeAspectsIntoSpecs)
+        ? aspectArr.map(a => `${a.name}: ${a.value}`).join('\n')
+        : mergeAspectsIntoSpecs(form.specs || '', aspectArr);
+      const finalSanitized = sanitizeSpecsWithCanonical(mergedSpecs, canonicalPost);
+      if (finalSanitized.notices.length > 0) {
+        specsNotices = Array.from(new Set([...specsNotices, ...finalSanitized.notices]));
+      }
+      if (finalSanitized.specs !== String(form.specs || '').trim()) {
+        patch.specs = finalSanitized.specs;
+      }
+    }
   }
 
   const applyBool = (key, nextBool) => {
-    if (overwrite) {
+    if (overwrite && (!overrideSet || overrideSet.has(key))) {
       if (Boolean(nextBool) !== Boolean(form[key])) patch[key] = Boolean(nextBool);
     } else if (nextBool && !form[key]) {
       patch[key] = true;
@@ -576,12 +681,25 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
   applyBool('is_custom_jersey', extracted.is_custom_jersey);
   applyBool('is_pickguard_guitar', extracted.is_pickguard_guitar);
   applyBool('case_included', extracted.case_included);
-  if (extracted.media_included && overwrite) {
+  if (extracted.media_included && overwrite && (!overrideSet || overrideSet.has('media_included'))) {
     patch.media_included = true;
   }
 
+  const appliedKeys = Object.keys(patch);
+  const auditSummary = buildAiApplyAuditSummary({
+    scope: 'photo_interpret',
+    fieldsFilled: appliedKeys,
+    conflictsBlocked: conflictsBlocked.map(c => c.field),
+    overriddenFields,
+    modelOutputHash,
+    coverage
+  });
+
   return {
     patch,
-    appliedKeys: Object.keys(patch)
+    appliedKeys,
+    conflictsBlocked,
+    specsNotices,
+    auditSummary
   };
 }

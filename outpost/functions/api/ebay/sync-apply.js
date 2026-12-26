@@ -515,6 +515,9 @@ export async function onRequestPost(context) {
       idempotencyKey,
       route: '/api/ebay/sync-apply',
       operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
+      aiSourcedFields: Array.isArray(body.ai_sourced_fields)
+        ? body.ai_sourced_fields.map(f => String(f || '').trim()).filter(Boolean)
+        : [],
       forceSkipTokenVerify: true
     });
 

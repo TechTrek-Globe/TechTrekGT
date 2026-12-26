@@ -433,6 +433,38 @@ export function SyncDiffModal({
                 </div>
               )}
 
+              {/* Preview warnings (AI-004 semantic guardrails, Brand omission, read-back warnings) */}
+              {Array.isArray(preview.warnings) && preview.warnings.length > 0 && (
+                <div
+                  className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-100 space-y-1"
+                  data-testid="sync-diff-warnings"
+                >
+                  <div className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-300" /> Warnings &amp; Guardrail Notices ({preview.warnings.length})
+                  </div>
+                  {preview.warnings.map((w, idx) => (
+                    <p key={`pw-${idx}`} className="text-[11px]">
+                      {w.code ? `[${w.code}] ` : ''}{w.message || String(w)}
+                    </p>
+                  ))}
+                </div>
+              )}
+
+              {/* Reconcile classification split (safe additions vs placeholder removals vs warnings) */}
+              {preview.classification && (
+                <div className="flex flex-wrap gap-1.5 text-[11px]" data-testid="sync-diff-classification">
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-200 border border-emerald-500/35 font-semibold">
+                    Safe additions: {(preview.classification.safe_additions || []).length}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-200 border border-sky-500/35 font-semibold">
+                    Placeholder removals: {(preview.classification.placeholder_removals || []).length}
+                  </span>
+                  <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-200 border border-amber-500/35 font-semibold">
+                    Warnings (review): {(preview.classification.warnings || []).length}
+                  </span>
+                </div>
+              )}
+
               {/* Changed fields */}
               <div className="space-y-2">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-slate-200">

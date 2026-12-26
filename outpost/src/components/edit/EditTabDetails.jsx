@@ -385,10 +385,11 @@ export function EditTabDetails({
     }
   };
 
-  const handleApplyPhotoExtraction = (extracted, overwrite = false) => {
+  const handleApplyPhotoExtraction = (extracted, overwrite = false, applyOpts = {}) => {
     const { patch, appliedKeys } = applyExtractionToForm(form, extracted, {
       overwrite,
-      mergeAspectsIntoSpecs
+      mergeAspectsIntoSpecs,
+      ...(applyOpts && typeof applyOpts === 'object' ? applyOpts : {})
     });
     if (appliedKeys.length === 0) return;
 

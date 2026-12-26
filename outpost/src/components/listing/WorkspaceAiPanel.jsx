@@ -230,6 +230,46 @@ export function WorkspaceAiPanel({
           </div>
         )}
 
+        {/* Title Token-Drop / Conflict Transparency Banner (AI-004) */}
+        {hasProposal && pendingProposal.title_token_diff?.has_warnings && (
+          <div
+            className="p-2 rounded-lg bg-rose-950/50 border border-rose-500/45 text-rose-200 text-[11px] flex items-start gap-2"
+            data-testid="workspace-ai-title-warning"
+          >
+            <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-400 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="font-bold">Title Review Warning:</div>
+              {pendingProposal.title_token_diff.warnings.map((w, idx) => (
+                <div key={`ttw-${idx}`}>{w.message}</div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Semantic Guardrails Warning Banner (AI-004) */}
+        {hasProposal && Array.isArray(pendingProposal.semantic_warnings) && pendingProposal.semantic_warnings.some(w => w.severity === 'warning') && (
+          <div
+            className="p-2 rounded-lg bg-amber-950/50 border border-amber-500/45 text-amber-200 text-[11px] flex items-start gap-2"
+            data-testid="workspace-ai-semantic-warning"
+          >
+            <AlertCircle className="w-3.5 h-3.5 shrink-0 text-amber-400 mt-0.5" />
+            <div className="space-y-0.5">
+              <div className="font-bold">Semantic Aspect Guardrail:</div>
+              {pendingProposal.semantic_warnings.filter(w => w.severity === 'warning').map((w, idx) => (
+                <div key={`sw-${idx}`}>{w.message}</div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Canonical Specs Auto-Correction Notice (AI-004) */}
+        {hasProposal && Array.isArray(pendingProposal.specs_notices) && pendingProposal.specs_notices.length > 0 && (
+          <div className="p-2 rounded-lg bg-sky-950/50 border border-sky-500/35 text-sky-200 text-[11px] flex items-start gap-2">
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-sky-400 mt-0.5" />
+            <span>{`Canonical specs check: ${pendingProposal.specs_notices.join(' ')}`}</span>
+          </div>
+        )}
+
         {/* Diff Preview Mode */}
         {hasProposal && !isTitlePicker && (
           <div className="space-y-2.5">

@@ -3,7 +3,7 @@
  * Compresses mobile camera / high-res photos cleanly in browser memory before upload.
  */
 
-export const MAX_VISION_PHOTOS = 3;
+export const MAX_VISION_PHOTOS = 12;
 export const ACCEPTED_VISION_IMAGE_TYPES = new Set([
   'image/jpeg',
   'image/jpg',

@@ -11,7 +11,7 @@ import {
   normalizeExtractedItemPayload,
   isAllowedPristineUrl
 } from '../../utils/extractionNormalizer.js';
-import { generateEbayListingHtml, wrapEbayFullTemplate, scrubCustomJerseyClaims, escapeHtml, stripInternalTrackingNotes, sanitizeListingHtml } from '../../../src/utils/ebayTemplate.js';
+import { generateEbayListingHtml, wrapEbayFullTemplate, scrubCustomJerseyClaims, escapeHtml, stripInternalTrackingNotes, sanitizeListingHtml, cleanBrandValue } from '../../../src/utils/ebayTemplate.js';
 import {
   SUPPORTED_PLATFORMS,
   PLATFORM_RULES_REGISTRY,
@@ -37,6 +37,16 @@ import {
   clampEbayFieldValue,
   clampEbayAspects
 } from '../../../src/utils/ebayFieldLimits.js';
+import {
+  PHOTO_INTERPRETATION_CAP,
+  prioritizeGalleryPhotos,
+  summarizePhotoCoverage,
+  validateAspectSemantics,
+  sanitizeSpecsWithCanonical,
+  analyzeTitleTokenChanges,
+  hashAiOutput,
+  evaluateExtractionConflicts
+} from '../../../src/utils/aiGuardrails.js';
 
 /**
  * Extracts plain text from Gemini API response structures.
@@ -578,19 +588,15 @@ export async function generateAiPlatformListing(env, itemData = {}) {
       merged[k] = v;
     }
   }
+  let semanticWarnings = [];
   if (baseline.item_specifics || aiJson?.item_specifics) {
-    merged.item_specifics = {
+    const rawSpecs = {
       ...(baseline.item_specifics || {}),
       ...(aiJson?.item_specifics && typeof aiJson.item_specifics === 'object' ? aiJson.item_specifics : {})
     };
-    for (const key of Object.keys(merged.item_specifics)) {
-      if (key.trim().toLowerCase() === 'brand') {
-        const val = String(merged.item_specifics[key] == null ? '' : merged.item_specifics[key]).trim().toLowerCase();
-        if (!val || ['unbranded', 'unknown', 'n/a', 'na', 'none', 'no brand'].includes(val)) {
-          delete merged.item_specifics[key];
-        }
-      }
-    }
+    const semCheck = validateAspectSemantics(rawSpecs, itemData, itemData);
+    merged.item_specifics = semCheck.sanitizedAspects;
+    semanticWarnings = semCheck.warnings;
   }
 
   // Enforce deterministic pricing, logistics, brand nulling, and sanitization invariants
@@ -599,7 +605,7 @@ export async function generateAiPlatformListing(env, itemData = {}) {
   if (baseline.shipping_profile) merged.shipping_profile = baseline.shipping_profile;
   if (normPlatform === 'facebook' && (flags.isCustomJersey || flags.isPickguardSignedGuitar || flags.isUnbrandedGuitar)) {
     merged.brand = null;
-  } else if (merged.brand != null && ['unbranded', 'unknown', 'n/a', 'na', 'none', 'no brand'].includes(String(merged.brand).trim().toLowerCase())) {
+  } else if (merged.brand != null && !cleanBrandValue(merged.brand)) {
     merged.brand = normPlatform === 'facebook' ? null : '';
   }
 
@@ -761,6 +767,14 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     }
   }
 
+  const titleTokenDiff = analyzeTitleTokenChanges(trimmedTitle, merged.title, {
+    cert_number: itemData.certNumber || itemData.cert_number || '',
+    authenticator: itemData.authenticator || '',
+    size: itemData.size || '',
+    inscription: itemData.inscription || ''
+  });
+  const modelOutputHash = hashAiOutput(aiJson);
+
   const validation = validatePlatformPayload(normPlatform, merged, itemData);
   merged.validation_passed = validation.passed;
 
@@ -772,7 +786,10 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     validation,
     html: merged.description_html || '',
     ignored_out_of_scope_fields: ignoredOutOfScope,
-    clamped_fields: clampedFields
+    clamped_fields: clampedFields,
+    semantic_warnings: semanticWarnings,
+    title_token_diff: titleTokenDiff,
+    model_output_hash: modelOutputHash
   };
 }
 
@@ -896,7 +913,10 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
       clamped_fields: [
         ...(Array.isArray(res.clamped_fields) ? res.clamped_fields : []),
         ...(Array.isArray(enforced.clamped_fields) ? enforced.clamped_fields : [])
-      ]
+      ],
+      semantic_warnings: Array.isArray(res.semantic_warnings) ? res.semantic_warnings : [],
+      title_token_diff: res.title_token_diff || null,
+      model_output_hash: res.model_output_hash || hashAiOutput(enforced.proposed)
     };
   }
 
@@ -981,11 +1001,25 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
   }
 
   const enforced = enforceAiScopeFields(scope, parsed, { itemData, platform: safePlatform });
+  let specsNotices = [];
+  if (scope === AI_SCOPE_IDS.LISTING_COPY && enforced.proposed.specs) {
+    const canonCheck = sanitizeSpecsWithCanonical(enforced.proposed.specs, {
+      cert_number: itemData.certNumber || itemData.cert_number || '',
+      team_or_band: itemData.teamOrBand || itemData.team_or_band || '',
+      athlete_person: itemData.athletePerson || itemData.athlete || itemData.athlete_person || '',
+      brand: cleanBrandValue(itemData.brand || ''),
+      item_condition: itemData.condition || itemData.item_condition || ''
+    });
+    enforced.proposed.specs = canonCheck.specs;
+    specsNotices = canonCheck.notices;
+  }
 
+  let titleTokenDiffs = null;
   // Deterministic backfill for title_suggestions so every channel shows 2-3 valid <=80 char options
   if (scope === AI_SCOPE_IDS.TITLE_SUGGESTIONS) {
     const channelTitles = enforced.proposed.channel_titles || {};
     const ebayVars = buildEbayTitleVariations(itemData, itemData).map(v => v.title).filter(Boolean);
+    titleTokenDiffs = {};
     for (const ch of SUPPORTED_PLATFORMS) {
       const existing = Array.isArray(channelTitles[ch]) ? [...channelTitles[ch]] : [];
       if (existing.length < 2) {
@@ -1002,6 +1036,15 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
         }
       }
       channelTitles[ch] = existing.slice(0, 3);
+      titleTokenDiffs[ch] = channelTitles[ch].map(cand => ({
+        title: cand,
+        ...analyzeTitleTokenChanges(trimmedTitle, cand, {
+          cert_number: itemData.certNumber || itemData.cert_number || '',
+          authenticator: itemData.authenticator || '',
+          size: itemData.size || '',
+          inscription: itemData.inscription || ''
+        })
+      }));
     }
     enforced.proposed.channel_titles = channelTitles;
   }
@@ -1013,7 +1056,10 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
     allowed_fields: enforced.allowed_fields,
     proposed: enforced.proposed,
     ignored_out_of_scope_fields: enforced.ignored_out_of_scope_fields,
-    clamped_fields: Array.isArray(enforced.clamped_fields) ? enforced.clamped_fields : []
+    clamped_fields: Array.isArray(enforced.clamped_fields) ? enforced.clamped_fields : [],
+    specs_notices: specsNotices,
+    ...(titleTokenDiffs ? { title_token_diffs: titleTokenDiffs } : {}),
+    model_output_hash: hashAiOutput(parsed)
   };
 }
 
@@ -1024,7 +1070,7 @@ const ALLOWED_VISION_MIME_TYPES = new Set([
   'image/webp',
   'image/gif'
 ]);
-const MAX_VISION_IMAGES = 3;
+const MAX_VISION_IMAGES = PHOTO_INTERPRETATION_CAP;
 const MAX_IMAGE_BASE64_CHARS = 4000000;
 
 function sanitizeVisionValue(val) {
@@ -1126,6 +1172,10 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
   const rawImageUrls = Array.isArray(payload?.imageUrls)
     ? payload.imageUrls.map(u => String(u || '').trim()).filter(Boolean)
     : [];
+  const totalAvailableImages = Math.max(
+    Number(payload?.totalAvailableImages) || 0,
+    rawImages.length + rawImageUrls.length
+  );
 
   if (rawImages.length === 0 && rawImageUrls.length === 0) {
     throw Object.assign(
@@ -1169,7 +1219,11 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     });
   }
 
-  for (const imgUrl of rawImageUrls) {
+  const prioritizedUrls = prioritizeGalleryPhotos(
+    rawImageUrls,
+    Math.max(0, MAX_VISION_IMAGES - validImages.length)
+  );
+  for (const imgUrl of prioritizedUrls.selected) {
     if (validImages.length >= MAX_VISION_IMAGES) break;
     if (!isSafeHttpsImageUrl(imgUrl)) continue;
     try {
@@ -1226,7 +1280,8 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
 
   const systemInstruction = [
     'You are an expert resale inventory appraiser and cataloging specialist for TechTrek Outpost.',
-    'Analyze the provided 1 to 3 item photographs carefully and extract accurate, grounded product details strictly from visual evidence.',
+    `Analyze ALL provided item photographs (up to ${MAX_VISION_IMAGES}) carefully and extract accurate, grounded product details strictly from visual evidence.`,
+    'Prioritize inspecting: auth sticker/COA close-ups, size tags, signature close-ups, front, and back views.',
     buildEbayFieldLimitsPromptBlock(),
     'Rules:',
     '1. Do NOT invent cert numbers, brands, sizes, or vehicle fitments unless clearly visible in the photos or existing seller hint.',
@@ -1297,7 +1352,11 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     '  "compatibility": "string (automotive Model: Years lines only, else empty)",',
     '  "included_in_sale": "string (what is pictured and included)",',
     '  "description": "string (clean 2 to 3 sentence buyer-facing summary)",',
-    '  "confidence_notes": "string (brief note on what labels/stickers were read clearly vs unclear)"',
+    '  "confidence_notes": "string (brief note on what labels/stickers were read clearly vs unclear)",',
+    '  "photo_types": ["tag per photo in order, e.g. front, back, auth_sticker, coa, size_tag, signature_closeup, detail"],',
+    '  "auth_photo_inspected": boolean,',
+    '  "field_confidence": { "cert_number": "high|medium|low", "team_or_band": "high|medium|low", "item_condition": "high|medium|low", "ink_color": "high|medium|low", "signature_location": "high|medium|low" },',
+    '  "photo_evidence": { "cert_number": "short note naming which photo number showed the value" }',
     '}'
   ].join('\n');
 
@@ -1346,22 +1405,71 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
   if (condClamp.clamped) {
     visionClampedFields.push({ field: 'condition_notes', original_length: condClamp.original_length, clamped_length: condClamp.clamped_length, limit: condClamp.limit });
   }
-  const specsClamp = clampEbayAspects(parsed.specs && typeof parsed.specs === 'object' ? parsed.specs : {}, { arrayValues: false });
+  const rawSpecsCheck = validateAspectSemantics(
+    parsed.specs && typeof parsed.specs === 'object' ? parsed.specs : {},
+    { category: rawCategory, sport_genre: parsed.sport_genre, item_name: rawTitle, item_type: parsed.item_type, brand: parsed.brand },
+    { team_or_band: parsed.team_or_band }
+  );
+  const specsClamp = clampEbayAspects(rawSpecsCheck.sanitizedAspects, { arrayValues: false });
   for (const cf of specsClamp.clamped_fields) visionClampedFields.push(cf);
+
+  const coverage = summarizePhotoCoverage({
+    totalAvailable: totalAvailableImages,
+    inspectedCount: validImages.length,
+    cap: MAX_VISION_IMAGES,
+    photoTypes: Array.isArray(parsed.photo_types) ? parsed.photo_types : [],
+    authPhotoInspected: typeof parsed.auth_photo_inspected === 'boolean' ? parsed.auth_photo_inspected : undefined
+  });
+
+  const certFillBlocked = !coverage.auth_photo_inspected && Boolean(parsed.cert_number);
+  const effectiveCert = coverage.auth_photo_inspected ? parsed.cert_number : '';
+  const fieldConfidence = (parsed.field_confidence && typeof parsed.field_confidence === 'object' && !Array.isArray(parsed.field_confidence))
+    ? parsed.field_confidence
+    : {};
+  const photoEvidence = (parsed.photo_evidence && typeof parsed.photo_evidence === 'object' && !Array.isArray(parsed.photo_evidence))
+    ? parsed.photo_evidence
+    : {};
+  const modelOutputHash = hashAiOutput(parsed);
 
   const extracted = normalizeExtractedItemPayload({
     ...parsed,
+    brand: cleanBrandValue(parsed.brand),
+    cert_number: effectiveCert,
     title: rawTitle,
     category: rawCategory,
     product_type: rawCategory,
     condition_notes: condClamp.value,
-    specs: Object.keys(specsClamp.aspects).length > 0 ? specsClamp.aspects : parsed.specs
+    specs: Object.keys(specsClamp.aspects).length > 0 ? specsClamp.aspects : {}
   });
+  extracted.coverage = coverage;
+  extracted.field_confidence = fieldConfidence;
+  extracted.photo_evidence = photoEvidence;
+  extracted.cert_fill_blocked = certFillBlocked;
+  extracted.model_output_hash = modelOutputHash;
+  extracted.semantic_warnings = rawSpecsCheck.warnings;
+
+  const conflictReport = (payload?.existingRecord && typeof payload.existingRecord === 'object')
+    ? evaluateExtractionConflicts({
+        record: payload.existingRecord,
+        extracted,
+        fieldConfidence,
+        authPhotoInspected: coverage.auth_photo_inspected,
+        certVerified: Boolean(payload.existingRecord.cert_verified || payload.certVerified),
+        photoEvidence
+      })
+    : null;
 
   return {
     success: true,
     extracted,
     images_analyzed: validImages.length,
+    coverage,
+    field_confidence: fieldConfidence,
+    photo_evidence: photoEvidence,
+    cert_fill_blocked: certFillBlocked,
+    semantic_warnings: rawSpecsCheck.warnings,
+    ...(conflictReport ? { conflicts: conflictReport.conflicts, blocked_fields: conflictReport.blockedFields } : {}),
+    model_output_hash: modelOutputHash,
     rules_version: '2026.2',
     clamped_fields: visionClampedFields
   };

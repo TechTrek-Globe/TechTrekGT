@@ -36,6 +36,8 @@ import {
   mergeAspectsWithDerived,
   resolveAspectFieldForName
 } from '../../utils/ebayAspects.js';
+import { cleanBrandValue } from '../../../src/utils/ebayTemplate.js';
+import { resolveSemanticAspectTarget } from '../../../src/utils/aiGuardrails.js';
 
 // --- Token Crypto (AES-GCM, re-exported from canonical outpost/functions/utils/tokenCrypto.js) ---
 import {
@@ -1014,7 +1016,21 @@ function buildInventoryAspects(listingData = {}, cleanSku = '') {
   }
   // Phase 3c: explicit category-driven aspects always override heuristic-derived values.
   const explicit = normalizeExplicitAspects(listingData.aspects || listingData.ebay_aspects || {});
-  return mergeAspectsWithDerived(derived, explicit);
+  const merged = mergeAspectsWithDerived(derived, explicit);
+  // SYNC-019 / AI-004: never re-emit placeholder Brand values from server-side aspects generation
+  const realItemBrand = cleanBrandValue(listingData.brand || '');
+  for (const key of Object.keys(merged)) {
+    if (key.trim().toLowerCase() === 'brand') {
+      const vals = (Array.isArray(merged[key]) ? merged[key] : [merged[key]])
+        .filter(v => Boolean(cleanBrandValue(v)));
+      if (vals.length === 0 && !realItemBrand) {
+        delete merged[key];
+      } else if (vals.length > 0) {
+        merged[key] = vals;
+      }
+    }
+  }
+  return merged;
 }
 
 /** Outpost-specific snapshot bag for live-pulled eBay aspect data. */
@@ -2338,15 +2354,29 @@ function resolveEbayObjectType(listingData = {}) {
 
 function buildEbayItemSpecificsList(listingData = {}, cleanSku = '') {
   const specificsList = [];
-  const brandVal = listingData.brand || 'Unbranded';
-  specificsList.push({ name: 'Brand', value: brandVal });
+  const brandVal = cleanBrandValue(listingData.brand);
+  if (brandVal) specificsList.push({ name: 'Brand', value: brandVal });
   if (cleanSku) specificsList.push({ name: 'MPN', value: cleanSku });
   if (listingData.productType) specificsList.push({ name: 'Type', value: listingData.productType });
   const objectType = resolveEbayObjectType(listingData);
   if (objectType) specificsList.push({ name: 'Object Type', value: objectType });
-  if (listingData.sport) specificsList.push({ name: 'Sport', value: listingData.sport });
+  if (listingData.sport) {
+    const sportTarget = resolveSemanticAspectTarget(
+      'sport_genre',
+      { category: listingData.productType, sport_genre: listingData.sport, item_name: listingData.title },
+      { team_or_band: listingData.team }
+    );
+    if (sportTarget.value) specificsList.push({ name: sportTarget.key, value: sportTarget.value });
+  }
   if (listingData.athlete) specificsList.push({ name: 'Player/Athlete', value: listingData.athlete });
-  if (listingData.team) specificsList.push({ name: 'Team', value: listingData.team });
+  if (listingData.team) {
+    const teamTarget = resolveSemanticAspectTarget(
+      'team_or_band',
+      { category: listingData.productType, sport_genre: listingData.sport, item_name: listingData.title },
+      { team_or_band: listingData.team }
+    );
+    if (teamTarget.value) specificsList.push({ name: teamTarget.key, value: teamTarget.value });
+  }
   if (listingData.size) specificsList.push({ name: 'Size', value: listingData.size });
   if (listingData.authenticator) {
     specificsList.push({ name: 'Autograph Authentication', value: listingData.authenticator });

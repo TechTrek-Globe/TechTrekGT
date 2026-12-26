@@ -21,12 +21,15 @@ import { ALLOWED_ITEM_WRITE_KEYS } from './index.js';
 import { SYNC_OPERATIONS, createPreviewToken, verifyPreviewToken, sha256Hex } from '../../utils/syncModel.js';
 import { resolveActor, createOperationId, buildAuditStatement, writeSyncAuditSafe, diffSnapshotsForAudit, extractIdempotencyKey } from '../../utils/syncAudit.js';
 import { buildLocalDiff } from '../../utils/syncPreview.js';
+import { validateSpecsAgainstCanonical } from '../../../src/utils/aiGuardrails.js';
+import { cleanBrandValue } from '../../../src/utils/ebayTemplate.js';
 
 export { CLIENT_SETTABLE_ATTR_KEYS };
 
 const ALLOWED_ITEM_PUT_KEYS = new Set([
   ...ALLOWED_ITEM_WRITE_KEYS,
-  'dry_run'
+  'dry_run',
+  'ai_apply_audit'
 ]);
 
 // ============================================================
@@ -835,6 +838,27 @@ export async function onRequestPut(context) {
       }
     }
 
+    // AI-004: block saving free-text specs that conflict with canonical cert/team/player/brand/condition
+    if (body.specs !== undefined || (body.attributes && typeof body.attributes === 'object' && body.attributes.specs !== undefined)) {
+      const specsVal = nextAttrs.specs;
+      if (specsVal) {
+        const specsCheck = validateSpecsAgainstCanonical(specsVal, {
+          cert_number: updated.cert_number || '',
+          team_or_band: nextAttrs.team_or_band || updated.team_or_band || '',
+          athlete_person: updated.athlete_person || '',
+          brand: cleanBrandValue(nextAttrs.brand || updated.brand || ''),
+          item_condition: updated.item_condition || ''
+        });
+        if (!specsCheck.ok) {
+          return err(
+            `Specs conflict with canonical record fields: ${specsCheck.conflicts.map(c => c.message).join(' ')}`,
+            400,
+            { code: 'SPECS_CANONICAL_CONFLICT', conflicts: specsCheck.conflicts }
+          );
+        }
+      }
+    }
+
     // Status transition safeguard preview: dry_run shows exact changes + sale record side effect
     const wasSoldPreview = item.status === 'Sold';
     const isSoldPreview = updated.status === 'Sold';
@@ -1132,6 +1156,9 @@ export async function onRequestPut(context) {
           ? (saleEffect.action === 'create_sale'
             ? 'Sale creation cannot be undone automatically.'
             : `Sale deletion (${saleEffect.sale_id}) cannot be undone automatically.`)
+          : null,
+        notes: (body.ai_apply_audit && typeof body.ai_apply_audit === 'object')
+          ? `AI apply: ${JSON.stringify(body.ai_apply_audit)}`
           : null
       });
     }

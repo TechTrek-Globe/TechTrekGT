@@ -1,4 +1,5 @@
 import { normalizeAspectKeyAlias } from '../../functions/utils/syncSnapshot.js';
+import { cleanBrandValue } from './ebayTemplate.js';
 
 /**
  * Pure helpers for the category-driven eBay Item Specifics (aspects) block in the
@@ -471,7 +472,10 @@ export function buildPushAspectsPatch(storedAspects = {}, formAspects = {}, touc
   const upsert = (rawName, rawVal) => {
     const name = String(rawName || '').trim();
     if (!name) return;
-    const vals = normalizeVals(rawVal);
+    let vals = normalizeVals(rawVal);
+    if (name.toLowerCase() === 'brand') {
+      vals = vals.filter(v => Boolean(cleanBrandValue(v)));
+    }
     if (vals.length === 0) return;
     const alias = normalizeAspectKeyAlias(name) || name.toLowerCase();
     const existingKey = keyByAlias.get(alias);

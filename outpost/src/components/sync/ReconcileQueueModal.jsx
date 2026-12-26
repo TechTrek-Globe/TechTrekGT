@@ -182,7 +182,14 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied, initialRunI
     setApplyingBatch(true);
     setError('');
     const outcomes = [];
+    const pullRowsById = new Map((groups.pull_available || []).map(r => [r.item_id, r]));
     for (const itemId of checkedIds) {
+      const rowMeta = pullRowsById.get(itemId);
+      const clsWarnings = rowMeta?.field_summary?.classification?.warnings || [];
+      if (Array.isArray(clsWarnings) && clsWarnings.length > 0) {
+        outcomes.push(`${itemId}: SKIPPED (has warning(s) requiring review)`);
+        continue;
+      }
       try {
         await updateReconcileItemStatus({ run_id: run.id, item_id: itemId, apply_status: 'applying' }).catch(() => {});
         const preview = await previewEbaySync({ item_id: itemId, direction: 'pull' });
@@ -406,6 +413,10 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied, initialRunI
                       const pushFields = fs?.push_fields || [];
                       const conflictFields = fs?.conflict_fields || [];
                       const reorderedFields = fs?.reordered_only_fields || [];
+                      const cls = fs?.classification || null;
+                      const safeAdditions = Array.isArray(cls?.safe_additions) ? cls.safe_additions : [];
+                      const placeholderRemovals = Array.isArray(cls?.placeholder_removals) ? cls.placeholder_removals : [];
+                      const clsWarnings = Array.isArray(cls?.warnings) ? cls.warnings : [];
                       const isBaselineMissing = meta.key === 'baseline_missing';
                       const canDismiss = !isBaselineMissing && (pullFields.length > 0 || pushFields.length > 0 || conflictFields.length > 0);
 
@@ -456,6 +467,21 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied, initialRunI
                                   {reorderedFields.length > 0 && (
                                     <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-800 text-slate-200 border border-slate-600">
                                       Reordered: {reorderedFields.join(', ')}
+                                    </span>
+                                  )}
+                                  {safeAdditions.length > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-500/15 text-emerald-200 border border-emerald-500/35">
+                                      Safe: {safeAdditions.length}
+                                    </span>
+                                  )}
+                                  {placeholderRemovals.length > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-500/15 text-sky-200 border border-sky-500/35">
+                                      Placeholder removals: {placeholderRemovals.join(', ')}
+                                    </span>
+                                  )}
+                                  {clsWarnings.length > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-200 border border-amber-500/40">
+                                      Warnings: {clsWarnings.length} (review required)
                                     </span>
                                   )}
                                 </div>

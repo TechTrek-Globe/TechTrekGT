@@ -21,6 +21,8 @@ import {
 } from '../../utils/syncSnapshot.js';
 import { runAttentionDetection } from '../../utils/attentionEngine.js';
 import { toIsoUtc, parseUtcDate } from '../../../src/utils/dateFormat.js';
+import { validateAspectSemantics } from '../../../src/utils/aiGuardrails.js';
+import { cleanBrandValue } from '../../../src/utils/ebayTemplate.js';
 
 /**
  * Computes an exact, reconciled breakdown of Listed items, Reconcile-eligible items,
@@ -489,9 +491,34 @@ export async function executeReconcileInventory(env, userId, options = {}) {
                 }
               }
 
+              // AI-004: classify aspects semantics & placeholder Brand drift for Reconcile queue safety
+              const semanticCheck = validateAspectSemantics(ebayState.aspects || {}, item, attrsParsed.value || {});
+              const itemBrandClean = cleanBrandValue(item?.brand ?? attrsParsed.value?.brand ?? '');
+              const placeholderRemovals = !itemBrandClean ? semanticCheck.placeholderBrands : [];
+              const reviewWarnings = semanticCheck.warnings.filter(w => w.severity === 'warning');
+              const safeAdditions = Array.isArray(fieldSummary?.pull_fields)
+                ? fieldSummary.pull_fields.filter(f => f !== 'aspects' || reviewWarnings.length === 0)
+                : [];
+              if (fieldSummary) {
+                fieldSummary.classification = {
+                  safe_additions: safeAdditions,
+                  placeholder_removals: placeholderRemovals,
+                  warnings: reviewWarnings
+                };
+              }
+              if (reviewWarnings.length > 0 && outcome === 'pull_available') {
+                // Keep polluted entertainment/sport items flagged as conflict/review rather than safe bulk pull
+                outcome = 'conflict';
+              }
+
               diffPayload = {
                 ...preview,
                 outcome,
+                warnings: [
+                  ...(Array.isArray(preview.warnings) ? preview.warnings : []),
+                  ...semanticCheck.warnings
+                ],
+                classification: fieldSummary?.classification || { safe_additions: [], placeholder_removals: [], warnings: [] },
                 three_way_fields: threeWay.fields,
                 field_summary: fieldSummary,
                 has_converged_fields: threeWay.has_converged_fields,

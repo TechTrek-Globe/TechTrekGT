@@ -106,6 +106,9 @@ export function buildOutpostFieldUpdateStatements(db, userId, item, attrsParsed,
     } else if (field === 'description') {
       nextAttrs.ebay_description = val ?? null;
       attrsChanged = true;
+    } else if (field === 'condition_description') {
+      columnUpdates.push('condition_notes = ?');
+      columnBinds.push(val != null && String(val).trim() !== '' ? String(val).trim() : null);
     } else if (field === 'aspects') {
       nextAttrs.ebay_aspects = val ?? null;
       attrsChanged = true;

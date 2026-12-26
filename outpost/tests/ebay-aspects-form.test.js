@@ -114,7 +114,7 @@ describe('Frontend eBay aspect form helpers', () => {
     assert.equal(resolveAspectValueFromItem('Card Number', state), '150');
     assert.equal(resolveAspectValueFromItem('Parallel/Variety', state), '12/99');
     assert.equal(resolveAspectValueFromItem('Inscription', state), 'To Sam');
-    assert.equal(resolveAspectValueFromItem('Brand', { ...state, isCustomJersey: true }), 'Unbranded');
+    assert.equal(resolveAspectValueFromItem('Brand', { ...state, isCustomJersey: true }), '');
     assert.equal(resolveAspectFieldForName('Season'), 'card_year');
     assert.ok(ASPECT_TO_ITEM_FIELD.length >= 13);
   });

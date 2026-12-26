@@ -53,6 +53,7 @@ export function EditTabFinancials({
   onBundleUpdated,
   onOpenCopyModal,
   descriptionSync = null,
+  conditionDescriptionSync = null,
   aspectsSync = null,
   onReviewPush = null,
   activeFixGuide = null,
@@ -750,6 +751,22 @@ export function EditTabFinancials({
                         {aspectsSync?.status === 'differs'
                           ? 'Differs from eBay'
                           : aspectsSync?.status === 'in_sync'
+                            ? 'Matches eBay'
+                            : 'Not yet compared'}
+                      </strong>
+                    </span>
+                    <span className="text-slate-300">
+                      Condition Description:{' '}
+                      <strong className={
+                        conditionDescriptionSync?.status === 'differs'
+                          ? 'text-amber-300'
+                          : conditionDescriptionSync?.status === 'in_sync'
+                            ? 'text-emerald-300'
+                            : 'text-slate-400'
+                      }>
+                        {conditionDescriptionSync?.status === 'differs'
+                          ? 'Differs from eBay'
+                          : conditionDescriptionSync?.status === 'in_sync'
                             ? 'Matches eBay'
                             : 'Not yet compared'}
                       </strong>

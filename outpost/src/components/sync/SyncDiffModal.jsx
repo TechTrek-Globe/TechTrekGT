@@ -410,7 +410,7 @@ export function SyncDiffModal({
                   <div className="space-y-2.5">
                     {changedFields.map(f => {
                       const checked = selectedFields.includes(f.field);
-                      const canDismissField = Boolean(reconcileRunId) && ['title', 'description', 'aspects', 'category_id', 'condition', 'current_list_price', 'quantity', 'image_urls', 'listing_status', 'cert_number', 'authenticator'].includes(f.field);
+                      const canDismissField = Boolean(reconcileRunId) && ['title', 'description', 'condition_description', 'aspects', 'category_id', 'condition', 'current_list_price', 'quantity', 'image_urls', 'listing_status', 'cert_number', 'authenticator'].includes(f.field);
                       return (
                         <div
                           key={f.field}

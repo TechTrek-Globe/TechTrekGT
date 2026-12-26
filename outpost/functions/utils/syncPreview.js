@@ -53,6 +53,7 @@ import { resolveOutpostComparableAspects } from './ebayAspects.js';
 
 export const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'format', 'status', 'listing'];
 export const INVENTORY_DESCRIPTION_MAX_CHARS = 4000;
+export const CONDITION_DESCRIPTION_MAX_CHARS = 1000;
 const MAX_ASPECT_VALUES_PER_NAME = 10;
 
 export const PULL_ALLOWED_DIRECT_FIELDS = new Set([
@@ -65,6 +66,7 @@ export const PULL_ALLOWED_DIRECT_FIELDS = new Set([
   'boost_pct',
   'title',
   'description',
+  'condition_description',
   'aspects',
   'category_id',
   'condition',
@@ -169,6 +171,9 @@ export function normalizePatchForHash(patch = {}) {
   if (src.description !== undefined) {
     out.description = String(src.description);
   }
+  if (src.condition_description !== undefined) {
+    out.condition_description = String(src.condition_description).trim();
+  }
   if (Array.isArray(src.description_replace)) {
     out.description_replace = src.description_replace.map(p => ({
       find: String(p.find),
@@ -243,6 +248,17 @@ export function extractPushPatchFromBody(body = {}) {
       }
     }
     patch.description = firstDesc;
+  }
+
+  // condition_description / ebay_condition_description
+  if (patchSource.condition_description !== undefined || patchSource.ebay_condition_description !== undefined) {
+    const rawCondDesc = patchSource.condition_description !== undefined
+      ? patchSource.condition_description
+      : patchSource.ebay_condition_description;
+    if (rawCondDesc !== null && typeof rawCondDesc !== 'string') {
+      return { ok: false, error: 'condition_description must be a string' };
+    }
+    patch.condition_description = rawCondDesc == null ? '' : rawCondDesc.trim();
   }
 
   // description_replace
@@ -329,6 +345,9 @@ export function resolveCanonicalPushPatch({ selectedFields = null, explicitPatch
     } else if (field === 'description') {
       const d = outpostState.description != null ? String(outpostState.description) : '';
       if (d.trim().length > 0) out.description = d;
+    } else if (field === 'condition_description') {
+      const cd = outpostState.condition_description != null ? String(outpostState.condition_description).trim() : '';
+      if (cd.length > 0) out.condition_description = cd;
     } else if (field === 'aspects') {
       const asp = sanitizeImplicitAspectsPatch(outpostState.aspects);
       if (asp) out.aspects = asp;
@@ -458,6 +477,7 @@ export function buildOutpostComparableState(item, attrs = {}) {
     // (seeded from live eBay title at baseline establishment). Unlisted items fall back to item_name.
     title: String(attrs.ebay_title || '').trim() || (item.ebay_listing_id ? '' : String(item.item_name || '').trim()),
     description: attrs.ebay_description != null ? String(attrs.ebay_description) : '',
+    condition_description: String(item.condition_notes || attrs.condition_subheader || '').trim(),
     aspects,
     category_id: String(attrs.category_id || '').trim() || null,
     condition: String(item.item_condition || attrs.condition || '').trim() || null,
@@ -568,6 +588,7 @@ export function buildEbayComparableState(liveInventory, liveOffer, fallbackListi
   return {
     title: String(product.title || fallbackListing?.title || '').trim(),
     description: String(liveOffer?.listingDescription || product.description || ''),
+    condition_description: String(liveInventory?.conditionDescription || '').trim(),
     aspects,
     category_id: String(liveOffer?.categoryId || fallbackListing?.category_id || '').trim() || null,
     condition: String((liveInventory ? liveInventory.condition : fallbackListing?.condition) || '').trim() || null,
@@ -666,6 +687,7 @@ export async function computeSideHashes(outpostState, ebayState) {
   const outpostComparable = {
     title: outpostState.title,
     description: String(outpostState.description ?? ''),
+    condition_description: String(outpostState.condition_description ?? ''),
     aspects: normalizeAspectsMapForHash(outpostState.aspects),
     category_id: outpostState.category_id,
     condition: outpostState.condition,
@@ -691,6 +713,7 @@ export async function computeSideHashes(outpostState, ebayState) {
   const ebayComparable = {
     title: ebayState.title,
     description: String(ebayState.description ?? ''),
+    condition_description: String(ebayState.condition_description ?? ''),
     aspects: normalizeAspectsMapForHash(ebayState.aspects),
     category_id: ebayState.category_id,
     condition: ebayState.condition,
@@ -739,6 +762,7 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     'ebay_promoted_rate',
     'title',
     'description',
+    'condition_description',
     'aspects',
     'category_id',
     'condition',
@@ -992,6 +1016,9 @@ export async function buildPushPreview({
   const implicitDescription = isImplicitCompare && String(outpostState.description || '').trim().length > 0
     ? String(outpostState.description)
     : undefined;
+  const implicitConditionDescription = isImplicitCompare && String(outpostState.condition_description || '').trim().length > 0
+    ? String(outpostState.condition_description).trim()
+    : undefined;
   const implicitAspects = (isImplicitCompare || includeStoredAspectsWhenOmitted)
     ? sanitizeImplicitAspectsPatch(outpostState.aspects)
     : null;
@@ -1008,6 +1035,7 @@ export async function buildPushPreview({
   const hasTitle = patch.title !== undefined || (implicitTitle !== undefined && snapshotValuesDiffer('title', implicitTitle, ebayState.title));
   const hasDescription = patch.description !== undefined || (implicitDescription !== undefined && snapshotValuesDiffer('description', implicitDescription, ebayState.description));
   const hasDescriptionReplace = patch.description_replace !== undefined;
+  const hasConditionDescription = patch.condition_description !== undefined || (implicitConditionDescription !== undefined && snapshotValuesDiffer('condition_description', implicitConditionDescription, ebayState.condition_description));
   const hasAspects = patch.aspects !== undefined || Boolean(implicitAspects);
   const hasPrice = patch.current_list_price !== undefined || patch.price !== undefined || (implicitPrice !== undefined && snapshotValuesDiffer('current_list_price', implicitPrice, ebayState.current_list_price));
   const hasQuantity = patch.quantity !== undefined || (implicitQty !== undefined && snapshotValuesDiffer('quantity', implicitQty, ebayState.quantity));
@@ -1122,6 +1150,52 @@ export async function buildPushPreview({
     });
     if (isImplicitCompare && !descriptionChanged) descField.changed = false;
     fields.push(descField);
+  }
+
+  // Condition Description (buyer-facing, capped at 1000 chars for eBay Inventory API)
+  const liveConditionDescription = String(ebayState.condition_description || '').trim();
+  const rawCondDescNext = hasConditionDescription
+    ? String(patch.condition_description !== undefined ? patch.condition_description : implicitConditionDescription).trim()
+    : liveConditionDescription;
+  const conditionDescriptionTruncated = hasConditionDescription && rawCondDescNext.length > CONDITION_DESCRIPTION_MAX_CHARS;
+  const nextConditionDescription = conditionDescriptionTruncated
+    ? rawCondDescNext.slice(0, CONDITION_DESCRIPTION_MAX_CHARS)
+    : rawCondDescNext;
+  const conditionDescriptionChanged = hasConditionDescription &&
+    snapshotValuesDiffer('condition_description', nextConditionDescription, liveConditionDescription);
+  if (conditionDescriptionTruncated) {
+    warnings.push({
+      code: 'CONDITION_DESCRIPTION_TRUNCATED',
+      message: `Condition Description exceeds eBay's ${CONDITION_DESCRIPTION_MAX_CHARS}-character limit (${rawCondDescNext.length} chars) and will be capped at ${CONDITION_DESCRIPTION_MAX_CHARS} chars on push.`
+    });
+  }
+  const liveCondUpper = String(ebayState.condition || '').toUpperCase();
+  if (conditionDescriptionChanged && nextConditionDescription && liveCondUpper === 'NEW') {
+    warnings.push({
+      code: 'CONDITION_DESCRIPTION_NEW_IGNORED',
+      message: 'eBay does not allow Condition Description on items listed as NEW; eBay may ignore this field.'
+    });
+  }
+  const condDescRawDiffers = snapshotValuesDiffer('condition_description', outpostState.condition_description, liveConditionDescription);
+  if (hasConditionDescription || condDescRawDiffers) {
+    const condDescField = makeDiffField({
+      field: 'condition_description',
+      outpost_value: hasConditionDescription ? nextConditionDescription : outpostState.condition_description,
+      ebay_value: liveConditionDescription,
+      proposed_value: conditionDescriptionChanged ? nextConditionDescription : liveConditionDescription,
+      winning_side: conditionDescriptionChanged ? 'outpost' : 'none',
+      direction: 'push',
+      default_selected: conditionDescriptionChanged && (!explicitSelectedSet || explicitSelectedSet.has('condition_description')),
+      meta: {
+        from_length: liveConditionDescription.length,
+        to_length: nextConditionDescription.length,
+        raw_length: rawCondDescNext.length,
+        truncated: conditionDescriptionTruncated,
+        max_length: CONDITION_DESCRIPTION_MAX_CHARS
+      }
+    });
+    if (isImplicitCompare && !conditionDescriptionChanged) condDescField.changed = false;
+    fields.push(condDescField);
   }
 
   // Aspects
@@ -1421,6 +1495,14 @@ export async function executePushWrite({
     : {};
 
   const titleChanged = canonSelectedFields.includes('title') && patch.title !== undefined && String(patch.title).trim() !== liveTitle;
+  const liveConditionDescription = String(liveInventory?.conditionDescription || '').trim();
+  const rawNextCondDesc = patch.condition_description !== undefined ? String(patch.condition_description).trim() : liveConditionDescription;
+  const nextConditionDescription = rawNextCondDesc.length > CONDITION_DESCRIPTION_MAX_CHARS
+    ? rawNextCondDesc.slice(0, CONDITION_DESCRIPTION_MAX_CHARS)
+    : rawNextCondDesc;
+  const conditionDescriptionChanged = canonSelectedFields.includes('condition_description') &&
+    patch.condition_description !== undefined &&
+    snapshotValuesDiffer('condition_description', nextConditionDescription, liveConditionDescription);
   let nextDescription = liveDescription;
   if (canonSelectedFields.includes('description')) {
     if (patch.description !== undefined) {
@@ -1463,6 +1545,7 @@ export async function executePushWrite({
   const changes = [];
   if (titleChanged) changes.push({ field: 'title', before: liveTitle, after: String(patch.title).trim() });
   if (descriptionChanged) changes.push({ field: 'description', before: liveDescription, after: nextDescription });
+  if (conditionDescriptionChanged) changes.push({ field: 'condition_description', before: liveConditionDescription, after: nextConditionDescription });
   if (aspectsChanged) {
     // Store only changed aspect keys so undo checks and restores individual keys cleanly
     const aspectBefore = {};
@@ -1564,7 +1647,7 @@ export async function executePushWrite({
   });
 
   // 2. Build selective Inventory + Offer payloads (never call publishOffer!)
-  const needInventoryWrite = titleChanged || (descriptionChanged && !inventoryDescriptionSkipped) || aspectsChanged || qtyChanged || photosChanged || descriptionChanged;
+  const needInventoryWrite = titleChanged || conditionDescriptionChanged || (descriptionChanged && !inventoryDescriptionSkipped) || aspectsChanged || qtyChanged || photosChanged || descriptionChanged;
   const needOfferWrite = descriptionChanged || priceChanged || qtyChanged;
 
   const mergedProduct = { ...(liveInventory.product || {}) };
@@ -1578,6 +1661,10 @@ export async function executePushWrite({
 
   const inventoryPayload = { ...liveInventory, product: mergedProduct };
   delete inventoryPayload.sku;
+  if (conditionDescriptionChanged) {
+    if (nextConditionDescription) inventoryPayload.conditionDescription = nextConditionDescription;
+    else delete inventoryPayload.conditionDescription;
+  }
   if (qtyChanged) {
     inventoryPayload.availability = {
       ...(liveInventory.availability || {}),
@@ -1771,6 +1858,13 @@ export async function executePushWrite({
     nextAttrs.ebay_description = nextDescription;
     attrsDirty = true;
   }
+  if (conditionDescriptionChanged) {
+    statements.push(
+      env.DB.prepare(
+        "UPDATE auction_items SET condition_notes = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?"
+      ).bind(nextConditionDescription || null, item.id, userId)
+    );
+  }
   if (photosChanged) {
     nextAttrs.image_urls = pushedUrls;
     if (pushedUrls[0]) nextAttrs.ebay_image_url = pushedUrls[0];
@@ -1828,6 +1922,7 @@ export async function executePushWrite({
     const postItem = {
       ...item,
       listing_status: listingStatusValue || item.listing_status,
+      condition_notes: conditionDescriptionChanged ? (nextConditionDescription || null) : item.condition_notes,
       current_list_price: priceChanged ? Number(patch.current_list_price) : item.current_list_price,
       quantity: qtyChanged ? Number(patch.quantity) : item.quantity,
       image_url: photosChanged ? (pushedUrls[0] || null) : item.image_url,
@@ -1841,7 +1936,7 @@ export async function executePushWrite({
     const baselineUpdates = changes.map(ch => {
       const fallbackVal = ch.field === 'aspects' ? mergedAspects : ch.after;
       let ebayVal = fallbackVal;
-      if (['title', 'aspects', 'image_urls'].includes(ch.field) && readBackInvOk) {
+      if (['title', 'aspects', 'image_urls', 'condition_description'].includes(ch.field) && readBackInvOk) {
         ebayVal = readBackEbayState[ch.field];
       } else if (ch.field === 'description' && (readBackOfferOk || (!inventoryDescriptionSkipped && readBackInvOk))) {
         ebayVal = readBackEbayState.description;

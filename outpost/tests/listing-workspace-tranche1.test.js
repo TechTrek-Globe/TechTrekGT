@@ -2,13 +2,16 @@ import { describe, it, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { createServer } from 'vite';
-import React from 'react';
-import { renderToString } from 'react-dom/server';
+import react from '@vitejs/plugin-react';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const outpostRoot = path.resolve(__dirname, '..');
+const outpostRoot = fs.realpathSync.native(path.resolve(__dirname, '..'));
+const requireFromOutpost = createRequire(path.join(outpostRoot, 'package.json'));
+const React = requireFromOutpost('react');
+const { renderToString } = requireFromOutpost('react-dom/server');
 
 function readOutpostFile(relPath) {
   return fs.readFileSync(path.join(outpostRoot, relPath), 'utf8');
@@ -55,8 +58,13 @@ describe('Tranche 1: Listing Workspace entry and labeling consolidation', () => 
   it('renders identical Listing Workspace header and Back to Item Details across entry points', async () => {
     const vite = await createServer({
       root: outpostRoot,
+      configFile: false,
+      plugins: [react()],
       logLevel: 'error',
-      server: { middlewareMode: true }
+      server: { middlewareMode: true, hmr: false },
+      resolve: { dedupe: ['react', 'react-dom'] },
+      ssr: { external: ['react', 'react-dom', 'react-dom/server', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react'] },
+      optimizeDeps: { noDiscovery: true, include: [] }
     });
     try {
       const {
@@ -133,8 +141,13 @@ describe('Tranche 1: Listing Workspace entry and labeling consolidation', () => 
   it('resets view state to INITIAL_WORKSPACE_STATE on close and reopen of the same item', async () => {
     const vite = await createServer({
       root: outpostRoot,
+      configFile: false,
+      plugins: [react()],
       logLevel: 'error',
-      server: { middlewareMode: true }
+      server: { middlewareMode: true, hmr: false },
+      resolve: { dedupe: ['react', 'react-dom'] },
+      ssr: { external: ['react', 'react-dom', 'react-dom/server', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react'] },
+      optimizeDeps: { noDiscovery: true, include: [] }
     });
     try {
       const {

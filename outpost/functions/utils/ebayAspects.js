@@ -77,9 +77,12 @@ export function getStructuredAspectFieldValue(field, item = {}, attrs = {}) {
       return pick(safeAttrs.size, safeItem.size);
     case 'color':
       return pick(safeAttrs.color, safeAttrs.colorway, safeAttrs.instrument_finish);
-    case 'brand':
-      if (safeAttrs.is_custom_jersey || safeAttrs.is_pickguard_guitar) return 'Unbranded';
-      return pick(safeItem.brand, safeAttrs.brand);
+    case 'brand': {
+      if (safeAttrs.is_custom_jersey || safeAttrs.is_pickguard_guitar) return '';
+      const rawBrand = pick(safeItem.brand, safeAttrs.brand);
+      if (!rawBrand || ['unbranded', 'unknown', 'n/a', 'na', 'none', 'no brand'].includes(rawBrand.toLowerCase())) return '';
+      return rawBrand;
+    }
     case 'jersey_number':
       return pick(safeAttrs.jersey_number);
     case 'card_set':

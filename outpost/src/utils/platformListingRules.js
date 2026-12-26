@@ -5,7 +5,7 @@
  */
 
 import { getCertVerificationUrl } from './certLookup.js';
-import { generateEbayListingHtml, wrapEbayFullTemplate, stripInternalTrackingNotes, escapeHtml, sanitizeListingHtml } from './ebayTemplate.js';
+import { generateEbayListingHtml, wrapEbayFullTemplate, stripInternalTrackingNotes, escapeHtml, sanitizeListingHtml, cleanBrandValue } from './ebayTemplate.js';
 import { resolveDefaultItemCondition } from './itemCategories.js';
 
 export const SUPPORTED_PLATFORMS = Object.freeze([
@@ -1432,18 +1432,12 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
   const certUrl = (authEval.isCertified && certNumber)
     ? getCertVerificationUrl(authEval.authenticator, certNumber)
     : null;
-  const rawBrand = String(options.brand || itemData.brand || '').trim();
+  const rawBrand = cleanBrandValue(options.brand || itemData.brand || '');
 
-  // Brand attribution per platform guardrails
+  // Brand attribution per platform guardrails (omit unknown/placeholder brand values)
   let resolvedBrand = rawBrand;
   if (flags.isCustomJersey || flags.isPickguardSignedGuitar || flags.isUnbrandedGuitar) {
-    if (normPlatform === 'facebook') {
-      resolvedBrand = null;
-    } else if (normPlatform === 'mercari') {
-      resolvedBrand = 'No Brand';
-    } else {
-      resolvedBrand = 'Unbranded';
-    }
+    resolvedBrand = normPlatform === 'facebook' ? null : '';
   } else if (normPlatform === 'facebook' && !rawBrand) {
     resolvedBrand = null;
   }
@@ -1490,7 +1484,7 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
       title,
       title_char_count: titleUtf16Count,
       reverb_category: reverbCategory,
-      brand: resolvedBrand || 'Unbranded',
+      ...(resolvedBrand ? { brand: resolvedBrand } : {}),
       model,
       finish,
       condition,
@@ -1588,7 +1582,7 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
       title_char_count: titleUtf16Count,
       category_path: sportOrGenre ? `Collectibles > ${sportOrGenre}` : 'Collectibles > Autographs',
       condition,
-      brand: resolvedBrand || 'No Brand',
+      ...(resolvedBrand ? { brand: resolvedBrand } : {}),
       size,
       pricing_guidance: {
         suggested_list_price: pricing.suggested_list_price,
@@ -1718,8 +1712,8 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
   }
 
   const resolvedEbayBrand = (flags.isCustomJersey || flags.isPickguardSignedGuitar || flags.isUnbrandedGuitar)
-    ? 'Unbranded'
-    : (resolvedBrand || 'Unbranded');
+    ? ''
+    : cleanBrandValue(resolvedBrand);
   const resolvedModel = String(options.model || itemData.model || '').trim();
   const resolvedCondition = options.condition || itemData.item_condition || itemData.condition || resolveDefaultItemCondition(itemData) || 'Brand New / Excellent';
 
@@ -1771,7 +1765,7 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
         Product: options.productType || itemData.category || 'Collectible',
         Autograph_Authentication: authEval.authenticator || 'N/A',
         Authentication_Number: certNumber || 'N/A',
-        Brand: resolvedEbayBrand,
+        ...(resolvedEbayBrand ? { Brand: resolvedEbayBrand } : {}),
         Size: size,
         Additional_Keywords_Specifics: [
           flags.isCustomJersey ? 'Jersey Type: Custom' : null,
@@ -1779,7 +1773,7 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
         ].filter(Boolean)
       }
     : {
-        Brand: resolvedEbayBrand,
+        ...(resolvedEbayBrand ? { Brand: resolvedEbayBrand } : {}),
         ...(resolvedModel ? { Model: resolvedModel } : {}),
         Product: options.productType || itemData.category || 'General Merchandise',
         Condition: resolvedCondition,

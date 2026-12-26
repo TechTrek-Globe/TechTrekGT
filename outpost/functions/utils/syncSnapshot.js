@@ -19,6 +19,7 @@ import { resolveOutpostComparableAspects } from './ebayAspects.js';
 export const SNAPSHOT_FIELDS = Object.freeze([
   'title',
   'description',
+  'condition_description',
   'aspects',
   'category_id',
   'condition',
@@ -37,6 +38,7 @@ export const SNAPSHOT_FIELDS = Object.freeze([
 export const PUSHABLE_SNAPSHOT_FIELDS = new Set([
   'title',
   'description',
+  'condition_description',
   'aspects',
   'category_id',
   'condition',
@@ -54,6 +56,7 @@ export const PUSHABLE_SNAPSHOT_FIELDS = new Set([
 export const PUSH_SUPPORTED_SNAPSHOT_FIELDS = new Set([
   'title',
   'description',
+  'condition_description',
   'aspects',
   'current_list_price',
   'quantity',
@@ -102,6 +105,12 @@ export function normalizeDescriptionForSnapshot(raw) {
   s = s.replace(/>\s+/g, '>').replace(/\s+</g, '<');
   s = s.replace(/\s+/g, ' ').trim();
   return s;
+}
+
+/** Normalizes condition_description: collapse whitespace and trim (max 1000 chars enforced on push). */
+export function normalizeConditionDescriptionForSnapshot(raw) {
+  if (raw === null || raw === undefined) return '';
+  return String(raw).replace(/\r\n?/g, '\n').replace(/\s+/g, ' ').trim();
 }
 
 /** Normalizes title: trim and collapse internal whitespace. Emoji and punctuation COUNT. */
@@ -367,6 +376,8 @@ export function normalizeSnapshotFieldValue(field, value) {
       return normalizeTitleForSnapshot(value);
     case 'description':
       return normalizeDescriptionForSnapshot(value);
+    case 'condition_description':
+      return normalizeConditionDescriptionForSnapshot(value);
     case 'aspects':
       return normalizeAspectsForSnapshot(value);
     case 'category_id': {
@@ -453,6 +464,45 @@ export function computeDescriptionSyncStatus(item = {}, ebaySnapshot = null, bas
     status: inSync ? 'in_sync' : 'differs',
     outpost_length: outpostLen,
     ebay_length: ebayLen,
+    baseline_at: baselineAt
+  };
+}
+
+/**
+ * Computes read-only condition description sync state comparing Outpost condition_notes
+ * (falling back to attributes.condition_subheader) against the last-synced eBay baseline snapshot.
+ * Old baselines missing `condition_description` report status `'unknown'`.
+ */
+export function computeConditionDescriptionSyncStatus(item = {}, ebaySnapshot = null, baselineMeta = null) {
+  const attrs = safeParseJson(item?.attributes, {});
+  const outpostRaw = String(item?.condition_notes || attrs.condition_subheader || '').trim();
+  const hasEbayLink = Boolean(String(item?.ebay_listing_id || '').trim());
+  const hasSnapshot = Boolean(
+    ebaySnapshot &&
+    typeof ebaySnapshot === 'object' &&
+    Object.prototype.hasOwnProperty.call(ebaySnapshot, 'condition_description')
+  );
+  const ebayRaw = hasSnapshot && ebaySnapshot.condition_description != null
+    ? String(ebaySnapshot.condition_description)
+    : '';
+  const baselineAt = baselineMeta?.last_advanced_at || baselineMeta?.baseline_established_at || null;
+
+  if (!hasEbayLink || !hasSnapshot) {
+    return {
+      status: 'unknown',
+      outpost_length: outpostRaw.length,
+      ebay_length: hasSnapshot ? ebayRaw.length : null,
+      over_limit: outpostRaw.length > 1000,
+      baseline_at: baselineAt
+    };
+  }
+
+  const inSync = valuesEqualNormalized('condition_description', outpostRaw, ebayRaw);
+  return {
+    status: inSync ? 'in_sync' : 'differs',
+    outpost_length: outpostRaw.length,
+    ebay_length: ebayRaw.length,
+    over_limit: outpostRaw.length > 1000,
     baseline_at: baselineAt
   };
 }
@@ -619,6 +669,31 @@ export async function compareThreeWay(snapshotRow, item, outpostState, ebayState
   for (const field of SNAPSHOT_FIELDS) {
     const oHash = curOutpost.fieldHashes[field];
     const eHash = curEbay.fieldHashes[field];
+    // Old baseline tolerance: if a newly introduced field (like condition_description) is absent
+    // from an existing baseline row, treat it as unknown (no_changes) until the next baseline advance.
+    const obHasKey = Object.prototype.hasOwnProperty.call(obHashes, field) || Object.prototype.hasOwnProperty.call(obSnap, field);
+    const ebHasKey = Object.prototype.hasOwnProperty.call(ebHashes, field) || Object.prototype.hasOwnProperty.call(ebSnap, field);
+    if (field === 'condition_description' && (!obHasKey || !ebHasKey)) {
+      unchangedFields.push(field);
+      fields.push({
+        field,
+        outcome: 'no_changes',
+        outpost_moved: false,
+        ebay_moved: false,
+        converged: false,
+        pushable: PUSHABLE_SNAPSHOT_FIELDS.has(field),
+        outpost_hash: oHash,
+        outpost_baseline_hash: null,
+        ebay_hash: eHash,
+        ebay_baseline_hash: null,
+        outpost_baseline: null,
+        ebay_baseline: null,
+        outpost_value: outpostState?.[field] ?? null,
+        ebay_value: ebayState?.[field] ?? null,
+        baseline_unknown: true
+      });
+      continue;
+    }
     const obHash = obHashes[field] || await sha256Hex(getHashPayloadForField(field, normalizeSnapshotFieldValue(field, obSnap[field])));
     const ebHash = ebHashes[field] || await sha256Hex(getHashPayloadForField(field, normalizeSnapshotFieldValue(field, ebSnap[field])));
 

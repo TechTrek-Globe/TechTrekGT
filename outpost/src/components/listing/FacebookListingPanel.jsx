@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import {
   MapPin, Copy, Check, Tag, DollarSign, Truck, AlertTriangle,
-  CheckCircle2, X, RefreshCw, ExternalLink, Loader2, Trash2, Save
+  CheckCircle2, X, RefreshCw, ExternalLink, Loader2, Trash2, Save, Sparkles, RotateCcw
 } from 'lucide-react';
 import { computeUtf16Length } from '../../utils/platformListingRules';
 import { computeFacebookChannelMatrix } from '../../utils/facebookPricing';
@@ -57,7 +57,10 @@ export function FacebookListingPanel({
   copiedField,
   fbCopyNotice,
   onDismissCopyNotice,
-  onCopy
+  onCopy,
+  onOpenAiTitleSuggestions,
+  hasCustomTitle = false,
+  onResetCustomTitle
 }) {
   const pricing = curFacebook.pricingComparison || {};
   const tags = Array.isArray(curFacebook.tags) && curFacebook.tags.length > 0
@@ -575,14 +578,38 @@ export function FacebookListingPanel({
             <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
               Primary Marketplace Title ({computeUtf16Length(curFacebook.title || '')}/80 UTF-16)
             </label>
-            <button
-              type="button"
-              onClick={() => onCopy(curFacebook.title, 'fb_title', 'Copied Facebook Marketplace title.')}
-              className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold cursor-pointer"
-            >
-              {copiedField === 'fb_title' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedField === 'fb_title' ? 'Copied!' : 'Copy Title'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {onOpenAiTitleSuggestions && (
+                <button
+                  type="button"
+                  onClick={onOpenAiTitleSuggestions}
+                  className="text-[11px] text-amber-300 hover:text-amber-200 flex items-center gap-1 font-semibold bg-amber-500/15 hover:bg-amber-500/25 px-2 py-0.5 rounded border border-amber-500/30 cursor-pointer"
+                  title="Open Regenerate with AI (Title suggestions)"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>AI Title Ideas</span>
+                </button>
+              )}
+              {hasCustomTitle && onResetCustomTitle && (
+                <button
+                  type="button"
+                  onClick={onResetCustomTitle}
+                  className="text-[11px] text-slate-400 hover:text-slate-200 flex items-center gap-1 font-semibold cursor-pointer"
+                  title="Reset to default Facebook title"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onCopy(curFacebook.title, 'fb_title', 'Copied Facebook Marketplace title.')}
+                className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold cursor-pointer"
+              >
+                {copiedField === 'fb_title' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedField === 'fb_title' ? 'Copied!' : 'Copy Title'}</span>
+              </button>
+            </div>
           </div>
           <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs font-mono text-slate-200 select-all">
             {curFacebook.title}

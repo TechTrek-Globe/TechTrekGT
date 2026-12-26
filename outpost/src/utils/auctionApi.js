@@ -530,6 +530,14 @@ export const generateAiPlatformListingApi = (payload) =>
     body: JSON.stringify({ ...payload, mode: 'platform_listing' })
   });
 
+export const generateScopedAiListingApi = (payload) =>
+  apiFetch('/api/ai/generate-ebay-details', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    timeoutMs: 30000,
+    body: JSON.stringify({ ...payload, mode: 'scoped_regenerate' })
+  });
+
 export const syncAllPipelines = (options = {}) =>
   apiFetch('/api/v1/sync/all', {
     method: 'POST',

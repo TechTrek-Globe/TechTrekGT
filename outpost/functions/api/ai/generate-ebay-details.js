@@ -20,10 +20,17 @@ import {
   sanitizeNoEmDash,
   detectItemVariantFlags,
   buildPlatformPayload,
+  buildPlatformTitle,
   validatePlatformPayload,
   buildPlatformSystemPrompt,
   normalizeListingTitleTokens
 } from '../../../src/utils/platformListingRules.js';
+import { buildEbayTitleVariations } from '../../../src/utils/ebayTitleBuilder.js';
+import {
+  AI_SCOPE_IDS,
+  isValidAiScope,
+  enforceAiScopeFields
+} from '../../../src/utils/aiScopes.js';
 
 /**
  * Extracts plain text from Gemini API response structures.
@@ -520,17 +527,49 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     aiJson = {};
   }
 
-  // Build deterministic baseline payload and merge valid AI fields cleanly
+  // Build deterministic baseline payload and merge ONLY allowlisted AI fields
   const { payload: baseline } = buildPlatformPayload(normPlatform, itemData, itemData);
-  const merged = {
-    ...baseline,
-    ...(aiJson && typeof aiJson === 'object' ? aiJson : {})
-  };
+  const ALLOWED_PLATFORM_AI_KEYS = new Set([
+    'title',
+    'relist_title',
+    'description_html',
+    'insert_html',
+    'description_plain_text',
+    'hashtags',
+    'product_tags',
+    'item_specifics',
+    'brand',
+    'model',
+    'condition',
+    'listing_format_recommendation',
+    'recommended_photo_order',
+    'whatnot_category'
+  ]);
+  const ignoredOutOfScope = [];
+  const merged = { ...baseline };
+  if (aiJson && typeof aiJson === 'object' && !Array.isArray(aiJson)) {
+    for (const [k, v] of Object.entries(aiJson)) {
+      if (!ALLOWED_PLATFORM_AI_KEYS.has(k)) {
+        ignoredOutOfScope.push(k);
+        continue;
+      }
+      if (k === 'item_specifics') continue;
+      merged[k] = v;
+    }
+  }
   if (baseline.item_specifics || aiJson?.item_specifics) {
     merged.item_specifics = {
       ...(baseline.item_specifics || {}),
       ...(aiJson?.item_specifics && typeof aiJson.item_specifics === 'object' ? aiJson.item_specifics : {})
     };
+    for (const key of Object.keys(merged.item_specifics)) {
+      if (key.trim().toLowerCase() === 'brand') {
+        const val = String(merged.item_specifics[key] == null ? '' : merged.item_specifics[key]).trim().toLowerCase();
+        if (!val || ['unbranded', 'unknown', 'n/a', 'na', 'none', 'no brand'].includes(val)) {
+          delete merged.item_specifics[key];
+        }
+      }
+    }
   }
 
   // Enforce deterministic pricing, logistics, brand nulling, and sanitization invariants
@@ -539,6 +578,8 @@ export async function generateAiPlatformListing(env, itemData = {}) {
   if (baseline.shipping_profile) merged.shipping_profile = baseline.shipping_profile;
   if (normPlatform === 'facebook' && (flags.isCustomJersey || flags.isPickguardSignedGuitar || flags.isUnbrandedGuitar)) {
     merged.brand = null;
+  } else if (merged.brand != null && ['unbranded', 'unknown', 'n/a', 'na', 'none', 'no brand'].includes(String(merged.brand).trim().toLowerCase())) {
+    merged.brand = normPlatform === 'facebook' ? null : '';
   }
 
   merged.title = normalizeListingTitleTokens(
@@ -639,7 +680,239 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     rules_version: '2026.1',
     payload: merged,
     validation,
-    html: merged.description_html || ''
+    html: merged.description_html || '',
+    ignored_out_of_scope_fields: ignoredOutOfScope
+  };
+}
+
+function buildItemContextLines(itemData = {}) {
+  const cleanNotes = stripInternalTrackingNotes(String(itemData.notes || itemData.description || '').trim());
+  const flags = detectItemVariantFlags(itemData, itemData);
+
+  let specsText = '';
+  if (typeof itemData.specs === 'string') {
+    specsText = itemData.specs.trim();
+  } else if (Array.isArray(itemData.specs)) {
+    specsText = itemData.specs.map(s => (s?.label && s?.value ? `${s.label}: ${s.value}` : String(s))).join('\n');
+  } else if (itemData.specs && typeof itemData.specs === 'object') {
+    specsText = Object.entries(itemData.specs).map(([k, v]) => `${k}: ${v}`).join('\n');
+  }
+
+  let featuresText = '';
+  if (typeof itemData.features === 'string') {
+    featuresText = itemData.features.trim();
+  } else if (Array.isArray(itemData.features)) {
+    featuresText = itemData.features.map(f => String(f).trim()).filter(Boolean).join('\n');
+  }
+
+  const trimmedTitle = String(itemData.title || itemData.item_name || '').trim();
+  const bundleSummary = Array.isArray(itemData.bundleItems) && itemData.bundleItems.length > 0
+    ? itemData.bundleItems.map(b => b?.item_name || b).filter(Boolean).join('; ')
+    : '';
+
+  return [
+    `Item Title: ${trimmedTitle || 'Authentic Item'}`,
+    String(itemData.brand || '').trim() ? `Brand: ${String(itemData.brand).trim()}` : null,
+    String(itemData.model || '').trim() ? `Model: ${String(itemData.model).trim()}` : null,
+    String(itemData.productType || '').trim() ? `Product Type / Category: ${String(itemData.productType).trim()}` : null,
+    String(itemData.itemType || '').trim() ? `Item Profile: ${String(itemData.itemType).trim()}` : null,
+    String(itemData.athletePerson || itemData.athlete || '').trim() ? `Signer / Athlete / Artist: ${String(itemData.athletePerson || itemData.athlete).trim()}` : null,
+    String(itemData.teamOrBand || '').trim() ? `Team / Band / Franchise: ${String(itemData.teamOrBand).trim()}` : null,
+    String(itemData.inscription || '').trim() ? `Inscription: ${String(itemData.inscription).trim()}` : null,
+    String(itemData.authenticator || '').trim() ? `Authentication: ${String(itemData.authenticator).trim()}${String(itemData.certNumber || '').trim() ? ` (Cert #${String(itemData.certNumber).trim()})` : ''}` : null,
+    String(itemData.color || '').trim() ? `Color / Finish: ${String(itemData.color).trim()}` : null,
+    String(itemData.condition || '').trim() ? `Condition: ${String(itemData.condition).trim()}` : null,
+    (String(itemData.conditionHeader || '').trim() || String(itemData.conditionSubheader || '').trim())
+      ? `Condition Notes: ${[String(itemData.conditionHeader || '').trim(), String(itemData.conditionSubheader || '').trim()].filter(Boolean).join(' : ')}`
+      : null,
+    String(itemData.size || '').trim() ? `Size: ${String(itemData.size).trim()}` : null,
+    String(itemData.framingStatus || '').trim() ? `Display / Framing: ${String(itemData.framingStatus).trim()}${String(itemData.frameDimensions || '').trim() ? ` (${String(itemData.frameDimensions).trim()})` : ''}` : null,
+    String(itemData.dimensions || '').trim() ? `Dimensions: ${String(itemData.dimensions).trim()}` : null,
+    String(itemData.includedInSale || '').trim() ? `Included in Sale: ${String(itemData.includedInSale).trim()}` : null,
+    bundleSummary ? `Bundled Items Included Together: ${bundleSummary}` : null,
+    flags.isCustomJersey ? 'Variant Flag: Custom Stitched Collectible Jersey (never use official/authentic jersey or pro brand names)' : null,
+    flags.isPickguardSignedGuitar ? 'Variant Flag: Signed Pickguard mounted to generic display acoustic guitar' : null,
+    specsText ? `Current Specifications:\n${specsText}` : null,
+    featuresText ? `Current Features:\n${featuresText}` : null,
+    cleanNotes ? `Seller Notes / Raw Description:\n${cleanNotes}` : null
+  ].filter(Boolean);
+}
+
+/**
+ * Generates AI listing updates strictly bounded to the declared scope field set.
+ * Enforces field-set isolation server-side via enforceAiScopeFields so out-of-scope
+ * keys returned by the model are stripped and reported in ignored_out_of_scope_fields.
+ */
+export async function generateScopedAiListing(env, itemData = {}, scopeInput = '') {
+  const scope = String(scopeInput || itemData.scope || '').trim().toLowerCase();
+  if (!isValidAiScope(scope)) {
+    throw Object.assign(
+      new Error(`Invalid AI scope "${scope}". Allowed scopes: description_only, listing_copy, title_suggestions, full_optimize.`),
+      { statusCode: 400 }
+    );
+  }
+
+  const keys = resolveGeminiApiKeys(env);
+  if (keys.length === 0) {
+    throw Object.assign(new Error('AI generation service is not configured (missing GEMINI_API_KEY).'), { statusCode: 503 });
+  }
+
+  const trimmedTitle = String(itemData.title || itemData.item_name || '').trim();
+  const trimmedNotes = String(itemData.notes || itemData.description || '').trim();
+  if (!trimmedTitle && !trimmedNotes) {
+    throw Object.assign(new Error('Item title or notes are required to generate AI listing details.'), { statusCode: 400 });
+  }
+
+  const normPlatform = String(itemData.platform || 'ebay').toLowerCase().trim();
+  const safePlatform = SUPPORTED_PLATFORMS.includes(normPlatform) ? normPlatform : 'ebay';
+
+  if (scope === AI_SCOPE_IDS.FULL_OPTIMIZE) {
+    const res = await generateAiPlatformListing(env, { ...itemData, platform: safePlatform });
+    const p = res.payload || {};
+    const rawProposed = {
+      channel_title: p.title || '',
+      platform_payload: p
+    };
+    if (safePlatform === 'facebook') {
+      if (p.relist_title) rawProposed.relist_title = p.relist_title;
+      if (Array.isArray(p.product_tags)) rawProposed.product_tags = p.product_tags;
+    } else if (safePlatform === 'mercari') {
+      if (Array.isArray(p.hashtags)) rawProposed.hashtags = p.hashtags;
+    }
+    if (p.description_html) rawProposed.description_html = p.description_html;
+    if (p.insert_html) rawProposed.insert_html = p.insert_html;
+    if (p.description_plain_text) rawProposed.description_plain_text = p.description_plain_text;
+
+    const enforced = enforceAiScopeFields(AI_SCOPE_IDS.FULL_OPTIMIZE, rawProposed, {
+      itemData,
+      platform: safePlatform
+    });
+    const combinedIgnored = Array.from(new Set([
+      ...(Array.isArray(res.ignored_out_of_scope_fields) ? res.ignored_out_of_scope_fields : []),
+      ...(Array.isArray(enforced.ignored_out_of_scope_fields) ? enforced.ignored_out_of_scope_fields : [])
+    ]));
+
+    return {
+      success: true,
+      scope: enforced.scope,
+      platform: safePlatform,
+      rules_version: res.rules_version,
+      allowed_fields: enforced.allowed_fields,
+      proposed: enforced.proposed,
+      payload: res.payload,
+      validation: res.validation,
+      ignored_out_of_scope_fields: combinedIgnored
+    };
+  }
+
+  const userPrompt = buildItemContextLines(itemData).join('\n\n');
+  let systemInstruction = '';
+
+  if (scope === AI_SCOPE_IDS.DESCRIPTION_ONLY) {
+    systemInstruction = [
+      'You are an eBay listing copywriter for TechTrek Outpost.',
+      'Generate ONLY buyer-facing description components as valid JSON.',
+      'Return strictly this JSON shape and NO other keys:',
+      '{',
+      '  "condition_subheader": "concise single-line buyer-facing condition highlight",',
+      '  "features": ["3 to 6 concise buyer-facing bullet highlights"],',
+      '  "description": "clean 2 to 4 sentence buyer-facing description body"',
+      '}',
+      'Rules:',
+      '1. NEVER include title, price, quantity, shipping, photos, category, condition label, specs, fitment, or item aspects.',
+      '2. NEVER use em dashes or en dashes. Use hyphens (-), colons (:), or parentheses () only.',
+      '3. NEVER include internal tracking numbers (Lot #, Item #, Order ID, ASIN, invoice numbers).',
+      '4. For custom jerseys, never claim official/authentic jersey or pro brand names (Nike, Adidas, Fanatics, NFL, MLB, NBA, NHL, NCAA).',
+      '5. Return ONLY raw valid JSON with no markdown fences.'
+    ].join('\n');
+  } else if (scope === AI_SCOPE_IDS.LISTING_COPY) {
+    systemInstruction = [
+      'You are an eBay listing copywriter for TechTrek Outpost.',
+      'Generate buyer-facing description components plus specifications and compatibility lines as valid JSON.',
+      'Return strictly this JSON shape and NO other keys:',
+      '{',
+      '  "condition_subheader": "concise single-line buyer-facing condition highlight",',
+      '  "features": ["3 to 6 concise buyer-facing bullet highlights"],',
+      '  "description": "clean 2 to 4 sentence buyer-facing description body",',
+      '  "specs": { "Label": "Value" },',
+      '  "compatibility": "automotive/powersports Model: Years lines only, or empty string"',
+      '}',
+      'Rules:',
+      '1. NEVER include title, price, quantity, shipping, photos, category, condition label, or item aspects.',
+      '2. Leave "compatibility" as "" for non-automotive/powersports items.',
+      '3. NEVER use em dashes or en dashes. Use hyphens (-), colons (:), or parentheses () only.',
+      '4. NEVER include internal tracking numbers (Lot #, Item #, Order ID, ASIN, invoice numbers).',
+      '5. Return ONLY raw valid JSON with no markdown fences.'
+    ].join('\n');
+  } else if (scope === AI_SCOPE_IDS.TITLE_SUGGESTIONS) {
+    systemInstruction = [
+      'You are a multi-channel resale SEO copywriter for TechTrek Outpost.',
+      'Generate up to 3 concise, policy-compliant title suggestions per channel as valid JSON.',
+      'Return strictly this JSON shape and NO other keys:',
+      '{',
+      '  "channel_titles": {',
+      '    "ebay": ["title 1", "title 2", "title 3"],',
+      '    "facebook": ["title 1", "title 2", "title 3"],',
+      '    "mercari": ["title 1", "title 2", "title 3"],',
+      '    "whatnot": ["title 1", "title 2", "title 3"],',
+      '    "reverb": ["title 1", "title 2", "title 3"]',
+      '  }',
+      '}',
+      'Rules:',
+      '1. Every title must be <= 80 UTF-16 characters with zero em dashes, zero en dashes, and zero banned hype words.',
+      '2. NEVER include description, price, quantity, shipping, photos, specs, or aspects.',
+      '3. NEVER include internal tracking numbers (Lot #, Item #, Order ID, ASIN).',
+      '4. For custom jerseys, never include Nike, Adidas, Mitchell & Ness, Reebok, Fanatics, NFL, MLB, NBA, NHL, or NCAA.',
+      '5. Return ONLY raw valid JSON with no markdown fences.'
+    ].join('\n');
+  }
+
+  const rawText = await callGeminiWithKeyFailover(env, systemInstruction, userPrompt, 'application/json');
+  const cleanedJsonText = rawText.replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
+
+  let parsed;
+  try {
+    parsed = JSON.parse(cleanedJsonText);
+  } catch {
+    throw Object.assign(
+      new Error(`AI returned an unreadable response for scope "${scope}". Please try again.`),
+      { statusCode: 502 }
+    );
+  }
+
+  const enforced = enforceAiScopeFields(scope, parsed, { itemData, platform: safePlatform });
+
+  // Deterministic backfill for title_suggestions so every channel shows 2-3 valid <=80 char options
+  if (scope === AI_SCOPE_IDS.TITLE_SUGGESTIONS) {
+    const channelTitles = enforced.proposed.channel_titles || {};
+    const ebayVars = buildEbayTitleVariations(itemData, itemData).map(v => v.title).filter(Boolean);
+    for (const ch of SUPPORTED_PLATFORMS) {
+      const existing = Array.isArray(channelTitles[ch]) ? [...channelTitles[ch]] : [];
+      if (existing.length < 2) {
+        const fallbacks = ch === 'ebay'
+          ? ebayVars
+          : [buildPlatformTitle(ch, itemData, itemData), ...ebayVars];
+        for (const fb of fallbacks) {
+          const clean = sanitizeNoEmDash(stripInternalTrackingNotes(String(fb || ''))).trim();
+          if (!clean || computeUtf16Length(clean) > 80) continue;
+          if (!existing.some(t => t.toLowerCase() === clean.toLowerCase())) {
+            existing.push(clean);
+          }
+          if (existing.length >= 3) break;
+        }
+      }
+      channelTitles[ch] = existing.slice(0, 3);
+    }
+    enforced.proposed.channel_titles = channelTitles;
+  }
+
+  return {
+    success: true,
+    scope: enforced.scope,
+    platform: safePlatform,
+    allowed_fields: enforced.allowed_fields,
+    proposed: enforced.proposed,
+    ignored_out_of_scope_fields: enforced.ignored_out_of_scope_fields
   };
 }
 
@@ -858,7 +1131,7 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     '2. Choose the single best matching "item_type" ID from this exact catalog:\n' + profileCatalogText,
     '3. Snap dropdown values to these canonical Outpost presets whenever applicable:\n' + presetCatalogText,
     '4. Strict Punctuation Rule: NEVER use em dashes or en dashes anywhere. Use hyphens (-), colons (:), or parentheses () only.',
-    '5. Custom Jersey Anti-Spoofing: If a jersey has no official Nike/Adidas/Mitchell & Ness/Fanatics/NFL/NBA/MLB brand tag visible, set brand to "Unbranded", jersey_style to "Custom Stitched", and is_custom_jersey to true.',
+    '5. Custom Jersey Anti-Spoofing: If a jersey has no official Nike/Adidas/Mitchell & Ness/Fanatics/NFL/NBA/MLB brand tag visible, leave brand empty (""), set jersey_style to "Custom Stitched", and is_custom_jersey to true. Never output placeholder brand values like "Unbranded", "Unknown", or "N/A".',
     '6. Set "is_wearable" true ONLY for wearable apparel/footwear items (never for mini helmets, balls, guitars, cards, Funko Pops, or photos).',
     '7. Set "compatibility" ONLY for automotive/powersports parts with visible fitment text/charts; leave empty string "" for all other items.',
     '8. If a signature or COA hologram is clearly visible on any item (even a hat, Funko Pop, or retail product), populate athlete, authenticator, cert_number, ink_color, and signature_location and set "is_signed_detected": true.',
@@ -1030,6 +1303,10 @@ export async function onRequestPost(context) {
     }
 
     try {
+      if (body?.scope !== undefined || body?.mode === 'scoped_regenerate') {
+        const result = await generateScopedAiListing(env, body, body?.scope);
+        return ok(result);
+      }
       if (body?.mode === 'platform_listing' || (body?.platform && body?.responseFormat === 'json')) {
         const result = await generateAiPlatformListing(env, body);
         return ok(result);

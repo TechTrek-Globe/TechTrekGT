@@ -69,8 +69,10 @@ export function resolveAspectValueFromItem(aspectName, itemState = {}) {
 
   const field = resolveAspectFieldForName(aspectName);
   if (field === 'brand') {
-    if (state.isCustomJersey || state.isPickguardSignedGuitar) return 'Unbranded';
-    return String(state.brand || '').trim();
+    if (state.isCustomJersey || state.isPickguardSignedGuitar) return '';
+    const rawBrand = String(state.brand || '').trim();
+    if (!rawBrand || ['unbranded', 'unknown', 'n/a', 'na', 'none', 'no brand'].includes(rawBrand.toLowerCase())) return '';
+    return rawBrand;
   }
   if (field === 'athlete_person') {
     return String(state.athlete_person || state.athlete || '').trim();

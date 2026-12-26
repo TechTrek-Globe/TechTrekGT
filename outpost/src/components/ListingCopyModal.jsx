@@ -38,8 +38,7 @@ import {
   fetchEbayTaxonomySuggest,
   fetchEbayTaxonomyAspects,
   fetchAmazonProduct,
-  generateAiEbayDetails,
-  generateAiPlatformListingApi,
+  generateScopedAiListingApi,
   createEbayListingApi,
   updateItem,
   getItemPlatformListings,
@@ -74,9 +73,19 @@ import { ListingPreviewPane } from './listing/ListingPreviewPane';
 import { FacebookListingPanel } from './listing/FacebookListingPanel';
 import { PlatformQuickCopyPanels } from './listing/PlatformQuickCopyPanels';
 import { ListingDetailsForm } from './listing/ListingDetailsForm';
+import { WorkspaceAiPanel } from './listing/WorkspaceAiPanel';
 import { SyncDiffModal } from './sync/SyncDiffModal';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { getEbayPublishAction } from '../../functions/utils/syncModel.js';
+import {
+  AI_SCOPE_IDS,
+  AI_SCOPES,
+  isValidAiScope,
+  buildScopeDiffEntries,
+  applyScopedProposalToState,
+  applyChannelTitlePick,
+  buildWorkspaceDirtySnapshot
+} from '../utils/aiScopes';
 
 export const LISTING_WORKSPACE_NAME = 'Listing Workspace';
 export const INITIAL_WORKSPACE_STATE = Object.freeze({
@@ -222,10 +231,25 @@ export function ListingCopyModal({
   const [generatingReport, setGeneratingReport] = useState(false);
   const [conditionMsg, setConditionMsg] = useState(null);
 
-  // Gemini AI Listing Details State
+  // Unified AI Panel State (Tranche 2: single Regenerate with AI control + contractual scopes)
   const [aiGeneratedMiddleSection, setAiGeneratedMiddleSection] = useState('');
-  const [generatingAiDetails, setGeneratingAiDetails] = useState(false);
-  const [aiDetailsMsg, setAiDetailsMsg] = useState(null);
+  const [aiPanelOpen, setAiPanelOpen] = useState(false);
+  const [aiScope, setAiScope] = useState(AI_SCOPE_IDS.DESCRIPTION_ONLY);
+  const [aiRunning, setAiRunning] = useState(false);
+  const [aiError, setAiError] = useState('');
+  const [aiPendingProposal, setAiPendingProposal] = useState(null);
+  const [aiAppliedNotice, setAiAppliedNotice] = useState('');
+  const [aiPickedTitles, setAiPickedTitles] = useState({});
+  const aiRequestIdRef = useRef(0);
+
+  // Per-channel custom titles (non-eBay channels; eBay uses customEbayTitle)
+  const [customChannelTitles, setCustomChannelTitles] = useState({
+    facebook: '',
+    mercari: '',
+    whatnot: '',
+    reverb: ''
+  });
+  const [workspaceBaselineKey, setWorkspaceBaselineKey] = useState('');
 
   // Multi-Platform Rules & AI Listing State
   const [athlete, setAthlete] = useState('');
@@ -240,7 +264,6 @@ export function ListingCopyModal({
   const [isPickguardSignedGuitar, setIsPickguardSignedGuitar] = useState(false);
   const [targetNet, setTargetNet] = useState('');
   const [aiPlatformPayloads, setAiPlatformPayloads] = useState({});
-  const [generatingPlatformAi, setGeneratingPlatformAi] = useState(false);
   const [platformAiMsg, setPlatformAiMsg] = useState(null);
 
   // 1-Click Publish to eBay State
@@ -395,11 +418,17 @@ export function ListingCopyModal({
     setEbayCategoryPath(String(item.category_path || parsedAttrs.category_path || ''));
     setShippingPolicy(parsedAttrs.shipping_policy || 'Ships securely in bubble mailer / box with tracking within 1 business day.');
     setReturnPolicy(parsedAttrs.return_policy || '30-Day Returns accepted if item is in original unaltered condition.');
-    setChannelMeta(
-      parsedAttrs.channel_meta && typeof parsedAttrs.channel_meta === 'object'
-        ? parsedAttrs.channel_meta
-        : {}
-    );
+    const initialChannelMeta = parsedAttrs.channel_meta && typeof parsedAttrs.channel_meta === 'object'
+      ? parsedAttrs.channel_meta
+      : {};
+    const initialCustomChannelTitles = {
+      facebook: String(initialChannelMeta.facebook?.custom_title || ''),
+      mercari: String(initialChannelMeta.mercari?.custom_title || ''),
+      whatnot: String(initialChannelMeta.whatnot?.custom_title || ''),
+      reverb: String(initialChannelMeta.reverb?.custom_title || '')
+    };
+    setChannelMeta(initialChannelMeta);
+    setCustomChannelTitles(initialCustomChannelTitles);
     const persistedDescriptors = parsedAttrs.condition_descriptors && typeof parsedAttrs.condition_descriptors === 'object'
       ? parsedAttrs.condition_descriptors
       : {};
@@ -430,14 +459,19 @@ export function ListingCopyModal({
       setPlatform(INITIAL_WORKSPACE_STATE.platform);
       setFormat(INITIAL_WORKSPACE_STATE.format);
       setAiPlatformPayloads({});
-      setGeneratingPlatformAi(false);
       setPlatformAiMsg(null);
       setAmazonMsg(null);
       setConditionMsg(null);
       setSmartPasteText('');
       setShowSmartPaste(false);
-      setGeneratingAiDetails(false);
-      setAiDetailsMsg(null);
+      aiRequestIdRef.current += 1;
+      setAiPanelOpen(false);
+      setAiScope(AI_SCOPE_IDS.DESCRIPTION_ONLY);
+      setAiRunning(false);
+      setAiError('');
+      setAiPendingProposal(null);
+      setAiAppliedNotice('');
+      setAiPickedTitles({});
       setPublishingEbay(false);
       setSavingAndPushing(false);
       setPublishResult(null);
@@ -447,7 +481,51 @@ export function ListingCopyModal({
       setSavingItem(false);
       setSaveSuccess(false);
       setSaveError('');
-      setCustomEbayTitle(parsedAttrs.ebay_title ? String(parsedAttrs.ebay_title) : '');
+      const initialEbayCustomTitle = parsedAttrs.ebay_title ? String(parsedAttrs.ebay_title) : '';
+      setCustomEbayTitle(initialEbayCustomTitle);
+      setWorkspaceBaselineKey(buildWorkspaceDirtySnapshot({
+        title: item.item_name || '',
+        brand: item.brand || parsedAttrs.brand || '',
+        productType: item.category && item.category !== 'General' ? item.category : (parsedAttrs.category || ''),
+        condition: resolvedCond,
+        conditionHeader: parsedAttrs.condition_header || (isStrictBrandNew ? 'BRAND NEW IN ORIGINAL UNOPENED BOX' : ''),
+        conditionSubheader: item.condition_notes || parsedAttrs.condition_subheader || (isStrictBrandNew ? 'Never installed or used' : resolveDefaultConditionNotes(item)),
+        features: Array.isArray(parsedAttrs.features) ? parsedAttrs.features.join('\n') : (parsedAttrs.features || ''),
+        specs: existingSpecs || [
+          item.framing_status ? `Display / Framing: ${item.framing_status}` : null,
+          parsedAttrs.frame_dimensions ? `Frame Dimensions: ${parsedAttrs.frame_dimensions}` : null,
+          parsedAttrs.dimensions ? `Dimensions: ${parsedAttrs.dimensions}` : null,
+          (parsedAttrs.color || parsedAttrs.colorway) ? `Color: ${parsedAttrs.color || parsedAttrs.colorway}` : null,
+          parsedAttrs.ink_color ? `Ink Color: ${parsedAttrs.ink_color}` : null,
+          parsedAttrs.signed_surface ? `Signed Surface: ${parsedAttrs.signed_surface}` : null,
+          parsedAttrs.signature_location ? `Signature Location: ${parsedAttrs.signature_location}` : null,
+          parsedAttrs.jersey_style ? `Jersey Style: ${parsedAttrs.jersey_style}` : null,
+          parsedAttrs.jersey_number ? `Jersey Number: ${parsedAttrs.jersey_number}` : null,
+          parsedAttrs.equipment_model ? `Equipment Model: ${parsedAttrs.equipment_model}` : null,
+          parsedAttrs.guitar_type ? `Guitar Type: ${parsedAttrs.guitar_type}` : null,
+          parsedAttrs.instrument_finish ? `Instrument Finish: ${parsedAttrs.instrument_finish}` : null,
+          parsedAttrs.media_format ? `Media Format: ${parsedAttrs.media_format}` : null,
+          parsedAttrs.album_title ? `Album Title: ${parsedAttrs.album_title}` : null,
+          parsedAttrs.photo_finish ? `Photo Finish: ${parsedAttrs.photo_finish}` : null,
+          parsedAttrs.card_year ? `Card Year: ${parsedAttrs.card_year}` : null,
+          parsedAttrs.card_set ? `Card Set: ${parsedAttrs.card_set}` : null,
+          parsedAttrs.card_number ? `Card Number: ${parsedAttrs.card_number}` : null,
+          parsedAttrs.parallel_serial ? `Parallel / Serial: ${parsedAttrs.parallel_serial}` : null,
+          parsedAttrs.card_grade ? `Card Grade: ${parsedAttrs.card_grade}` : null,
+          parsedAttrs.auto_grade ? `Auto Grade: ${parsedAttrs.auto_grade}` : null,
+          parsedAttrs.case_included ? 'Case / Display Included: Yes' : null,
+          item.auth_type ? `Authentication Tier: ${item.auth_type}` : null,
+          parsedAttrs.upc ? `UPC: ${parsedAttrs.upc}` : null,
+          parsedAttrs.ean ? `EAN: ${parsedAttrs.ean}` : null
+        ].filter(Boolean).join('\n'),
+        compatibility: parsedAttrs.compatibility || '',
+        description: stripInternalTrackingNotes(item.condition_notes || item.notes || resolveDefaultConditionNotes(item) || ''),
+        includedInSale: parsedAttrs.included_in_sale || autoBundleIncluded,
+        aiGeneratedMiddleSection: parsedAttrs.ai_middle_section || '',
+        customEbayTitle: initialEbayCustomTitle,
+        customChannelTitles: initialCustomChannelTitles,
+        aiPlatformPayloads: {}
+      }));
       setFbCustomLocalPrice('');
       setFbCopyNotice('');
       setPulledImageUrl('');
@@ -763,6 +841,19 @@ export function ListingCopyModal({
         ? sanitizeListingHtml(rawEbayHtmlOverride)
         : '';
 
+      const nextChannelMeta = { ...(channelMeta || {}) };
+      for (const chKey of ['facebook', 'mercari', 'whatnot', 'reverb']) {
+        const customTitleVal = String(customChannelTitles?.[chKey] || '').trim();
+        if (customTitleVal) {
+          nextChannelMeta[chKey] = { ...(nextChannelMeta[chKey] || {}), custom_title: customTitleVal };
+        } else if (nextChannelMeta[chKey] && Object.prototype.hasOwnProperty.call(nextChannelMeta[chKey], 'custom_title')) {
+          const copy = { ...nextChannelMeta[chKey] };
+          delete copy.custom_title;
+          if (Object.keys(copy).length > 0) nextChannelMeta[chKey] = copy;
+          else delete nextChannelMeta[chKey];
+        }
+      }
+
       const mergedAttributes = {
         ...existingAttrs,
         brand: listingFields.brand,
@@ -778,6 +869,7 @@ export function ListingCopyModal({
         condition_subheader: listingFields.condition_subheader,
         features: listingFields.features,
         specs: listingFields.specs,
+        compatibility: compatibility?.trim() || null,
         model: listingFields.model,
         included_in_sale: listingFields.included_in_sale,
         ai_middle_section: listingFields.ai_middle_section,
@@ -787,7 +879,7 @@ export function ListingCopyModal({
         category_path: ebayCategoryPath?.trim() || null,
         shipping_policy: shippingPolicy?.trim() || null,
         return_policy: returnPolicy?.trim() || null,
-        channel_meta: Object.keys(channelMeta || {}).length > 0 ? channelMeta : null,
+        channel_meta: Object.keys(nextChannelMeta).length > 0 ? nextChannelMeta : null,
         ...(extractedExtraRef.current || {})
       };
 
@@ -835,6 +927,24 @@ export function ListingCopyModal({
       const res = await updateItem(item.id, payload);
       setSaveSuccess(true);
       setShowUnsavedDraftBanner(false);
+      setAiAppliedNotice('');
+      setWorkspaceBaselineKey(buildWorkspaceDirtySnapshot({
+        title,
+        brand,
+        productType,
+        condition,
+        conditionHeader,
+        conditionSubheader,
+        features,
+        specs,
+        compatibility,
+        description,
+        includedInSale,
+        aiGeneratedMiddleSection,
+        customEbayTitle,
+        customChannelTitles,
+        aiPlatformPayloads
+      }));
       const updatedItem = {
         ...item,
         ...preservedDraftFields,
@@ -1257,54 +1367,40 @@ export function ListingCopyModal({
     };
   };
 
-  // Handle Generating AI eBay Condition & Key Details Cards
-  const handleGenerateAiDetails = async () => {
-    setGeneratingAiDetails(true);
-    setAiDetailsMsg(null);
-    try {
-      const res = await generateAiEbayDetails(buildRichAiItemPayload());
-
-      if (!res || res.success === false || !res.html) {
-        throw new Error(res?.error || 'Failed to generate AI listing details.');
-      }
-
-      setAiGeneratedMiddleSection(stripInternalTrackingNotes(res.html));
-      setAiDetailsMsg({
-        type: 'success',
-        text: 'AI Condition and Key Details cards generated successfully. Preview updated.'
-      });
-      if (format === 'text') {
-        setFormat('html_preview');
-      }
-    } catch (err) {
-      setAiDetailsMsg({
-        type: 'error',
-        text: err.message || 'Failed to generate AI listing details.'
-      });
-    } finally {
-      setGeneratingAiDetails(false);
-    }
+  // Open unified AI control preselected to a scope (never runs AI automatically)
+  const handleOpenAiWithScope = (scopeId) => {
+    const safeScope = isValidAiScope(scopeId) ? scopeId : AI_SCOPE_IDS.DESCRIPTION_ONLY;
+    setAiScope(safeScope);
+    setAiPanelOpen(true);
+    setAiError('');
+    setAiAppliedNotice('');
+    setAiPendingProposal(prev => (prev && prev.scope === safeScope ? prev : null));
+    setAiPickedTitles(prev => (safeScope === AI_SCOPE_IDS.TITLE_SUGGESTIONS ? prev : {}));
   };
 
-  // Reset AI Generated Content back to standard static template
-  const handleResetAiDetails = () => {
-    setAiGeneratedMiddleSection('');
-    setAiDetailsMsg({
-      type: 'info',
-      text: 'Reverted to standard static listing template.'
-    });
+  const handleSelectAiScope = (scopeId) => {
+    if (!isValidAiScope(scopeId)) return;
+    setAiScope(scopeId);
+    setAiError('');
+    setAiPendingProposal(prev => (prev && prev.scope === scopeId ? prev : null));
+    setAiPickedTitles({});
   };
 
-  // Generate AI Platform-Compliant Listing Payload via Worker
-  const handleGeneratePlatformAi = async (targetPlatform = platform) => {
+  // Run scoped AI generation and present preview before apply (never mutates item directly)
+  const handleRunScopedAi = async () => {
     if (!item) return;
-    setGeneratingPlatformAi(true);
-    setPlatformAiMsg(null);
+    const targetScope = isValidAiScope(aiScope) ? aiScope : AI_SCOPE_IDS.DESCRIPTION_ONLY;
+    const reqId = ++aiRequestIdRef.current;
+    setAiRunning(true);
+    setAiError('');
+    setAiAppliedNotice('');
+    setAiPickedTitles({});
     try {
       const rich = buildRichAiItemPayload();
-      const res = await generateAiPlatformListingApi({
+      const res = await generateScopedAiListingApi({
         ...rich,
-        platform: targetPlatform,
+        scope: targetScope,
+        platform,
         specs: parsedSpecs,
         athlete,
         teamOrBand,
@@ -1321,31 +1417,111 @@ export function ListingCopyModal({
         suggested_list_price: item.suggested_list_price,
         current_list_price: item.current_list_price
       });
-
-      if (!res || res.success === false || !res.payload) {
-        throw new Error(res?.error || `Failed to generate ${targetPlatform} AI payload.`);
+      if (reqId !== aiRequestIdRef.current) return;
+      if (!res || res.success === false || !res.proposed) {
+        throw new Error(res?.error || 'Failed to generate AI listing updates.');
       }
 
-      setAiPlatformPayloads(prev => ({
-        ...prev,
-        [targetPlatform]: {
-          payload: res.payload,
+      const activeBaseline = generated[platform] || {};
+      const activeCurrentTitle = platform === 'ebay'
+        ? (customEbayTitle.trim() || activeBaseline.title || title || item.item_name || '')
+        : (customChannelTitles[platform]?.trim() || activeBaseline.title || '');
+      const currentDiffSnapshot = {
+        condition_subheader: conditionSubheader,
+        features,
+        description,
+        specs,
+        compatibility,
+        channel_title: activeCurrentTitle,
+        relist_title: aiPlatformPayloads[platform]?.payload?.relist_title || activeBaseline.payload?.relist_title || activeBaseline.relistTitle || '',
+        description_html: aiPlatformPayloads[platform]?.payload?.description_html || activeBaseline.htmlBody || '',
+        description_plain_text: aiPlatformPayloads[platform]?.payload?.description_plain_text || activeBaseline.textBody || activeBaseline.notes || activeBaseline.description || '',
+        hashtags: aiPlatformPayloads[platform]?.payload?.hashtags || activeBaseline.payload?.hashtags || [],
+        product_tags: aiPlatformPayloads[platform]?.payload?.product_tags || activeBaseline.payload?.product_tags || []
+      };
+
+      const diffs = buildScopeDiffEntries(targetScope, currentDiffSnapshot, res.proposed, { platform });
+      setAiPendingProposal({
+        scope: targetScope,
+        platform: res.platform || platform,
+        allowed_fields: res.allowed_fields || [],
+        proposed: {
+          ...res.proposed,
           validation: res.validation,
           rules_version: res.rules_version
-        }
-      }));
-      setPlatformAiMsg({
-        type: 'success',
-        text: `AI optimized ${getPlatformRules(targetPlatform).name} listing JSON generated and validated.`
+        },
+        diffs,
+        ignored_out_of_scope_fields: Array.isArray(res.ignored_out_of_scope_fields) ? res.ignored_out_of_scope_fields : []
       });
     } catch (err) {
-      setPlatformAiMsg({
-        type: 'error',
-        text: err.message || `Failed to generate AI listing payload for ${targetPlatform}.`
-      });
+      if (reqId !== aiRequestIdRef.current) return;
+      setAiError(err?.message || 'Failed to generate AI listing updates.');
     } finally {
-      setGeneratingPlatformAi(false);
+      if (reqId === aiRequestIdRef.current) {
+        setAiRunning(false);
+      }
     }
+  };
+
+  // Apply previewed AI proposal strictly within its scope (never saves to D1 or pushes to eBay)
+  const handleApplyAiProposal = () => {
+    if (!aiPendingProposal) return;
+    const { scope: propScope, platform: propPlatform, proposed: propData } = aiPendingProposal;
+    const currentState = {
+      conditionSubheader,
+      features,
+      description,
+      specs,
+      compatibility,
+      aiGeneratedMiddleSection,
+      aiPlatformPayloads,
+      customEbayTitle,
+      customChannelTitles
+    };
+    const nextState = applyScopedProposalToState(propScope, currentState, propData, { platform: propPlatform || platform });
+
+    if (nextState.conditionSubheader !== conditionSubheader) setConditionSubheader(nextState.conditionSubheader);
+    if (nextState.features !== features) setFeatures(nextState.features);
+    if (nextState.description !== description) setDescription(nextState.description);
+    if (nextState.specs !== specs) setSpecs(nextState.specs);
+    if (nextState.compatibility !== compatibility) setCompatibility(nextState.compatibility);
+    if (nextState.aiGeneratedMiddleSection !== aiGeneratedMiddleSection) setAiGeneratedMiddleSection(nextState.aiGeneratedMiddleSection);
+    if (nextState.aiPlatformPayloads !== aiPlatformPayloads) setAiPlatformPayloads(nextState.aiPlatformPayloads);
+    if (nextState.customEbayTitle !== customEbayTitle) setCustomEbayTitle(nextState.customEbayTitle);
+    if (nextState.customChannelTitles !== customChannelTitles) setCustomChannelTitles(nextState.customChannelTitles);
+
+    setAiPendingProposal(null);
+    setAiError('');
+    setAiAppliedNotice(`Applied AI ${AI_SCOPES[propScope]?.label || propScope} changes to workspace draft. Click Save Item to persist.`);
+  };
+
+  // Discard previewed AI output without modifying workspace state
+  const handleDiscardAiProposal = () => {
+    setAiPendingProposal(null);
+    setAiPickedTitles({});
+    setAiError('');
+  };
+
+  // Pick a single channel title suggestion (never auto-applied, never affects other channels)
+  const handlePickChannelTitle = (channel, chosenTitle) => {
+    const nextState = applyChannelTitlePick(
+      { customEbayTitle, customChannelTitles },
+      channel,
+      chosenTitle
+    );
+    if (nextState.customEbayTitle !== customEbayTitle) setCustomEbayTitle(nextState.customEbayTitle);
+    if (nextState.customChannelTitles !== customChannelTitles) setCustomChannelTitles(nextState.customChannelTitles);
+    setAiPickedTitles(prev => ({ ...prev, [channel]: chosenTitle }));
+  };
+
+  const handleResetCustomChannelTitle = (channel) => {
+    setCustomChannelTitles(prev => ({ ...prev, [channel]: '' }));
+    setAiPickedTitles(prev => {
+      if (!prev[channel]) return prev;
+      const copy = { ...prev };
+      delete copy[channel];
+      return copy;
+    });
   };
 
   const handleResetPlatformAi = (targetPlatform = platform) => {
@@ -1585,6 +1761,29 @@ export function ListingCopyModal({
     return { condition_id: matchedConditionDescriptorId, values, additional_info: additionalInfo };
   }, [matchedConditionDescriptorId, conditionDescriptorDefs, conditionDescriptorValues, conditionDescriptorInfo]);
 
+  const currentDirtyKey = useMemo(() => buildWorkspaceDirtySnapshot({
+    title,
+    brand,
+    productType,
+    condition,
+    conditionHeader,
+    conditionSubheader,
+    features,
+    specs,
+    compatibility,
+    description,
+    includedInSale,
+    aiGeneratedMiddleSection,
+    customEbayTitle,
+    customChannelTitles,
+    aiPlatformPayloads
+  }), [
+    title, brand, productType, condition, conditionHeader, conditionSubheader,
+    features, specs, compatibility, description, includedInSale,
+    aiGeneratedMiddleSection, customEbayTitle, customChannelTitles, aiPlatformPayloads
+  ]);
+  const isWorkspaceDirty = Boolean(workspaceBaselineKey && currentDirtyKey !== workspaceBaselineKey);
+
   const copyToClipboard = (text, fieldName, noticeText = '') => {
     navigator.clipboard.writeText(text);
     setCopiedField(fieldName);
@@ -1623,10 +1822,22 @@ export function ListingCopyModal({
   const curEbay = customEbayTitle.trim()
     ? { ...baseEbay, title: customEbayTitle.trim() }
     : baseEbay;
-  const curFacebook = mergeAiOverride('facebook', generated.facebook);
-  const curWhatnot = mergeAiOverride('whatnot', generated.whatnot);
-  const curMercari = mergeAiOverride('mercari', generated.mercari);
-  const curReverb = mergeAiOverride('reverb', generated.reverb);
+  const baseFacebook = mergeAiOverride('facebook', generated.facebook);
+  const curFacebook = customChannelTitles.facebook?.trim()
+    ? { ...baseFacebook, title: customChannelTitles.facebook.trim() }
+    : baseFacebook;
+  const baseWhatnot = mergeAiOverride('whatnot', generated.whatnot);
+  const curWhatnot = customChannelTitles.whatnot?.trim()
+    ? { ...baseWhatnot, title: customChannelTitles.whatnot.trim() }
+    : baseWhatnot;
+  const baseMercari = mergeAiOverride('mercari', generated.mercari);
+  const curMercari = customChannelTitles.mercari?.trim()
+    ? { ...baseMercari, title: customChannelTitles.mercari.trim() }
+    : baseMercari;
+  const baseReverb = mergeAiOverride('reverb', generated.reverb);
+  const curReverb = customChannelTitles.reverb?.trim()
+    ? { ...baseReverb, title: customChannelTitles.reverb.trim() }
+    : baseReverb;
   const platformMap = {
     ebay: curEbay,
     facebook: curFacebook,
@@ -1703,21 +1914,7 @@ export function ListingCopyModal({
     setPublishResult(null);
 
     try {
-      let middleSection = aiGeneratedMiddleSection;
-      if (!middleSection) {
-        try {
-          const aiRes = await generateAiEbayDetails({
-            ...buildRichAiItemPayload(),
-            specs: parsedSpecs
-          });
-          if (aiRes?.html) {
-            middleSection = aiRes.html;
-            setAiGeneratedMiddleSection(aiRes.html);
-          }
-        } catch (aiErr) {
-          console.warn('[ListingCopyModal] AI pre-generation notice:', aiErr.message || aiErr);
-        }
-      }
+      const middleSection = aiGeneratedMiddleSection;
 
       const res = await createEbayListingApi({
         item_id: item.id,
@@ -1801,9 +1998,11 @@ export function ListingCopyModal({
         },
         buildPushPatch: (savedItem) => {
           const aspectsObj = resolveCombinedPushAspects(savedItem || item);
+          const nextCondDesc = String(conditionSubheader || '').trim();
           return {
             title: nextTitle,
             description: sanitizedHtml,
+            ...(nextCondDesc ? { condition_description: nextCondDesc } : {}),
             ...(aspectsObj ? { aspects: aspectsObj } : {})
           };
         },
@@ -1878,6 +2077,11 @@ export function ListingCopyModal({
             <div className="flex-1 min-w-0">
               <h2 className="text-sm font-black text-slate-100 flex items-center gap-2 min-w-0">
                 <span className="min-w-0 break-words line-clamp-2 sm:block sm:truncate">{LISTING_WORKSPACE_NAME}</span>
+                {isWorkspaceDirty && !saveSuccess && (
+                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase tracking-wide bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0">
+                    Unsaved changes
+                  </span>
+                )}
               </h2>
               <p className="text-[11px] text-slate-400 truncate sm:max-w-md">{title || item.item_name}</p>
             </div>
@@ -1892,6 +2096,21 @@ export function ListingCopyModal({
               <ArrowLeft className="w-3.5 h-3.5" />
               <span className="hidden md:inline">Back to Item Details</span>
               <span className="md:hidden">Back</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setAiPanelOpen(prev => !prev)}
+              aria-expanded={aiPanelOpen}
+              className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border cursor-pointer whitespace-nowrap ${
+                aiPanelOpen
+                  ? 'bg-amber-400 text-slate-950 border-amber-300 shadow-md shadow-amber-500/20'
+                  : 'bg-amber-500/15 text-amber-300 border-amber-500/40 hover:bg-amber-500/25'
+              }`}
+              title="Open scoped AI regeneration panel"
+            >
+              {aiRunning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">Regenerate with AI</span>
+              <span className="sm:hidden">AI</span>
             </button>
             <button
               type="button"
@@ -1974,6 +2193,45 @@ export function ListingCopyModal({
             <span className="flex-1 font-medium">Item details, guardrails, and specifications successfully saved to database!</span>
           </div>
         )}
+        {aiAppliedNotice && (
+          <div className="mx-4 mt-2 p-2 rounded-xl bg-emerald-950/60 border border-emerald-500/35 text-emerald-200 text-xs flex items-center gap-2 shrink-0">
+            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+            <span className="flex-1 font-medium">{aiAppliedNotice}</span>
+            <button
+              type="button"
+              onClick={() => setAiAppliedNotice('')}
+              className="text-emerald-300/80 hover:text-white cursor-pointer"
+              aria-label="Dismiss AI applied notice"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Unified Scoped AI Panel (Single Regenerate with AI control) */}
+        <WorkspaceAiPanel
+          isOpen={aiPanelOpen}
+          onClose={() => setAiPanelOpen(false)}
+          selectedScope={aiScope}
+          onSelectScope={handleSelectAiScope}
+          activePlatform={platform}
+          running={aiRunning}
+          error={aiError}
+          onDismissError={() => setAiError('')}
+          onRun={handleRunScopedAi}
+          pendingProposal={aiPendingProposal}
+          currentChannelTitles={{
+            ebay: curEbay.title || '',
+            facebook: curFacebook.title || '',
+            mercari: curMercari.title || '',
+            whatnot: curWhatnot.title || '',
+            reverb: curReverb.title || ''
+          }}
+          pickedChannelTitles={aiPickedTitles}
+          onApplyProposal={handleApplyAiProposal}
+          onDiscardProposal={handleDiscardAiProposal}
+          onPickChannelTitle={handlePickChannelTitle}
+        />
 
         {/* Scrollable Container */}
         <div className="overflow-y-auto flex-1 p-3.5 sm:p-6 space-y-4 sm:space-y-6">
@@ -2032,8 +2290,7 @@ export function ListingCopyModal({
               onDescriptorValueChange={handleDescriptorValueChange}
               onDescriptorInfoChange={handleDescriptorInfoChange}
               missingDescriptorNames={missingDescriptorNames}
-              generatingAiDetails={generatingAiDetails}
-              handleGenerateAiDetails={handleGenerateAiDetails}
+              onOpenAiScope={handleOpenAiWithScope}
               generatingReport={generatingReport}
               handleAutoGenerateCondition={handleAutoGenerateCondition}
               conditionMsg={conditionMsg}
@@ -2177,7 +2434,7 @@ export function ListingCopyModal({
                   <button
                     type="button"
                     onClick={() => handleResetPlatformAi(platform)}
-                    disabled={generatingPlatformAi}
+                    disabled={aiRunning}
                     className="px-2.5 py-1.5 rounded-xl text-[11px] font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 border border-slate-700 flex items-center gap-1"
                   >
                     <RotateCcw className="w-3 h-3" />
@@ -2186,21 +2443,12 @@ export function ListingCopyModal({
                 )}
                 <button
                   type="button"
-                  onClick={() => handleGeneratePlatformAi(platform)}
-                  disabled={generatingPlatformAi}
-                  className="px-3 py-1.5 rounded-xl text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-300 hover:to-amber-200 disabled:opacity-50 flex items-center gap-1.5 shadow-md shadow-amber-500/15"
+                  onClick={() => handleOpenAiWithScope(AI_SCOPE_IDS.FULL_OPTIMIZE)}
+                  className="px-3 py-1.5 rounded-xl text-xs font-bold text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 flex items-center gap-1.5 cursor-pointer"
+                  title="Open Regenerate with AI preselected to Full optimize"
                 >
-                  {generatingPlatformAi ? (
-                    <>
-                      <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-950" />
-                      <span>Optimizing {activePlatformRules.name}...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Sparkles className="w-3.5 h-3.5 text-slate-950" />
-                      <span>AI Optimize {activePlatformRules.name} JSON</span>
-                    </>
-                  )}
+                  <Sparkles className="w-3.5 h-3.5" />
+                  <span>AI Full Optimize</span>
                 </button>
                 <button
                   type="button"
@@ -2434,6 +2682,7 @@ export function ListingCopyModal({
                 onChangeCustomTitle={setCustomEbayTitle}
                 onCopyTitle={t => copyToClipboard(t, 'ebay_title')}
                 copied={copiedField === 'ebay_title'}
+                onOpenAiTitleSuggestions={() => handleOpenAiWithScope(AI_SCOPE_IDS.TITLE_SUGGESTIONS)}
               />
 
               {/* eBay API Live Pull, Taxonomy Item Specifics & Seller Policies */}
@@ -2467,92 +2716,6 @@ export function ListingCopyModal({
                 onUpsertSpec={handleUpsertSpec}
               />
 
-              {/* Gemini AI Listing Cards Enhancer */}
-              <div className="p-3.5 rounded-xl bg-gradient-to-r from-amber-500/10 via-slate-900/90 to-amber-500/5 border border-amber-500/30 space-y-2.5 shadow-sm">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2.5">
-                    <div className="w-7 h-7 rounded-lg bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400">
-                      <Sparkles className="w-3.5 h-3.5" />
-                    </div>
-                    <div>
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-bold text-slate-200">
-                          Gemini AI Listing Enhancer
-                        </span>
-                        {aiGeneratedMiddleSection ? (
-                          <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                            AI Active
-                          </span>
-                        ) : (
-                          <span className="px-2 py-0.5 rounded text-[10px] font-medium bg-slate-800 text-slate-400 border border-slate-700">
-                            Standard Template
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-[11px] text-slate-400">
-                        Dynamically generate tailored Condition and Key Details cards based on item metadata.
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    {aiGeneratedMiddleSection && (
-                      <button
-                        type="button"
-                        onClick={handleResetAiDetails}
-                        disabled={generatingAiDetails}
-                        className="px-3 py-1.5 rounded-xl text-xs font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        <span>Reset to Static</span>
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={handleGenerateAiDetails}
-                      disabled={generatingAiDetails}
-                      className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-300 hover:to-amber-200 disabled:opacity-50 disabled:cursor-not-allowed transition-all flex items-center gap-1.5 shadow-md shadow-amber-500/15 cursor-pointer"
-                    >
-                      {generatingAiDetails ? (
-                        <>
-                          <Loader2 className="w-3.5 h-3.5 animate-spin text-slate-950" />
-                          <span>Generating AI Cards...</span>
-                        </>
-                      ) : (
-                        <>
-                          <Sparkles className="w-3.5 h-3.5 text-slate-950" />
-                          <span>{aiGeneratedMiddleSection ? 'Regenerate AI Details' : 'Auto-Generate AI Description'}</span>
-                        </>
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {aiDetailsMsg && (
-                  <div className={`p-2.5 rounded-lg text-xs flex items-center gap-2 border ${
-                    aiDetailsMsg.type === 'success'
-                      ? 'bg-emerald-950/40 text-emerald-300 border-emerald-800'
-                      : aiDetailsMsg.type === 'info'
-                        ? 'bg-blue-950/40 text-blue-300 border-blue-800'
-                        : 'bg-rose-950/40 text-rose-300 border-rose-800'
-                  }`}>
-                    {aiDetailsMsg.type === 'success' ? (
-                      <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-                    ) : (
-                      <AlertCircle className="w-4 h-4 shrink-0" />
-                    )}
-                    <span className="flex-1">{aiDetailsMsg.text}</span>
-                    <button
-                      type="button"
-                      onClick={() => setAiDetailsMsg(null)}
-                      className="text-slate-400 hover:text-slate-200 text-xs px-1"
-                    >
-                      ×
-                    </button>
-                  </div>
-                )}
-              </div>
-
               {/* Preview & Copy Controls */}
               <ListingPreviewPane
                 format={format}
@@ -2584,6 +2747,9 @@ export function ListingCopyModal({
               fbCopyNotice={fbCopyNotice}
               onDismissCopyNotice={() => setFbCopyNotice('')}
               onCopy={copyToClipboard}
+              onOpenAiTitleSuggestions={() => handleOpenAiWithScope(AI_SCOPE_IDS.TITLE_SUGGESTIONS)}
+              hasCustomTitle={Boolean(customChannelTitles.facebook?.trim())}
+              onResetCustomTitle={() => handleResetCustomChannelTitle('facebook')}
             />
           )}
 
@@ -2598,6 +2764,9 @@ export function ListingCopyModal({
               setFormat={setFormat}
               copiedField={copiedField}
               onCopy={copyToClipboard}
+              onOpenAiTitleSuggestions={() => handleOpenAiWithScope(AI_SCOPE_IDS.TITLE_SUGGESTIONS)}
+              customChannelTitles={customChannelTitles}
+              onResetCustomTitle={handleResetCustomChannelTitle}
             />
           )}
         </div>

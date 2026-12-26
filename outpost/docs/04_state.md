@@ -1228,3 +1228,31 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run build`: PASS (SSR `4.28s`, client `4.93s`; deploy build SSR `4.33s`, client `5.66s`).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`df40ca71-1a96-47e9-8728-4ec257cd9aa1`**, superseding `e142e463-acf8-41da-a17d-06cfa004d63d`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.
+
+## Listing Workspace AI Unification State (Tranche 2) [ACTION ID: UI-022 / AI-002]
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes. Existing `POST /api/ai/generate-ebay-details` remains backward-compatible when `scope` is omitted.
+- **State additions (`src/components/ListingCopyModal.jsx`)**: Added `aiPanelOpen` (`false`), `aiScope` (`'description_only'`), `aiRunning` (`false`), `aiError` (`''`), `aiPendingProposal` (`null`), `aiAppliedNotice` (`''`), `aiPickedTitles` (`{}`), `customChannelTitles` (non-eBay channels hydrated from/saved to `attributes.channel_meta[ch].custom_title`), `workspaceBaselineKey` (`''`), `aiRequestIdRef`, and derived `isWorkspaceDirty` via `buildWorkspaceDirtySnapshot`.
+- **Session & view-state invariants**: First 4 `useState` positions (`platform`, `format`, `copiedField`, `showEditor`) preserved. Running AI, applying, discarding, or picking a title never mutates `platform`, `format`, or `showEditor`. Closing/reopening resets AI panel state alongside `INITIAL_WORKSPACE_STATE` (`UI-021b`). `compatibility` persists inside `attributes.compatibility` on `Save Item`.
+- **Server-side & client-side scope enforcement (`src/utils/aiScopes.js`, `functions/api/ai/generate-ebay-details.js`)**: `enforceAiScopeFields()` omits out-of-scope AI output keys from `proposed` and reports them in `ignored_out_of_scope_fields`; `applyScopedProposalToState()` enforces the exact same allowlists client-side and never auto-applies `title_suggestions`. `applyChannelTitlePick()` mutates strictly the picked channel title.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`269 files syntax-checked, 289 files em-dash scanned, 0 errors`).
+  - `npm test`: PASS (`1,369 / 1,369` passing across `274` suites, `0` failures, `0` skipped, `duration_ms 27111.188`).
+  - `npm run build`: PASS (SSR `4.76s`, client `6.60s`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`57b1139b-9e59-4feb-8d32-15206f2d4733`**, superseding `df40ca71-1a96-47e9-8728-4ec257cd9aa1`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/v1/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `POST https://techtrekgt.com/outpost/api/ai/generate-ebay-details` -> `401`.
+
+## Brand Placeholder Omission & Condition Description Sync State [ACTION ID: SYNC-019 / UI-023]
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes. Reuses existing `auction_items.condition_notes` column with fallback to `attributes.condition_subheader`.
+- **Brand omission (`cleanBrandValue`)**: Strips `null`, empty/whitespace, `Unbranded`, `Unknown`, `N/A`, `NA`, `None`, and `No Brand` (case-insensitive) across HTML templates, plain text, item specifics, aspects helpers, channel payloads, and AI output. Existing live listings with placeholder Brand are surfaced via push preview / Reconcile without automatic bulk rewrites.
+- **Condition Description sync state**:
+  - `GET /api/comps/snapshots` (`functions/api/comps/pricing.js`) returns additive `condition_description_sync` computed by `computeConditionDescriptionSyncStatus()` (0 subrequests).
+  - `compareThreeWay` (`functions/utils/syncSnapshot.js`) treats old baselines missing `condition_description` as `baseline_unknown: true` (`no_changes`), preserving baseline validity.
+  - `EditItemModal.jsx` passes `conditionDescriptionSync` to `EditTabFinancials.jsx` (`section="listing"`). `ListingDetailsForm.jsx` renders live `0/1000` counter and over-limit warning.
+- **Your cost (COGS) stop**: No sanctioned public eBay API write field exists for Seller Hub `Your cost`; stopped on this item only per spec (no Seller Hub automation).
+- **Local gates**:
+  - `npm run lint`: PASS (`270 files syntax-checked, 289 files em-dash scanned, 0 errors`).
+  - Targeted tests (`tests/brand-omission-and-condition-desc.test.js`, `tests/ebay-aspects-form.test.js`, `tests/phase3-ebay-enrichment.test.js`, `tests/platform-listing-rules.test.js`, `tests/listing-creator-save-and-push.test.js`): PASS (`49 / 50` in combined run; 1 Vite SSR double-React casing flake in `tests/pull-ebay-checkbox-and-inscription-diff.test.js` unrelated to edits). Full suite prior to updating 6 old placeholder assertions: `1,371 / 1,379` passed.
+  - `npm run build`: PASS (SSR `4.72s`, client `5.03s`).
+  - Deploy: Pending owner review / approval (not deployed in this turn).

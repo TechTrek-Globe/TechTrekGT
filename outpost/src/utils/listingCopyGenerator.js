@@ -1,5 +1,5 @@
 import { getCertVerificationUrl } from './certLookup.js';
-import { generateEbayListingHtml, wrapEbayFullTemplate, stripInternalTrackingNotes, escapeHtml, sanitizeListingHtml, sanitizeEbayDescription, scrubCustomJerseyClaims } from './ebayTemplate.js';
+import { generateEbayListingHtml, wrapEbayFullTemplate, stripInternalTrackingNotes, escapeHtml, sanitizeListingHtml, sanitizeEbayDescription, scrubCustomJerseyClaims, cleanBrandValue } from './ebayTemplate.js';
 import {
   SUPPORTED_PLATFORMS,
   PLATFORM_RULES_REGISTRY,
@@ -56,7 +56,7 @@ export function generateEbayCopy(item = {}, options = {}) {
   const isAutographed = Boolean(athlete || isCertified || options.inscription || item.inscription);
 
   const titleInput = (options.title || item.item_name || '').trim();
-  const brand = (options.brand || '').trim();
+  const brand = cleanBrandValue(options.brand || '');
   const productType = (options.productType || '').trim();
   const subtitle = (options.subtitle || (isAutographed
     ? `${authenticator ? `${authenticator} Authenticated` : 'Authentic Autograph'}${certNumber ? ` | Cert #${certNumber}` : ''}${item.inscription ? ` | "${item.inscription}"` : ''}`
@@ -235,7 +235,7 @@ export function generateEbayCopy(item = {}, options = {}) {
     conditionDetails: options.conditionHeader && options.conditionSubheader
       ? `${options.conditionHeader}: ${options.conditionSubheader}`
       : (condition ? `${condition}. Please review all photos carefully for the exact condition, quality, and details.` : undefined),
-    brand: (options.isCustomJersey || item.is_custom_jersey || platformPayload?.item_specifics?.Brand === 'Unbranded') ? 'Unbranded' : brand,
+    brand: (options.isCustomJersey || item.is_custom_jersey) ? '' : cleanBrandValue(brand),
     model: options.model || (specs.find(s => s.label.toLowerCase() === 'model')?.value || item.model || ''),
     productType: productType || item.product_type || category,
     category,
@@ -303,7 +303,7 @@ function formatFacebookMarketplaceBody(item = {}, options = {}, payload = null, 
   const size = (options.size || item.size || '').trim();
   const isWearable = Boolean(options.isWearable ?? item.is_wearable);
   const condition = payload?.condition || options.condition || item.item_condition || item.condition || 'Used - Like New';
-  const brand = payload ? payload.brand : (options.brand || item.brand || '').trim();
+  const brand = cleanBrandValue(payload ? payload.brand : (options.brand || item.brand || ''));
   const model = (options.subtitle || options.model || item.model || '').trim();
   const includedInSale = stripInternalTrackingNotes((options.includedInSale || item.included_in_sale || '').trim());
 
@@ -425,7 +425,7 @@ export function generateFacebookCopy(item = {}, options = {}) {
   }
 
   const titleInput = (options.title || item.item_name || '').trim();
-  const brand = (options.brand || '').trim();
+  const brand = cleanBrandValue(options.brand || '');
   const condition = options.condition || item.condition || 'Brand New / Excellent';
   const tags = buildPlatformTags('facebook', item, options);
 
@@ -551,7 +551,7 @@ export function generateWhatnotCopy(item = {}, options = {}) {
   const isCertified = Boolean(rawAuth && !['Raw', 'Uncertified', 'None', 'Other', 'N/A'].includes(rawAuth));
   const authenticator = isCertified ? rawAuth : '';
   const cert = (options.certNumber || item.cert_number) ? `Cert #${options.certNumber || item.cert_number}` : '';
-  const brand = (options.brand || '').trim();
+  const brand = cleanBrandValue(options.brand || '');
 
   const title = `${titleInput}${authenticator ? ` ${authenticator}` : ''}`.trim();
   const customNotes = stripInternalTrackingNotes(options.notes || options.description || '');
@@ -586,7 +586,7 @@ export function generateMercariCopy(item = {}, options = {}) {
   const isCertified = Boolean(rawAuth && !['Raw', 'Uncertified', 'None', 'Other', 'N/A'].includes(rawAuth));
   const authenticator = isCertified ? rawAuth : '';
   const certNumber = (options.certNumber || item.cert_number) ? `#${options.certNumber || item.cert_number}` : '';
-  const brand = (options.brand || '').trim();
+  const brand = cleanBrandValue(options.brand || '');
   const cleanDesc = stripInternalTrackingNotes(options.description || '');
 
   let title = `${titleInput}${authenticator ? ` ${authenticator}` : ''}${certNumber ? ` ${certNumber}` : ''}`.trim();
@@ -631,7 +631,7 @@ export function generateSocialCopy(item, options = {}) {
   const isCertified = Boolean(rawAuth && !['Raw', 'Uncertified', 'None', 'Other', 'N/A'].includes(rawAuth));
   const authenticator = isCertified ? rawAuth : '';
   const certNumber = (options.certNumber || item.cert_number) ? `#${options.certNumber || item.cert_number}` : '';
-  const brand = (options.brand || '').trim();
+  const brand = cleanBrandValue(options.brand || '');
   const cleanDesc = stripInternalTrackingNotes(options.description || '');
 
   const tags = [

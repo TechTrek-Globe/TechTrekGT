@@ -169,6 +169,7 @@ export const FIELD_OWNERSHIP = Object.freeze({
   shared: Object.freeze([
     'title',
     'description',
+    'condition_description',
     'aspects',
     'category_id',
     'condition',
@@ -200,6 +201,7 @@ export const PUSH_PROTECTED_SET = new Set(FIELD_OWNERSHIP.push_protected);
 export const FIELD_LABELS = Object.freeze({
   title: 'Title',
   description: 'Description',
+  condition_description: 'Condition Description',
   aspects: 'Item Specifics (Aspects)',
   category_id: 'eBay Category ID',
   condition: 'Condition',
@@ -249,6 +251,7 @@ export const FIELD_LABELS = Object.freeze({
 export const SYNC_FIELD_ALIASES = Object.freeze({
   ebay_description: 'description',
   description_html: 'description',
+  ebay_condition_description: 'condition_description',
   ebay_aspects: 'aspects',
   ebay_title: 'title',
   price: 'current_list_price'

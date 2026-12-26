@@ -93,7 +93,7 @@ test('Non-wearable guitar omits apparel Size token even if size is passed, and i
   const reverb = generateReverbCopy(BASE_PICKGUARD_GUITAR);
   assert.match(reverb.title, /Pickguard/i);
   assert.match(reverb.htmlBody, /pickguard/i);
-  assert.equal(reverb.payload.brand, 'Unbranded');
+  assert.equal('brand' in reverb.payload, false);
   assert.equal(reverb.payload.model, 'Custom Display Acoustic Guitar');
   assert.equal(reverb.payload.shipping_profile.handling_days, 3);
   assert.match(reverb.payload.shipping_profile.box_dimensions_note, /48 inches/);
@@ -146,7 +146,7 @@ test('Facebook Marketplace enforces brand: null on custom jerseys and unbranded 
 
 test('Mercari enforces plain text <= 1000 chars, zero URLs, No Brand on custom jerseys, and 8-12 hashtags', () => {
   const mercari = generateMercariCopy(BASE_CUSTOM_JERSEY, { enforcePlatformRules: true });
-  assert.equal(mercari.payload.brand, 'No Brand');
+  assert.equal('brand' in mercari.payload, false);
   assert.ok(mercari.description.length <= 1000, `Mercari length ${mercari.description.length} exceeds 1000`);
   assert.equal(/https?:\/\/|www\.|\.(com|net|org)\b/i.test(mercari.description), false);
   assert.equal(/<[a-z][\s\S]*>/i.test(mercari.description), false);
@@ -175,7 +175,7 @@ test('Whatnot assigns item weight tier and live-show scannable bullet notes with
 test('eBay enforces SEO HTML, category lock, item specifics, and rejects banned COA issuers', () => {
   const ebayOk = generateEbayCopy(BASE_CUSTOM_JERSEY, { enforcePlatformRules: true });
   assert.equal(ebayOk.validation.passed, true);
-  assert.equal(ebayOk.payload.item_specifics.Brand, 'Unbranded');
+  assert.equal('Brand' in ebayOk.payload.item_specifics, false);
   assert.equal(ebayOk.payload.category_path, 'Sports Mem, Cards & Fan Shop > Autographs-Original');
   assert.equal(/Lot #44|B08N5WRWNW/i.test(ebayOk.htmlBody), false, 'Internal lot/ASIN leaked into eBay HTML');
 

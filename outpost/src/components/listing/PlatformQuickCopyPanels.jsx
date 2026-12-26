@@ -1,5 +1,5 @@
 import React from 'react';
-import { Package, Tag, Music, Copy, Check, Eye, FileCode } from 'lucide-react';
+import { Package, Tag, Music, Copy, Check, Eye, FileCode, Sparkles, RotateCcw } from 'lucide-react';
 import { computeUtf16Length } from '../../utils/platformListingRules';
 import { sanitizeListingHtml } from '../../utils/ebayTemplate';
 
@@ -11,7 +11,10 @@ export function PlatformQuickCopyPanels({
   format,
   setFormat,
   copiedField,
-  onCopy
+  onCopy,
+  onOpenAiTitleSuggestions,
+  customChannelTitles = {},
+  onResetCustomTitle
 }) {
   if (platform === 'whatnot') {
     return (
@@ -34,14 +37,38 @@ export function PlatformQuickCopyPanels({
             <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
               Live-Show Scannable Title ({computeUtf16Length(curWhatnot.title || '')}/80 UTF-16)
             </label>
-            <button
-              type="button"
-              onClick={() => onCopy(curWhatnot.title, 'wn_title')}
-              className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold cursor-pointer"
-            >
-              {copiedField === 'wn_title' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedField === 'wn_title' ? 'Copied!' : 'Copy Title'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {onOpenAiTitleSuggestions && (
+                <button
+                  type="button"
+                  onClick={onOpenAiTitleSuggestions}
+                  className="text-[11px] text-amber-300 hover:text-amber-200 flex items-center gap-1 font-semibold bg-amber-500/15 hover:bg-amber-500/25 px-2 py-0.5 rounded border border-amber-500/30 cursor-pointer"
+                  title="Open Regenerate with AI (Title suggestions)"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>AI Title Ideas</span>
+                </button>
+              )}
+              {customChannelTitles.whatnot && onResetCustomTitle && (
+                <button
+                  type="button"
+                  onClick={() => onResetCustomTitle('whatnot')}
+                  className="text-[11px] text-slate-400 hover:text-slate-200 flex items-center gap-1 font-semibold cursor-pointer"
+                  title="Reset to default Whatnot title"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onCopy(curWhatnot.title, 'wn_title')}
+                className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold cursor-pointer"
+              >
+                {copiedField === 'wn_title' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedField === 'wn_title' ? 'Copied!' : 'Copy Title'}</span>
+              </button>
+            </div>
           </div>
           <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs font-mono text-slate-200 select-all">
             {curWhatnot.title}
@@ -90,14 +117,38 @@ export function PlatformQuickCopyPanels({
             <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
               Mercari Title ({computeUtf16Length(curMercari.title || '')}/80 UTF-16)
             </label>
-            <button
-              type="button"
-              onClick={() => onCopy(curMercari.title, 'mercari_title')}
-              className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold cursor-pointer"
-            >
-              {copiedField === 'mercari_title' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedField === 'mercari_title' ? 'Copied!' : 'Copy Title'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {onOpenAiTitleSuggestions && (
+                <button
+                  type="button"
+                  onClick={onOpenAiTitleSuggestions}
+                  className="text-[11px] text-amber-300 hover:text-amber-200 flex items-center gap-1 font-semibold bg-amber-500/15 hover:bg-amber-500/25 px-2 py-0.5 rounded border border-amber-500/30 cursor-pointer"
+                  title="Open Regenerate with AI (Title suggestions)"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>AI Title Ideas</span>
+                </button>
+              )}
+              {customChannelTitles.mercari && onResetCustomTitle && (
+                <button
+                  type="button"
+                  onClick={() => onResetCustomTitle('mercari')}
+                  className="text-[11px] text-slate-400 hover:text-slate-200 flex items-center gap-1 font-semibold cursor-pointer"
+                  title="Reset to default Mercari title"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onCopy(curMercari.title, 'mercari_title')}
+                className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold cursor-pointer"
+              >
+                {copiedField === 'mercari_title' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedField === 'mercari_title' ? 'Copied!' : 'Copy Title'}</span>
+              </button>
+            </div>
           </div>
           <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs font-mono text-slate-200 select-all">
             {curMercari.title}
@@ -146,14 +197,38 @@ export function PlatformQuickCopyPanels({
             <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
               Reverb SEO Title ({computeUtf16Length(curReverb.title || '')}/80 UTF-16)
             </label>
-            <button
-              type="button"
-              onClick={() => onCopy(curReverb.title, 'reverb_title')}
-              className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold cursor-pointer"
-            >
-              {copiedField === 'reverb_title' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-              <span>{copiedField === 'reverb_title' ? 'Copied!' : 'Copy Title'}</span>
-            </button>
+            <div className="flex items-center gap-2">
+              {onOpenAiTitleSuggestions && (
+                <button
+                  type="button"
+                  onClick={onOpenAiTitleSuggestions}
+                  className="text-[11px] text-amber-300 hover:text-amber-200 flex items-center gap-1 font-semibold bg-amber-500/15 hover:bg-amber-500/25 px-2 py-0.5 rounded border border-amber-500/30 cursor-pointer"
+                  title="Open Regenerate with AI (Title suggestions)"
+                >
+                  <Sparkles className="w-3 h-3" />
+                  <span>AI Title Ideas</span>
+                </button>
+              )}
+              {customChannelTitles.reverb && onResetCustomTitle && (
+                <button
+                  type="button"
+                  onClick={() => onResetCustomTitle('reverb')}
+                  className="text-[11px] text-slate-400 hover:text-slate-200 flex items-center gap-1 font-semibold cursor-pointer"
+                  title="Reset to default Reverb title"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                  <span>Reset</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onCopy(curReverb.title, 'reverb_title')}
+                className="text-xs text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold cursor-pointer"
+              >
+                {copiedField === 'reverb_title' ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>{copiedField === 'reverb_title' ? 'Copied!' : 'Copy Title'}</span>
+              </button>
+            </div>
           </div>
           <div className="p-2.5 rounded-xl bg-slate-900/80 border border-slate-800 text-xs font-mono text-slate-200 select-all">
             {curReverb.title}

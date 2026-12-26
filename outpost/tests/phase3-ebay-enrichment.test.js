@@ -480,7 +480,7 @@ describe('Phase 3: eBay Live Snapshot, Taxonomy, Business Policies & Pure Enrich
     assert.equal(mapping.mappedRequired[0].mappedValue, 'Brian Urlacher');
     assert.equal(mapping.missingRequired.length, 1);
     assert.equal(mapping.missingRequired[0].name, 'Grade');
-    assert.equal(mapping.mappedRecommended.find(a => a.name === 'Brand').mappedValue, 'Unbranded');
+    assert.equal(mapping.mappedRecommended.find(a => a.name === 'Brand').mappedValue, '');
     assert.equal(mapping.mappedRecommended.find(a => a.name === 'Size').mappedValue, '');
 
     const diff = buildLiveEbayDiffFields({

@@ -36,7 +36,7 @@ import {
   computeListingCompleteness,
   resolveItemPhotoInfo
 } from '../../utils/listingCompleteness.js';
-import { computeDescriptionSyncStatus, computeAspectsSyncStatus } from '../../utils/syncSnapshot.js';
+import { computeDescriptionSyncStatus, computeAspectsSyncStatus, computeConditionDescriptionSyncStatus } from '../../utils/syncSnapshot.js';
 import { SYNC_OPERATIONS, resolveItemEffectiveFloor } from '../../utils/syncModel.js';
 import { resolveActor, createOperationId, buildAuditStatement, writeSyncAuditSafe } from '../../utils/syncAudit.js';
 import {
@@ -970,6 +970,7 @@ export async function onRequestSnapshotsGet(context) {
     const completeness = computeListingCompleteness(item, { ...photoInfo, photoVerification: photoVerif, ...trackingPrefs });
     const descriptionSync = computeDescriptionSyncStatus(item, baselineSnap, baselineRow);
     const aspectsSync = computeAspectsSyncStatus(item, baselineSnap, baselineRow);
+    const conditionDescriptionSync = computeConditionDescriptionSyncStatus(item, baselineSnap, baselineRow);
     const guidance = evaluatePricingGuidance({ item, activeSnapshot: latestSuccessful, soldComps });
     const defaultQuery = latestSuccessful?.query_text || buildDefaultItemQuery(item);
 
@@ -984,6 +985,7 @@ export async function onRequestSnapshotsGet(context) {
       completeness,
       description_sync: descriptionSync,
       aspects_sync: aspectsSync,
+      condition_description_sync: conditionDescriptionSync,
       query: defaultQuery,
       ebay_search_url: buildEbaySoldSearchUrl(defaultQuery),
       terapeak_url: buildTerapeakSoldUrl(defaultQuery),

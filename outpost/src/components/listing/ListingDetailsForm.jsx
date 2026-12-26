@@ -68,8 +68,7 @@ export function ListingDetailsForm({
   onDescriptorValueChange,
   onDescriptorInfoChange,
   missingDescriptorNames = [],
-  generatingAiDetails,
-  handleGenerateAiDetails,
+  onOpenAiScope,
   generatingReport,
   handleAutoGenerateCondition,
   conditionMsg,
@@ -581,13 +580,12 @@ export function ListingDetailsForm({
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                onClick={handleGenerateAiDetails}
-                disabled={generatingAiDetails}
-                className="text-[10px] text-amber-300 hover:text-amber-200 font-bold flex items-center gap-1 bg-amber-500/20 px-2 py-0.5 rounded border border-amber-500/30 disabled:opacity-50 cursor-pointer"
-                title="Generate AI Condition & Details Cards"
+                onClick={() => onOpenAiScope && onOpenAiScope('description_only')}
+                className="text-[10px] text-amber-300 hover:text-amber-200 font-bold flex items-center gap-1 bg-amber-500/20 px-2 py-0.5 rounded border border-amber-500/30 cursor-pointer"
+                title="Open Regenerate with AI (Description only)"
               >
-                {generatingAiDetails ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
-                <span>AI Condition &amp; Details</span>
+                <Sparkles className="w-3 h-3" />
+                <span>AI Description</span>
               </button>
               <button
                 type="button"
@@ -620,9 +618,14 @@ export function ListingDetailsForm({
         </div>
 
         <div className="space-y-1">
-          <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-            Condition Sub-text
-          </label>
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              Condition Description / Sub-text
+            </label>
+            <span className={`text-[10px] font-mono ${String(conditionSubheader || '').length > 1000 ? 'text-rose-400 font-bold' : 'text-slate-500'}`}>
+              {String(conditionSubheader || '').length}/1000
+            </span>
+          </div>
           <input
             type="text"
             value={conditionSubheader}
@@ -630,6 +633,11 @@ export function ListingDetailsForm({
             placeholder={formConfig.isMemorabilia ? 'e.g. Clean display condition, exact item pictured' : 'e.g. Never installed or used'}
             className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
           />
+          {String(conditionSubheader || '').length > 1000 && (
+            <p className="text-[10px] text-rose-400 font-medium">
+              Exceeds eBay&apos;s 1000-character limit and will be capped at 1000 characters on push.
+            </p>
+          )}
         </div>
 
         <div className="space-y-1 md:col-span-2">

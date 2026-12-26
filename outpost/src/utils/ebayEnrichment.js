@@ -183,9 +183,12 @@ export function mapOutpostItemToTaxonomyAspects(requiredAspects = [], recommende
     if (key && val) specMap.set(key.toLowerCase(), val);
   }
 
-  const effectiveBrand = (itemState.isCustomJersey || itemState.isPickguardSignedGuitar)
-    ? 'Unbranded'
+  const rawEffectiveBrand = (itemState.isCustomJersey || itemState.isPickguardSignedGuitar)
+    ? ''
     : String(itemState.brand || '').trim();
+  const effectiveBrand = (rawEffectiveBrand && !['unbranded', 'unknown', 'n/a', 'na', 'none', 'no brand'].includes(rawEffectiveBrand.toLowerCase()))
+    ? rawEffectiveBrand
+    : '';
 
   const resolveValueForAspect = (aspectName) => {
     const lower = String(aspectName || '').toLowerCase().trim();

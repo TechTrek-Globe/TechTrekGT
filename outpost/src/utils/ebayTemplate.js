@@ -5,6 +5,19 @@
  */
 import { resolveDefaultItemCondition, resolveDefaultConditionNotes, isAuthenticUsedMemorabilia } from './itemCategories.js';
 
+const BRAND_PLACEHOLDER_SET = new Set(['unbranded', 'unknown', 'n/a', 'na', 'none', 'no brand']);
+
+/**
+ * Returns a trimmed real brand value, or '' when null/empty/placeholder
+ * (Unbranded, Unknown, N/A, NA, None, No Brand, case-insensitive).
+ */
+export function cleanBrandValue(raw) {
+  const s = String(raw == null ? '' : raw).trim();
+  if (!s) return '';
+  if (BRAND_PLACEHOLDER_SET.has(s.toLowerCase())) return '';
+  return s;
+}
+
 /**
  * Strips internal warehouse, auction lot, invoice, and tracking metadata
  * (e.g., 'Inventory tracked: Lot #12862710, Item #8183938', 'Lot #12862710 · Item #8183938',
@@ -488,7 +501,7 @@ export const generateEbayListingHtml = (item = {}) => {
   ).trim();
   const conditionDetails = stripInternalTrackingNotes(rawConditionDetails) || 'Please review all photos carefully for the exact condition, quality, and details.';
 
-  const brand = (item.brand || parsedAttrs.brand || '').trim();
+  const brand = cleanBrandValue(item.brand || parsedAttrs.brand || '');
   const model = (item.model || parsedAttrs.model || '').trim();
   const productType = (item.productType || item.product_type || parsedAttrs.product_type || '').trim();
   const category = (item.category || parsedAttrs.category || '').trim();
@@ -590,7 +603,7 @@ export const generateEbayListingHtml = (item = {}) => {
   const categoryBucket = detectEbayTemplateCategory(item, parsedAttrs);
   const isMusic = categoryBucket === 'music' || categoryBucket === 'guitar';
 
-  const safeHeaderBrand = (isCustomJersey || isPickguardSignedGuitar) ? 'Unbranded' : brand;
+  const safeHeaderBrand = (isCustomJersey || isPickguardSignedGuitar) ? '' : brand;
   // Dynamic header subtitle bar
   const subtitleParts = isAutographed
     ? [
@@ -640,6 +653,7 @@ export const generateEbayListingHtml = (item = {}) => {
     let cleanVal = stripInternalTrackingNotes(String(value || '')).trim();
     if (isCustomJersey) cleanVal = scrubCustomJerseyClaims(cleanVal);
     if (!cleanVal || cleanVal.toLowerCase() === 'n/a') return;
+    if (String(label || '').trim().toLowerCase() === 'brand' && !cleanBrandValue(cleanVal)) return;
     if (!specRows.some(r => r.label.toLowerCase() === label.toLowerCase())) {
       specRows.push({ label, value: cleanVal });
     }
@@ -648,9 +662,7 @@ export const generateEbayListingHtml = (item = {}) => {
   if (athlete) addSpec(isMusic ? 'Artist / Signer' : 'Signer / Subject', athlete);
   if (teamOrBand) addSpec(isMusic ? 'Band / Act' : 'Team / Franchise', teamOrBand);
   if (sportOrGenre) addSpec(isMusic ? 'Genre' : 'Sport / Category', sportOrGenre);
-  if (isCustomJersey || isPickguardSignedGuitar) {
-    addSpec('Brand', 'Unbranded');
-  } else if (brand) {
+  if (!isCustomJersey && !isPickguardSignedGuitar && brand) {
     addSpec('Brand', brand);
   }
   if (model) addSpec('Model', model);

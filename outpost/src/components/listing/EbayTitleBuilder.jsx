@@ -14,7 +14,8 @@ export function EbayTitleBuilder({
   customTitle,
   onChangeCustomTitle,
   onCopyTitle,
-  copied
+  copied,
+  onOpenAiTitleSuggestions
 }) {
   const effectiveTitle = (customTitle !== undefined && customTitle !== null && customTitle !== '')
     ? customTitle
@@ -62,6 +63,17 @@ export function EbayTitleBuilder({
         </div>
 
         <div className="flex items-center gap-2">
+          {onOpenAiTitleSuggestions && (
+            <button
+              type="button"
+              onClick={onOpenAiTitleSuggestions}
+              className="text-[11px] text-amber-300 hover:text-amber-200 flex items-center gap-1 font-semibold bg-amber-500/15 hover:bg-amber-500/25 px-2 py-0.5 rounded border border-amber-500/30 cursor-pointer"
+              title="Open Regenerate with AI (Title suggestions)"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>AI Title Ideas</span>
+            </button>
+          )}
           {customTitle && (
             <button
               type="button"

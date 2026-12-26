@@ -301,10 +301,10 @@ describe('Bug 2: Structured Outpost profile fields merge into canonical Aspects 
     });
     assert.deepEqual(overridden.Inscription, ['HOF 2030']);
 
-    // Custom jersey / pickguard guitar resolves Brand to Unbranded when not explicit
+    // Custom jersey / pickguard guitar omits Brand when not explicit
     assert.equal(
       getStructuredAspectFieldValue('brand', { brand: 'Nike' }, { is_custom_jersey: true }),
-      'Unbranded'
+      ''
     );
     assert.ok(CANONICAL_ASPECT_NAME_BY_FIELD.inscription === 'Inscription');
   });

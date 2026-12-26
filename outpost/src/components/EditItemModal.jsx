@@ -1273,6 +1273,7 @@ export function EditItemModal({
               }}
               onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
               descriptionSync={snapshotData?.description_sync || null}
+              aspectsSync={snapshotData?.aspects_sync || null}
               onReviewPush={form.ebay_listing_id && form.status !== 'Sold' ? handleOpenPushPreview : undefined}
               activeFixGuide={activeFixGuide}
               onDismissFixGuide={handleDismissFixGuide}

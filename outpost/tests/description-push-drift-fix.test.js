@@ -140,7 +140,7 @@ describe('Description push drift fix', () => {
 
   test('ListingCopyModal emits canonical description key in pushPatch', () => {
     const src = fs.readFileSync(path.join(outpostRoot, 'src/components/ListingCopyModal.jsx'), 'utf8');
-    assert.match(src, /buildPushPatch:\s*\(\)\s*=>\s*\(\{[\s\S]*?\bdescription:\s*sanitizedHtml\b/);
+    assert.match(src, /buildPushPatch:\s*\([^)]*\)\s*=>[\s\S]*?\bdescription:\s*sanitizedHtml\b/);
     assert.doesNotMatch(src, /buildPushPatch:\s*\(\)\s*=>\s*\(\{[\s\S]*?\bdescription_html:\s*sanitizedHtml\b/);
     assert.equal(src.includes('\u2014'), false, 'ListingCopyModal.jsx must not contain em dashes');
   });

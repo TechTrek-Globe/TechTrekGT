@@ -37,7 +37,8 @@ import {
   advanceBaselineSafe,
   normalizeSnapshotFieldValue,
   getHashPayloadForField,
-  valuesEqualNormalized
+  valuesEqualNormalized,
+  normalizeAspectKeyAlias
 } from './syncSnapshot.js';
 import {
   getInventoryItemBySku,
@@ -369,18 +370,52 @@ export function resolveCanonicalPushPatch({ selectedFields = null, explicitPatch
 
 export function mergeAspects(liveAspects, requestedAspects) {
   const safeLive = liveAspects && typeof liveAspects === 'object' && !Array.isArray(liveAspects) ? liveAspects : {};
-  const mergedAspects = { ...safeLive, ...requestedAspects };
+  const mergedAspects = { ...safeLive };
+  const liveKeyByAlias = new Map();
+  for (const k of Object.keys(safeLive)) {
+    const alias = normalizeAspectKeyAlias(k);
+    if (alias && !liveKeyByAlias.has(alias)) liveKeyByAlias.set(alias, k);
+  }
   const added = [];
   const updated = [];
   let unchanged = 0;
-  for (const name of Object.keys(mergedAspects)) {
-    if (!Object.prototype.hasOwnProperty.call(safeLive, name)) {
-      added.push(name);
-    } else if (JSON.stringify(safeLive[name]) !== JSON.stringify(mergedAspects[name])) {
-      updated.push(name);
-    } else {
-      unchanged += 1;
+  const touchedLiveKeys = new Set();
+
+  for (const [reqKey, reqVal] of Object.entries(requestedAspects || {})) {
+    const cleanKey = String(reqKey || '').trim();
+    if (!cleanKey) continue;
+    const rawList = Array.isArray(reqVal) ? reqVal : [reqVal];
+    const cleanList = [];
+    for (const entry of rawList) {
+      if (entry === null || entry === undefined) continue;
+      const clean = String(entry).replace(/\s+/g, ' ').trim();
+      if (clean && !cleanList.includes(clean)) cleanList.push(clean);
     }
+    if (cleanList.length === 0) continue;
+
+    const alias = normalizeAspectKeyAlias(cleanKey);
+    const existingKey = alias ? liveKeyByAlias.get(alias) : undefined;
+    if (existingKey) {
+      touchedLiveKeys.add(existingKey);
+      const isSame = !snapshotValuesDiffer(
+        'aspects',
+        { [existingKey]: safeLive[existingKey] },
+        { [existingKey]: cleanList }
+      );
+      if (isSame) {
+        unchanged += 1;
+      } else {
+        mergedAspects[existingKey] = cleanList;
+        updated.push(existingKey);
+      }
+    } else {
+      mergedAspects[cleanKey] = cleanList;
+      liveKeyByAlias.set(alias || cleanKey.toLowerCase(), cleanKey);
+      added.push(cleanKey);
+    }
+  }
+  for (const k of Object.keys(safeLive)) {
+    if (!touchedLiveKeys.has(k)) unchanged += 1;
   }
   return { mergedAspects, added, updated, unchanged };
 }
@@ -941,7 +976,8 @@ export async function buildPushPreview({
   liveInventory,
   liveOffer,
   patch = {},
-  selectedFields = null
+  selectedFields = null,
+  includeStoredAspectsWhenOmitted = false
 }) {
   const attrsParsed = parseAttributesObject(item.attributes);
   const outpostState = buildOutpostComparableState(item, attrsParsed.value);
@@ -956,7 +992,9 @@ export async function buildPushPreview({
   const implicitDescription = isImplicitCompare && String(outpostState.description || '').trim().length > 0
     ? String(outpostState.description)
     : undefined;
-  const implicitAspects = isImplicitCompare ? sanitizeImplicitAspectsPatch(outpostState.aspects) : null;
+  const implicitAspects = (isImplicitCompare || includeStoredAspectsWhenOmitted)
+    ? sanitizeImplicitAspectsPatch(outpostState.aspects)
+    : null;
   const implicitPrice = isImplicitCompare && Number.isFinite(Number(outpostState.current_list_price)) && Number(outpostState.current_list_price) > 0
     ? Number(outpostState.current_list_price)
     : undefined;
@@ -1022,9 +1060,7 @@ export async function buildPushPreview({
     const merged = mergeAspects(liveAspects, aspectsInput);
     mergedAspects = merged.mergedAspects;
     aspectsDiff = { added: merged.added, updated: merged.updated, unchanged_names: merged.unchanged };
-    aspectsChanged = isImplicitCompare
-      ? snapshotValuesDiffer('aspects', mergedAspects, liveAspects)
-      : canonicalAspectsJson(mergedAspects) !== canonicalAspectsJson(liveAspects);
+    aspectsChanged = snapshotValuesDiffer('aspects', mergedAspects, liveAspects);
   }
 
   const requestedPrice = hasPrice
@@ -1198,10 +1234,14 @@ export async function buildPushPreview({
     ? canonicalSelected
     : (canonicalizeSelectedFields(selectedForApply) || []);
 
+  const effectiveExplicitPatch = (hasAspects && patch.aspects === undefined && aspectsInput)
+    ? { ...patch, aspects: aspectsInput }
+    : patch;
+
   const canonicalPatch = canonicalSelected !== null && canonicalSelected.length > 0
-    ? resolveCanonicalPushPatch({ selectedFields: canonicalSelected, explicitPatch: patch, outpostState })
+    ? resolveCanonicalPushPatch({ selectedFields: canonicalSelected, explicitPatch: effectiveExplicitPatch, outpostState })
     : (!isImplicitCompare
-      ? resolveCanonicalPushPatch({ selectedFields: null, explicitPatch: patch, outpostState })
+      ? resolveCanonicalPushPatch({ selectedFields: null, explicitPatch: effectiveExplicitPatch, outpostState })
       : resolveCanonicalPushPatch({ selectedFields: selectedForApply, explicitPatch: {}, outpostState }));
 
   const payloadHash = await sha256Hex({
@@ -1403,10 +1443,11 @@ export async function executePushWrite({
     if (patch._replaceAspectsExact === true) {
       // Used strictly by guarded undo to restore the exact prior aspects object
       mergedAspects = patch.aspects;
+      aspectsChanged = canonicalAspectsJson(mergedAspects) !== canonicalAspectsJson(liveAspects);
     } else {
       mergedAspects = mergeAspects(liveAspects, patch.aspects).mergedAspects;
+      aspectsChanged = snapshotValuesDiffer('aspects', mergedAspects, liveAspects);
     }
-    aspectsChanged = canonicalAspectsJson(mergedAspects) !== canonicalAspectsJson(liveAspects);
   }
 
   const priceChanged = canonSelectedFields.includes('current_list_price') &&

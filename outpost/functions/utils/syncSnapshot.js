@@ -10,6 +10,7 @@
 
 import { canonicalizeJson, sha256Hex, canonicalizeSyncFieldName, valuesEqual } from './syncModel.js';
 import { resolveInventoryConditionEnum } from './ebayConditionPolicy.js';
+import { resolveOutpostComparableAspects } from './ebayAspects.js';
 
 /**
  * Shared + eBay-authoritative fields tracked inside ebay_sync_snapshots.
@@ -452,6 +453,49 @@ export function computeDescriptionSyncStatus(item = {}, ebaySnapshot = null, bas
     status: inSync ? 'in_sync' : 'differs',
     outpost_length: outpostLen,
     ebay_length: ebayLen,
+    baseline_at: baselineAt
+  };
+}
+
+/**
+ * Computes read-only Item Specifics (aspects) sync state comparing canonical Outpost aspects
+ * (attributes.ebay_aspects merged over structured profile fields via resolveOutpostComparableAspects)
+ * against the last-synced eBay baseline snapshot using normalized snapshot equality.
+ */
+export function computeAspectsSyncStatus(item = {}, ebaySnapshot = null, baselineMeta = null) {
+  const attrs = safeParseJson(item?.attributes, {});
+  const outpostRaw = resolveOutpostComparableAspects(item, attrs);
+  const normOutpost = normalizeAspectsForSnapshot(outpostRaw);
+  const hasEbayLink = Boolean(String(item?.ebay_listing_id || '').trim());
+  const hasSnapshot = Boolean(
+    ebaySnapshot &&
+    typeof ebaySnapshot === 'object' &&
+    Object.prototype.hasOwnProperty.call(ebaySnapshot, 'aspects')
+  );
+  const ebayRaw = hasSnapshot && ebaySnapshot.aspects && typeof ebaySnapshot.aspects === 'object'
+    ? ebaySnapshot.aspects
+    : {};
+  const normEbay = normalizeAspectsForSnapshot(ebayRaw);
+  const baselineAt = baselineMeta?.last_advanced_at || baselineMeta?.baseline_established_at || null;
+
+  if (!hasEbayLink || !hasSnapshot) {
+    return {
+      status: 'unknown',
+      outpost_count: Object.keys(normOutpost).length,
+      ebay_count: hasSnapshot ? Object.keys(normEbay).length : null,
+      diff_keys: [],
+      baseline_at: baselineAt
+    };
+  }
+
+  const allKeys = Array.from(new Set([...Object.keys(normOutpost), ...Object.keys(normEbay)])).sort();
+  const diffKeys = allKeys.filter(k => canonicalizeJson(normOutpost[k] || null) !== canonicalizeJson(normEbay[k] || null));
+  const inSync = diffKeys.length === 0;
+  return {
+    status: inSync ? 'in_sync' : 'differs',
+    outpost_count: Object.keys(normOutpost).length,
+    ebay_count: Object.keys(normEbay).length,
+    diff_keys: diffKeys,
     baseline_at: baselineAt
   };
 }

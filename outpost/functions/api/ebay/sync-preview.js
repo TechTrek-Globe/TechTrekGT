@@ -111,7 +111,8 @@ export async function onRequestPost(context) {
       liveInventory: liveState.liveInventory,
       liveOffer: liveState.liveOffer,
       patch,
-      selectedFields
+      selectedFields,
+      includeStoredAspectsWhenOmitted: true
     });
     return ok(preview);
   });

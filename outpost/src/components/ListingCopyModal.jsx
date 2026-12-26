@@ -60,9 +60,11 @@ import {
   findMissingRequiredAspects,
   mergeAspectPrefill,
   normalizeAspectsForPayload,
+  buildPushAspectsPatch,
   resolveAspectFieldForName,
   formatEbayPublishError
 } from '../utils/ebayAspectsForm';
+import { resolveOutpostComparableAspects } from '../../functions/utils/ebayAspects.js';
 import { ListingPricingBar } from './listing/ListingPricingBar';
 import { LiveCompsMarginDrawer } from './listing/LiveCompsMarginDrawer';
 import { EbayTitleBuilder } from './listing/EbayTitleBuilder';
@@ -1742,23 +1744,40 @@ export function ListingCopyModal({
   const publishAction = getEbayPublishAction(item);
   const canSaveAndPush = isSaveAndPushEligible(item, true);
 
+  const resolveCombinedPushAspects = (targetItem = item) => {
+    let targetAttrs = {};
+    if (targetItem?.attributes) {
+      try {
+        targetAttrs = typeof targetItem.attributes === 'string'
+          ? JSON.parse(targetItem.attributes)
+          : targetItem.attributes;
+      } catch (_) {}
+    }
+    const storedAspects = resolveOutpostComparableAspects(targetItem, targetAttrs);
+    const formAspects = aspectDefs.length > 0 ? sanitizeAspectValues(aspectDefs, aspectValues) : {};
+    const combined = buildPushAspectsPatch(storedAspects, formAspects, aspectTouchedRef.current);
+    return Object.keys(combined).length > 0 ? combined : undefined;
+  };
+
   const handleSaveAndPushToEbay = async () => {
     if (!canSaveAndPush || savingItem || savingAndPushing || publishingEbay) return;
     setSavingAndPushing(true);
     try {
       const sanitizedHtml = sanitizeListingHtml(curEbay.htmlBody || '');
       const nextTitle = curEbay.title || title || item.item_name;
-      const aspectsObj = aspectDefs.length > 0 ? sanitizeAspectValues(aspectDefs, aspectValues) : undefined;
       await executeSaveAndPushHandoff({
         saveItem: () => {
           pendingSaveHtmlRef.current = sanitizedHtml;
           return handleSaveItem();
         },
-        buildPushPatch: () => ({
-          title: nextTitle,
-          description: sanitizedHtml,
-          ...(aspectsObj && Object.keys(aspectsObj).length > 0 ? { aspects: aspectsObj } : {})
-        }),
+        buildPushPatch: (savedItem) => {
+          const aspectsObj = resolveCombinedPushAspects(savedItem || item);
+          return {
+            title: nextTitle,
+            description: sanitizedHtml,
+            ...(aspectsObj ? { aspects: aspectsObj } : {})
+          };
+        },
         onOpenPushPreview: (savedItem, patch) => {
           setPushDiffItem(savedItem);
           setPushDiffPatch(patch);
@@ -1805,11 +1824,11 @@ export function ListingCopyModal({
 
     // Existing live listing -> route strictly through Push to eBay diff preview
     if (publishAction.mode === 'push') {
-      const aspectsObj = aspectDefs.length > 0 ? sanitizeAspectValues(aspectDefs, aspectValues) : undefined;
+      const aspectsObj = resolveCombinedPushAspects(item);
       setPushDiffPatch({
         title: curEbay.title || title || item.item_name,
         description_html: curEbay.htmlBody,
-        ...(aspectsObj && Object.keys(aspectsObj).length > 0 ? { aspects: aspectsObj } : {})
+        ...(aspectsObj ? { aspects: aspectsObj } : {})
       });
       setPushDiffOpen(true);
       return;

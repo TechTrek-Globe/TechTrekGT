@@ -5,6 +5,10 @@ import {
   buildSandboxedDescriptionSrcDoc,
   extractClientImageIdentity
 } from '../../utils/auditDisplay';
+import {
+  normalizeAspectKeyAlias,
+  normalizeAuthenticatorForSnapshot
+} from '../../../functions/utils/syncSnapshot.js';
 
 function normalizeHttps(url) {
   if (!url || typeof url !== 'string') return '';
@@ -270,28 +274,54 @@ function AspectsDiffView({ outpostValue, ebayValue }) {
   const rows = useMemo(() => {
     const oObj = outpostValue && typeof outpostValue === 'object' && !Array.isArray(outpostValue) ? outpostValue : {};
     const eObj = ebayValue && typeof ebayValue === 'object' && !Array.isArray(ebayValue) ? ebayValue : {};
+    const normalizeList = (aliasKey, raw) => {
+      const list = Array.isArray(raw) ? raw : [raw];
+      const set = new Set();
+      for (const x of list) {
+        if (x === null || x === undefined) continue;
+        let clean = String(x).replace(/\s+/g, ' ').trim();
+        if (!clean) continue;
+        if (aliasKey === 'autograph authentication') {
+          clean = normalizeAuthenticatorForSnapshot(clean) || clean;
+        }
+        set.add(clean);
+      }
+      return Array.from(set).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b));
+    };
     const map = new Map();
     for (const [k, v] of Object.entries(oObj)) {
-      const lk = k.trim().toLowerCase();
-      if (!map.has(lk)) map.set(lk, { label: k, outpost: [], ebay: [] });
-      map.get(lk).outpost = (Array.isArray(v) ? v : [v]).map(x => String(x ?? '').trim()).filter(Boolean);
+      const lk = normalizeAspectKeyAlias(k);
+      if (!lk) continue;
+      if (!map.has(lk)) map.set(lk, { label: k, outpostRaw: [], outpostNorm: new Set(), ebayRaw: [], ebayNorm: new Set() });
+      const entry = map.get(lk);
+      for (const item of (Array.isArray(v) ? v : [v])) {
+        const clean = item == null ? '' : String(item).replace(/\s+/g, ' ').trim();
+        if (clean && !entry.outpostRaw.includes(clean)) entry.outpostRaw.push(clean);
+      }
+      for (const n of normalizeList(lk, v)) entry.outpostNorm.add(n);
     }
     for (const [k, v] of Object.entries(eObj)) {
-      const lk = k.trim().toLowerCase();
-      if (!map.has(lk)) map.set(lk, { label: k, outpost: [], ebay: [] });
+      const lk = normalizeAspectKeyAlias(k);
+      if (!lk) continue;
+      if (!map.has(lk)) map.set(lk, { label: k, outpostRaw: [], outpostNorm: new Set(), ebayRaw: [], ebayNorm: new Set() });
       const entry = map.get(lk);
       if (!entry.label || entry.label === entry.label.toLowerCase()) entry.label = k;
-      entry.ebay = (Array.isArray(v) ? v : [v]).map(x => String(x ?? '').trim()).filter(Boolean);
+      for (const item of (Array.isArray(v) ? v : [v])) {
+        const clean = item == null ? '' : String(item).replace(/\s+/g, ' ').trim();
+        if (clean && !entry.ebayRaw.includes(clean)) entry.ebayRaw.push(clean);
+      }
+      for (const n of normalizeList(lk, v)) entry.ebayNorm.add(n);
     }
     return Array.from(map.values())
       .map(r => {
-        const oNorm = [...new Set(r.outpost)].sort((a, b) => a.localeCompare(b)).join(', ');
-        const eNorm = [...new Set(r.ebay)].sort((a, b) => a.localeCompare(b)).join(', ');
+        const sortNorm = (s) => Array.from(s).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b));
+        const oNorm = sortNorm(r.outpostNorm);
+        const eNorm = sortNorm(r.ebayNorm);
         return {
-          ...r,
-          outpostStr: r.outpost.join(', '),
-          ebayStr: r.ebay.join(', '),
-          changed: oNorm.toLowerCase() !== eNorm.toLowerCase()
+          label: r.label,
+          outpostStr: r.outpostRaw.join(', '),
+          ebayStr: r.ebayRaw.join(', '),
+          changed: JSON.stringify(oNorm) !== JSON.stringify(eNorm)
         };
       })
       .sort((a, b) => (a.changed === b.changed ? a.label.localeCompare(b.label) : (a.changed ? -1 : 1)));

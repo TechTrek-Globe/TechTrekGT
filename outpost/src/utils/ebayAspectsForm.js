@@ -1,3 +1,5 @@
+import { normalizeAspectKeyAlias } from '../../functions/utils/syncSnapshot.js';
+
 /**
  * Pure helpers for the category-driven eBay Item Specifics (aspects) block in the
  * Multi-Channel Listing Creator. No React, DOM, or fetch access so the module is
@@ -434,6 +436,84 @@ export function normalizeAspectsForPayload(values = {}, requiredNames = []) {
     ebay_aspects_schema_v: 1,
     ebay_aspects_required: required.length > 0 ? required : null
   };
+}
+
+/**
+ * Builds the Push to eBay aspects patch starting from canonical stored Outpost aspects
+ * (attributes.ebay_aspects merged with structured profile fields) and layering Creator
+ * form edits on top. Untouched stored keys (e.g. Color) not present in taxonomy defs are
+ * preserved; alias keys collide cleanly via normalizeAspectKeyAlias.
+ */
+export function buildPushAspectsPatch(storedAspects = {}, formAspects = {}, touchedNames = null) {
+  const out = {};
+  const keyByAlias = new Map();
+  const touchedAliases = new Set();
+  if (touchedNames && typeof touchedNames[Symbol.iterator] === 'function') {
+    for (const t of touchedNames) {
+      const a = normalizeAspectKeyAlias(t);
+      if (a) touchedAliases.add(a);
+    }
+  }
+
+  const normalizeVals = (raw) => {
+    const list = Array.isArray(raw) ? raw : [raw];
+    const clean = [];
+    for (const entry of list) {
+      if (entry === null || entry === undefined) continue;
+      const s = String(entry).replace(/\s+/g, ' ').trim();
+      if (s && !clean.includes(s)) clean.push(s);
+    }
+    return clean.slice(0, 10);
+  };
+
+  const upsert = (rawName, rawVal) => {
+    const name = String(rawName || '').trim();
+    if (!name) return;
+    const vals = normalizeVals(rawVal);
+    if (vals.length === 0) return;
+    const alias = normalizeAspectKeyAlias(name) || name.toLowerCase();
+    const existingKey = keyByAlias.get(alias);
+    if (existingKey && existingKey !== name) {
+      delete out[existingKey];
+    }
+    out[name] = vals;
+    keyByAlias.set(alias, name);
+  };
+
+  if (storedAspects && typeof storedAspects === 'object' && !Array.isArray(storedAspects)) {
+    for (const [k, v] of Object.entries(storedAspects)) {
+      upsert(k, v);
+    }
+  }
+
+  const safeForm = formAspects && typeof formAspects === 'object' && !Array.isArray(formAspects)
+    ? formAspects
+    : {};
+
+  // Respect explicit user clears for touched fields without dropping untouched stored aspects
+  if (touchedAliases.size > 0) {
+    const presentFormAliases = new Set();
+    for (const [k, v] of Object.entries(safeForm)) {
+      if (normalizeVals(v).length === 0) continue;
+      const a = normalizeAspectKeyAlias(k) || k.toLowerCase();
+      presentFormAliases.add(a);
+    }
+    for (const a of touchedAliases) {
+      if (!presentFormAliases.has(a)) {
+        const existingKey = keyByAlias.get(a);
+        if (existingKey) {
+          delete out[existingKey];
+          keyByAlias.delete(a);
+        }
+      }
+    }
+  }
+
+  for (const [k, v] of Object.entries(safeForm)) {
+    upsert(k, v);
+  }
+
+  return out;
 }
 
 /**

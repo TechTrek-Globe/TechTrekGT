@@ -53,6 +53,7 @@ export function EditTabFinancials({
   onBundleUpdated,
   onOpenCopyModal,
   descriptionSync = null,
+  aspectsSync = null,
   onReviewPush = null,
   activeFixGuide = null,
   onDismissFixGuide,
@@ -720,7 +721,7 @@ export function EditTabFinancials({
                   >
                     <ExternalLink className="w-3 h-3" /> View live listing on eBay.com ↗
                   </a>
-                  <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-[11px]">
                     <span className="text-slate-300">
                       Description:{' '}
                       <strong className={
@@ -734,6 +735,22 @@ export function EditTabFinancials({
                           ? 'Differs from eBay'
                           : descriptionSync?.status === 'in_sync'
                             ? 'In sync'
+                            : 'Not yet compared'}
+                      </strong>
+                    </span>
+                    <span className="text-slate-300">
+                      Item Specifics:{' '}
+                      <strong className={
+                        aspectsSync?.status === 'differs'
+                          ? 'text-amber-300'
+                          : aspectsSync?.status === 'in_sync'
+                            ? 'text-emerald-300'
+                            : 'text-slate-400'
+                      }>
+                        {aspectsSync?.status === 'differs'
+                          ? 'Differs from eBay'
+                          : aspectsSync?.status === 'in_sync'
+                            ? 'Matches eBay'
                             : 'Not yet compared'}
                       </strong>
                     </span>

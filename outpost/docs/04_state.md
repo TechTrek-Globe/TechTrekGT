@@ -1191,3 +1191,16 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`2813.36 KiB` modules).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`fda93cf0-957e-4a94-8a94-0530559b5555`**, superseding `433004b8-4305-4ad4-a799-9b7cb111d9b1`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `POST https://techtrekgt.com/outpost/api/v1/ebay/sync-preview` -> `401`.
+
+## Aspects Classification Consistency State [ACTION ID: SYNC-018 / UI-020]
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables, `src/worker.js` remains at `150` routes, and baseline snapshot hash semantics are unchanged.
+- **Root cause verified live in D1 (`OP-260727-RPX6`, run `rec_16bf2e39-fb49-4c6d-85f2-262f6a78ce52`)**: `OP-260727-RPX6` stored 9 explicit `attributes.ebay_aspects` keys (no `Color`) plus structured `attrs.color = "Black"` and `attrs.inscription = "SC 88, 90"`, whereas live eBay held 12 keys (including `League`, `Position`, `Inscription`, no `Color`). Reconcile and implicit `sync-preview` merged `Color: ["Black"]` via `resolveOutpostComparableAspects` and normalized via `normalizeAspectsForSnapshot`, flagging `aspects` changed. `ListingCopyModal.jsx` dropped `Color` via `sanitizeAspectValues(aspectDefs, aspectValues)`, and explicit `buildPushPreview()` compared `canonicalAspectsJson` without falling back to stored `outpostState.aspects`, producing live eBay's 12 keys as unchanged.
+- **Unified state & read-only visibility**: `buildPushAspectsPatch` layers form edits over `resolveOutpostComparableAspects`; `mergeAspects` and `buildPushPreview` normalize via `normalizeAspectKeyAlias` and `snapshotValuesDiffer`; `sync-preview.js` enables `includeStoredAspectsWhenOmitted: true` (keeping `revise-item.js` scoped to explicit body fields); `computeAspectsSyncStatus()` exposes additive `aspects_sync` on `GET /api/comps/snapshots` rendered on `EditTabFinancials` (`section="listing"`).
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`267 files syntax-checked, 287 files em-dash scanned, 0 errors`).
+  - `npm test`: PASS (`1,360 / 1,360` passing across `272` suites, `0` failures, `0` skipped, `duration_ms 29206.7477`, including 6 new tests in `tests/aspects-classification-consistency.test.js`).
+  - `npm run build`: PASS (SSR `6.84s`, client `7.35s`; deploy build SSR `6.64s`, client `4.41s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2817.17 KiB / gzip: 603.34 KiB`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`2599f42a-a4d3-41d7-a459-717e844682ed`**, superseding `fda93cf0-957e-4a94-8a94-0530559b5555`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `POST https://techtrekgt.com/outpost/api/v1/ebay/sync-preview` -> `401`.

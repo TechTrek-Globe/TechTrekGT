@@ -11,7 +11,8 @@ import {
   generateWhatnotCopy,
   generateMercariCopy,
   generateReverbCopy,
-  stripInternalTrackingNotes
+  stripInternalTrackingNotes,
+  sanitizeListingHtml
 } from '../utils/listingCopyGenerator';
 import {
   SUPPORTED_PLATFORMS,
@@ -75,6 +76,39 @@ import { SyncDiffModal } from './sync/SyncDiffModal';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { getEbayPublishAction } from '../../functions/utils/syncModel.js';
 
+export function isSaveAndPushEligible(item, hasPushHandler = true) {
+  if (!item || !hasPushHandler) return false;
+  const status = String(item.status || '').trim().toLowerCase();
+  if (status === 'sold') return false;
+  return getEbayPublishAction(item).mode === 'push';
+}
+
+export async function executeSaveAndPushHandoff({
+  saveItem,
+  buildPushPatch,
+  onOpenPushPreview,
+  onSaveError
+}) {
+  if (typeof saveItem !== 'function' || typeof onOpenPushPreview !== 'function') {
+    return { ok: false, stage: 'guard', error: 'Push preview handler is unavailable.' };
+  }
+  let saveResult;
+  try {
+    saveResult = await saveItem();
+  } catch (err) {
+    const msg = err?.message || 'Failed to save item details.';
+    if (typeof onSaveError === 'function') onSaveError(msg);
+    return { ok: false, stage: 'save', error: msg };
+  }
+  if (!saveResult || saveResult.ok === false || !saveResult.item) {
+    const msg = saveResult?.error || 'Failed to save item details.';
+    return { ok: false, stage: 'save', error: msg };
+  }
+  const patch = typeof buildPushPatch === 'function' ? buildPushPatch(saveResult.item) : null;
+  onOpenPushPreview(saveResult.item, patch);
+  return { ok: true, stage: 'preview', item: saveResult.item, patch };
+}
+
 /**
  * Extracts Order ID or ASIN from an item's notes or invoice_ref.
  */
@@ -132,6 +166,7 @@ export function ListingCopyModal({
   const [showUnsavedDraftBanner, setShowUnsavedDraftBanner] = useState(false);
   const lastSessionRef = useRef({ itemId: null, isOpen: false });
   const extractedExtraRef = useRef({});
+  const pendingSaveHtmlRef = useRef('');
 
   // Form Fields State
   const [itemType, setItemType] = useState('');
@@ -183,9 +218,11 @@ export function ListingCopyModal({
 
   // 1-Click Publish to eBay State
   const [publishingEbay, setPublishingEbay] = useState(false);
+  const [savingAndPushing, setSavingAndPushing] = useState(false);
   const [publishResult, setPublishResult] = useState(null);
   const [pushDiffOpen, setPushDiffOpen] = useState(false);
   const [pushDiffPatch, setPushDiffPatch] = useState(null);
+  const [pushDiffItem, setPushDiffItem] = useState(null);
   const [republishConfirmOpen, setRepublishConfirmOpen] = useState(false);
 
   // Phase 2 Interactive Title & Facebook Studio State
@@ -371,7 +408,11 @@ export function ListingCopyModal({
       setGeneratingAiDetails(false);
       setAiDetailsMsg(null);
       setPublishingEbay(false);
+      setSavingAndPushing(false);
       setPublishResult(null);
+      setPushDiffOpen(false);
+      setPushDiffPatch(null);
+      setPushDiffItem(null);
       setSavingItem(false);
       setSaveSuccess(false);
       setSaveError('');
@@ -607,7 +648,7 @@ export function ListingCopyModal({
   };
 
   const handleSaveItem = async () => {
-    if (!item?.id) return;
+    if (!item?.id) return { ok: false, error: 'Missing item ID.' };
     setSavingItem(true);
     setSaveError('');
     setSaveSuccess(false);
@@ -685,6 +726,12 @@ export function ListingCopyModal({
         preservedDraftFields.image_urls = pulledImages;
       }
 
+      const rawEbayHtmlOverride = pendingSaveHtmlRef.current;
+      pendingSaveHtmlRef.current = '';
+      const sanitizedEbayDescription = rawEbayHtmlOverride
+        ? sanitizeListingHtml(rawEbayHtmlOverride)
+        : '';
+
       const mergedAttributes = {
         ...existingAttrs,
         brand: listingFields.brand,
@@ -704,6 +751,7 @@ export function ListingCopyModal({
         included_in_sale: listingFields.included_in_sale,
         ai_middle_section: listingFields.ai_middle_section,
         ebay_title: listingFields.ebay_title,
+        ...(sanitizedEbayDescription ? { ebay_description: sanitizedEbayDescription } : {}),
         category_id: ebayCategoryId?.trim() || null,
         category_path: ebayCategoryPath?.trim() || null,
         shipping_policy: shippingPolicy?.trim() || null,
@@ -767,8 +815,11 @@ export function ListingCopyModal({
         onItemUpdated(updatedItem);
       }
       setTimeout(() => setSaveSuccess(false), 3500);
+      return { ok: true, item: updatedItem };
     } catch (err) {
-      setSaveError(err.message || 'Failed to save item details.');
+      const errMsg = err.message || 'Failed to save item details.';
+      setSaveError(errMsg);
+      return { ok: false, error: errMsg };
     } finally {
       setSavingItem(false);
     }
@@ -1689,6 +1740,36 @@ export function ListingCopyModal({
   };
 
   const publishAction = getEbayPublishAction(item);
+  const canSaveAndPush = isSaveAndPushEligible(item, true);
+
+  const handleSaveAndPushToEbay = async () => {
+    if (!canSaveAndPush || savingItem || savingAndPushing || publishingEbay) return;
+    setSavingAndPushing(true);
+    try {
+      const sanitizedHtml = sanitizeListingHtml(curEbay.htmlBody || '');
+      const nextTitle = curEbay.title || title || item.item_name;
+      const aspectsObj = aspectDefs.length > 0 ? sanitizeAspectValues(aspectDefs, aspectValues) : undefined;
+      await executeSaveAndPushHandoff({
+        saveItem: () => {
+          pendingSaveHtmlRef.current = sanitizedHtml;
+          return handleSaveItem();
+        },
+        buildPushPatch: () => ({
+          title: nextTitle,
+          description_html: sanitizedHtml,
+          ...(aspectsObj && Object.keys(aspectsObj).length > 0 ? { aspects: aspectsObj } : {})
+        }),
+        onOpenPushPreview: (savedItem, patch) => {
+          setPushDiffItem(savedItem);
+          setPushDiffPatch(patch);
+          setPushDiffOpen(true);
+        },
+        onSaveError: (msg) => setSaveError(msg)
+      });
+    } finally {
+      setSavingAndPushing(false);
+    }
+  };
 
   const handlePublishToEbay = async () => {
     if (!item?.id) return;
@@ -1772,14 +1853,27 @@ export function ListingCopyModal({
             <button
               type="button"
               onClick={handleSaveItem}
-              disabled={savingItem}
+              disabled={savingItem || savingAndPushing}
               className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border cursor-pointer bg-emerald-500/20 text-emerald-300 border-emerald-500/40 hover:bg-emerald-500/30 disabled:opacity-50"
               title="Save all changes to item in database"
             >
-              {savingItem ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : saveSuccess ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Save className="w-3.5 h-3.5" />}
-              <span className="hidden sm:inline">{savingItem ? 'Saving...' : saveSuccess ? 'Saved!' : 'Save Item'}</span>
-              <span className="sm:hidden">{savingItem ? '...' : saveSuccess ? 'Saved' : 'Save'}</span>
+              {savingItem && !savingAndPushing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : saveSuccess ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Save className="w-3.5 h-3.5" />}
+              <span className="hidden sm:inline">{savingItem && !savingAndPushing ? 'Saving...' : saveSuccess ? 'Saved!' : 'Save Item'}</span>
+              <span className="sm:hidden">{savingItem && !savingAndPushing ? '...' : saveSuccess ? 'Saved' : 'Save'}</span>
             </button>
+            {canSaveAndPush && (
+              <button
+                type="button"
+                onClick={handleSaveAndPushToEbay}
+                disabled={savingItem || savingAndPushing || publishingEbay}
+                className="px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border cursor-pointer bg-amber-500 hover:bg-amber-400 text-slate-950 border-amber-400/60 shadow-md shadow-amber-500/20 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"
+                title="Save changes and open Push to eBay diff preview"
+              >
+                {savingAndPushing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
+                <span className="hidden sm:inline">{savingAndPushing ? 'Saving...' : 'Save & Push to eBay'}</span>
+                <span className="sm:hidden">{savingAndPushing ? '...' : 'Save & Push'}</span>
+              </button>
+            )}
             <button
               onClick={() => setShowEditor(!showEditor)}
               className={`px-2.5 sm:px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border cursor-pointer ${
@@ -2541,12 +2635,16 @@ export function ListingCopyModal({
 
       <SyncDiffModal
         isOpen={pushDiffOpen}
-        item={item}
+        item={pushDiffItem || item}
         direction="push"
         pushPatch={pushDiffPatch}
-        onClose={() => setPushDiffOpen(false)}
+        onClose={() => {
+          setPushDiffOpen(false);
+          setPushDiffItem(null);
+        }}
         onApplied={(res) => {
           setPushDiffOpen(false);
+          setPushDiffItem(null);
           setPublishResult({
             success: true,
             action: 'pushed',

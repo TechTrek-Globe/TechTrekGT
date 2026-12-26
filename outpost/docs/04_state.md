@@ -1114,3 +1114,16 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`2809.00 KiB / gzip: 601.56 KiB`).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`d774ce3d-a9ee-4e9b-8527-f9bef080a7cc`**, superseding `22c3f5f7-62e5-45b2-a58a-df3f8ca02dba`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`).
+
+## Listing Creator Save & Push to eBay Header Action State [ACTION ID: UI-017 / EBAY-PUSH-001]
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **State additions (`src/components/ListingCopyModal.jsx`)**: Added `savingAndPushing`, `pushDiffItem`, and `pendingSaveHtmlRef`. `handleSaveItem()` returns `{ ok: true, item }` or `{ ok: false, error }` while keeping its zero-arg signature intact for existing tests. `SyncDiffModal` receives `item={pushDiffItem || item}` at `z-[70]` via `createPortal(modalNode, document.body)` above `ListingCopyModal` (`z-[60]`) and `EditItemModal` (`z-50`).
+- **Save & push handoff invariant**: Exported `isSaveAndPushEligible(item, hasPushHandler)` and `executeSaveAndPushHandoff(...)` guarantee preview-first safety (save persists sanitized `attributes.ebay_description` first, opens `SyncDiffModal` dry-run preview only on save confirmation, aborts with visible `saveError` on save failure).
+- **Local gates & deploy**:
+  - `npm test`: PASS (`1,326 / 1,326` passing across `262` suites, `0` failures, `0` skipped, including `tests/listing-creator-save-and-push.test.js`).
+  - `npm run lint`: PASS (`263 files syntax-checked, 282 files em-dash scanned, 0 errors`).
+  - `npm run build`: PASS (SSR `9.51s`, client `17.50s` standalone; deploy build SSR `5.65s`, client `4.16s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2809.00 KiB / gzip: 601.56 KiB`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`8b9f85ae-6f1c-4b5b-9fef-0b358253b9e8`**, superseding `d774ce3d-a9ee-4e9b-8527-f9bef080a7cc`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`).

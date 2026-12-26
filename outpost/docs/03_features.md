@@ -2070,3 +2070,16 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
   - `functions/utils/syncPreview.js`: applied `sanitizeEbayDescription` in both `buildPushPreview` (emitting `EBAY_DESCRIPTION_SANITIZED` warning when content is modified) and `executePushWrite` (for both `product.description` and `offerPayload.listingDescription`), preserving the 4,000-char `INVENTORY_DESCRIPTION_MAX_CHARS` guard and non-positive weight drop guard.
   - `functions/api/ebay/create-listing.js` and `functions/api/ebay/tokenHelper.js` (`updateInventoryItemForRevise`, `reviseEbayListing`, `createEbayListing`): enforced `sanitizeEbayDescription` on all outbound listing descriptions.
 - **Tests & deploy**: Added `tests/ebay-description-sanitizer.test.js` (7 tests) and updated `tests/ai-ebay-template.test.js` and `tests/platform-listing-rules.test.js`. Deployed on `techtrek-outpost` Version ID `d774ce3d-a9ee-4e9b-8527-f9bef080a7cc`.
+
+## Listing Creator Save & Push to eBay Header Action [ACTION ID: UI-017 / EBAY-PUSH-001]
+- **Header action (`src/components/ListingCopyModal.jsx`)**:
+  - Added a visible `"Save & Push to eBay"` button (mobile short label `"Save & Push"`) directly next to `"Save Item"` in the Multi-Channel Listing Creator modal header.
+  - Preserves all existing controls (`Back to Item Details`, `Save Item`, `Hide Details Form`, `Copy Full HTML`, `Copy Insert Only`).
+  - Uses pure helper `isSaveAndPushEligible(item, hasPushHandler)` matching existing Push to eBay eligibility: shown only for non-`Sold` items with `getEbayPublishAction(item).mode === 'push'`, hidden on `Sold`, unlinked `Available`, or ended `Unsold` items.
+- **Preview-first save-then-push handoff**:
+  - Added pure exported helper `executeSaveAndPushHandoff({ saveItem, buildPushPatch, onOpenPushPreview, onSaveError })`.
+  - Clicking `"Save & Push to eBay"` disables header save/push buttons, shows a spinner (`Saving...`) to prevent double-clicks, persists the latest form changes plus sanitized `attributes.ebay_description` (via `sanitizeListingHtml`) to Outpost D1 first, and waits for save confirmation.
+  - On save success, passes the freshly saved item (`pushDiffItem`) and sanitized push patch (`title`, `description_html`, and optional `aspects`) directly into the existing `SyncDiffModal` (`direction="push"`, rendered via `createPortal` at `z-[70]` above `ListingCopyModal` `z-[60]` and `EditItemModal` `z-50`). Never fires an unpreviewed live eBay write.
+  - On save failure, stays inside the Multi-Channel Listing Creator modal with the error banner visible and aborts the Push to eBay transition.
+  - Kept `const handleSaveItem = async () => {` signature unchanged via `pendingSaveHtmlRef` so existing static regression checks in `tests/ebay-condition-policy-ui.test.js` remain green.
+- **Tests & deploy**: Added `tests/listing-creator-save-and-push.test.js` (2 tests covering z-index/portal stacking, zero em dashes, eligibility matrix, SSR button visibility across Listed/Sold/unlinked/ended items, strict save-then-push order, and abort-on-save-failure). Deployed on `techtrek-outpost` Version ID `8b9f85ae-6f1c-4b5b-9fef-0b358253b9e8`.

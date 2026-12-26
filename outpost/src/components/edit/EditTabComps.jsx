@@ -657,52 +657,37 @@ export function EditTabComps({
         </div>
       </div>
 
-      {/* Valuation Metrics Summary Strip */}
-      <div className="grid grid-cols-2 sm:grid-cols-5 gap-3 p-3.5 rounded-xl bg-slate-900/60 border border-slate-800">
-        <div>
-          <span className="text-[10px] uppercase font-bold text-slate-400 block">Sold Average</span>
-          <p className="text-sm font-black text-amber-400 mt-0.5 font-mono">
-            {soldAvg ? fmtCurrency(soldAvg) : '--'}
-          </p>
-        </div>
-        <div>
-          <span className="text-[10px] uppercase font-bold text-slate-400 block">Sold Median</span>
-          <p className="text-sm font-black text-amber-300 mt-0.5 font-mono">
-            {soldMedian ? fmtCurrency(soldMedian) : '--'}
-          </p>
-        </div>
-        <div>
-          <span className="text-[10px] uppercase font-bold text-slate-400 block">Active Average</span>
-          <p className="text-sm font-black text-cyan-400 mt-0.5 font-mono">
-            {activeAvg ? fmtCurrency(activeAvg) : '--'}
-          </p>
-        </div>
-        <div>
-          <span className="text-[10px] uppercase font-bold text-slate-400 block">Min Floor Price</span>
-          <p className="text-sm font-black text-emerald-400 mt-0.5 font-mono">
-            {effectiveFloor ? fmtCurrency(effectiveFloor) : '--'}
-          </p>
-        </div>
-        <div>
-          <span className="text-[10px] uppercase font-bold text-slate-400 block">Spread Over Floor</span>
-          <p className={`text-sm font-black mt-0.5 font-mono ${
-            floorSpread != null
-              ? floorSpread >= 0 ? 'text-emerald-400' : 'text-red-400'
-              : 'text-slate-500'
-          }`}>
-            {floorSpread != null ? fmtCurrency(floorSpread) : '--'}
-          </p>
-        </div>
-      </div>
-
-      {/* Recommended Target Price Card with Actions */}
-      <div className="p-4 rounded-xl bg-amber-500/10 border border-amber-500/30 space-y-3">
-        <div className="flex items-center justify-between flex-wrap gap-2">
-          <div className="flex items-center gap-2">
-            <TrendingUp className="w-4 h-4 text-amber-400" />
-            <span className="text-xs font-bold text-amber-300">Recommended List Price (Comps Target)</span>
+      {/* Valuation Metrics Summary Strip (Floor & Recommended Target live in Pricing Strategy above) */}
+      <div className="space-y-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 items-center">
+          <div>
+            <span className="text-[10px] uppercase font-bold text-slate-400 block">Sold Average</span>
+            <p className="text-sm font-black text-amber-400 mt-0.5 font-mono">
+              {soldAvg ? fmtCurrency(soldAvg) : '--'}
+            </p>
           </div>
-          <span className="text-[11px] text-amber-400/80">Suggested asking price based on live marketplace comps</span>
+          <div>
+            <span className="text-[10px] uppercase font-bold text-slate-400 block">Sold Median</span>
+            <p className="text-sm font-black text-amber-300 mt-0.5 font-mono">
+              {soldMedian ? fmtCurrency(soldMedian) : '--'}
+            </p>
+          </div>
+          <div>
+            <span className="text-[10px] uppercase font-bold text-slate-400 block">Active Average</span>
+            <p className="text-sm font-black text-cyan-400 mt-0.5 font-mono">
+              {activeAvg ? fmtCurrency(activeAvg) : '--'}
+            </p>
+          </div>
+          <div className="flex sm:justify-end">
+            <button
+              type="button"
+              disabled={compsDraft.saving || !hasAnyCompData}
+              onClick={() => handleSaveComps(false)}
+              className="w-full sm:w-auto px-3.5 min-h-[36px] py-1.5 text-xs rounded-xl font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors disabled:opacity-50 flex-shrink-0 cursor-pointer flex items-center justify-center gap-1.5"
+            >
+              {compsDraft.saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Save Comps'}
+            </button>
+          </div>
         </div>
 
         {excludedOutliers.length > 0 && (
@@ -722,56 +707,6 @@ export function EditTabComps({
             Duplicate excluded from active avg: {duplicateActiveValues.map(v => fmtCurrency(v)).join(', ')}
           </div>
         )}
-
-        {!isSold && targetPriceForApply > 0 && applyGuard.blocked && (
-          <div className="p-2.5 rounded-lg bg-rose-950/50 border border-rose-500/40 text-rose-200 text-xs font-medium" role="alert">
-            {applyGuard.warningMessage}
-          </div>
-        )}
-
-        <div className="flex items-center gap-3 flex-wrap sm:flex-nowrap">
-          <div className="relative flex-1 min-w-[140px]">
-            <span className="absolute left-3 top-1/2 -translate-y-1/2 text-amber-400 text-xs font-bold pointer-events-none">$</span>
-            <input
-              type="number"
-              step="0.01"
-              value={sanitizeNumericInputDisplay(compsDraft.recommended_list_price, 2, true)}
-              onChange={e => updateCompDraft('recommended_list_price', e.target.value)}
-              onBlur={e => {
-                const formatted = formatCurrencyInput(e.target.value);
-                if (formatted !== String(compsDraft.recommended_list_price ?? '')) updateCompDraft('recommended_list_price', formatted);
-              }}
-              className="input-field text-sm pl-8 font-black text-amber-400 font-mono bg-slate-900 border-amber-500/40"
-              placeholder="0.00"
-            />
-          </div>
-
-          <button
-            type="button"
-            disabled={compsDraft.saving || !hasAnyCompData}
-            onClick={() => handleSaveComps(false)}
-            className="px-3.5 py-2 text-xs rounded-xl font-bold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition-colors disabled:opacity-50 flex-shrink-0 cursor-pointer"
-          >
-            {compsDraft.saving ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : 'Save Comps'}
-          </button>
-
-          {!isSold && (
-            <button
-              type="button"
-              disabled={compsDraft.saving || applyGuard.blocked}
-              title={applyGuard.blocked ? (applyGuard.warningMessage || 'Price blocked by floor or margin guard') : 'Apply target price to listing'}
-              onClick={() => handleSaveComps(true)}
-              className={`px-3.5 py-2 text-xs rounded-xl font-bold transition-all flex items-center gap-1.5 disabled:opacity-50 disabled:cursor-not-allowed flex-shrink-0 cursor-pointer ${
-                compsDraft.applied
-                  ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
-                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950 shadow-md shadow-amber-500/20'
-              }`}
-            >
-              {compsDraft.applied ? <CheckCircle2 className="w-3.5 h-3.5" /> : <ArrowUpRight className="w-3.5 h-3.5" />}
-              <span>{compsDraft.applied ? 'Applied to Item!' : 'Apply to Listing'}</span>
-            </button>
-          )}
-        </div>
       </div>
 
       {/* Live Listings Browser / Selector Accordion */}

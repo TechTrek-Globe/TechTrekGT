@@ -223,6 +223,30 @@ Replaced theoretical pre-sale margin projections with an actual realized account
    - Suppresses Pillar 4 (Suggested List Price Models & "Apply Suggested as List Price" buttons) for sold items.
    - Suppresses "Apply to Listing" comps actions (`EditTabComps.jsx`) when an item is sold, preventing inadvertent overwriting of historical sale prices.
 
+## Consolidated 5-Tab (+ Conditional Vine) Item Edit Modal [ACTION ID: TAB-003 / MODAL-004]
+
+Supersedes the 7-tab matrix from TAB-001 / MODAL-003. Streamlines the Item Edit Modal (`src/components/EditItemModal.jsx`) into 5 core workflow tabs plus a conditional 6th Vine tab, driven by the pure registry `src/utils/itemModalTabs.js`. Deployed in `techtrek-outpost` Version ID `0fede1b7-6b71-4afd-bda1-7e0c91c7df03`.
+
+1. **Consolidated Tab Bar (`EditTabNav.jsx` + `src/utils/itemModalTabs.js`)**:
+   - Ordered tabs: `details` (Details), `pricing` (Pricing & Profit), `readiness` (Readiness, numeric fix-count badge hidden on Sold), `listing` (Listing, renamed Sale with `Receipt` icon on Sold), `activity` (Activity: Performance metrics stacked above History / Audit Log), and conditional `vine` (Vine, rendered only when `form.is_vinescout` is true).
+   - Desktop (`>=640px`): single-row flex layout with zero horizontal scroll at `>=1024px`. Mobile (`<640px`): compact `grid-cols-5` / `grid-cols-6` with short labels and `>=40px` tap targets.
+   - Backward-compatible legacy alias resolution: `financial` and `listing_pricing` resolve to `listing` on Sold items and `pricing` otherwise; `comps` resolves to `pricing`; `performance` and `history` resolve to `activity`; `vinescout` resolves to `vine` (or redirects to `details` with `VINE_TOGGLE_GUIDE` on non-Vine items); `sale` resolves to `listing`; unknown values fall back to `details`.
+2. **Persistent Summary Chrome & Single Push CTA**:
+   - `EditModalSummaryBar.jsx` renders between header and tab bar using the shared `src/utils/itemSummaryMetrics.js` helper: Status chip, Ready pill (hover/focus popover, hidden on Sold), clickable Completeness score chip (`NN/100`), and KPI pills (Asking/Sold, COGS, Floor/Proceeds, Net, `MarginHealthBadge`). Collapses on 375px mobile with a `More` toggle (`>=36px`).
+   - Option A single Push CTA: `EditModalFooter.jsx` hosts the sole solid-amber Push/Publish button (using `getEbayPublishAction`, hidden on Sold). Removed the duplicate header CTA and the inline 1-click `Publish to eBay` handler (`createEbayListingApi`) from `EditTabFinancials.jsx`.
+   - `EditModalHeader.jsx` retains thumbnail, editable title, identity/prep/framing chips, conditional Bin chip, `autoSaveError` badge, and close button.
+3. **Deduplicated Sections & Conditional Non-Destructive Rendering**:
+   - `AcquisitionCostCard.jsx` consolidates editable acquisition, sourcing, landed COGS, proration grid, and Post-Acquisition Add-On Costs inside Pillar 2 on `pricing`.
+   - `ListingCopySections.jsx` houses `ListingCopySpecsCard` (with `fix-anchor-listing-specs` and `GuidedFixBanner`) and `ListingWindowCard` on `listing`.
+   - `EditTabComps.jsx` drops duplicate floor/spread cells and the Recommended Target Price Card (keeping `Save Comps`, outlier/duplicate notices, and Market Position card).
+   - `EditTabPerformance.jsx` drops the duplicate `Listing #` badge in the header toolbar.
+   - `EditTabVineScout.jsx` removes the destructive checkbox; Details CARD 2 hosts the non-destructive `Vine Item` `role="switch"` toggle (locked ON for Amazon-invoice items) that preserves `asin`, `order_id`, `etv`, and `tax_cost` when toggled OFF.
+   - `syncSettings.track_shipping_package === 0` hides Package Dimensions and `syncSettings.track_storage_location === 0` hides Bin / Storage (render-only; stored values round-trip untouched). Stale guided fix guides for hidden anchors are sanitized to `null` and land on `details`.
+4. **Updated Routing Tables (`completenessFixMap.js` & `attentionHelpers.js`)**:
+   - `description_empty` / `description_short` route to `listing` (`fix-anchor-listing-specs`).
+   - `shipping_estimate_low`, `price_zero_or_missing`, `price_below_floor`, and `missing_floor_price` route to `pricing`.
+   - `resolveAttentionOpenTarget` routes comps/financial rules to `pricing` and listing-status, sync-mismatch, and Facebook cross-list rules (`listed_without_ebay_id`, `sold_outpost_active_ebay`, `ebay_active_zero_qty`, `outpost_listed_missing_on_ebay`, `status_mismatch_*`, `cross_list_*`, `fb_listing_*`, `duplicate_*`) to `listing`.
+
 ## Unified Listing & Financials Modal Architecture [ACTION ID: TAB-001 / MODAL-003]
 
 Consolidated the previously separate "Financials & Profit" and "Listing & eBay Sync" tabs into a unified, single source of truth component (`EditTabFinancials.jsx`). This eliminates duplicated pricing fields, removes redundant fee readout widgets (`LiveFeeReadout`), and provides a context-aware interface that adapts seamlessly between active inventory and completed sales.
@@ -2083,3 +2107,39 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
   - On save failure, stays inside the Multi-Channel Listing Creator modal with the error banner visible and aborts the Push to eBay transition.
   - Kept `const handleSaveItem = async () => {` signature unchanged via `pendingSaveHtmlRef` so existing static regression checks in `tests/ebay-condition-policy-ui.test.js` remain green.
 - **Tests & deploy**: Added `tests/listing-creator-save-and-push.test.js` (2 tests covering z-index/portal stacking, zero em dashes, eligibility matrix, SSR button visibility across Listed/Sold/unlinked/ended items, strict save-then-push order, and abort-on-save-failure). Deployed on `techtrek-outpost` Version ID `8b9f85ae-6f1c-4b5b-9fef-0b358253b9e8`.
+
+## Item Edit Modal React Error #310 Fix [ACTION ID: MODAL-005]
+- **Root cause (`src/components/EditItemModal.jsx`)**: `handleToggleVine = useCallback(...)` was declared at line 1063 after the early return `if (!isOpen || !item) return null;` at line 1039. Opening the modal transitioned hook execution count from N (closed) to N+1 (open), triggering React Error #310 ("Rendered more hooks than during the previous render").
+- **Fix**:
+  - Moved `handleToggleVine` above `if (!isOpen || !item) return null;` so every hook in `EditItemModal` runs unconditionally on every render.
+  - Added explicit distinct keys (`key="pricing"` and `key="listing"`) to both `<EditTabFinancials>` mount sites so React never reuses hook state across section modes.
+  - Audited `EditTabFinancials.jsx`, `EditTabDetails.jsx`, `EditTabComps.jsx`, `EditModalSummaryBar.jsx`, `AcquisitionCostCard.jsx`, and `ListingCopySections.jsx`: confirmed zero conditional hooks or hooks after early returns; preserved `isSold` before `isRelistEligible`.
+- **Regression tests (`tests/item-modal-tab-consolidation.test.js`)**: Added `React Error #310 hook-order regression guards` using a React 19 dispatcher harness (`__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H`) asserting identical hook counts and sequences across `isOpen: false -> true -> false -> true`, tab transitions (`pricing <-> listing <-> details <-> readiness <-> activity <-> vine`), Sold and `bundle_parent` states, explicit `key="pricing"` / `key="listing"` props, and zero hooks after early returns.
+- **Failure log & deploy**: Logged entry in `docs/agent-failures.md`. Deployed on `techtrek-outpost` Version ID `d0d96e88-7c7c-4cf6-94d6-e3e9a20675c0`.
+
+## Pull-from-eBay Checkbox Isolation & Structured Aspects Diff Parity [ACTION ID: SYNC-016 / UI-018]
+- **Bug 1 root cause (`src/components/EditItemModal.jsx`, `src/components/sync/SyncDiffModal.jsx`)**: `SyncDiffModal` was mounted inside `EditItemModal`'s outer backdrop `<div onClick={handleClose}>`. Even though `SyncDiffModal` renders via `createPortal(modalNode, document.body)`, React 19 bubbles synthetic `onClick` events up the React fiber tree, so clicking any field checkbox inside `SyncDiffModal` bubbled to `EditItemModal`'s backdrop handler and closed/unmounted both modals.
+- **Bug 1 fix**:
+  - Added `onClick={(e) => e.stopPropagation()}` on `SyncDiffModal`'s portal root dialog container and on the field checkbox `<input type="checkbox">` (preserving default `onChange` toggling and updating `"Pull N field(s) from eBay"` cleanly in place).
+  - Lazily initialized `selectedFields` from `initialPreview.selected_fields_default` so SSR and initial mount reflect the selected count immediately.
+  - Guarded `EditItemModal`'s backdrop handler with `if (e.target === e.currentTarget) handleClose();` so clicks inside portaled children never dismiss the parent edit modal.
+- **Bug 2 root cause (`functions/utils/syncPreview.js`, `functions/utils/ebayAspects.js`, `functions/utils/syncSnapshot.js`)**: `buildOutpostComparableState()` read `outpostState.aspects` strictly from `attrs.ebay_aspects`, ignoring structured Outpost profile fields mapped in `ASPECT_TO_ITEM_FIELD` (such as `attrs.inscription`), causing populated fields like `Inscription: "SC 88, 90"` to appear as `"(empty)"` in the Outpost column of Pull/Reconcile diffs.
+- **Bug 2 fix**:
+  - Added `CANONICAL_ASPECT_NAME_BY_FIELD`, `getStructuredAspectFieldValue`, and `resolveOutpostComparableAspects` in `functions/utils/ebayAspects.js`, merging structured profile fields (`inscription`, `athlete_person`, `team_or_band`, `sport_genre`, `authenticator`, `cert_number`, `size`, `color`, `brand`, `jersey_number`, `card_set`, `card_year`, `card_number`, `parallel_serial`) under explicit `attrs.ebay_aspects` (explicit keys and aliases always win with zero duplicate aliased keys).
+  - Wired `buildOutpostComparableState` in `functions/utils/syncPreview.js` to use `resolveOutpostComparableAspects(item, attrs)`, and updated `previewUndoOperation` (`ebay_to_outpost` / `local_only`) to compare stored `attrs.ebay_aspects ?? null` on `aspects` undo so derived structured fields never trigger false `UNDO_CONFLICT` errors.
+  - Extended `ASPECT_KEY_ALIASES` in `functions/utils/syncSnapshot.js` with `autograph inscription`, `sports team`, `signer`, `player name`, `authentication number`, `apparel size`, `colour`, and `card #`.
+  - Preserved all existing push-protected photo guards, 4,000-char description guards, and preview-first write safety.
+- **Tests & deploy**: Added `tests/pull-ebay-checkbox-and-inscription-diff.test.js` (7 tests covering event isolation, SSR checkbox/footer count rendering, structured aspect merging, alias normalization, Pull preview parity, undo safety, and push guards). Deployed on `techtrek-outpost` Version ID `bac1945b-da36-4848-b40e-83027da35802`.
+
+## Attention Open Deep-Link Hydration & Deduction Highlight Audit [ACTION ID: MODAL-006]
+- **Root cause (`src/components/InventoryHubView.jsx`, `src/components/EditItemModal.jsx`)**:
+  - When `pendingCommandAction` (`open_item_tab`) targeted an item not in the local Inventory `items` array, `InventoryHubView` immediately called `setEditModalItem({ id: targetId, sku: pendingCommandAction.sku || null })` before `getItem(targetId)` resolved.
+  - `EditItemModal` set `lastItemIdRef.current = targetId` and initialized `form` from the stub (`status: 'Available'`, `current_list_price: ''`, `ebay_listing_id: ''`, `item_condition: ''`). When `res.item` arrived with the same `item.id`, the guard `if (item.id !== lastItemIdRef.current)` skipped re-hydration, leaving `form` frozen over hydrated `item` props (`Available / Ready 5/6 / ASKING -- / Publish to eBay` instead of `Listed / Ready 6/6 / ASKING $33.82 / Push to eBay`).
+- **Fix**:
+  - Added pure helpers `isPartialItemStub(item)` and `unwrapHydratedItemResponse(res)` in `src/utils/attentionHelpers.js` to unwrap `{ item, sale, reconciliation }` or raw item objects, parse stringified `attributes` beneath DB columns, and normalize `image_url`, `item_condition`/`condition`, `cert_verified`, `is_amazon`, and `is_vinescout` to match Inventory rows.
+  - Updated `InventoryHubView.jsx` to await `getItem(targetId)`, unwrap via `unwrapHydratedItemResponse(res)`, guard against stale/cancelled fetches with `deepLinkReqIdRef`, and open `EditItemModal` only after full hydration (never on a partial `{ id, sku }` stub). Errors surface via non-blocking `setActionError`.
+  - Updated `EditItemModal.jsx` with `lastItemWasStubRef` and `itemIsStub` in the populate `useEffect` deps so even if a partial stub transitions to a hydrated record with the same `id`, `form`, `initialForm`, `compsDraft`, `saleData`, `reconData`, `activeTab`, `activeFixGuide`, and `fetchActiveListings()` re-hydrate cleanly without violating Rules of Hooks.
+- **FROM ATTENTION highlight audit (`OP-260727-RPX6`)**:
+  - Verified live `outpost-db`: `OP-260727-RPX6` (`item-f9989806-0f74-4871-8c06-5e7ead236e1f`) has `category_id: "27286"`, `ebay_aspects_required: []`, `filled_aspects: 9`, and 3 photos in `ebay_sync_snapshots.ebay_snapshot_json.image_urls` (`photo_source: "ebay_snapshot"`, `photo_count: 3`). `photos_under_4` is a legitimate trigger for `listing_specifics_incomplete` (`missing_codes: ["photos_under_4"]`).
+  - Hardened `resolveAttentionOpenTarget` in `src/utils/attentionHelpers.js` to trim and deduplicate `row.missing_codes` (returning `[]` when empty/missing), ensuring `CompletenessBreakdownCard` highlights only actual triggering codes.
+- **Tests & deploy**: Added 4 regression tests in `tests/item-modal-tab-consolidation.test.js` (`1347 / 1347` passing across `270` suites). Deployed on `techtrek-outpost` Version ID `433004b8-4305-4ad4-a799-9b7cb111d9b1`.

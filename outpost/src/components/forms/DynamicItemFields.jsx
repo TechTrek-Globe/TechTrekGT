@@ -59,7 +59,9 @@ export function DynamicItemFields({
   forceShowAddons = false,
   activeFixGuide = null,
   onDismissFixGuide,
-  onBackToReadiness
+  onBackToReadiness,
+  hidePackage = false,
+  hideAddons = false
 }) {
   const uid = useId();
   const excluded = new Set(excludeKeys);
@@ -299,12 +301,16 @@ export function DynamicItemFields({
   // mode === 'full' (Package Dimensions & Post-Acquisition Add-On Costs)
   const showUpc = !profile.isMemorabilia && !excluded.has('upc');
   const addonTotal = computeAddonCost(values);
-  const showAddons = profile.isMemorabilia || forceShowAddons || addonTotal > 0;
+  const showAddons = !hideAddons && (profile.isMemorabilia || forceShowAddons || addonTotal > 0);
+  const showPackage = !hidePackage;
+
+  if (!showPackage && !showAddons) return null;
 
   const pkgAnchorActive = activeFixGuide?.anchorId === 'fix-anchor-package-specs';
 
   return (
     <div className="space-y-4">
+      {showPackage && (
       <div
         data-fix-anchor="fix-anchor-package-specs"
         className={`p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3 ${
@@ -409,6 +415,7 @@ export function DynamicItemFields({
           </div>
         </div>
       </div>
+      )}
 
       {showAddons && (
         <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3">

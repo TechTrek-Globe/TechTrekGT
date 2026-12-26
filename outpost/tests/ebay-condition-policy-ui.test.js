@@ -649,6 +649,7 @@ describe('Category condition policy frontend wiring (source-level)', () => {
     const modal = readOutpostFile('src/components/ListingCopyModal.jsx');
     const details = readOutpostFile('src/components/listing/ListingDetailsForm.jsx');
     const editFin = readOutpostFile('src/components/edit/EditTabFinancials.jsx');
+    const editFooter = readOutpostFile('src/components/edit/EditModalFooter.jsx');
     const editDetails = readOutpostFile('src/components/edit/EditTabDetails.jsx');
 
     // Descriptor UI stays in one place only.
@@ -664,9 +665,10 @@ describe('Category condition policy frontend wiring (source-level)', () => {
     assert.ok(modal.includes('fetchEbayTaxonomySuggest('));
     assert.ok(modal.includes('aspectTouchedRef.current.add(cleanName)'));
 
-    // 1-Click path must route users to the creator on descriptor/aspect blocks.
-    assert.ok(editFin.includes('EBAY_CONDITION_DESCRIPTORS_REQUIRED'));
-    assert.ok(editFin.includes('Open Multi-Channel Listing Creator'));
+    // Option A: sole publish/creator CTA lives in EditModalFooter, not inline in EditTabFinancials.
+    assert.equal(editFin.includes('createEbayListingApi'), false);
+    assert.ok(editFooter.includes('getEbayPublishAction'));
+    assert.ok(editFooter.includes('Open Multi-Channel Listing Creator'));
 
     // Category switch handler only sets id + path.
     const switchMatch = modal.match(/const handleChangeCategory = \(categoryId, categoryPath = ''\) => \{([\s\S]*?)\n  \};/);

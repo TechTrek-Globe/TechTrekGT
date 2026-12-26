@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useCallback, useEffect } from 'react';
+import React, { useState, useMemo, useCallback, useEffect, useRef } from 'react';
 import { Package, AlertCircle, CheckCircle2, Loader2, UploadCloud, Tag, RefreshCw, TableProperties, LayoutGrid, Shield, ShieldCheck, X } from 'lucide-react';
 import { useInventory } from '../context/InventoryContext';
 import { deleteItem, getItem, updateItem } from '../utils/auctionApi';
@@ -6,6 +6,7 @@ import { cleanEbaySearchQuery } from '../utils/ebaySearch';
 import { fmtCurrency, formatPercent } from '../utils/formulaPreview';
 import { computeFeeBreakdown } from '../utils/feeEngine';
 import { matchesDataHealthFilter } from '../utils/listingReadiness';
+import { unwrapHydratedItemResponse } from '../utils/attentionHelpers';
 
 // Sub-components
 import { InventoryCommandBar } from './inventory/InventoryCommandBar';
@@ -54,6 +55,7 @@ export function InventoryHubView({ onNavigate }) {
     setPendingSaleItem,
     pendingCommandAction, setPendingCommandAction,
     userSettings, setUserSettings,
+    syncSettings,
     portfolioKpis,
     fetchItems, refreshAll,
     updateItemLocal,
@@ -122,6 +124,13 @@ export function InventoryHubView({ onNavigate }) {
   const [pendingDeleteId, setPendingDeleteId] = useState(null);
   const [delistDismissed, setDelistDismissed] = useState(false);
   const [viewingInvoice, setViewingInvoice] = useState(null); // { invoiceRef, invoiceId }
+  const deepLinkReqIdRef = useRef(0);
+
+  useEffect(() => {
+    return () => {
+      deepLinkReqIdRef.current += 1;
+    };
+  }, []);
 
   useEffect(() => {
     if (!pendingCommandAction) return;
@@ -138,6 +147,7 @@ export function InventoryHubView({ onNavigate }) {
       setAgingModalOpen(true);
       setPendingCommandAction(null);
     } else if (pendingCommandAction.type === 'open_edit_item' && pendingCommandAction.item) {
+      deepLinkReqIdRef.current += 1;
       setEditModalTab('financial');
       setEditModalFixGuide(null);
       setEditModalHighlightCodes([]);
@@ -145,21 +155,36 @@ export function InventoryHubView({ onNavigate }) {
       setPendingCommandAction(null);
     } else if (pendingCommandAction.type === 'open_item_tab' && pendingCommandAction.item_id) {
       const targetId = pendingCommandAction.item_id;
+      const targetTab = pendingCommandAction.tab || 'readiness';
+      const targetFixGuide = pendingCommandAction.initialFixGuide || null;
+      const targetHighlightCodes = Array.isArray(pendingCommandAction.highlightDeductionCodes)
+        ? pendingCommandAction.highlightDeductionCodes
+        : [];
       const found = items.find(it => it.id === targetId);
-      setEditModalTab(pendingCommandAction.tab || 'readiness');
-      setEditModalFixGuide(pendingCommandAction.initialFixGuide || null);
-      setEditModalHighlightCodes(Array.isArray(pendingCommandAction.highlightDeductionCodes) ? pendingCommandAction.highlightDeductionCodes : []);
+      const reqId = ++deepLinkReqIdRef.current;
       if (found) {
+        setEditModalTab(targetTab);
+        setEditModalFixGuide(targetFixGuide);
+        setEditModalHighlightCodes(targetHighlightCodes);
         setEditModalItem(found);
       } else {
-        setEditModalItem({ id: targetId, sku: pendingCommandAction.sku || null });
         getItem(targetId)
           .then(res => {
-            if (res?.item) {
-              setEditModalItem(prev => (prev?.id === targetId ? res.item : prev));
+            if (reqId !== deepLinkReqIdRef.current) return;
+            const hydrated = unwrapHydratedItemResponse(res);
+            if (!hydrated) {
+              setActionError('Failed to open item: incomplete item record returned.');
+              return;
             }
+            setEditModalTab(targetTab);
+            setEditModalFixGuide(targetFixGuide);
+            setEditModalHighlightCodes(targetHighlightCodes);
+            setEditModalItem(hydrated);
           })
-          .catch(() => {});
+          .catch(err => {
+            if (reqId !== deepLinkReqIdRef.current) return;
+            setActionError(`Failed to open item: ${err?.message || 'Unable to load item details.'}`);
+          });
       }
       setPendingCommandAction(null);
     } else if (pendingCommandAction.type === 'select_bulk_items' && Array.isArray(pendingCommandAction.item_ids)) {
@@ -567,15 +592,15 @@ export function InventoryHubView({ onNavigate }) {
             deleting={deleting}
             onUpdateItem={handleItemLocalUpdate}
             onDelete={handleDelete}
-            onOpenEditModal={(it) => { setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
-            onOpenQuickEdit={(it) => { setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
+            onOpenEditModal={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
+            onOpenQuickEdit={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
             onOpenCopyModal={(it) => {
               setCopyModalFromEdit(false);
               setCopyModalHasDraft(false);
               setCopyModalItem(it);
             }}
             onOpenSaleModal={handleMarkSold}
-            onOpenListingIdModal={(it) => { setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
+            onOpenListingIdModal={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('listing'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
             onMarkSold={handleMarkSold}
             onOpenInvoiceModal={(ref, id) => setViewingInvoice({ invoiceRef: ref, invoiceId: id })}
             onUpdateItemSync={handleUpdateItemSync}
@@ -602,9 +627,9 @@ export function InventoryHubView({ onNavigate }) {
             }}
             onOpenQueryEdit={handleOpenQueryEdit}
             onItemUpdated={handleItemLocalUpdate}
-            onOpenQuickEdit={(it) => { setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
-            onOpenEditModal={(it) => { setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
-            onOpenListingIdModal={(it) => { setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
+            onOpenQuickEdit={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
+            onOpenEditModal={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
+            onOpenListingIdModal={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('listing'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
           />
         )}
       </div>
@@ -639,11 +664,13 @@ export function InventoryHubView({ onNavigate }) {
         initialTab={editModalTab}
         initialFixGuide={editModalFixGuide}
         highlightDeductionCodes={editModalHighlightCodes}
+        syncSettings={syncSettings}
         categoryOptions={categoryOptions}
         platformOptions={platformOptions}
         externalSyncVersion={editSyncVersion}
         suppressEscape={Boolean(copyModalItem)}
         onClose={() => {
+          deepLinkReqIdRef.current += 1;
           setEditModalItem(null);
           setEditModalFixGuide(null);
           setEditModalHighlightCodes([]);

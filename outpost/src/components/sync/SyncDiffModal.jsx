@@ -50,7 +50,13 @@ export function SyncDiffModal({
   const [error, setError] = useState('');
   const [staleNotice, setStaleNotice] = useState('');
   const [dismissNotice, setDismissNotice] = useState('');
-  const [selectedFields, setSelectedFields] = useState([]);
+  const [selectedFields, setSelectedFields] = useState(() => {
+    if (!initialPreview) return [];
+    const validNames = new Set((initialPreview.changed_fields || []).map(f => f.field));
+    return Array.isArray(initialPreview.selected_fields_default)
+      ? initialPreview.selected_fields_default.filter(f => validNames.has(f))
+      : [];
+  });
   const [showUnchanged, setShowUnchanged] = useState(false);
   const [expandedUnchanged, setExpandedUnchanged] = useState({});
   const [showProtected, setShowProtected] = useState(false);
@@ -281,6 +287,7 @@ export function SyncDiffModal({
       role="dialog"
       aria-modal="true"
       aria-label={isPull ? 'Pull from eBay Preview' : 'Push to eBay Preview'}
+      onClick={(e) => e.stopPropagation()}
     >
       <div className="w-full max-w-4xl max-h-[92dvh] flex flex-col bg-slate-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden">
         {/* Header (sticky & always visible) */}
@@ -421,7 +428,8 @@ export function SyncDiffModal({
                               checked={checked}
                               disabled={f.protected && isPull}
                               onChange={() => toggleField(f.field)}
-                              className="mt-1 rounded border-slate-500 bg-slate-900 text-amber-500 focus:ring-amber-400"
+                              onClick={(e) => e.stopPropagation()}
+                              className="mt-1 rounded border-slate-500 bg-slate-900 text-amber-500 focus:ring-amber-400 cursor-pointer"
                               aria-label={`Select ${f.label}`}
                             />
                             <div className="flex-1 min-w-0 space-y-2">

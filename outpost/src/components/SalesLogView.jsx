@@ -41,7 +41,8 @@ export function SalesLogView() {
     items, categoryOptions, platformOptions, updateItemLocal,
     pendingSaleItem, setPendingSaleItem, pendingCommandAction, setPendingCommandAction,
     ebaySyncing, handleSyncEbay,
-    userSettings, setUserSettings
+    userSettings, setUserSettings,
+    syncSettings
   } = useInventory();
   const searchInputRef = useRef(null);
 
@@ -1744,6 +1745,7 @@ export function SalesLogView() {
         isOpen={Boolean(selectedDetailItem)}
         item={selectedDetailItem}
         initialTab="financial"
+        syncSettings={syncSettings}
         categoryOptions={categoryOptions}
         platformOptions={platformOptions}
         onClose={() => setSelectedDetailItem(null)}

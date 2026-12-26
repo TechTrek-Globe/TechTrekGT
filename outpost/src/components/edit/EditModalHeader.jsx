@@ -1,8 +1,5 @@
 import React from 'react';
-import { Package, X, ShieldCheck, Tag, ExternalLink, Check, Loader2, AlertTriangle, Pencil, Sparkles } from 'lucide-react';
-import { STATUS_META } from '../../utils/constants';
-import { computeListingReadiness } from '../../utils/listingReadiness';
-import { getEbayPublishAction } from '../../../functions/utils/syncModel.js';
+import { Package, X, ExternalLink, Check, Loader2, AlertTriangle, Pencil } from 'lucide-react';
 
 function normalizeHttps(url) {
   if (!url || typeof url !== 'string') return null;
@@ -13,12 +10,11 @@ function normalizeHttps(url) {
   return trimmed;
 }
 
-export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime, autoSaveError, updateField, onOpenCopyModal, onClose }) {
+export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime, autoSaveError, updateField, onClose, trackStorageLocation = true }) {
   const [imgError, setImgError] = React.useState(false);
   const [editingTitle, setEditingTitle] = React.useState(false);
   const [titleDraft, setTitleDraft] = React.useState('');
   const titleInputRef = React.useRef(null);
-  const statusMeta = STATUS_META[form.status] || STATUS_META['Available'];
   const title = form.item_name || item?.item_name || 'Untitled Inventory Item';
   const isRecentlySaved = autoSavedTime && (Date.now() - autoSavedTime < 4000);
 
@@ -196,7 +192,7 @@ export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime
                 </span>
               </>
             )}
-            {form.storage_location && (
+            {trackStorageLocation && form.storage_location && (
               <>
                 <span className="text-slate-600">•</span>
                 <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-700/80">
@@ -204,69 +200,11 @@ export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime
                 </span>
               </>
             )}
-            <span className="text-slate-600">•</span>
-            <span className={`inline-flex items-center px-2 py-0.5 rounded text-[11px] font-semibold border ${statusMeta.bg} ${statusMeta.border} ${statusMeta.color}`}>
-              {form.status}
-            </span>
-            {form.status !== 'Sold' && (() => {
-              const readiness = computeListingReadiness({ ...item, ...form });
-              return (
-                <div className="relative group/ready inline-block">
-                  <button
-                    type="button"
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold border cursor-help ${
-                      readiness.level === 'ready'
-                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                        : readiness.level === 'blocked'
-                        ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-                        : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                    }`}
-                    aria-label={`Listing readiness ${readiness.score} of ${readiness.maxScore}`}
-                  >
-                    {readiness.level === 'ready' ? 'Ready' : readiness.level === 'blocked' ? 'Blocked' : 'Readiness'} {readiness.score}/{readiness.maxScore}
-                  </button>
-                  <div className="hidden group-hover/ready:block group-focus-within/ready:block absolute left-0 top-full mt-1.5 z-50 w-64 p-3 rounded-xl bg-slate-950/95 border border-slate-700/80 shadow-2xl text-[11px] space-y-1">
-                    <div className="font-bold text-slate-200 border-b border-slate-800 pb-1 mb-1 flex items-center justify-between">
-                      <span>Listing Readiness</span>
-                      <span className="font-mono text-amber-300">{readiness.score}/{readiness.maxScore}</span>
-                    </div>
-                    {readiness.missing.map(msg => (
-                      <div key={msg} className="flex items-center gap-1.5 text-amber-300">
-                        <span className="w-1.5 h-1.5 rounded-full bg-amber-400 flex-shrink-0" />
-                        <span>{msg}</span>
-                      </div>
-                    ))}
-                    {readiness.passed.map(msg => (
-                      <div key={msg} className="flex items-center gap-1.5 text-emerald-400/90">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 flex-shrink-0" />
-                        <span>{msg}</span>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              );
-            })()}
           </div>
         </div>
       </div>
 
       <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
-        {onOpenCopyModal && (() => {
-          const publishAction = getEbayPublishAction({ ...item, ...form });
-          return (
-            <button
-              type="button"
-              onClick={onOpenCopyModal}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:px-3.5 sm:py-1.5 rounded-full text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-400/60 shadow-md shadow-amber-500/20 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
-              title={`Open Multi-Channel Listing Creator (${publishAction.label})`}
-            >
-              <Sparkles className="w-3.5 h-3.5 flex-shrink-0" />
-              <span className="hidden sm:inline">{publishAction.label}</span>
-              <span className="sm:hidden">{publishAction.shortLabel}</span>
-            </button>
-          );
-        })()}
-
         <button
           type="button"
           onClick={onClose}

@@ -125,6 +125,14 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - **Pre-Sale Action Gating (`isSold`)**:
     - `isSold = form.status === 'Sold' || item?.status === 'Sold'` acts as an immutable UI guard across edit tabs (`EditTabFinancials`, `EditTabComps`).
     - Gated elements include pre-sale sensitivity sliders, break-even floor calculation cards, algorithmic price suggestions, and target list price application triggers.
+- **Consolidated 5-Tab (+ Conditional Vine) Item Edit Modal State [ACTION ID: TAB-003 / MODAL-004]**:
+  - Deployed in `techtrek-outpost` Version ID `0fede1b7-6b71-4afd-bda1-7e0c91c7df03`. Supersedes the earlier TAB-001 / MODAL-003 tab list.
+  - `src/utils/itemModalTabs.js` is the single source of truth for `ITEM_MODAL_TABS` (`details`, `pricing`, `readiness`, `listing`, `activity`, conditional `vine`), `LEGACY_TAB_ALIASES`, `resolveItemModalTab`, `VINE_TOGGLE_GUIDE`, `isTrackingOn`, and `sanitizeFixGuideForSettings`.
+  - `EditTabNav` re-exports `ITEM_MODAL_TABS` as `TABS`, hides `vine` unless `isVine` / `form.is_vinescout` is true, renders `Sale` (`Receipt` icon) for `listing` when Sold, hides the readiness count badge on Sold, uses `grid-cols-5`/`grid-cols-6` on `<640px`, and single-row flex on desktop.
+  - `EditModalSummaryBar` renders persistent Status, Ready pill, Completeness score chip, and KPI pills via `src/utils/itemSummaryMetrics.js` above the tab bar (collapsible `More` toggle on 375px mobile). `EditModalFooter` holds the sole primary Push CTA (Option A; hidden on Sold).
+  - `InventoryHubView` and `SalesLogView` pass `syncSettings` from `useInventory()` into `EditItemModal`; `track_shipping_package === 0` hides Package Dimensions and `track_storage_location === 0` hides Bin / Storage without clearing `form` or D1 values.
+  - `resolveAttentionOpenTarget` routes comps/financial rules to `pricing` and listing/sync/cross-list/FB/duplicate rules to `listing`. `completenessFixMap.js` maps `description_*` to `listing` and financial deductions to `pricing`.
+  - `EditItemModal` initializes `activeTab` and `activeFixGuide` synchronously via `resolveItemModalTab` and `sanitizeFixGuideForSettings` for consistent SSR and client behavior, and auto-fetches analytics when `activeTab === 'activity'`.
 - **Unified Listing & Financials Tab State [ACTION ID: TAB-001 / MODAL-003]**:
   - `EditTabNav` maintains a 5-tab registration matrix. `listing_pricing` is consolidated into `financial`.
   - Transparent route mapping in `EditTabNav` and `EditItemModal`: requests for `activeTab === 'listing_pricing'` (e.g. from table listing badges or external deep links) resolve to `financial`.
@@ -1126,4 +1134,46 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run build`: PASS (SSR `9.51s`, client `17.50s` standalone; deploy build SSR `5.65s`, client `4.16s`).
   - `npx wrangler deploy --dry-run`: PASS (`2809.00 KiB / gzip: 601.56 KiB`).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`8b9f85ae-6f1c-4b5b-9fef-0b358253b9e8`**, superseding `d774ce3d-a9ee-4e9b-8527-f9bef080a7cc`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`).
+
+## Item Edit Modal Hook-Order & Keyed Section State [ACTION ID: MODAL-005]
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **Offending hook site resolved (`src/components/EditItemModal.jsx`)**: `handleToggleVine = useCallback(...)` moved above `if (!isOpen || !item) return null;` so hook call order and count remain invariant across closed-to-open and open-to-closed transitions.
+- **Keyed `EditTabFinancials` instances**: Both `<EditTabFinancials>` mount sites now carry explicit distinct keys (`key="pricing"` and `key="listing"`), isolating hook state between section modes.
+- **Subcomponent audit**: Confirmed zero conditional hooks or hooks-after-early-return in `EditTabFinancials.jsx`, `EditTabDetails.jsx`, `EditTabComps.jsx`, `EditModalSummaryBar.jsx`, `AcquisitionCostCard.jsx`, and `ListingCopySections.jsx`; preserved `isSold` before `isRelistEligible`.
+- **Local gates & deploy**:
+  - `npm test`: PASS (`1,336 / 1,336` passing across `267` suites, `0` failures, `0` skipped, `duration_ms 16560.9979`, including `React Error #310 hook-order regression guards` in `tests/item-modal-tab-consolidation.test.js`).
+  - `npm run lint`: PASS (`264 files syntax-checked, 287 files em-dash scanned, 0 errors`).
+  - `npm run build`: PASS (SSR `4.99s`, client `7.74s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2809.00 KiB / gzip: 601.56 KiB`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`d0d96e88-7c7c-4cf6-94d6-e3e9a20675c0`**, superseding `8b9f85ae-6f1c-4b5b-9fef-0b358253b9e8`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`).
+
+## Pull-from-eBay Checkbox Isolation & Structured Aspects Diff State [ACTION ID: SYNC-016 / UI-018]
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **Modal event boundary (`src/components/sync/SyncDiffModal.jsx`, `src/components/EditItemModal.jsx`)**: Stops React 19 synthetic click bubbling out of the `createPortal` dialog root and field checkboxes; guards `EditItemModal` backdrop close on `e.target === e.currentTarget`; initializes `selectedFields` lazily from `initialPreview.selected_fields_default`.
+- **Canonical aspect parity (`functions/utils/ebayAspects.js`, `functions/utils/syncPreview.js`, `functions/utils/syncSnapshot.js`)**: `buildOutpostComparableState` merges structured Outpost profile fields (including `attributes.inscription`) under explicit `attributes.ebay_aspects` via `resolveOutpostComparableAspects`, preventing `"(empty)"` false diffs on Pull/Reconcile while keeping explicit keys dominant and alias-deduplicated. `previewUndoOperation` compares stored `attributes.ebay_aspects ?? null` for `aspects` pull undo safety.
+- **Local gates & deploy**:
+  - `npm test`: PASS (`1,343 / 1,343` passing across `269` suites, `0` failures, `0` skipped, `duration_ms 16219.5898`, including `tests/pull-ebay-checkbox-and-inscription-diff.test.js`).
+  - `npm run lint`: PASS (`265 files syntax-checked, 287 files em-dash scanned, 0 errors`).
+  - `npm run build`: PASS (SSR `4.51s`, client `4.95s` standalone; deploy build SSR `4.12s`, client `5.00s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2812.37 KiB / gzip: 602.28 KiB`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`bac1945b-da36-4848-b40e-83027da35802`**, superseding `d0d96e88-7c7c-4cf6-94d6-e3e9a20675c0`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`).
+
+## Attention Open Deep-Link Hydration State [ACTION ID: MODAL-006]
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **Pure hydration & target helpers (`src/utils/attentionHelpers.js`)**: Exported `isPartialItemStub(item)` and `unwrapHydratedItemResponse(res)`; hardened `resolveAttentionOpenTarget('listing_specifics_incomplete', row)` to trim/dedupe `row.missing_codes` and return `[]` when empty.
+- **Async deep-link lifecycle (`src/components/InventoryHubView.jsx`)**: Tracks monotonic `deepLinkReqIdRef` (invalidated on unmount, explicit modal open, close, and new deep-links). When `open_item_tab` targets an off-page item, `InventoryHubView` awaits `getItem(targetId)`, unwraps via `unwrapHydratedItemResponse(res)`, and sets `editModalTab`, `editModalFixGuide`, `editModalHighlightCodes`, and `editModalItem` only after hydration succeeds (never mounting `EditItemModal` on a `{ id, sku }` stub).
+- **Stub-to-hydrated guard (`src/components/EditItemModal.jsx`)**: Added `lastItemWasStubRef` and `itemIsStub` in the populate `useEffect` dependency array so a partial-stub-to-full-item transition with the same `item.id` cleanly re-hydrates `form`, `initialForm`, `compsDraft`, `saleData`, `reconData`, and active listings without breaking Rules of Hooks.
+- **Audit finding (`OP-260727-RPX6`)**: Verified in `outpost-db` that `OP-260727-RPX6` has `photo_source: "ebay_snapshot"` with `photo_count: 3`, making `photos_under_4` a legitimate trigger for `listing_specifics_incomplete` (`missing_codes: ["photos_under_4"]`).
+- **Local gates & deploy**:
+  - `npm test`: PASS (`1,347 / 1,347` passing across `270` suites, `0` failures, `0` skipped, `duration_ms 34283.384`, including 4 new tests in `tests/item-modal-tab-consolidation.test.js`).
+  - `npm run lint`: PASS (`265 files syntax-checked, 287 files em-dash scanned, 0 errors`).
+  - `npm run build`: PASS (SSR `4.36s`, client `5.10s` standalone; deploy build SSR `4.34s`, client `5.19s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2812.37 KiB / gzip: 602.28 KiB`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`433004b8-4305-4ad4-a799-9b7cb111d9b1`**, superseding `bac1945b-da36-4848-b40e-83027da35802`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`).

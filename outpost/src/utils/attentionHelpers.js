@@ -7,6 +7,7 @@
 import { DISPLAY_TIMEZONE, formatEasternDateTime, parseUtcDate } from './dateFormat.js';
 import { fmtCurrency } from './formulaPreview.js';
 import { resolveGuidedFixTarget } from './completenessFixMap.js';
+import { resolveDefaultItemCondition } from './itemCategories.js';
 
 export const EVIDENCE_SKIP_KEYS = new Set([
   'items', 'pair', 'clears_when', 'grouped', 'bulk_edit_supported',
@@ -158,6 +159,23 @@ const FINANCIAL_GUIDED_FIX_RULES = new Set([
   'price_zero_or_missing'
 ]);
 
+const LISTING_DIRECT_RULES = new Set([
+  'listed_without_ebay_id',
+  'sold_outpost_active_ebay',
+  'ebay_active_zero_qty',
+  'outpost_listed_missing_on_ebay'
+]);
+
+function isListingDirectRule(key) {
+  return (
+    LISTING_DIRECT_RULES.has(key) ||
+    key.startsWith('status_mismatch_') ||
+    key.startsWith('cross_list_') ||
+    key.startsWith('fb_listing_') ||
+    key.startsWith('duplicate_')
+  );
+}
+
 /**
  * Maps an Attention Queue rule key + affected row/item evidence to an Item Modal
  * deep-link target (tab, highlighted completeness deduction codes, optional initial fix guide).
@@ -170,8 +188,10 @@ export function resolveAttentionOpenTarget(rule, rowOrItem = {}) {
   const row = rowOrItem && typeof rowOrItem === 'object' ? rowOrItem : {};
 
   if (Object.prototype.hasOwnProperty.call(READINESS_RULE_DEFAULTS, key)) {
-    const highlightDeductionCodes = key === 'listing_specifics_incomplete' && Array.isArray(row.missing_codes)
-      ? row.missing_codes.filter(Boolean)
+    const highlightDeductionCodes = key === 'listing_specifics_incomplete'
+      ? (Array.isArray(row.missing_codes)
+        ? Array.from(new Set(row.missing_codes.map(c => String(c || '').trim()).filter(Boolean)))
+        : [])
       : [...READINESS_RULE_DEFAULTS[key]];
     return {
       tab: 'readiness',
@@ -188,9 +208,17 @@ export function resolveAttentionOpenTarget(rule, rowOrItem = {}) {
     };
   }
 
+  if (isListingDirectRule(key)) {
+    return {
+      tab: 'listing',
+      highlightDeductionCodes: [],
+      initialFixGuide: null
+    };
+  }
+
   if (COMPS_DIRECT_RULES.has(key)) {
     return {
-      tab: 'comps',
+      tab: 'pricing',
       highlightDeductionCodes: [],
       initialFixGuide: null
     };
@@ -198,16 +226,113 @@ export function resolveAttentionOpenTarget(rule, rowOrItem = {}) {
 
   if (FINANCIAL_GUIDED_FIX_RULES.has(key)) {
     return {
-      tab: 'financial',
+      tab: 'pricing',
       highlightDeductionCodes: [],
       initialFixGuide: resolveGuidedFixTarget(key)
     };
   }
 
   return {
-    tab: 'financial',
+    tab: 'pricing',
     highlightDeductionCodes: [],
     initialFixGuide: null
+  };
+}
+
+/**
+ * Returns true when an item object is a partial deep-link stub (e.g. { id, sku })
+ * that lacks hydrated core record fields.
+ * @param {object|null|undefined} item
+ * @returns {boolean}
+ */
+export function isPartialItemStub(item) {
+  if (!item || typeof item !== 'object') return true;
+  return (
+    !String(item.item_name || '').trim() &&
+    !String(item.status || '').trim() &&
+    !String(item.created_at || '').trim()
+  );
+}
+
+/**
+ * Unwraps a getItem() response (wrapped { item, sale, reconciliation } or raw item)
+ * and normalizes unpacked attributes and derived flags to match Inventory rows.
+ * Returns null if no valid item record with an id is present.
+ * @param {object|null|undefined} res
+ * @returns {object|null}
+ */
+export function unwrapHydratedItemResponse(res) {
+  if (!res || typeof res !== 'object') return null;
+  const raw = (res.item && typeof res.item === 'object' && !Array.isArray(res.item))
+    ? res.item
+    : (res.id ? res : null);
+  if (!raw || !raw.id) return null;
+
+  let parsedAttrs = {};
+  if (typeof raw.attributes === 'string') {
+    try {
+      const parsed = JSON.parse(raw.attributes);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        parsedAttrs = parsed;
+      }
+    } catch (_) {}
+  } else if (raw.attributes && typeof raw.attributes === 'object' && !Array.isArray(raw.attributes)) {
+    parsedAttrs = raw.attributes;
+  }
+
+  let imageUrl = raw.image_url || null;
+  if (!imageUrl) {
+    if (parsedAttrs.ebay_image_url) {
+      imageUrl = parsedAttrs.ebay_image_url;
+    } else if (parsedAttrs.image_url) {
+      imageUrl = parsedAttrs.image_url;
+    } else if (parsedAttrs.image_urls) {
+      const imgs = Array.isArray(parsedAttrs.image_urls)
+        ? parsedAttrs.image_urls
+        : (() => { try { return JSON.parse(parsedAttrs.image_urls); } catch (_) { return []; } })();
+      if (Array.isArray(imgs) && imgs[0]) imageUrl = imgs[0];
+    }
+  }
+
+  const isAmazon = Boolean(
+    raw.is_amazon ||
+    (typeof raw.invoice_ref === 'string' && raw.invoice_ref.startsWith('AMAZON-'))
+  );
+  const asin = raw.asin || parsedAttrs.asin || null;
+  const orderId = raw.order_id || parsedAttrs.order_id || null;
+  let isVineScout = Boolean(
+    raw.is_vinescout ||
+    parsedAttrs.is_vinescout ||
+    parsedAttrs.source === 'amazon_vinescout'
+  );
+  if (isAmazon || ((asin || orderId) && parsedAttrs.is_vinescout !== false && raw.is_vinescout !== false)) {
+    isVineScout = true;
+  }
+
+  const resolvedCondition =
+    raw.item_condition ||
+    raw.condition ||
+    parsedAttrs.condition ||
+    resolveDefaultItemCondition({ ...raw, invoice_ref: raw.invoice_ref }) ||
+    null;
+
+  const sale = res.sale ?? raw.sale ?? null;
+  const reconciliation = res.reconciliation ?? raw.reconciliation ?? null;
+
+  return {
+    ...parsedAttrs,
+    ...raw,
+    asin,
+    order_id: orderId,
+    image_url: imageUrl,
+    item_condition: resolvedCondition,
+    condition: resolvedCondition,
+    cert_verified: Boolean(raw.cert_verified || parsedAttrs.cert_verified),
+    cert_verified_at: raw.cert_verified_at || parsedAttrs.cert_verified_at || null,
+    is_amazon: isAmazon,
+    is_vinescout: isVineScout,
+    ...(sale ? { sale } : {}),
+    ...(reconciliation ? { reconciliation } : {})
   };
 }
 

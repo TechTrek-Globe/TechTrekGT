@@ -192,27 +192,9 @@ export function EditTabVineScout({ form, updateField, item }) {
             </div>
           </div>
 
-          <label className="flex items-center gap-2 cursor-pointer bg-slate-800/80 hover:bg-slate-800 px-3 py-1.5 rounded-lg border border-teal-700/50 transition-colors">
-            <input
-              type="checkbox"
-              checked={Boolean(form.is_vinescout)}
-              onChange={e => {
-                const checked = e.target.checked;
-                updateField('is_vinescout', checked);
-                if (!checked) {
-                  updateField('asin', '');
-                  updateField('order_id', '');
-                  updateField('etv', '');
-                  updateField('tax_cost', '');
-                  if (form.item_type === 'amazon_vine_retail') {
-                    updateField('item_type', '');
-                  }
-                }
-              }}
-              className="rounded border-slate-700 text-teal-500 focus:ring-teal-400 h-4 w-4"
-            />
-            <span className="text-xs font-bold text-teal-300">Assign as VScout Item</span>
-          </label>
+          <span className="text-[11px] text-slate-400">
+            Manage Vine designation from the Details tab toggle.
+          </span>
         </div>
 
         {fetchError && (

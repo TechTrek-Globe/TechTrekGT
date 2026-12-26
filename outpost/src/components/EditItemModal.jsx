@@ -22,6 +22,7 @@ import {
 
 // Subcomponents
 import { EditModalHeader } from './edit/EditModalHeader';
+import { EditModalSummaryBar } from './edit/EditModalSummaryBar';
 import { EditModalFooter } from './edit/EditModalFooter';
 import { EditTabNav } from './edit/EditTabNav';
 import { EditTabFinancials } from './edit/EditTabFinancials';
@@ -31,10 +32,21 @@ import { EditTabComps } from './edit/EditTabComps';
 import { EditTabPerformance } from './edit/EditTabPerformance';
 import { EditTabVineScout } from './edit/EditTabVineScout';
 import { EditTabHistory } from './edit/EditTabHistory';
+import { AcquisitionCostCard } from './edit/AcquisitionCostCard';
+import { ListingCopySpecsCard, ListingWindowCard } from './edit/ListingCopySections';
 import { SyncDiffModal } from './sync/SyncDiffModal';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { resolvePlatformSaleDefaults } from '../utils/platformSaleDefaults';
 import { resolveGuidedFixTarget } from '../utils/completenessFixMap';
+import { isPartialItemStub } from '../utils/attentionHelpers';
+import {
+  DEFAULT_ITEM_MODAL_TAB,
+  VINE_TOGGLE_GUIDE,
+  resolveItemModalTab,
+  isTrackingOn,
+  sanitizeFixGuideForSettings
+} from '../utils/itemModalTabs';
+import { resolveItemType, ITEM_TYPE_PROFILES, ITEM_TYPES } from '../../functions/utils/itemTypeSchema.js';
 
 const PLATFORM_FEE_PRESETS = {
   // T-10 item 3: the eBay preset uses the shared default rather than an inline
@@ -58,27 +70,82 @@ export function EditItemModal({
   onClose,
   onUpdated,
   onOpenCopyModal,
-  initialTab = 'financial',
+  initialTab = DEFAULT_ITEM_MODAL_TAB,
   initialFixGuide = null,
   highlightDeductionCodes = [],
   externalSyncVersion = 0,
-  suppressEscape = false
+  suppressEscape = false,
+  syncSettings = null
 }) {
-  const [activeTab, setActiveTab] = useState(initialTab === 'listing_pricing' ? 'financial' : (initialTab || 'financial'));
-  const [activeFixGuide, setActiveFixGuide] = useState(initialFixGuide || null);
-  useEffect(() => {
-    if (isOpen) {
-      setActiveTab(initialTab === 'listing_pricing' ? 'financial' : (initialTab || 'financial'));
-      setActiveFixGuide(initialFixGuide || null);
+  const trackShippingPackage = isTrackingOn(syncSettings, 'track_shipping_package');
+  const trackStorageLocation = isTrackingOn(syncSettings, 'track_storage_location');
+
+  const initialSeedForm = useMemo(() => (item ? buildFormFromItem(item) : EMPTY_FORM), [item?.id]);
+  const initialIsSold = initialSeedForm.status === 'Sold' || item?.status === 'Sold';
+  const initialIsVine = Boolean(initialSeedForm.is_vinescout);
+
+  const computeInitialNavState = useCallback((reqTab, reqGuide, soldFlag, vineFlag) => {
+    const sanitizedGuide = sanitizeFixGuideForSettings(reqGuide, { trackShippingPackage, trackStorageLocation });
+    if (reqGuide && !sanitizedGuide) {
+      return { tab: 'details', guide: null };
     }
-  }, [isOpen, item?.id, initialTab, initialFixGuide]);
+    const resolved = resolveItemModalTab(reqTab, { isSold: soldFlag, isVine: vineFlag });
+    if (resolved.redirectedFromVine) {
+      return { tab: 'details', guide: VINE_TOGGLE_GUIDE };
+    }
+    return { tab: resolved.tab, guide: sanitizedGuide };
+  }, [trackShippingPackage, trackStorageLocation]);
+
+  const initialNav = computeInitialNavState(initialTab, initialFixGuide, initialIsSold, initialIsVine);
+  const [activeTab, setActiveTab] = useState(initialNav.tab);
+  const [activeFixGuide, setActiveFixGuide] = useState(initialNav.guide);
+
   const [saving, setSaving] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
 
-  const [form, setForm] = useState(EMPTY_FORM);
-  const [initialForm, setInitialForm] = useState(EMPTY_FORM);
+  const [form, setForm] = useState(initialSeedForm);
+  const [initialForm, setInitialForm] = useState(initialSeedForm);
+
+  const isSold = form.status === 'Sold' || item?.status === 'Sold';
+  const isVine = Boolean(form.is_vinescout);
+  const isVineLocked = Boolean(
+    item?.is_amazon ||
+    (item?.invoice_ref && String(item.invoice_ref).startsWith('AMAZON-'))
+  );
+
+  const selectTab = useCallback((nextTab, opts = {}) => {
+    const soldFlag = opts.isSold ?? isSold;
+    const vineFlag = opts.isVine ?? isVine;
+    const resolved = resolveItemModalTab(nextTab, { isSold: soldFlag, isVine: vineFlag });
+    if (resolved.redirectedFromVine) {
+      setActiveFixGuide(VINE_TOGGLE_GUIDE);
+      setActiveTab('details');
+      return;
+    }
+    setActiveTab(resolved.tab);
+  }, [isSold, isVine]);
+
+  useEffect(() => {
+    if (isOpen) {
+      const nextForm = item ? buildFormFromItem(item) : EMPTY_FORM;
+      const nextNav = computeInitialNavState(
+        initialTab,
+        initialFixGuide,
+        nextForm.status === 'Sold' || item?.status === 'Sold',
+        Boolean(nextForm.is_vinescout)
+      );
+      setActiveTab(nextNav.tab);
+      setActiveFixGuide(nextNav.guide);
+    }
+  }, [isOpen, item?.id, initialTab, initialFixGuide, computeInitialNavState]);
+
+  useEffect(() => {
+    if (activeTab === 'vine' && !isVine) {
+      setActiveTab('details');
+    }
+  }, [activeTab, isVine]);
 
   // Active eBay listings browser state
   const [ebayListings, setEbayListings] = useState([]);
@@ -137,10 +204,16 @@ export function EditItemModal({
 
   // Guided fix scroll + focus handler
   const handleStartGuidedFix = useCallback((deduction) => {
-    const target = resolveGuidedFixTarget(deduction);
-    setActiveFixGuide(target);
-    if (target.tab) setActiveTab(target.tab);
-  }, []);
+    const rawTarget = resolveGuidedFixTarget(deduction);
+    const sanitized = sanitizeFixGuideForSettings(rawTarget, { trackShippingPackage, trackStorageLocation });
+    if (!sanitized) {
+      setActiveFixGuide(null);
+      setActiveTab('details');
+      return;
+    }
+    setActiveFixGuide(sanitized);
+    if (sanitized.tab) selectTab(sanitized.tab);
+  }, [trackShippingPackage, trackStorageLocation, selectTab]);
 
   const handleDismissFixGuide = useCallback(() => {
     setActiveFixGuide(null);
@@ -273,22 +346,29 @@ export function EditItemModal({
   const fmtCompVal = (val) => formatCurrencyInput(val);
 
   const lastItemIdRef = useRef(null);
+  const lastItemWasStubRef = useRef(false);
   const fetchedCompItemIdRef = useRef(null);
+  const itemIsStub = isPartialItemStub(item);
 
   // Reset tracking when modal closes
   useEffect(() => {
     if (!isOpen) {
       lastItemIdRef.current = null;
+      lastItemWasStubRef.current = false;
       fetchedCompItemIdRef.current = null;
     }
   }, [isOpen]);
 
-  // Populate form only when modal opens for a new item
+  // Populate form when modal opens for a new item or transitions from a stub to a hydrated record
   useEffect(() => {
     if (!isOpen || !item) return;
 
-    if (item.id !== lastItemIdRef.current) {
+    const isNewItem = item.id !== lastItemIdRef.current;
+    const becameHydrated = item.id === lastItemIdRef.current && lastItemWasStubRef.current && !itemIsStub;
+
+    if (isNewItem || becameHydrated) {
       lastItemIdRef.current = item.id;
+      lastItemWasStubRef.current = itemIsStub;
 
       const populated = buildFormFromItem(item);
 
@@ -317,11 +397,18 @@ export function EditItemModal({
       setLoadingAnalytics(false);
       setAnalyticsError('');
       setAnalyticsRange(30);
-      setActiveTab(initialTab === 'listing_pricing' ? 'financial' : (initialTab || 'financial'));
+      const nextNav = computeInitialNavState(
+        initialTab,
+        initialFixGuide,
+        populated.status === 'Sold' || item?.status === 'Sold',
+        Boolean(populated.is_vinescout)
+      );
+      setActiveTab(nextNav.tab);
+      setActiveFixGuide(nextNav.guide);
 
       // Start search empty so all active store listings are visible immediately
       setEbaySearch('');
-      if (item.status !== 'Sold' && item.status !== 'Returned / Refunded') {
+      if (!itemIsStub && item.status !== 'Sold' && item.status !== 'Returned / Refunded') {
         fetchActiveListings();
       }
 
@@ -365,7 +452,7 @@ export function EditItemModal({
       setSuccess('');
       setSaveSuccess(false);
     }
-  }, [isOpen, item?.id, initialTab]);
+  }, [isOpen, item?.id, itemIsStub, initialTab]);
 
   // Synchronize comps directly from database once per opened item
   useEffect(() => {
@@ -765,9 +852,9 @@ export function EditItemModal({
     }
   }, [item?.id, form.ebay_listing_id]);
 
-  // Auto-fetch analytics when navigating to the Performance tab
+  // Auto-fetch analytics when navigating to the Activity tab
   useEffect(() => {
-    if (activeTab !== 'performance' || !form.ebay_listing_id || !item?.id) return;
+    if (activeTab !== 'activity' || !form.ebay_listing_id || !item?.id) return;
     const fetchKey = `${item.id}_${form.ebay_listing_id}_${analyticsRange}`;
     if (!analytics && !loadingAnalytics && !analyticsError && !analyticsAttemptedRef.current[fetchKey]) {
       handleFetchAnalytics(analyticsRange, false);
@@ -957,6 +1044,14 @@ export function EditItemModal({
     await commitSavePayload(payload);
   };
 
+  const handleToggleVine = useCallback((nextVal) => {
+    if (isVineLocked && !nextVal) return;
+    updateField('is_vinescout', Boolean(nextVal));
+    if (!nextVal && activeTab === 'vine') {
+      setActiveTab('details');
+    }
+  }, [isVineLocked, activeTab]);
+
   if (!isOpen || !item) return null;
 
   const allCategories = Array.from(new Set([
@@ -971,10 +1066,20 @@ export function EditItemModal({
     form.platform
   ].filter(Boolean)));
 
+  const activeItemType = (form.item_type && ITEM_TYPE_PROFILES[form.item_type])
+    ? form.item_type
+    : resolveItemType(form.category, form.item_name, Boolean(form.is_vinescout));
+  const activeProfile = ITEM_TYPE_PROFILES[activeItemType] || ITEM_TYPE_PROFILES[ITEM_TYPES.GENERAL_RESALE_MERCHANDISE];
+  const isAutomotive = activeItemType === ITEM_TYPES.RETAIL_AUTOMOTIVE;
+  const hasAuthOrMemData = Boolean(
+    form.authenticator || form.cert_number || form.athlete_person || form.team_or_band || form.inscription
+  );
+  const showMemorabiliaSections = Boolean(activeProfile?.isMemorabilia || hasAuthOrMemData);
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-1.5 sm:p-3 lg:p-4 bg-black/80 backdrop-blur-sm animate-in fade-in duration-150"
-      onClick={handleClose}
+      onClick={(e) => { if (e.target === e.currentTarget) handleClose(); }}
     >
       <div
         className="w-full max-w-[96vw] xl:max-w-[1440px] h-[94dvh] max-h-[94dvh] bg-slate-900 border border-slate-700/80 rounded-2xl shadow-2xl overflow-hidden flex flex-col animate-in zoom-in-95 duration-150"
@@ -989,16 +1094,28 @@ export function EditItemModal({
           autoSavedTime={autoSavedTime}
           autoSaveError={autoSaveError}
           updateField={updateField}
-          onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
           onClose={handleClose}
+          trackStorageLocation={trackStorageLocation}
+        />
+
+        {/* Persistent Summary Chrome */}
+        <EditModalSummaryBar
+          form={form}
+          item={item}
+          sale={saleData || item.sale}
+          reconciliation={reconData || item.reconciliation}
+          livePricing={livePricing}
+          completeness={snapshotData?.completeness || null}
+          onSelectReadiness={() => selectTab('readiness')}
         />
 
         {/* Tab Navigation Strip */}
         <EditTabNav
           activeTab={activeTab}
-          setActiveTab={setActiveTab}
+          setActiveTab={selectTab}
           form={form}
           completeness={snapshotData?.completeness || null}
+          isVine={isVine}
         />
 
         {/* Scrollable Form Body */}
@@ -1007,14 +1124,37 @@ export function EditItemModal({
           onSubmit={handleSubmit}
           className="p-3.5 sm:p-6 overflow-y-auto flex-1 space-y-4 scrollbar-thin scrollbar-thumb-slate-800"
         >
-          {(activeTab === 'financial' || activeTab === 'listing_pricing') && (
+          {activeTab === 'details' && (
+            <EditTabDetails
+              form={form}
+              updateField={updateField}
+              onApplyFields={(patch) => setForm(prev => ({ ...prev, ...patch }))}
+              allCategories={allCategories}
+              item={item}
+              onSwitchTab={selectTab}
+              activeFixGuide={activeFixGuide}
+              onDismissFixGuide={handleDismissFixGuide}
+              onBackToReadiness={handleBackToReadiness}
+              onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
+              onCompletenessRefresh={loadSnapshotData}
+              trackShippingPackage={trackShippingPackage}
+              trackStorageLocation={trackStorageLocation}
+              isVineLocked={isVineLocked}
+              onToggleVine={handleToggleVine}
+            />
+          )}
+
+          {activeTab === 'pricing' && (
             <EditTabFinancials
+              key="pricing"
+              section="pricing"
               form={form}
               updateField={updateField}
               item={item}
               liveFees={liveFees}
               livePricing={livePricing}
               compsDraft={compsDraft}
+              updateCompDraft={updateCompDraft}
               handleSaveComps={handleSaveComps}
               sale={saleData || item.sale}
               reconciliation={reconData || item.reconciliation}
@@ -1040,23 +1180,41 @@ export function EditItemModal({
               activeFixGuide={activeFixGuide}
               onDismissFixGuide={handleDismissFixGuide}
               onBackToReadiness={handleBackToReadiness}
-              onSwitchTab={setActiveTab}
-            />
-          )}
-
-          {activeTab === 'details' && (
-            <EditTabDetails
-              form={form}
-              updateField={updateField}
-              onApplyFields={(patch) => setForm(prev => ({ ...prev, ...patch }))}
-              allCategories={allCategories}
-              item={item}
-              onSwitchTab={setActiveTab}
-              activeFixGuide={activeFixGuide}
-              onDismissFixGuide={handleDismissFixGuide}
-              onBackToReadiness={handleBackToReadiness}
-              onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
-              onCompletenessRefresh={loadSnapshotData}
+              onSwitchTab={selectTab}
+              compsSlot={
+                <EditTabComps
+                  item={item}
+                  form={form}
+                  compsDraft={compsDraft}
+                  updateCompDraft={updateCompDraft}
+                  handleFetchLiveComps={handleFetchLiveComps}
+                  handleSaveComps={handleSaveComps}
+                  handleLookupEbayItem={handleLookupEbayItem}
+                  minSellPrice={livePricing.breakEvenFloor || item.min_sell_price}
+                  onSwitchTab={selectTab}
+                  snapshotData={snapshotData}
+                  snapshotLoading={snapshotLoading}
+                  snapshotError={snapshotError}
+                  onReloadSnapshots={loadSnapshotData}
+                  onPriceApplied={(row) => {
+                    if (row?.new_price != null) {
+                      const roundedNew = round2(row.new_price);
+                      setForm(prev => ({ ...prev, current_list_price: formatCurrencyInput(roundedNew) }));
+                      onUpdated?.(item.id, { current_list_price: roundedNew });
+                    }
+                  }}
+                />
+              }
+              acquisitionSlot={
+                <AcquisitionCostCard
+                  form={form}
+                  item={item}
+                  updateField={updateField}
+                  handleFieldEdit={(k, v) => updateField(k, v)}
+                  activeItemType={activeItemType}
+                  showMemorabiliaSections={showMemorabiliaSections}
+                />
+              }
             />
           )}
 
@@ -1067,71 +1225,103 @@ export function EditItemModal({
               error={snapshotError}
               highlightDeductionCodes={highlightDeductionCodes}
               onFixDeduction={handleStartGuidedFix}
-              onSwitchTab={setActiveTab}
+              onSwitchTab={selectTab}
               onRefreshCompleteness={loadSnapshotData}
             />
           )}
 
-          {activeTab === 'comps' && (
-            <EditTabComps
-              item={item}
+          {activeTab === 'listing' && (
+            <EditTabFinancials
+              key="listing"
+              section="listing"
               form={form}
+              updateField={updateField}
+              item={item}
+              liveFees={liveFees}
+              livePricing={livePricing}
               compsDraft={compsDraft}
               updateCompDraft={updateCompDraft}
-              handleFetchLiveComps={handleFetchLiveComps}
               handleSaveComps={handleSaveComps}
-              handleLookupEbayItem={handleLookupEbayItem}
-              minSellPrice={livePricing.breakEvenFloor || item.min_sell_price}
-              onSwitchTab={setActiveTab}
-              snapshotData={snapshotData}
-              snapshotLoading={snapshotLoading}
-              snapshotError={snapshotError}
-              onReloadSnapshots={loadSnapshotData}
-              onPriceApplied={(row) => {
-                if (row?.new_price != null) {
-                  const roundedNew = round2(row.new_price);
-                  setForm(prev => ({ ...prev, current_list_price: formatCurrencyInput(roundedNew) }));
-                  onUpdated?.(item.id, { current_list_price: roundedNew });
-                }
+              sale={saleData || item.sale}
+              reconciliation={reconData || item.reconciliation}
+              allPlatforms={allPlatforms}
+              onPlatformChange={handlePlatformChange}
+              handleSyncWithEbay={handleSyncWithEbay}
+              syncingEbay={syncingEbay}
+              ebayListings={ebayListings}
+              loadingEbayListings={loadingEbayListings}
+              ebaySearch={ebaySearch}
+              setEbaySearch={setEbaySearch}
+              fetchActiveListings={fetchActiveListings}
+              handlePairEbayListing={handlePairEbayListing}
+              onBundleUpdated={async () => {
+                try {
+                  const res = await getItem(item.id);
+                  if (res?.item && onUpdated) {
+                    onUpdated(item.id, res.item, { bundleChanged: true });
+                  }
+                } catch (_) {}
               }}
+              onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
+              activeFixGuide={activeFixGuide}
+              onDismissFixGuide={handleDismissFixGuide}
+              onBackToReadiness={handleBackToReadiness}
+              onSwitchTab={selectTab}
+              listingCopySlot={
+                <ListingCopySpecsCard
+                  form={form}
+                  updateField={updateField}
+                  isAutomotive={isAutomotive}
+                  activeFixGuide={activeFixGuide}
+                  onDismissFixGuide={handleDismissFixGuide}
+                  onBackToReadiness={handleBackToReadiness}
+                  onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
+                />
+              }
+              listingWindowSlot={
+                <ListingWindowCard
+                  form={form}
+                  updateField={updateField}
+                  activeItemType={activeItemType}
+                />
+              }
             />
           )}
 
-          {activeTab === 'performance' && (
-            <EditTabPerformance
-              item={item}
-              form={form}
-              analytics={analytics}
-              loadingAnalytics={loadingAnalytics}
-              analyticsError={analyticsError}
-              analyticsRange={analyticsRange}
-              setAnalyticsRange={setAnalyticsRange}
-              onFetchAnalytics={handleFetchAnalytics}
-            />
+          {activeTab === 'activity' && (
+            <div className="space-y-4">
+              <EditTabPerformance
+                item={item}
+                form={form}
+                analytics={analytics}
+                loadingAnalytics={loadingAnalytics}
+                analyticsError={analyticsError}
+                analyticsRange={analyticsRange}
+                setAnalyticsRange={setAnalyticsRange}
+                onFetchAnalytics={handleFetchAnalytics}
+              />
+              <EditTabHistory
+                item={item}
+                onAfterUndo={async () => {
+                  try {
+                    const res = await getItem(item.id);
+                    if (res?.item) {
+                      const refreshed = buildFormFromItem(res.item);
+                      setForm(refreshed);
+                      setInitialForm(refreshed);
+                      onUpdated?.(item.id, res.item);
+                    }
+                  } catch (_) {}
+                }}
+              />
+            </div>
           )}
 
-          {activeTab === 'vinescout' && (
+          {activeTab === 'vine' && isVine && (
             <EditTabVineScout
               form={form}
               updateField={updateField}
               item={item}
-            />
-          )}
-
-          {activeTab === 'history' && (
-            <EditTabHistory
-              item={item}
-              onAfterUndo={async () => {
-                try {
-                  const res = await getItem(item.id);
-                  if (res?.item) {
-                    const refreshed = buildFormFromItem(res.item);
-                    setForm(refreshed);
-                    setInitialForm(refreshed);
-                    onUpdated?.(item.id, res.item);
-                  }
-                } catch (_) {}
-              }}
             />
           )}
         </form>

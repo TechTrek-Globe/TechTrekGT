@@ -473,17 +473,6 @@ export function EditTabPerformance({
             </InfoTooltip>
           </div>
 
-          <span className="inline-flex items-center gap-1 text-[11px] font-mono text-emerald-400 font-semibold bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
-            <span>Listing #{form.ebay_listing_id}</span>
-            <InfoTooltip
-              title="eBay Listing Scope"
-              position="bottom"
-              align="center"
-            >
-              The 12-digit eBay store item number. Telemetry queries filter directly by listing_ids to isolate metrics specifically for this single inventory unit, distinct from store-wide Seller Hub totals.
-            </InfoTooltip>
-          </span>
-
           {/* eBay Sell Analytics Daily Quota Badge */}
           {analytics?.quota && (
             <span className={`inline-flex items-center gap-1.5 text-[11px] font-mono font-semibold px-2.5 py-0.5 rounded-lg border shadow-sm ${

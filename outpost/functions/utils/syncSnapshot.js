@@ -197,11 +197,19 @@ export function normalizeAuthenticatorForSnapshot(raw) {
 const ASPECT_KEY_ALIASES = Object.freeze({
   player: 'player/athlete',
   athlete: 'player/athlete',
+  signer: 'player/athlete',
+  'player name': 'player/athlete',
+  'sports team': 'team',
   'certificate number': 'certification number',
   'cert number': 'certification number',
   'cert #': 'certification number',
+  'authentication number': 'certification number',
   authentication: 'autograph authentication',
-  authenticator: 'autograph authentication'
+  authenticator: 'autograph authentication',
+  'autograph inscription': 'inscription',
+  'apparel size': 'size',
+  colour: 'color',
+  'card #': 'card number'
 });
 
 /** Normalizes aspect key aliases (strictly equivalent synonyms only). */

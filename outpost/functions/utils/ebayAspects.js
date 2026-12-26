@@ -30,6 +30,107 @@ export const ASPECT_TO_ITEM_FIELD = Object.freeze([
   { field: 'inscription', aliases: ['inscription', 'autograph inscription'] }
 ]);
 
+export const CANONICAL_ASPECT_NAME_BY_FIELD = Object.freeze({
+  athlete_person: 'Player/Athlete',
+  team_or_band: 'Team',
+  sport_genre: 'Sport',
+  authenticator: 'Autograph Authentication',
+  cert_number: 'Certification Number',
+  size: 'Size',
+  color: 'Color',
+  brand: 'Brand',
+  jersey_number: 'Jersey Number',
+  card_set: 'Card Set',
+  card_year: 'Season',
+  card_number: 'Card Number',
+  parallel_serial: 'Parallel/Variety',
+  inscription: 'Inscription'
+});
+
+/**
+ * Resolves the structured Outpost profile value for an ASPECT_TO_ITEM_FIELD key.
+ * Mirrors src/utils/ebayAspectsForm.js and create-listing.js precedence.
+ */
+export function getStructuredAspectFieldValue(field, item = {}, attrs = {}) {
+  const safeItem = item && typeof item === 'object' ? item : {};
+  const safeAttrs = attrs && typeof attrs === 'object' ? attrs : {};
+  const pick = (...candidates) => {
+    for (const c of candidates) {
+      if (c === null || c === undefined) continue;
+      const clean = String(c).trim();
+      if (clean) return clean;
+    }
+    return '';
+  };
+  switch (field) {
+    case 'athlete_person':
+      return pick(safeItem.athlete_person, safeAttrs.athlete_person, safeAttrs.athlete);
+    case 'team_or_band':
+      return pick(safeAttrs.team_or_band, safeItem.team_or_band, safeAttrs.team);
+    case 'sport_genre':
+      return pick(safeItem.sport_genre, safeAttrs.sport_genre, safeAttrs.sport);
+    case 'authenticator':
+      return pick(safeItem.authenticator, safeAttrs.authenticator);
+    case 'cert_number':
+      return pick(safeItem.cert_number, safeAttrs.cert_number);
+    case 'size':
+      return pick(safeAttrs.size, safeItem.size);
+    case 'color':
+      return pick(safeAttrs.color, safeAttrs.colorway, safeAttrs.instrument_finish);
+    case 'brand':
+      if (safeAttrs.is_custom_jersey || safeAttrs.is_pickguard_guitar) return 'Unbranded';
+      return pick(safeItem.brand, safeAttrs.brand);
+    case 'jersey_number':
+      return pick(safeAttrs.jersey_number);
+    case 'card_set':
+      return pick(safeAttrs.card_set);
+    case 'card_year':
+      return pick(safeAttrs.card_year);
+    case 'card_number':
+      return pick(safeAttrs.card_number);
+    case 'parallel_serial':
+      return pick(safeAttrs.parallel_serial);
+    case 'inscription':
+      return pick(safeItem.inscription, safeAttrs.inscription);
+    default:
+      return '';
+  }
+}
+
+/**
+ * Builds the canonical Outpost aspects map by merging explicit attrs.ebay_aspects
+ * over structured Outpost profile fields (inscription, player/signer, team, sport, etc.).
+ * Explicit ebay_aspects keys always win (including alias matches like Player -> Player/Athlete),
+ * avoiding duplicate aliased keys.
+ */
+export function resolveOutpostComparableAspects(item = {}, attrs = {}) {
+  const safeAttrs = attrs && typeof attrs === 'object' ? attrs : {};
+  const explicit = safeAttrs.ebay_aspects && typeof safeAttrs.ebay_aspects === 'object' && !Array.isArray(safeAttrs.ebay_aspects)
+    ? safeAttrs.ebay_aspects
+    : {};
+
+  const out = {};
+  const coveredFields = new Set();
+  for (const [rawKey, rawVal] of Object.entries(explicit)) {
+    const key = String(rawKey || '').trim();
+    if (!key) continue;
+    out[key] = Array.isArray(rawVal) ? [...rawVal] : rawVal;
+    const mappedField = resolveAspectFieldForName(key);
+    if (mappedField) coveredFields.add(mappedField);
+  }
+
+  for (const entry of ASPECT_TO_ITEM_FIELD) {
+    if (coveredFields.has(entry.field)) continue;
+    const canonicalName = CANONICAL_ASPECT_NAME_BY_FIELD[entry.field];
+    if (!canonicalName) continue;
+    const val = getStructuredAspectFieldValue(entry.field, item, safeAttrs);
+    if (!val) continue;
+    out[canonicalName] = [val];
+  }
+
+  return out;
+}
+
 /** Normalizes an aspect or field name for alias comparison. */
 export function normalizeAspectKey(name) {
   return String(name == null ? '' : name).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();

@@ -223,8 +223,14 @@ describe('computeListingCompleteness COJO scoring and fix metadata', () => {
       seenCodes.add(d.code);
       assert.ok(DEDUCTION_FIX_MAP[d.code], `Missing DEDUCTION_FIX_MAP entry for ${d.code}`);
       const target = resolveGuidedFixTarget(d);
-      assert.equal(d.fix.tab, target.tab, `Tab mismatch for ${d.code}`);
       assert.equal(d.fix.anchor, target.anchorId, `Anchor mismatch for ${d.code}`);
+      if (d.code === 'description_empty' || d.code === 'description_short') {
+        assert.equal(target.tab, 'listing', `Expected listing tab for ${d.code}`);
+      } else if (d.fix.tab === 'financial') {
+        assert.equal(target.tab, 'pricing', `Expected pricing tab for legacy financial code ${d.code}`);
+      } else {
+        assert.equal(d.fix.tab, target.tab, `Tab mismatch for ${d.code}`);
+      }
       assert.ok(target.anchorId.startsWith('fix-anchor-'), `Invalid anchor for ${d.code}`);
       assert.ok(target.instructions.length > 10, `Missing instructions for ${d.code}`);
     }
@@ -366,8 +372,8 @@ describe('attentionEngine COJO exemption and deep-link routing', () => {
       assert.equal(target.initialFixGuide?.anchorId, 'fix-anchor-photo-verification');
     }
 
-    assert.equal(resolveAttentionOpenTarget('price_above_market').tab, 'comps');
-    assert.equal(resolveAttentionOpenTarget('price_below_floor').tab, 'financial');
+    assert.equal(resolveAttentionOpenTarget('price_above_market').tab, 'pricing');
+    assert.equal(resolveAttentionOpenTarget('price_below_floor').tab, 'pricing');
     assert.equal(resolveAttentionOpenTarget('price_below_floor').initialFixGuide?.anchorId, 'fix-anchor-pricing-controls');
   });
 });
@@ -395,7 +401,7 @@ describe('Readiness tab and GuidedFixBanner SSR smoke + em-dash guard', () => {
       const { GuidedFixBanner } = await vite.ssrLoadModule('/src/components/edit/GuidedFixBanner.jsx');
 
       assert.equal(TABS[2].id, 'readiness');
-      assert.equal(TABS[2].label, 'Readiness & Fixes');
+      assert.equal(TABS[2].label, 'Readiness');
 
       const sampleCompleteness = computeListingCompleteness({
         authenticator: 'COJO',
@@ -410,7 +416,7 @@ describe('Readiness tab and GuidedFixBanner SSR smoke + em-dash guard', () => {
         form: { status: 'Listed' },
         completeness: sampleCompleteness
       }));
-      assert.ok(navHtml.includes('Readiness &amp; Fixes'));
+      assert.ok(navHtml.includes('Readiness'));
 
       const readinessHtml = renderToString(React.createElement(EditTabReadiness, {
         completeness: sampleCompleteness,
@@ -448,7 +454,7 @@ describe('Readiness tab and GuidedFixBanner SSR smoke + em-dash guard', () => {
         onClose: () => {},
         onUpdated: () => {}
       }));
-      assert.ok(modalHtml.includes('Readiness &amp; Fixes'));
+      assert.ok(modalHtml.includes('Readiness'));
 
       const detailsLoadedEmptyHtml = renderToString(React.createElement(EditTabDetails, {
         form: { item_name: 'Test Item Cat 27286', status: 'Listed' },

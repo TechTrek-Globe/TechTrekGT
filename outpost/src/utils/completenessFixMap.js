@@ -5,6 +5,8 @@
  * Pure ESM (zero React/DOM/Node imports).
  */
 
+import { LEGACY_TAB_ALIASES } from './itemModalTabs.js';
+
 export const DEDUCTION_FIX_MAP = Object.freeze({
   missing_ebay_title: {
     tab: 'details',
@@ -28,14 +30,14 @@ export const DEDUCTION_FIX_MAP = Object.freeze({
     actionType: 'focus_input'
   },
   description_empty: {
-    tab: 'details',
+    tab: 'listing',
     anchorId: 'fix-anchor-listing-specs',
     title: 'Add eBay Description',
     instructions: 'Add a buyer-facing eBay listing description (200+ plain-text chars recommended).',
     actionType: 'open_listing_builder'
   },
   description_short: {
-    tab: 'details',
+    tab: 'listing',
     anchorId: 'fix-anchor-listing-specs',
     title: 'Expand eBay Description',
     instructions: 'Expand the eBay description to 200+ plain-text characters with condition and authenticity details.',
@@ -140,28 +142,28 @@ export const DEDUCTION_FIX_MAP = Object.freeze({
     actionType: 'focus_input'
   },
   shipping_estimate_low: {
-    tab: 'financial',
+    tab: 'pricing',
     anchorId: 'fix-anchor-outbound-shipping',
     title: 'Update Outbound Shipping Estimate',
     instructions: 'Set estimated outbound label cost to at least $6.95 (or pick a preset pill).',
     actionType: 'focus_input'
   },
   price_zero_or_missing: {
-    tab: 'financial',
+    tab: 'pricing',
     anchorId: 'fix-anchor-pricing-controls',
     title: 'Set Active Asking Price',
-    instructions: 'Set an Active Asking Price greater than $0.00 (or check Pricing & Comps for market benchmarks).',
+    instructions: 'Set an Active Asking Price greater than $0.00 (or check Market Position & Comps below for benchmarks).',
     actionType: 'open_comps'
   },
   price_below_floor: {
-    tab: 'financial',
+    tab: 'pricing',
     anchorId: 'fix-anchor-pricing-controls',
     title: 'Asking Price Below Floor',
     instructions: 'Raise Active Asking Price to meet the break-even floor, or review floor and COGS assumptions.',
     actionType: 'open_comps'
   },
   missing_floor_price: {
-    tab: 'financial',
+    tab: 'pricing',
     anchorId: 'fix-anchor-floor-price',
     title: 'Set Hard Floor Price',
     instructions: 'Set a Hard Floor Price or ensure Total Landed COGS is populated so break-even floor is protected.',
@@ -229,7 +231,8 @@ export function resolveGuidedFixTarget(deductionOrCode) {
   const isObj = deductionOrCode && typeof deductionOrCode === 'object';
   const code = String(isObj ? (deductionOrCode.code || '') : (deductionOrCode || '')).trim();
   const entry = DEDUCTION_FIX_MAP[code] || null;
-  const fallbackTab = isObj && deductionOrCode.fix?.tab ? deductionOrCode.fix.tab : 'details';
+  const rawFallbackTab = isObj && deductionOrCode.fix?.tab ? deductionOrCode.fix.tab : 'details';
+  const fallbackTab = LEGACY_TAB_ALIASES[rawFallbackTab] || rawFallbackTab;
   const fallbackAnchor = isObj && deductionOrCode.fix?.anchor ? deductionOrCode.fix.anchor : '';
 
   return {

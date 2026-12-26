@@ -9,6 +9,7 @@ import {
 import { ALL_STATUSES, LISTING_FORMATS, LISTING_STATUSES } from '../../utils/constants';
 import { fmtCurrency, formatPercent, formatCurrencyInput, formatDecimalInput, sanitizeNumericInputDisplay } from '../../utils/formulaPreview';
 import { getItemFloorMetrics } from '../../utils/pricingMetrics';
+import { computeItemSummaryMetrics } from '../../utils/itemSummaryMetrics';
 import { computeTargetPriceFromMargin, compareChannelEconomics } from '../../utils/feeEngine';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
@@ -16,15 +17,20 @@ import {
   DEFAULT_EST_SHIPPING_COST,
   enforceMinShippingCost
 } from '../../../functions/utils/constants.js';
-import { MarginHealthBadge } from '../inventory/MarginHealthBadge';
-import { createEbayListingApi, previewMigrateEbayListing, executeMigrateEbayListing, previewRelistEbayItem, executeRelistEbayItem } from '../../utils/auctionApi';
+import { previewMigrateEbayListing, executeMigrateEbayListing, previewRelistEbayItem, executeRelistEbayItem } from '../../utils/auctionApi';
 import { getEbayPublishAction } from '../../../functions/utils/syncModel';
-import { formatEbayPublishError } from '../../utils/ebayAspectsForm';
+import { filterCompOutliers, evaluateApplyPriceGuard } from '../../../functions/utils/pricingComps.js';
 import { BundleTieCard } from './BundleTieCard';
 import { PlatformListingsCard } from './PlatformListingsCard';
 import { GuidedFixBanner } from './GuidedFixBanner';
 
 export function EditTabFinancials({
+  section = 'pricing',
+  compsSlot = null,
+  acquisitionSlot = null,
+  listingCopySlot = null,
+  listingWindowSlot = null,
+  updateCompDraft,
   form,
   updateField,
   item,
@@ -51,6 +57,8 @@ export function EditTabFinancials({
   onBackToReadiness,
   onSwitchTab
 }) {
+  const isPricingSection = section === 'pricing';
+  const isListingSection = section === 'listing';
   const isFinAnchorActive = (id) => activeFixGuide?.anchorId === id;
   const finAnchorRing = (id) => (
     isFinAnchorActive(id)
@@ -66,10 +74,6 @@ export function EditTabFinancials({
   const [manualError, setManualError] = useState('');
   const [isPairingManual, setIsPairingManual] = useState(false);
   const [showChangePicker, setShowChangePicker] = useState(false);
-
-  // 1-Click Publish to eBay state
-  const [creatingListing, setCreatingListing] = useState(false);
-  const [createListingMsg, setCreateListingMsg] = useState(null);
 
   // Preview-first Seller Hub -> Inventory API migration state
   const [migratePreviewLoading, setMigratePreviewLoading] = useState(false);
@@ -169,46 +173,6 @@ export function EditTabFinancials({
     }
   };
 
-  const handle1ClickCreateListing = async () => {
-    if (!item?.id) return;
-    setCreatingListing(true);
-    setCreateListingMsg(null);
-    try {
-      const res = await createEbayListingApi({
-        item_id: item.id,
-        price: form.current_list_price || form.suggested_list_price || form.min_sell_price,
-        use_ai: true,
-        shipping_cost: form.buyer_shipping_cost || 0,
-        free_shipping: form.buyer_shipping_cost === 0
-      });
-      if (res?.success) {
-        updateField('ebay_listing_id', res.listing_id);
-        updateField('status', 'Listed');
-        updateField('listing_status', 'Active');
-        updateField('platform', 'eBay');
-        setCreateListingMsg({
-          type: 'success',
-          text: `Listing #${res.listing_id} ${res.action === 'revised' ? 'updated' : 'created'} live on eBay!`
-        });
-      } else {
-        setCreateListingMsg({
-          type: 'error',
-          text: formatEbayPublishError(res, 'Failed to publish to eBay').join('\n'),
-          needsCreator: String(res?.code || '').startsWith('EBAY_CONDITION_DESCRIPTORS') || res?.code === 'EBAY_ASPECTS_REQUIRED'
-        });
-      }
-    } catch (e) {
-      const code = String(e?.code || '');
-      setCreateListingMsg({
-        type: 'error',
-        text: formatEbayPublishError(e, 'Error creating eBay listing').join('\n'),
-        needsCreator: code === 'EBAY_CONDITION_DESCRIPTORS_REQUIRED' || code === 'EBAY_ASPECTS_REQUIRED'
-      });
-    } finally {
-      setCreatingListing(false);
-    }
-  };
-
   const isSold = form.status === 'Sold' || item?.status === 'Sold';
   const isEbaySynced = Boolean(form.ebay_listing_id);
   const isRelistEligible = !isSold && getEbayPublishAction({
@@ -217,65 +181,42 @@ export function EditTabFinancials({
     status: form.status || item?.status
   }).mode === 'republish';
 
-  // Derived financial variables from canonical pricing helper
-  const canonicalPricing = livePricingProp || getItemFloorMetrics({
-    ...item,
-    ...form,
-    current_list_price: form.current_list_price !== '' ? form.current_list_price : null,
-    buyer_shipping_cost: parseFloat(form.buyer_shipping_cost || form.shipping_charged || 0) || 0,
-    true_total_cost: form.true_total_cost !== '' ? form.true_total_cost : (item?.true_total_cost ?? 0),
-    unit_price: form.unit_price !== '' ? form.unit_price : (item?.unit_price ?? 0),
-    floor_price: form.floor_price !== '' ? form.floor_price : null,
-    platform_fee_pct: (parseFloat(form.platform_fee_pct) || DEFAULT_PLATFORM_FEE_PCT * 100) / 100,
-    platform_flat_fee: parseFloat(form.platform_flat_fee) || DEFAULT_PLATFORM_FLAT_FEE,
-    ebay_promoted_rate: parseFloat(form.ebay_promoted_rate) || 0,
-    est_shipping_cost: enforceMinShippingCost(form.est_shipping_cost),
-    target_margin_pct: (parseFloat(form.target_margin_pct) || 15) / 100
+  // Derived financial variables from shared canonical summary metrics helper
+  const summaryMetrics = computeItemSummaryMetrics({
+    item,
+    form,
+    sale,
+    reconciliation,
+    livePricing: livePricingProp
   });
+  const {
+    canonicalPricing,
+    sellPrice,
+    shippingCharged,
+    isFreeShipping,
+    basePrice,
+    proratedShipping,
+    proratedTax,
+    proratedDiscount,
+    bundleChildren,
+    bundleChildrenCost,
+    landedCost,
+    prorationWeight,
+    actualGross,
+    actualBuyerShipping,
+    actualTotalGross,
+    actualFvf,
+    actualPromotedFee,
+    actualShippingLabel,
+    actualNetProceeds,
+    actualNetProfit,
+    actualMarginPct,
+    actualRoiPct,
+    breakEvenFloor,
+    floorSpread,
+    floorSpreadPct
+  } = summaryMetrics;
   const effectiveLiveFees = liveFees || canonicalPricing.breakdown;
-  const sellPrice = canonicalPricing.listPrice;
-  const shippingCharged = parseFloat(form.buyer_shipping_cost || form.shipping_charged || 0) || 0;
-  const isFreeShipping = shippingCharged === 0;
-
-  // Landed Cost (COGS) details
-  const basePrice = parseFloat(form.unit_price) || parseFloat(item?.unit_price) || 0;
-  const proratedShipping = parseFloat(item?.prorated_shipping) || 0;
-  const proratedTax = parseFloat(item?.prorated_tax) || 0;
-  const proratedDiscount = parseFloat(item?.prorated_discount) || 0;
-  const bundleChildren = Array.isArray(item?.bundle_children) ? item.bundle_children : [];
-  const bundleChildrenCost = bundleChildren.reduce((s, c) => s + (Number(c.true_total_cost) || 0), 0);
-  const landedCost = canonicalPricing.landedCost;
-  const prorationWeight = item?.proration_weight != null ? (Number(item.proration_weight) * 100).toFixed(1) : null;
-
-  // Realized completed sale & reconciled fee ledger
-  const actualGross = parseFloat(sale?.gross_sale_price ?? item?.gross_sale_price ?? form.actual_sell_price ?? form.current_list_price) || 0;
-  const actualBuyerShipping = parseFloat(sale?.buyer_shipping_paid ?? item?.buyer_shipping_paid ?? form.buyer_shipping_cost) || 0;
-  const actualTotalGross = actualGross + actualBuyerShipping;
-
-  const actualFvf = parseFloat(
-    reconciliation?.final_value_fee ??
-    item?.recon_final_value_fee ??
-    (parseFloat(sale?.platform_fees_amt ?? item?.platform_fees_amt) - (parseFloat(sale?.promoted_listing_fee ?? item?.promoted_listing_fee) || 0))
-  ) || (parseFloat(sale?.platform_fees_amt ?? item?.platform_fees_amt) || 0);
-
-  const actualPromotedFee = parseFloat(
-    reconciliation?.promoted_listing_fee ??
-    item?.recon_promoted_listing_fee ??
-    sale?.promoted_listing_fee ??
-    item?.promoted_listing_fee
-  ) || 0;
-
-  const actualShippingLabel = parseFloat(
-    reconciliation?.shipping_label_cost ??
-    item?.recon_shipping_label_cost ??
-    sale?.actual_shipping_cost ??
-    item?.actual_shipping_cost
-  ) || 0;
-
-  const actualNetProceeds = parseFloat(sale?.net_proceeds ?? item?.net_proceeds) || (actualTotalGross - actualFvf - actualPromotedFee - actualShippingLabel);
-  const actualNetProfit = parseFloat(sale?.net_profit ?? item?.net_profit) || (actualNetProceeds - landedCost);
-  const actualMarginPct = actualTotalGross > 0 ? (actualNetProfit / actualTotalGross) : 0;
-  const actualRoiPct = landedCost > 0 ? (actualNetProfit / landedCost) : 0;
 
   const orderId = sale?.ebay_order_id ?? item?.ebay_order_id ?? item?.order_id;
   const buyerHandle = sale?.buyer_handle ?? item?.buyer_handle;
@@ -287,11 +228,6 @@ export function EditTabFinancials({
   const platformFeePct = (parseFloat(form.platform_fee_pct) || DEFAULT_PLATFORM_FEE_PCT * 100) / 100;
   const promotedRate = parseFloat(form.ebay_promoted_rate) || 0;
   const platformFlatFee = parseFloat(form.platform_flat_fee) || DEFAULT_PLATFORM_FLAT_FEE;
-
-  // Floor Price (Break-Even) from single canonical helper
-  const breakEvenFloor = canonicalPricing.breakEvenFloor;
-  const floorSpread = sellPrice > 0 && breakEvenFloor > 0 ? sellPrice - breakEvenFloor : null;
-  const floorSpreadPct = breakEvenFloor > 0 && floorSpread != null ? (floorSpread / breakEvenFloor) : null;
 
   // Suggested Target Pricing (Cost-Plus Model)
   const targetAskingPrice = computeTargetPriceFromMargin(
@@ -315,12 +251,28 @@ export function EditTabFinancials({
   const effectiveSuggestedPrice = compsRecommended || targetAskingPrice || parseFloat(item?.suggested_list_price) || 0;
   const suggestedVariance = sellPrice > 0 && effectiveSuggestedPrice > 0 ? sellPrice - effectiveSuggestedPrice : null;
 
-  const handleApplySuggested = () => {
-    if (!effectiveSuggestedPrice) return;
-    const formatted = effectiveSuggestedPrice.toFixed(2);
-    updateField('current_list_price', formatted);
-    setAppliedSuggested(true);
-    setTimeout(() => setAppliedSuggested(false), 3000);
+  const soldFilteredForGuard = filterCompOutliers(soldVals, { anchorPrice: item?.current_list_price, dedupe: true });
+  const suggestedApplyGuard = evaluateApplyPriceGuard({
+    targetPrice: compsRecommended || targetAskingPrice || 0,
+    item: { ...item, ...form },
+    minSellPrice: breakEvenFloor || item?.min_sell_price,
+    soldAvg: soldFilteredForGuard.avg,
+    median: soldFilteredForGuard.median
+  });
+
+  const handleApplySuggestedOrTarget = () => {
+    if (compsRecommended && compsRecommended > 0) {
+      if (suggestedApplyGuard.blocked) return;
+      if (handleSaveComps) handleSaveComps(true);
+      setAppliedSuggested(true);
+      setTimeout(() => setAppliedSuggested(false), 3000);
+      return;
+    }
+    if (targetAskingPrice > 0) {
+      updateField('current_list_price', targetAskingPrice.toFixed(2));
+      setAppliedSuggested(true);
+      setTimeout(() => setAppliedSuggested(false), 3000);
+    }
   };
 
   // Channel Routing Economics (eBay vs Local FB Marketplace)
@@ -532,180 +484,32 @@ export function EditTabFinancials({
             </div>
           </div>
         </div>
-        <BundleTieCard item={item} onBundleUpdated={onBundleUpdated} />
+        {isListingSection && <BundleTieCard item={item} onBundleUpdated={onBundleUpdated} />}
       </div>
     );
   }
 
   return (
     <div className="space-y-4">
-      {/* ========================================================================= */}
-      {/* 1. TOP FINANCIAL HERO BAR                                                */}
-
-      {/* ========================================================================= */}
-      <div className="p-4 rounded-2xl bg-gradient-to-r from-slate-900 via-slate-900/95 to-slate-950 border border-slate-800 shadow-xl space-y-3">
-        <div className="flex items-center justify-between flex-wrap gap-3">
-          <div className="flex items-center gap-3 min-w-0">
-            {(form.ebay_image_url || form.image_url || item?.image_url) ? (
-              <img
-                src={form.ebay_image_url || form.image_url || item?.image_url}
-                alt="Item thumbnail"
-                className="w-12 h-12 rounded-xl object-cover border border-slate-700/80 flex-shrink-0 shadow-md"
-                onError={(e) => { e.currentTarget.style.display = 'none'; }}
-              />
-            ) : (
-              <div className="w-12 h-12 rounded-xl bg-slate-800/80 border border-slate-700 flex items-center justify-center text-slate-500 flex-shrink-0">
-                <Tag className="w-5 h-5" />
-              </div>
-            )}
-            <div className="min-w-0 space-y-0.5">
-              <div className="flex items-center gap-2 flex-wrap">
-                <h3 className="text-sm font-bold text-slate-100 truncate max-w-[320px] sm:max-w-[480px]">
-                  {form.item_name || item?.item_name || 'Inventory Item'}
-                </h3>
-                {form.sku && (
-                  <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-slate-800 text-slate-300 border border-slate-700">
-                    SKU: {form.sku}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-2 text-[11px] text-slate-400 flex-wrap">
-                <span className="text-slate-300 font-semibold">{form.platform || 'eBay'}</span>
-                <span>•</span>
-                <span className={`font-semibold ${
-                  form.status === 'Listed' ? 'text-emerald-400' :
-                  form.status === 'Sold' ? 'text-blue-400' : 'text-amber-400'
-                }`}>
-                  {form.status || 'Available'}
-                </span>
-                {isEbaySynced && (
-                  <>
-                    <span>•</span>
-                    <a
-                      href={`https://www.ebay.com/itm/${form.ebay_listing_id}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="text-cyan-400 hover:text-cyan-300 font-mono font-bold flex items-center gap-1"
-                    >
-                      <ExternalLink className="w-3 h-3" /> eBay #{form.ebay_listing_id}
-                    </a>
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <MarginHealthBadge marginPct={isSold ? actualMarginPct : liveFees?.marginPct} netProfit={isSold ? actualNetProfit : liveFees?.netProfit} />
-            <button
-              type="button"
-              onClick={() => setShowFormulas(!showFormulas)}
-              className="text-xs font-semibold px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer"
-            >
-              <Calculator className="w-3.5 h-3.5 text-amber-400" />
-              <span>{showFormulas ? 'Hide Formulas' : 'Show Math'}</span>
-              {showFormulas ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-            </button>
-          </div>
+      {/* Compact Show Math toolbar (Hero Bar moved to EditModalSummaryBar) */}
+      {(isPricingSection || (isListingSection && isSold)) && (
+        <div className="flex items-center justify-end">
+          <button
+            type="button"
+            onClick={() => setShowFormulas(!showFormulas)}
+            className="text-xs font-semibold px-2.5 py-1.5 min-h-[36px] sm:min-h-0 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer"
+          >
+            <Calculator className="w-3.5 h-3.5 text-amber-400" />
+            <span>{showFormulas ? 'Hide Formulas' : 'Show Math'}</span>
+            {showFormulas ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+          </button>
         </div>
-
-        {/* Top 4 KPI Metrics Strip */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1 text-xs">
-          {isSold ? (
-            <>
-              <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-                <span className="text-[10.5px] uppercase tracking-wider font-bold text-slate-400 block">Sold Price</span>
-                <span className="text-base font-black text-slate-100 font-mono mt-0.5 block">
-                  {fmtCurrency(actualGross)}
-                </span>
-                <span className="text-[10px] text-slate-500 block">
-                  {actualBuyerShipping > 0 ? `+${fmtCurrency(actualBuyerShipping)} Buyer Ship` : 'Free Buyer Shipping'}
-                </span>
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-slate-950/70 border border-blue-500/20">
-                <span className="text-[10.5px] uppercase tracking-wider font-bold text-blue-400 block">Landed Cost (COGS)</span>
-                <span className="text-base font-black text-blue-300 font-mono mt-0.5 block">
-                  {fmtCurrency(landedCost)}
-                </span>
-                <span className="text-[10px] text-slate-400 block">100% Inbound Absorbed</span>
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-slate-950/70 border border-cyan-500/20">
-                <span className="text-[10.5px] uppercase tracking-wider font-bold text-cyan-400 block">Net Proceeds</span>
-                <span className="text-base font-black text-cyan-300 font-mono mt-0.5 block">
-                  {fmtCurrency(actualNetProceeds)}
-                </span>
-                <span className="text-[10px] text-slate-400 block">
-                  Gross - Fees - Shipping
-                </span>
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-slate-950/70 border border-emerald-500/20">
-                <span className="text-[10.5px] uppercase tracking-wider font-bold text-emerald-400 block">Net Profit</span>
-                <span className={`text-base font-black font-mono mt-0.5 block ${
-                  actualNetProfit >= 0 ? 'text-emerald-300' : 'text-red-400'
-                }`}>
-                  {actualNetProfit >= 0 ? `+${fmtCurrency(actualNetProfit)}` : fmtCurrency(actualNetProfit)}
-                </span>
-                <span className="text-[10px] text-slate-400 block">
-                  Margin: {formatPercent(actualMarginPct, 1)} · ROI: {formatPercent(actualRoiPct, 1)}
-                </span>
-              </div>
-            </>
-          ) : (
-            <>
-              <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-                <span className="text-[10.5px] uppercase tracking-wider font-bold text-slate-400 block">List Price</span>
-                <span className="text-base font-black text-slate-100 font-mono mt-0.5 block">
-                  {sellPrice > 0 ? fmtCurrency(sellPrice) : '--'}
-                </span>
-                <span className="text-[10px] text-slate-500 block">
-                  {isFreeShipping ? 'Free Buyer Shipping' : `+${fmtCurrency(shippingCharged)} Shipping`}
-                </span>
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-slate-950/70 border border-blue-500/20">
-                <span className="text-[10.5px] uppercase tracking-wider font-bold text-blue-400 block">Landed Cost (COGS)</span>
-                <span className="text-base font-black text-blue-300 font-mono mt-0.5 block">
-                  {fmtCurrency(landedCost)}
-                </span>
-                <span className="text-[10px] text-slate-400 block">100% Inbound Absorbed</span>
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-slate-950/70 border border-cyan-500/20">
-                <span className="text-[10.5px] uppercase tracking-wider font-bold text-cyan-400 block">Break-Even Floor</span>
-                <span className="text-base font-black text-cyan-300 font-mono mt-0.5 block">
-                  {breakEvenFloor > 0 ? fmtCurrency(breakEvenFloor) : '--'}
-                </span>
-                <span className="text-[10px] text-slate-400 block">
-                  {floorSpread != null
-                    ? floorSpread >= 0
-                      ? `+${fmtCurrency(floorSpread)} buffer`
-                      : `-${fmtCurrency(Math.abs(floorSpread))} deficit`
-                    : '$0.00 Net Loss Threshold'}
-                </span>
-              </div>
-
-              <div className="p-2.5 rounded-xl bg-slate-950/70 border border-emerald-500/20">
-                <span className="text-[10.5px] uppercase tracking-wider font-bold text-emerald-400 block">Net Profit</span>
-                <span className={`text-base font-black font-mono mt-0.5 block ${
-                  (liveFees?.netProfit ?? 0) >= 0 ? 'text-emerald-300' : 'text-red-400'
-                }`}>
-                  {(liveFees?.netProfit ?? 0) >= 0 ? `+${fmtCurrency(liveFees?.netProfit)}` : fmtCurrency(liveFees?.netProfit)}
-                </span>
-                <span className="text-[10px] text-slate-400 block">
-                  Margin: {formatPercent(liveFees?.marginPct, 1)} · ROI: {formatPercent(liveFees?.roiPct, 1)}
-                </span>
-              </div>
-            </>
-          )}
-        </div>
-      </div>
+      )}
 
       {/* ========================================================================= */}
-      {/* 2. MARKETPLACE CHANNEL & EBAY LISTING CONNECTION HUB                      */}
+      {/* 2. MARKETPLACE CHANNEL & EBAY LISTING CONNECTION HUB (LISTING SECTION)    */}
       {/* ========================================================================= */}
+      {isListingSection && !isSold && (
       <div className="p-4 rounded-2xl bg-slate-900/90 border border-slate-800 space-y-3 shadow-inner">
         <div className="flex items-center justify-between flex-wrap gap-2">
           <div className="flex items-center gap-2">
@@ -1209,18 +1013,6 @@ export function EditTabFinancials({
                 <span className="text-xs text-slate-300 font-semibold">
                   {isEbaySynced ? 'Change Paired eBay Listing' : 'Pair with Active eBay Listing'}
                 </span>
-                {!isEbaySynced && (
-                  <button
-                    type="button"
-                    onClick={handle1ClickCreateListing}
-                    disabled={creatingListing}
-                    className="px-2.5 py-1 rounded-lg text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-amber-300 hover:from-amber-300 hover:to-amber-200 transition-all flex items-center gap-1.5 shadow-sm disabled:opacity-50 cursor-pointer"
-                    title="Generate AI copy and publish a new fixed-price listing to eBay"
-                  >
-                    {creatingListing ? <Loader2 className="w-3 h-3 animate-spin text-slate-950" /> : <Sparkles className="w-3 h-3 text-slate-950" />}
-                    <span>{creatingListing ? 'Publishing...' : 'Publish to eBay'}</span>
-                  </button>
-                )}
                 {isEbaySynced && (
                   <button
                     type="button"
@@ -1258,34 +1050,6 @@ export function EditTabFinancials({
                 </button>
               </div>
             </div>
-
-            {createListingMsg && (
-              <div className={`p-2.5 rounded-lg text-xs flex items-center justify-between border ${
-                createListingMsg.type === 'success'
-                  ? 'bg-emerald-950/60 text-emerald-200 border-emerald-500/40'
-                  : 'bg-rose-950/60 text-rose-200 border-rose-500/40'
-              }`}>
-                <span className="whitespace-pre-line flex-1 min-w-0 break-words">
-                  {createListingMsg.text}
-                  {createListingMsg.needsCreator && onOpenCopyModal && (
-                    <button
-                      type="button"
-                      onClick={onOpenCopyModal}
-                      className="ml-2 px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/30 font-bold whitespace-nowrap cursor-pointer"
-                    >
-                      Open Multi-Channel Listing Creator
-                    </button>
-                  )}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setCreateListingMsg(null)}
-                  className="text-slate-400 hover:text-slate-200 ml-2 cursor-pointer"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
 
             {/* MODE A: BROWSE ACTIVE STORE LISTINGS */}
             {pairingMode === 'browse' && (
@@ -1530,58 +1294,72 @@ export function EditTabFinancials({
           </div>
         )}
       </div>
+      )}
 
-      {/* 2b. BUNDLED / TIED INVENTORY ITEMS                                         */}
-      <BundleTieCard item={item} onBundleUpdated={onBundleUpdated} />
+      {/* 2b. BUNDLED / TIED INVENTORY ITEMS (LISTING SECTION)                       */}
+      {isListingSection && <BundleTieCard item={item} onBundleUpdated={onBundleUpdated} />}
 
-      {/* 2c. CROSS-PLATFORM LISTINGS                                              */}
-      {item?.id && <PlatformListingsCard itemId={item.id} />}
+      {/* 2c. CROSS-PLATFORM LISTING BUILDER (LISTING SECTION)                       */}
+      {isListingSection && (
+        <div className="space-y-4">
+          {item?.id && <PlatformListingsCard itemId={item.id} />}
+          {listingCopySlot}
+        </div>
+      )}
 
       {/* ========================================================================= */}
-      {/* 3. PRICING STRATEGY & OUTBOUND FULFILLMENT CONTROLS (ONLY WHEN NOT SOLD) */}
+      {/* 3. PRICING STRATEGY & POSITIONING (PRICING SECTION, ONLY WHEN NOT SOLD)   */}
       {/* ========================================================================= */}
-      {!isSold && (
+      {isPricingSection && !isSold && (
         <div className="p-4 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4">
           <div className="flex items-center justify-between pb-2 border-b border-slate-800 flex-wrap gap-2">
             <div className="flex items-center gap-2">
               <DollarSign className="w-4 h-4 text-amber-400" />
               <span className="text-xs font-bold text-white uppercase tracking-wider">
-                Pricing Strategy & Outbound Controls
+                Pricing Strategy &amp; Positioning
               </span>
             </div>
-            {targetAskingPrice > 0 && (
+            {(compsRecommended > 0 || targetAskingPrice > 0) && (
               <button
                 type="button"
-                onClick={() => updateField('current_list_price', targetAskingPrice.toFixed(2))}
-                className="text-[11px] font-bold text-amber-400 hover:text-amber-300 flex items-center gap-1 bg-amber-500/10 px-2.5 py-1 rounded-lg border border-amber-500/20 transition-all hover:bg-amber-500/20 cursor-pointer"
-                title="Apply target asking price to active price"
+                disabled={Boolean(compsDraft?.saving) || (Boolean(compsRecommended > 0) && suggestedApplyGuard.blocked)}
+                onClick={handleApplySuggestedOrTarget}
+                className={`text-[11px] font-bold flex items-center gap-1 px-2.5 py-1 min-h-[36px] sm:min-h-0 rounded-lg border transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  appliedSuggested
+                    ? 'bg-emerald-500 text-slate-950 border-emerald-400'
+                    : 'text-amber-400 hover:text-amber-300 bg-amber-500/10 border-amber-500/20 hover:bg-amber-500/20'
+                }`}
+                title={compsRecommended > 0 && suggestedApplyGuard.blocked ? (suggestedApplyGuard.warningMessage || 'Price blocked by floor or margin guard') : 'Apply suggested or target price to active asking price'}
               >
-                <Zap className="w-3 h-3" />
-                <span>Apply Target ({fmtCurrency(targetAskingPrice)})</span>
+                {appliedSuggested ? <CheckCircle2 className="w-3 h-3" /> : <Zap className="w-3 h-3" />}
+                <span>
+                  {appliedSuggested
+                    ? 'Applied!'
+                    : compsRecommended > 0
+                    ? `Apply Suggested (${fmtCurrency(compsRecommended)})`
+                    : `Apply Target (${fmtCurrency(targetAskingPrice)})`}
+                </span>
               </button>
             )}
           </div>
 
+          {compsRecommended > 0 && suggestedApplyGuard.blocked && (
+            <div className="p-2.5 rounded-lg bg-rose-950/50 border border-rose-500/40 text-rose-200 text-xs font-medium" role="alert">
+              {suggestedApplyGuard.warningMessage}
+            </div>
+          )}
+
           <div
             data-fix-anchor="fix-anchor-pricing-controls"
-            className={`grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-xl ${isFinAnchorActive('fix-anchor-pricing-controls') ? 'p-2.5 bg-slate-950/60 border border-amber-400/70 ' + finAnchorRing('fix-anchor-pricing-controls') : ''}`}
+            className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-xl ${isFinAnchorActive('fix-anchor-pricing-controls') ? 'p-2.5 bg-slate-950/60 border border-amber-400/70 ' + finAnchorRing('fix-anchor-pricing-controls') : ''}`}
           >
             {isFinAnchorActive('fix-anchor-pricing-controls') && (
-              <div className="sm:col-span-3">
+              <div className="sm:col-span-2 lg:col-span-4">
                 <GuidedFixBanner
                   guide={activeFixGuide}
                   anchorId="fix-anchor-pricing-controls"
                   onDismiss={onDismissFixGuide}
                   onBackToReadiness={onBackToReadiness}
-                  actionButton={onSwitchTab ? (
-                    <button
-                      type="button"
-                      onClick={() => onSwitchTab('comps')}
-                      className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-cyan-500/20 hover:bg-cyan-500/30 text-cyan-200 border border-cyan-400/40 cursor-pointer"
-                    >
-                      Open Comps
-                    </button>
-                  ) : null}
                 />
               </div>
             )}
@@ -1604,6 +1382,26 @@ export function EditTabFinancials({
                   }}
                   className="input-field text-sm pl-8 font-mono text-emerald-300 font-black bg-slate-950 border-emerald-500/40"
                   placeholder="0.00"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-300 mb-1.5">Suggested List Price ($)</label>
+              <div className="relative">
+                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-amber-400 text-xs font-bold pointer-events-none">$</span>
+                <input
+                  type="number"
+                  step="0.01"
+                  value={sanitizeNumericInputDisplay(compsDraft?.recommended_list_price, 2, true)}
+                  onChange={e => updateCompDraft?.('recommended_list_price', e.target.value)}
+                  onBlur={e => {
+                    if (!updateCompDraft) return;
+                    const formatted = formatCurrencyInput(e.target.value);
+                    if (formatted !== String(compsDraft?.recommended_list_price ?? '')) updateCompDraft('recommended_list_price', formatted);
+                  }}
+                  className="input-field text-sm pl-8 font-mono text-amber-300 font-black bg-slate-950 border-amber-500/40"
+                  placeholder={effectiveSuggestedPrice > 0 ? effectiveSuggestedPrice.toFixed(2) : '0.00'}
                 />
               </div>
             </div>
@@ -1816,11 +1614,15 @@ export function EditTabFinancials({
         </div>
       )}
 
+      {/* Market Position & Comps slot (Pricing section) */}
+      {isPricingSection && compsSlot}
+
       {/* ========================================================================= */}
       {/* 4. THE FOUR IN-DEPTH FINANCIAL PILLARS                                    */}
       {/* ========================================================================= */}
 
-      {/* PILLAR 1: NET PROFIT & WATERFALL BREAKDOWN */}
+      {/* PILLAR 1: NET PROFIT & WATERFALL BREAKDOWN (Listing/Sale when Sold, Pricing when Unsold) */}
+      {((isPricingSection && !isSold) || (isListingSection && isSold)) && (
       <div className="p-4 rounded-2xl bg-slate-900/80 border border-emerald-500/30 space-y-3.5 shadow-md">
         <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-800">
           <div className="flex items-center gap-2">
@@ -1978,8 +1780,10 @@ export function EditTabFinancials({
           </div>
         </div>
       </div>
+      )}
 
-      {/* PILLAR 2: LANDED COST & ACQUISITION BREAKDOWN */}
+      {/* PILLAR 2: LANDED COST & ACQUISITION BREAKDOWN (PRICING SECTION) */}
+      {isPricingSection && (
       <div className="p-4 rounded-2xl bg-slate-900/80 border border-blue-500/30 space-y-3.5 shadow-md">
         <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-800">
           <div className="flex items-center gap-2">
@@ -2001,36 +1805,7 @@ export function EditTabFinancials({
           </div>
         </div>
 
-        {/* Itemized Cost Allocation Grid */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-          <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
-            <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">1. Base Hammer / Unit</span>
-            <span className="text-sm font-black text-slate-100 font-mono mt-0.5 block">{fmtCurrency(basePrice)}</span>
-            <span className="text-[10px] text-slate-500 block">Raw invoice item price</span>
-          </div>
-
-          <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
-            <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">2. Inbound Shipping</span>
-            <span className="text-sm font-black text-blue-300 font-mono mt-0.5 block">+{fmtCurrency(proratedShipping)}</span>
-            <span className="text-[10px] text-slate-500 block">
-              {prorationWeight ? `${prorationWeight}% invoice weight` : 'Prorated share'}
-            </span>
-          </div>
-
-          <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
-            <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">3. Inbound Tax / Duty</span>
-            <span className="text-sm font-black text-blue-300 font-mono mt-0.5 block">+{fmtCurrency(proratedTax)}</span>
-            <span className="text-[10px] text-slate-500 block">Sales tax & import duties</span>
-          </div>
-
-          <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800">
-            <span className="text-[10px] uppercase font-bold text-slate-400 block tracking-wider">4. Invoice Discounts</span>
-            <span className="text-sm font-black text-emerald-400 font-mono mt-0.5 block">
-              {proratedDiscount > 0 ? `-${fmtCurrency(proratedDiscount)}` : '$0.00'}
-            </span>
-            <span className="text-[10px] text-slate-500 block">Promotions & credits</span>
-          </div>
-        </div>
+        {acquisitionSlot}
 
         {/* Landed Cost Formula Bar */}
         <div className="p-3 rounded-xl bg-slate-950/90 border border-blue-500/20 text-xs flex items-center justify-between flex-wrap gap-2">
@@ -2067,9 +1842,10 @@ export function EditTabFinancials({
           </div>
         )}
       </div>
+      )}
 
-      {/* PILLAR 3: FLOOR COST & BREAK-EVEN SAFETY SPREAD (ONLY WHEN NOT SOLD) */}
-      {!isSold && (
+      {/* PILLAR 3: FLOOR COST & BREAK-EVEN SAFETY SPREAD (PRICING SECTION, ONLY WHEN NOT SOLD) */}
+      {isPricingSection && !isSold && (
         <div className="p-4 rounded-2xl bg-slate-900/80 border border-cyan-500/30 space-y-3.5 shadow-md">
           <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-800">
             <div className="flex items-center gap-2">
@@ -2155,8 +1931,8 @@ export function EditTabFinancials({
         </div>
       )}
 
-      {/* PILLAR 4: SUGGESTED LIST PRICE & PRICING MODELS (ONLY WHEN NOT SOLD) */}
-      {!isSold && (
+      {/* PILLAR 4: SUGGESTED LIST PRICE & PRICING MODELS (PRICING SECTION, ONLY WHEN NOT SOLD) */}
+      {isPricingSection && !isSold && (
         <div className="p-4 rounded-2xl bg-slate-900/80 border border-amber-500/30 space-y-3.5 shadow-md">
           <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-800">
             <div className="flex items-center gap-2">
@@ -2220,48 +1996,16 @@ export function EditTabFinancials({
               <div className="p-2 rounded bg-slate-900/80 border border-slate-800 text-[10.5px] font-mono text-slate-300 flex justify-between">
                 <span>Market Comps Target:</span>
                 <span className="text-blue-300 font-bold">
-                  {compsDraft?.recommended_list_price ? fmtCurrency(compsDraft.recommended_list_price) : 'See Comps Tab'}
+                  {compsDraft?.recommended_list_price ? fmtCurrency(compsDraft.recommended_list_price) : 'Enter Comps Above'}
                 </span>
               </div>
             </div>
           </div>
-
-          {/* 1-Click Action & Variance Bar */}
-          <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-between flex-wrap gap-3">
-            <div className="text-xs space-y-0.5">
-              <span className="text-slate-300 font-semibold block">
-                Suggested Recommendation: <strong className="text-amber-300 font-mono">{fmtCurrency(effectiveSuggestedPrice)}</strong>
-              </span>
-              <span className="text-[10.5px] text-slate-400">
-                {suggestedVariance != null
-                  ? suggestedVariance === 0
-                    ? 'Your current list price exactly matches the suggested recommendation.'
-                    : suggestedVariance > 0
-                    ? `Currently listed ${fmtCurrency(suggestedVariance)} above suggestion (maximizes margin).`
-                    : `Currently listed ${fmtCurrency(Math.abs(suggestedVariance))} below suggestion (priced for quick sale).`
-                  : 'Click below to automatically apply the recommended target price.'}
-              </span>
-            </div>
-
-            <button
-              type="button"
-              disabled={!effectiveSuggestedPrice || sellPrice === effectiveSuggestedPrice}
-              onClick={handleApplySuggested}
-              className={`px-4 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-sm ${
-                appliedSuggested
-                  ? 'bg-emerald-500 text-slate-950 font-black'
-                  : 'bg-amber-500 hover:bg-amber-400 text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed'
-              }`}
-            >
-              {appliedSuggested ? <CheckCircle2 className="w-4 h-4" /> : <ArrowUpRight className="w-4 h-4" />}
-              <span>{appliedSuggested ? 'Applied to List Price!' : 'Apply Suggested as List Price'}</span>
-            </button>
-          </div>
         </div>
       )}
 
-      {/* CHANNEL ROUTING & LOCAL PROFIT ARBITRAGE CARD */}
-      {!isSold && channelEconomics && (
+      {/* CHANNEL ROUTING & LOCAL PROFIT ARBITRAGE CARD (LISTING SECTION) */}
+      {isListingSection && !isSold && channelEconomics && (
         <div className="p-4 rounded-2xl bg-slate-900/80 border border-blue-500/30 space-y-3.5 shadow-md">
           <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-800">
             <div className="flex items-center gap-2">
@@ -2377,6 +2121,9 @@ export function EditTabFinancials({
           </div>
         </div>
       )}
+
+      {/* Target Listing Window & Seasonality (Listing section) */}
+      {isListingSection && listingWindowSlot}
     </div>
   );
 }

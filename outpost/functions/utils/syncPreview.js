@@ -48,6 +48,7 @@ import {
   normalizeHttps
 } from '../api/ebay/tokenHelper.js';
 import { sanitizeEbayDescription } from '../../src/utils/ebayTemplate.js';
+import { resolveOutpostComparableAspects } from './ebayAspects.js';
 
 export const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'format', 'status', 'listing'];
 export const INVENTORY_DESCRIPTION_MAX_CHARS = 4000;
@@ -412,9 +413,7 @@ export function buildOutpostComparableState(item, attrs = {}) {
     ? attrImgs
     : (item.image_url ? [item.image_url] : (attrs.ebay_image_url ? [attrs.ebay_image_url] : []));
   const imageUrls = Array.from(new Set(rawImgs.map(u => normalizeHttps(u) || String(u || '').trim()).filter(Boolean)));
-  const aspects = attrs.ebay_aspects && typeof attrs.ebay_aspects === 'object' && !Array.isArray(attrs.ebay_aspects)
-    ? attrs.ebay_aspects
-    : {};
+  const aspects = resolveOutpostComparableAspects(item, attrs);
   return {
     // Internal item_name is NOT the eBay title: linked items compare strictly against attributes.ebay_title
     // (seeded from live eBay title at baseline establishment). Unlisted items fall back to item_name.
@@ -1931,7 +1930,9 @@ export async function previewUndoOperation({ env, userId, actor, operationId, ac
     const conflicts = [];
     const undoChanges = [];
     for (const ch of original.changes) {
-      const currentVal = currentOutpost[ch.field] !== undefined ? currentOutpost[ch.field] : (item[ch.field] ?? attrsParsed.value?.[ch.field] ?? null);
+      const currentVal = ch.field === 'aspects'
+        ? (attrsParsed.value?.ebay_aspects ?? null)
+        : (currentOutpost[ch.field] !== undefined ? currentOutpost[ch.field] : (item[ch.field] ?? attrsParsed.value?.[ch.field] ?? null));
       if (!valuesEqual(currentVal, ch.after)) {
         conflicts.push({
           field: ch.field,

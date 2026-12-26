@@ -121,7 +121,11 @@ export function EditTabDetails({
   onDismissFixGuide,
   onBackToReadiness,
   onOpenCopyModal,
-  onCompletenessRefresh
+  onCompletenessRefresh,
+  trackShippingPackage = true,
+  trackStorageLocation = true,
+  isVineLocked = false,
+  onToggleVine
 }) {
   const [imgError, setImgError] = useState(false);
   const [imgCandidateIdx, setImgCandidateIdx] = useState(0);
@@ -514,7 +518,13 @@ export function EditTabDetails({
               {onSwitchTab && (
                 <button
                   type="button"
-                  onClick={() => onSwitchTab('vinescout')}
+                  onClick={() => {
+                    if (!form.is_vinescout) {
+                      if (onToggleVine) onToggleVine(true);
+                      else updateField('is_vinescout', true);
+                    }
+                    onSwitchTab('vine');
+                  }}
                   className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] sm:min-h-0 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
                     isVineLinked
                       ? 'bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 border-teal-500/35'
@@ -784,29 +794,31 @@ export function EditTabDetails({
           </div>
 
           <div className="grid grid-cols-2 gap-2 lg:col-span-2">
-            <div
-              data-fix-anchor="fix-anchor-storage-location"
-              className={`rounded-lg space-y-1.5 ${isAnchorActive('fix-anchor-storage-location') ? 'p-2 bg-slate-950/60 border border-amber-400/70 ' + anchorHighlightCls('fix-anchor-storage-location') : ''}`}
-            >
-              <GuidedFixBanner
-                guide={activeFixGuide}
-                anchorId="fix-anchor-storage-location"
-                onDismiss={onDismissFixGuide}
-                onBackToReadiness={onBackToReadiness}
-              />
-              <label className="block text-[11px] font-semibold text-slate-300 mb-1 flex items-center gap-1">
-                <MapPin className="w-3 h-3 text-slate-400" />Bin / Storage
-              </label>
-              <input
-                type="text"
-                data-fix-focus="true"
-                value={form.storage_location || ''}
-                onChange={e => updateField('storage_location', e.target.value)}
-                className="input-field text-xs font-mono"
-                placeholder="Bin A-4"
-              />
-            </div>
-            <div>
+            {trackStorageLocation && (
+              <div
+                data-fix-anchor="fix-anchor-storage-location"
+                className={`rounded-lg space-y-1.5 ${isAnchorActive('fix-anchor-storage-location') ? 'p-2 bg-slate-950/60 border border-amber-400/70 ' + anchorHighlightCls('fix-anchor-storage-location') : ''}`}
+              >
+                <GuidedFixBanner
+                  guide={activeFixGuide}
+                  anchorId="fix-anchor-storage-location"
+                  onDismiss={onDismissFixGuide}
+                  onBackToReadiness={onBackToReadiness}
+                />
+                <label className="block text-[11px] font-semibold text-slate-300 mb-1 flex items-center gap-1">
+                  <MapPin className="w-3 h-3 text-slate-400" />Bin / Storage
+                </label>
+                <input
+                  type="text"
+                  data-fix-focus="true"
+                  value={form.storage_location || ''}
+                  onChange={e => updateField('storage_location', e.target.value)}
+                  className="input-field text-xs font-mono"
+                  placeholder="Bin A-4"
+                />
+              </div>
+            )}
+            <div className={trackStorageLocation ? '' : 'col-span-2'}>
               <label className="block text-[11px] font-semibold text-slate-300 mb-1">Qty</label>
               <input
                 type="number"
@@ -816,6 +828,62 @@ export function EditTabDetails({
                 className="input-field text-xs font-mono"
               />
             </div>
+          </div>
+        </div>
+
+        {/* Lightweight non-destructive Vine Item assignment toggle */}
+        <div
+          data-fix-anchor="fix-anchor-vine-toggle"
+          className={`pt-2.5 border-t border-slate-800/80 space-y-2 rounded-lg ${isAnchorActive('fix-anchor-vine-toggle') ? 'p-2.5 bg-slate-950/60 border border-amber-400/70 ' + anchorHighlightCls('fix-anchor-vine-toggle') : ''}`}
+        >
+          <GuidedFixBanner
+            guide={activeFixGuide}
+            anchorId="fix-anchor-vine-toggle"
+            onDismiss={onDismissFixGuide}
+            onBackToReadiness={onBackToReadiness}
+          />
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-2.5">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(form.is_vinescout)}
+                data-fix-focus="true"
+                disabled={isVineLocked}
+                title={isVineLocked ? 'Amazon Vine invoice item' : 'Show or hide the Vine tab for this item'}
+                onClick={() => {
+                  const nextVal = !form.is_vinescout;
+                  if (onToggleVine) onToggleVine(nextVal);
+                  else updateField('is_vinescout', nextVal);
+                }}
+                className={`relative inline-flex h-6 w-11 min-h-[36px] sm:min-h-[24px] items-center rounded-full border transition-colors flex-shrink-0 ${
+                  form.is_vinescout
+                    ? 'bg-teal-500/80 border-teal-400'
+                    : 'bg-slate-800 border-slate-600'
+                } ${isVineLocked ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}
+              >
+                <span
+                  className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform ${
+                    form.is_vinescout ? 'translate-x-6' : 'translate-x-1'
+                  }`}
+                />
+              </button>
+              <div className="min-w-0">
+                <span className="text-xs font-bold text-slate-200 block">Vine Item</span>
+                <span className="text-[10.5px] text-slate-400 block">
+                  {isVineLocked
+                    ? 'Amazon Vine invoice item (locked on).'
+                    : form.is_vinescout
+                    ? 'Vine tab enabled for ASIN, Order ID, ETV, and tax tracking.'
+                    : 'Turn on to reveal the Vine tab without altering saved data.'}
+                </span>
+              </div>
+            </div>
+            {!form.is_vinescout && (form.asin || form.order_id) && (
+              <span className="text-[10.5px] text-teal-300/90 bg-teal-950/40 border border-teal-500/30 px-2 py-1 rounded-lg font-mono">
+                Vine data retained ({form.asin ? `ASIN ${form.asin}` : `Order ${form.order_id}`}). Hidden while Vine Item is off.
+              </span>
+            )}
           </div>
         </div>
       </div>
@@ -1181,26 +1249,8 @@ export function EditTabDetails({
         </div>
       )}
 
-      {/* CARD 5: Condition, Prep, Framing & Listing Copy Specs */}
-      <div
-        data-fix-anchor="fix-anchor-listing-specs"
-        className={`p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-3.5 ${anchorHighlightCls('fix-anchor-listing-specs')}`}
-      >
-        <GuidedFixBanner
-          guide={activeFixGuide}
-          anchorId="fix-anchor-listing-specs"
-          onDismiss={onDismissFixGuide}
-          onBackToReadiness={onBackToReadiness}
-          actionButton={onOpenCopyModal ? (
-            <button
-              type="button"
-              onClick={onOpenCopyModal}
-              className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
-            >
-              Open Listing Builder
-            </button>
-          ) : null}
-        />
+      {/* CARD 5: Condition, Prep & Framing (Listing Copy Specs moved to Listing tab) */}
+      <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-3.5">
         <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-800 pb-2">
           <div className="flex items-center gap-2">
             <Wrench className="w-4 h-4 text-cyan-400" />
@@ -1320,281 +1370,40 @@ export function EditTabDetails({
             placeholder="Visible condition details shown on marketplace listings..."
           />
         </div>
-
-        {/* Collapsible Listing Specs, Features & Fitment Drawer */}
-        <div className="pt-2 border-t border-slate-800/70">
-          <button
-            type="button"
-            onClick={() => setShowListingSpecs(v => !v)}
-            className="w-full flex items-center justify-between min-h-[36px] sm:min-h-0 py-1 text-xs font-semibold text-slate-300 hover:text-white cursor-pointer"
-          >
-            <span className="flex items-center gap-1.5">
-              <FileText className="w-3.5 h-3.5 text-amber-400" />
-              <span>Listing Copy Specs, Bullet Features &amp; Fitment</span>
-              {(form.specs || form.features || form.compatibility) && (
-                <span className="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  Populated
-                </span>
-              )}
-            </span>
-            {showListingSpecs ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-          </button>
-
-          {showListingSpecs && (
-            <div className="mt-2.5 pt-2.5 border-t border-slate-800/60 space-y-3">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">Condition Header Banner</label>
-                  <input
-                    type="text"
-                    value={form.condition_header || ''}
-                    onChange={e => handleFieldEdit('condition_header', e.target.value)}
-                    className={`input-field text-xs ${ringClass('condition_header')}`}
-                    placeholder="e.g. AUTHENTIC HAND-SIGNED COLLECTIBLE"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">Condition Subheader</label>
-                  <input
-                    type="text"
-                    value={form.condition_subheader || ''}
-                    onChange={e => handleFieldEdit('condition_subheader', e.target.value)}
-                    className={`input-field text-xs ${ringClass('condition_subheader')}`}
-                    placeholder="e.g. Like new from smoke-free collection"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">Key Bullet Features (1 per line)</label>
-                  <textarea
-                    rows={3}
-                    value={form.features || ''}
-                    onChange={e => handleFieldEdit('features', e.target.value)}
-                    className={`input-field text-xs font-mono ${ringClass('features')}`}
-                    placeholder="Hand-signed in silver paint pen&#10;Includes JSA COA card"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">Item Specifics / Specs (Key: Value)</label>
-                  <textarea
-                    rows={3}
-                    value={form.specs || ''}
-                    onChange={e => handleFieldEdit('specs', e.target.value)}
-                    className={`input-field text-xs font-mono ${ringClass('specs')}`}
-                    placeholder="Brand: Riddell&#10;Color: Black"
-                  />
-                </div>
-              </div>
-
-              {(isAutomotive || form.compatibility) && (
-                <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-                    Vehicle / Fitment Compatibility (Make: ... / Model: Years)
-                  </label>
-                  <textarea
-                    rows={2}
-                    value={form.compatibility || ''}
-                    onChange={e => handleFieldEdit('compatibility', e.target.value)}
-                    className={`input-field text-xs font-mono ${ringClass('compatibility')}`}
-                    placeholder="Polaris RZR XP 1000: 2019-2023"
-                  />
-                </div>
-              )}
-            </div>
-          )}
-        </div>
       </div>
 
-      {/* CARD 6: Acquisition, Landed Cost (COGS), Package Specs & Notes */}
-      <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-3.5">
-        <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-800 pb-2">
-          <div className="flex items-center gap-2">
-            <Receipt className="w-4 h-4 text-emerald-400" />
-            <span className="text-xs font-bold text-white uppercase tracking-wider">
-              Acquisition, Sourcing &amp; Landed Cost (COGS)
-            </span>
-          </div>
-          {item?.invoice_ref && (
-            <span className="text-[10px] font-mono text-slate-400">
-              Invoice: {item.invoice_ref}
-            </span>
-          )}
-        </div>
+      {/* Package Dimensions & Shipping Specs (conditionally rendered; add-ons moved to Pricing tab) */}
+      {trackShippingPackage && (
+        <DynamicItemFields
+          mode="full"
+          hideAddons={true}
+          itemType={activeItemType}
+          values={form}
+          highlightedKeys={recentlyAutoFilled}
+          excludeKeys={['upc']}
+          activeFixGuide={activeFixGuide}
+          onDismissFixGuide={onDismissFixGuide}
+          onBackToReadiness={onBackToReadiness}
+          onChange={(key, val) => handleFieldEdit(key, val)}
+        />
+      )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-300 mb-1">Source Vendor</label>
-            <select
-              value={form.source_vendor || ''}
-              onChange={e => handleFieldEdit('source_vendor', e.target.value)}
-              className={`input-field text-xs text-slate-200 ${ringClass('source_vendor')}`}
-            >
-              <option value="">Select Vendor...</option>
-              {SOURCE_VENDORS.map(v => <option key={v} value={v}>{v}</option>)}
-            </select>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-300 mb-1">Source Lot / Ref #</label>
-            <input
-              type="text"
-              value={form.source_lot_ref || ''}
-              onChange={e => handleFieldEdit('source_lot_ref', e.target.value)}
-              className={`input-field text-xs font-mono ${ringClass('source_lot_ref')}`}
-              placeholder="e.g. 13638692"
-            />
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-semibold text-slate-300 mb-1">Unit / Hammer Price ($)</label>
-            <div className="relative">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-bold pointer-events-none">$</span>
-              <input
-                type="number"
-                step="0.01"
-                value={sanitizeNumericInputDisplay(form.unit_price, 2, true)}
-                onChange={e => {
-                  const val = e.target.value;
-                  updateField('unit_price', val);
-                  const parsed = parseFloat(val);
-                  const currentAddons = computeAddonCost(form);
-                  const autoLanded = !isNaN(parsed)
-                    ? Math.max(0, parsed + proratedNet + currentAddons).toFixed(2)
-                    : '';
-                  updateField('true_total_cost', autoLanded);
-                }}
-                onBlur={e => {
-                  const formatted = formatCurrencyInput(e.target.value);
-                  if (formatted !== String(form.unit_price ?? '')) updateField('unit_price', formatted);
-                }}
-                className="input-field text-xs pl-7 font-mono font-bold text-white bg-slate-950"
-                placeholder="0.00"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="block text-[11px] font-semibold text-amber-300 mb-1">Total Landed COGS ($)</label>
-            <div className="relative">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-amber-500 text-xs font-bold pointer-events-none">$</span>
-              <input
-                type="number"
-                step="0.01"
-                value={sanitizeNumericInputDisplay(form.true_total_cost, 2, true)}
-                onChange={e => updateField('true_total_cost', e.target.value)}
-                onBlur={e => {
-                  const formatted = formatCurrencyInput(e.target.value);
-                  if (formatted !== String(form.true_total_cost ?? '')) updateField('true_total_cost', formatted);
-                }}
-                className="input-field text-xs pl-7 font-mono font-black text-amber-400 bg-slate-950 border-amber-500/40"
-                placeholder="0.00"
-              />
-            </div>
-          </div>
-        </div>
-
-        {/* Mobile collapsed summary pill for Prorated Breakdown */}
-        <button
-          type="button"
-          onClick={() => setShowMobileProration(v => !v)}
-          className="sm:hidden w-full flex items-center justify-between px-3 py-2 min-h-[36px] rounded-lg bg-slate-950/70 border border-slate-800 text-xs text-slate-300 cursor-pointer"
-        >
-          <span>Prorated Breakdown (Net: {proratedNet < 0 ? `-${fmtCurrency(Math.abs(proratedNet))}` : `+${fmtCurrency(proratedNet)}`})</span>
-          {showMobileProration ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-        </button>
-
-        <div className={`${showMobileProration ? 'grid' : 'hidden sm:grid'} grid-cols-2 sm:grid-cols-4 gap-2 text-xs`}>
-          <div className="bg-slate-950/70 p-2 rounded-lg border border-slate-800/80">
-            <span className="text-[10px] text-slate-400 block">Prorated Tax</span>
-            <span className="text-xs font-semibold text-slate-200">{fmtCurrency(proratedTax)}</span>
-          </div>
-          <div className="bg-slate-950/70 p-2 rounded-lg border border-slate-800/80">
-            <span className="text-[10px] text-slate-400 block">Prorated Shipping</span>
-            <span className="text-xs font-semibold text-slate-200">{fmtCurrency(proratedShip)}</span>
-          </div>
-          <div className="bg-slate-950/70 p-2 rounded-lg border border-slate-800/80">
-            <span className="text-[10px] text-slate-400 block">Prorated Discount</span>
-            <span className="text-xs font-semibold text-emerald-400">-{fmtCurrency(proratedDisc)}</span>
-          </div>
-          <div className="bg-slate-950/70 p-2 rounded-lg border border-slate-800/80">
-            <span className="text-[10px] text-slate-400 block">Net Proration</span>
-            <span className={`text-xs font-bold ${proratedNet < 0 ? 'text-emerald-400' : 'text-amber-300'}`}>
-              {proratedNet < 0 ? `-${fmtCurrency(Math.abs(proratedNet))}` : `+${fmtCurrency(proratedNet)}`}
-            </span>
-          </div>
-        </div>
-      </div>
-
-      {/* Package Specs & Post-Acquisition Add-On Costs */}
-      <DynamicItemFields
-        mode="full"
-        itemType={activeItemType}
-        values={form}
-        highlightedKeys={recentlyAutoFilled}
-        forceShowAddons={showMemorabiliaSections}
-        excludeKeys={['upc']}
-        activeFixGuide={activeFixGuide}
-        onDismissFixGuide={onDismissFixGuide}
-        onBackToReadiness={onBackToReadiness}
-        onChange={(key, val) => {
-          handleFieldEdit(key, val);
-          if (key === 'addon_auth_cost' || key === 'addon_framing_cost' || key === 'addon_case_cost') {
-            const nextAddons = computeAddonCost({ ...form, [key]: val });
-            updateField('addon_cost', nextAddons);
-            const baseParsed = parseFloat(form.unit_price);
-            if (!isNaN(baseParsed)) {
-              updateField('true_total_cost', Math.max(0, baseParsed + proratedNet + nextAddons).toFixed(2));
-            }
-          }
-        }}
-      />
-
-      {/* Target Listing Window & Private Internal Notes */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div>
-          <label className="block text-xs font-bold text-slate-300 mb-1.5 flex items-center justify-between gap-2">
-            <span className="flex items-center gap-1.5">
-              <Calendar className="w-3.5 h-3.5 text-slate-400" />
-              <span>Target Listing Window &amp; Seasonality</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => handleFieldEdit(
-                'best_listing_window',
-                getSmartListingWindow(activeItemType, form.category, form.sport_genre, form.item_name)
-              )}
-              className="text-[10px] font-bold text-amber-400 hover:text-amber-300 cursor-pointer"
-            >
-              Auto-fill
-            </button>
-          </label>
-          <input
-            type="text"
-            value={form.best_listing_window || ''}
-            onChange={e => handleFieldEdit('best_listing_window', e.target.value)}
-            className={`input-field text-xs ${ringClass('best_listing_window')}`}
-            placeholder="e.g. NFL Kickoff, Playoffs, Tour Dates, Holiday"
-          />
-        </div>
-
-        <div>
-          <label className="block text-xs font-bold text-slate-300 mb-1.5 flex items-center justify-between">
-            <span className="flex items-center gap-1.5">
-              <FileText className="w-3.5 h-3.5 text-slate-400" />
-              <span>Private Internal Notes</span>
-            </span>
-            <span className="text-[10px] text-slate-500 font-normal">Internal only - never published</span>
-          </label>
-          <textarea
-            rows={2}
-            value={form.notes || ''}
-            onChange={e => updateField('notes', e.target.value)}
-            className="input-field text-xs resize-none"
-            placeholder="Private framer quotes, auction house notes, reserve reminders..."
-          />
-        </div>
+      {/* Private Internal Notes */}
+      <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
+        <label className="text-xs font-bold text-slate-300 flex items-center justify-between">
+          <span className="flex items-center gap-1.5">
+            <FileText className="w-3.5 h-3.5 text-slate-400" />
+            <span>Private Internal Notes</span>
+          </span>
+          <span className="text-[10px] text-slate-500 font-normal">Internal only - never published</span>
+        </label>
+        <textarea
+          rows={3}
+          value={form.notes || ''}
+          onChange={e => updateField('notes', e.target.value)}
+          className="input-field text-xs resize-none"
+          placeholder="Private framer quotes, auction house notes, reserve reminders..."
+        />
       </div>
     </div>
   );

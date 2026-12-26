@@ -119,6 +119,7 @@ describe('EditItemModal and EditTabFinancials TDZ regression guard', () => {
 
         const tabHtml = renderToString(
           React.createElement(EditTabFinancials, {
+            section: 'listing',
             form: {
               ...sample,
               current_list_price: String(sample.current_list_price),

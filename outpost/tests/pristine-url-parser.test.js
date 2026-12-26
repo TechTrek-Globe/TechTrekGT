@@ -126,16 +126,18 @@ describe('Pristine Auction URL & Smart Paste Parser', () => {
     const parserSrc = fs.readFileSync(path.resolve(__dirname, '../src/utils/pristineParser.js'), 'utf8');
     const extractorSrc = fs.readFileSync(path.resolve(__dirname, '../src/components/listing/PhotoDropExtractor.jsx'), 'utf8');
     const editTabSrc = fs.readFileSync(path.resolve(__dirname, '../src/components/edit/EditTabDetails.jsx'), 'utf8');
+    const acqSrc = fs.readFileSync(path.resolve(__dirname, '../src/components/edit/AcquisitionCostCard.jsx'), 'utf8');
 
     assert.equal(parserSrc.includes('\u2014'), false);
     assert.equal(extractorSrc.includes('\u2014'), false);
+    assert.equal(acqSrc.includes('\u2014'), false);
     assert.equal(/\bnew\s+DOMParser\b/.test(parserSrc), false);
     assert.equal(extractorSrc.includes('window.alert'), false);
     assert.match(extractorSrc, /Import from Pristine Auction Link or Page Text/);
     assert.match(extractorSrc, /Smart Paste Page/);
     assert.match(editTabSrc, /<PhotoDropExtractor/);
-    assert.match(editTabSrc, /source_vendor/);
-    assert.match(editTabSrc, /source_lot_ref/);
+    assert.match(acqSrc, /source_vendor/);
+    assert.match(acqSrc, /source_lot_ref/);
     assert.equal(formatPristineSlugTitle('Test-JSA-HOF-Card-8x10').includes('JSA'), true);
   });
 });

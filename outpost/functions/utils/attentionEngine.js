@@ -1242,6 +1242,8 @@ export function evaluateAttentionRules({
     // ------------------------------------------------------------------
     // 5. INFO RULES (grouped + mode-switching)
     // ------------------------------------------------------------------
+    const trackShippingPackage = Number(syncSettings?.track_shipping_package ?? 1) !== 0;
+    const trackStorageLocation = Number(syncSettings?.track_storage_location ?? 1) !== 0;
     evaluatedRules.add(ATTENTION_RULES.MISSING_PACKAGE_WEIGHT_DIMS);
     evaluatedRules.add(ATTENTION_RULES.MISSING_STORAGE_LOCATION);
     evaluatedRules.add(ATTENTION_RULES.AGING_LISTED_180D);
@@ -1260,7 +1262,7 @@ export function evaluateAttentionRules({
       const attrs = parseAttributesObject(it.attributes).value || {};
       const weight = Number(attrs.weight_oz || 0);
       const hasDims = Number(attrs.pkg_length_in || 0) > 0 && Number(attrs.pkg_width_in || 0) > 0 && Number(attrs.pkg_height_in || 0) > 0;
-      if (!(weight > 0) || !hasDims) {
+      if (trackShippingPackage && (!(weight > 0) || !hasDims)) {
         missingPkgRows.push({
           item_id: it.id,
           sku: it.sku || null,
@@ -1271,7 +1273,7 @@ export function evaluateAttentionRules({
           missing_dimensions: !hasDims
         });
       }
-      if (!String(it.storage_location || '').trim()) {
+      if (trackStorageLocation && !String(it.storage_location || '').trim()) {
         missingStorageRows.push({
           item_id: it.id,
           sku: it.sku || null,
@@ -1882,12 +1884,19 @@ export function evaluateAttentionRules({
     }
 
     // 7a. listing_specifics_incomplete (always grouped, non-overlapping with Rec #2)
+    const trackShippingPackageForComp = Number(syncSettings?.track_shipping_package ?? 1) !== 0;
+    const trackStorageLocationForComp = Number(syncSettings?.track_storage_location ?? 1) !== 0;
     evaluatedRules.add(ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE);
     const specificsRows = [];
     for (const it of listedItems) {
       if (it.bundle_parent_id) continue;
       const photoInfo = resolveItemPhotoInfo(it, syncSnapByItem.get(it.id) || null);
-      const comp = computeListingCompleteness(it, { ...photoInfo, nowIso: new Date(nowMs).toISOString().replace(/\.000Z$/, 'Z') });
+      const comp = computeListingCompleteness(it, {
+        ...photoInfo,
+        trackShippingPackage: trackShippingPackageForComp,
+        trackStorageLocation: trackStorageLocationForComp,
+        nowIso: new Date(nowMs).toISOString().replace(/\.000Z$/, 'Z')
+      });
       const details = getNonOverlappingSpecificsDetails(comp);
       if (details.missing_codes.length > 0) {
         specificsRows.push({

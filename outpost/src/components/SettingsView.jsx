@@ -92,8 +92,11 @@ export function SettingsView() {
     syncSettings, setSyncSettings,
     listedCounts,
     ebaySyncing, vscoutSyncing,
-    handleSyncEbay, handleSyncVScout
+    handleSyncEbay, handleSyncVScout,
+    refreshCompleteness, refreshAttentionSummary
   } = useInventory();
+
+  const [savingTrackingPref, setSavingTrackingPref] = useState(null);
 
   // Track local syncing states for Settings-triggered manual syncs with success feedback
   const [ebaySyncMsg, setEbaySyncMsg] = useState(null);
@@ -212,6 +215,25 @@ export function SettingsView() {
       setSyncSettings(res.settings || res);
     } catch (e) {
       setError(`Failed to save pull setting: ${e.message}`);
+    }
+  };
+
+  const handleToggleTrackingPref = async (key, val) => {
+    const label = key === 'track_shipping_package' ? 'Shipping Package Info' : 'Storage Bin Location';
+    setSavingTrackingPref(key);
+    setError('');
+    try {
+      const res = await updateSyncSettings({ [key]: val ? 1 : 0 });
+      setSyncSettings(res.settings || res);
+      await Promise.allSettled([
+        refreshCompleteness?.(),
+        refreshAttentionSummary?.()
+      ]);
+      showSuccess(`${label} checks ${val ? 'enabled' : 'disabled'}. Existing item data was kept intact.`);
+    } catch (e) {
+      setError(`Failed to save ${label} setting: ${e.message}`);
+    } finally {
+      setSavingTrackingPref(null);
     }
   };
 
@@ -1435,6 +1457,72 @@ export function SettingsView() {
         {/* ============================================================ */}
         {activeTab === 'preferences' && (
           <div className="space-y-6 animate-fade-in">
+            <div className="glass-card rounded-2xl p-6 border border-slate-800 space-y-4">
+              <div className="border-b border-slate-800/60 pb-4">
+                <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">
+                  <Package className="w-4 h-4 text-amber-400" />
+                  Item Readiness &amp; Ops Checks
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Toggle optional inventory checks on or off. Disabling a check hides its warnings, checklist flags, and Attention alerts without deleting existing item data.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <label
+                  htmlFor="toggle-track-shipping-package"
+                  className={`flex items-start justify-between gap-3 p-4 rounded-xl border transition-all cursor-pointer ${
+                    syncSettings?.track_shipping_package !== 0
+                      ? 'bg-amber-500/10 border-amber-500/30'
+                      : 'bg-slate-900/60 border-slate-800'
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <div className="text-xs font-bold text-slate-100">
+                      Shipping Package Info (Weight &amp; Dimensions)
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      When disabled, the 10-point Shipping Package section is excluded from completeness scoring (re-normalized over 90 active points), weight/dimension fixes are hidden, and missing-package Attention alerts auto-resolve. Stored weights and dimensions remain intact.
+                    </p>
+                  </div>
+                  <input
+                    id="toggle-track-shipping-package"
+                    type="checkbox"
+                    checked={syncSettings?.track_shipping_package !== 0}
+                    disabled={savingTrackingPref === 'track_shipping_package'}
+                    onChange={e => handleToggleTrackingPref('track_shipping_package', e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-700 bg-slate-900 text-amber-500 focus:ring-amber-500/30"
+                  />
+                </label>
+
+                <label
+                  htmlFor="toggle-track-storage-location"
+                  className={`flex items-start justify-between gap-3 p-4 rounded-xl border transition-all cursor-pointer ${
+                    syncSettings?.track_storage_location !== 0
+                      ? 'bg-amber-500/10 border-amber-500/30'
+                      : 'bg-slate-900/60 border-slate-800'
+                  }`}
+                >
+                  <div className="space-y-1">
+                    <div className="text-xs font-bold text-slate-100">
+                      Storage Bin Location
+                    </div>
+                    <p className="text-[11px] text-slate-400 leading-relaxed">
+                      When disabled, the unscored storage ops checklist flag is hidden and missing-storage Attention alerts auto-resolve. Stored bin locations remain intact and editable.
+                    </p>
+                  </div>
+                  <input
+                    id="toggle-track-storage-location"
+                    type="checkbox"
+                    checked={syncSettings?.track_storage_location !== 0}
+                    disabled={savingTrackingPref === 'track_storage_location'}
+                    onChange={e => handleToggleTrackingPref('track_storage_location', e.target.checked)}
+                    className="mt-0.5 h-4 w-4 shrink-0 rounded border-slate-700 bg-slate-900 text-amber-500 focus:ring-amber-500/30"
+                  />
+                </label>
+              </div>
+            </div>
+
             <div className="glass-card rounded-2xl p-6 border border-slate-800 space-y-6">
               <div className="border-b border-slate-800/60 pb-4">
                 <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">

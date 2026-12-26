@@ -24,7 +24,16 @@ export function CompletenessBreakdownCard({ completeness, onSwitchTab }) {
           </h4>
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-base font-mono font-bold text-slate-100">{completeness.score}/100</span>
+          <span
+            className="text-base font-mono font-bold text-slate-100"
+            title={
+              completeness.max_raw_points && completeness.max_raw_points < 100
+                ? `Normalized to 100 from ${completeness.max_raw_points} active points`
+                : undefined
+            }
+          >
+            {completeness.score}/100
+          </span>
           <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${gradeCls}`}>
             {completeness.grade}
           </span>
@@ -79,12 +88,14 @@ export function CompletenessBreakdownCard({ completeness, onSwitchTab }) {
 
       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] pt-1 border-t border-slate-800/80 text-slate-400">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-          <span className="flex items-center gap-1.5">
-            {completeness.ops_checklist?.storage_location_set
-              ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-              : <Circle className="w-3.5 h-3.5 text-slate-600" />}
-            Ops checklist (unscored): storage {completeness.ops_checklist?.storage_location_set ? 'set' : 'missing'}
-          </span>
+          {completeness.ops_checklist?.storage_location_enabled !== false && (
+            <span className="flex items-center gap-1.5">
+              {completeness.ops_checklist?.storage_location_set
+                ? <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
+                : <Circle className="w-3.5 h-3.5 text-slate-600" />}
+              Ops checklist (unscored): storage {completeness.ops_checklist?.storage_location_set ? 'set' : 'missing'}
+            </span>
+          )}
           {completeness.ops_checklist?.photo_health_status && (
             <span className="flex items-center gap-1">
               {completeness.ops_checklist.photo_health_passed

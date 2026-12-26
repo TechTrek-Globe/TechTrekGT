@@ -170,6 +170,8 @@ function hasConditionDescriptorValue(descriptors, requiredId) {
  */
 export function computeListingCompleteness(item = {}, options = {}) {
   const attrs = parseJsonObject(item?.attributes);
+  const trackShippingPackage = options.trackShippingPackage !== false && options.trackShippingPackage !== 0;
+  const trackStorageLocation = options.trackStorageLocation !== false && options.trackStorageLocation !== 0;
   const photoInfo = (options.photoCount != null && options.photoSource)
     ? { photoCount: Number(options.photoCount) || 0, photoSource: String(options.photoSource) }
     : resolveItemPhotoInfo(item, options.snapshotJson || null);
@@ -479,7 +481,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
   }
 
   // 7. Shipping Package (10 pts)
-  {
+  if (trackShippingPackage) {
     const max = 10;
     let earned = 0;
     const deductions = [];
@@ -564,7 +566,11 @@ export function computeListingCompleteness(item = {}, options = {}) {
     categories.push({ key: 'pricing', label: 'Pricing', earned, max, deductions });
   }
 
-  const score = Math.max(0, Math.min(100, categories.reduce((sum, c) => sum + c.earned, 0)));
+  const rawEarned = categories.reduce((sum, c) => sum + c.earned, 0);
+  const rawMax = categories.reduce((sum, c) => sum + c.max, 0);
+  const score = rawMax > 0
+    ? Math.max(0, Math.min(100, Math.round((rawEarned / rawMax) * 100)))
+    : 0;
   const grade = getCompletenessGrade(score);
   const topDeductions = categories
     .flatMap(c => c.deductions)
@@ -578,11 +584,17 @@ export function computeListingCompleteness(item = {}, options = {}) {
   return {
     score,
     grade,
+    max_raw_points: rawMax,
+    settings: {
+      track_shipping_package: trackShippingPackage,
+      track_storage_location: trackStorageLocation
+    },
     categories,
     top_deductions: topDeductions,
     photo_count: photoInfo.photoCount,
     photo_source: photoInfo.photoSource,
     ops_checklist: {
+      storage_location_enabled: trackStorageLocation,
       storage_location_set: Boolean(String(item?.storage_location || '').trim()),
       ...(pv ? {
         photo_health_status: pv.health_status || 'unchecked',

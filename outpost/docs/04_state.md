@@ -1052,3 +1052,22 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`2796.16 KiB / gzip: 598.76 KiB`).
   - `npx wrangler deploy`: PASS (`techtrek-outpost` Worker Version ID **`88414f0b-7e84-4ada-9220-67d80b8e5414`**, superseding `66f4b49a-612b-4812-a186-d3d803d44b02`, URL `https://techtrekgt.com/outpost/`).
 - **Follow-up noted**: `runSingleItemHealthProbe()` remains Outpost-local-only (`outpost_primary_only` design), and `buildEbayImageFallbackUrls()` in `src/utils/imageFallback.js` generates alternate size/format variants only for `/images/g/<id>/s-l<N>` paths.
+
+## Optional Shipping Package & Storage Bin Settings State [ACTION ID: SET-OPT-001]
+
+- **Migration `0031_optional_package_storage_settings.sql`**: Additive-only columns on `outpost_sync_settings` (`track_shipping_package INTEGER NOT NULL DEFAULT 1`, `track_storage_location INTEGER NOT NULL DEFAULT 1`).
+  - Pre-migration Time Travel bookmark: `000004a8-00000010-0000514d-c493d07a25ad3deaa66fc8054dd7a081`.
+  - Pre-migration remote export verified and removed after successful apply and verification.
+  - Post-migration remote bookmark: `000004a9-00000006-0000514d-df022148d7013b9d10081f5db4c56261`.
+  - Live read-only checks: `PRAGMA table_info(outpost_sync_settings)` confirms both columns (`cid 20`, `cid 21`, `dflt_value = "1"`); `SELECT` returned `usr-1785511589441-3fvgv | 1 | 1`; `PRAGMA foreign_key_check` returned 0 rows.
+- **State and scoring invariants**:
+  - Zero item fields deleted or mutated when toggles are OFF; toggling back ON immediately restores scoring, ops checklist display, and Attention alerts.
+  - `shipping_package` excluded and score re-normalized over 90 active points when `track_shipping_package = 0` (`90/90 -> 100`, `72/90 -> 80`, `14/90 -> 16`).
+  - `ATTENTION_RULES.MISSING_PACKAGE_WEIGHT_DIMS` and `ATTENTION_RULES.MISSING_STORAGE_LOCATION` remain in `evaluatedRules` unconditionally so `d1_only` Attention refresh on `PUT /api/sync/settings` (`trigger: 'manual'`, matching Migration `0024` `CHECK` constraint) auto-resolves open/snoozed rows on disable and reopens them on re-enable.
+- **Local gates & deploy**:
+  - `tests/optional-package-storage-settings.test.js`: 5/5 passing.
+  - `npm test`: PASS (`1,303 / 1,303` passing across `257` suites, `0` failures, `0` skipped, `duration_ms 30507.8644`).
+  - `npm run lint`: PASS (`259 files syntax-checked, 279 files em-dash scanned, 0 errors`).
+  - `npm run build` + `npx wrangler deploy --dry-run`: PASS (`2800.98 KiB / gzip: 599.73 KiB`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`b2cfd174-c445-408d-ac03-f7a4a810d000`**, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`api_version: "1"`, `status: "ok"`).

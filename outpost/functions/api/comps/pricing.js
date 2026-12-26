@@ -899,6 +899,20 @@ export async function onRequestRefreshBatchPost(context) {
  * GET /api/comps/snapshots?item_id=&limit=5
  * Pure D1 read (0 subrequests).
  */
+async function loadUserItemTrackingPrefs(db, userId) {
+  try {
+    const row = await db.prepare(
+      'SELECT track_shipping_package, track_storage_location FROM outpost_sync_settings WHERE user_id = ? LIMIT 1'
+    ).bind(userId).first();
+    return {
+      trackShippingPackage: row ? Number(row.track_shipping_package ?? 1) !== 0 : true,
+      trackStorageLocation: row ? Number(row.track_storage_location ?? 1) !== 0 : true
+    };
+  } catch (_) {
+    return { trackShippingPackage: true, trackStorageLocation: true };
+  }
+}
+
 export async function onRequestSnapshotsGet(context) {
   const { request, env } = context;
   return withAuth(async () => {
@@ -945,7 +959,8 @@ export async function onRequestSnapshotsGet(context) {
     }
 
     const photoInfo = resolveItemPhotoInfo(item, baselineSnap);
-    const completeness = computeListingCompleteness(item, { ...photoInfo, photoVerification: photoVerif });
+    const trackingPrefs = await loadUserItemTrackingPrefs(env.DB, userId);
+    const completeness = computeListingCompleteness(item, { ...photoInfo, photoVerification: photoVerif, ...trackingPrefs });
     const guidance = evaluatePricingGuidance({ item, activeSnapshot: latestSuccessful, soldComps });
     const defaultQuery = latestSuccessful?.query_text || buildDefaultItemQuery(item);
 
@@ -1060,6 +1075,8 @@ export async function onRequestCompletenessGet(context) {
       // gracefully skip if table absent
     }
 
+    const trackingPrefs = await loadUserItemTrackingPrefs(env.DB, userId);
+
     const byGrade = { Excellent: 0, Good: 0, 'Needs Work': 0, Poor: 0 };
     let scoreSum = 0;
     let aboveMarket = 0;
@@ -1072,7 +1089,7 @@ export async function onRequestCompletenessGet(context) {
     const itemsOut = rows.map((row) => {
       const baselineJson = row.ebay_snapshot_json ? safeJsonParse(row.ebay_snapshot_json) : null;
       const photoInfo = resolveItemPhotoInfo(row, baselineJson);
-      const comp = computeListingCompleteness(row, { ...photoInfo, photoVerification: photoVerifByItem.get(row.id) || null });
+      const comp = computeListingCompleteness(row, { ...photoInfo, photoVerification: photoVerifByItem.get(row.id) || null, ...trackingPrefs });
       scoreSum += comp.score;
       byGrade[comp.grade] = (byGrade[comp.grade] || 0) + 1;
 

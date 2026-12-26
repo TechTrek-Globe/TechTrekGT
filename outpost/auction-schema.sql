@@ -542,6 +542,8 @@ CREATE TABLE IF NOT EXISTS outpost_sync_settings (
   last_attention_run_status    TEXT,
   last_sync_all_at             TEXT,
   last_sync_all_status         TEXT,
+  track_shipping_package       INTEGER NOT NULL DEFAULT 1,
+  track_storage_location       INTEGER NOT NULL DEFAULT 1,
   updated_at                   TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );

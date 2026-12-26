@@ -2019,3 +2019,15 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
 - Added `AND verification_status = 'verified'` to both `webhook_events` flood queries (`functions/utils/attentionEngine.js` and `functions/api/ebay/webhook.js`) so rejected replay/unverified rows cannot inflate verified volume counts.
 - Updated `functions/api/ebay/webhook.js` to skip the inline flood warning query when `isDuplicate === true`.
 - Expanded `tests/audit-tranche-1-regressions.test.js` to cover the `60`/`200` thresholds, dynamic `clears_when` interpolation, normal global volume quietness (`28/15m`, `113/60m`), `verified`-only filtering, and duplicate skip behavior.
+
+## Optional Shipping Package and Storage Bin Settings [ACTION ID: SET-OPT-001]
+- Added two per-user boolean toggles (`INTEGER NOT NULL DEFAULT 1`) to `outpost_sync_settings` via additive Migration `0031_optional_package_storage_settings.sql` (`track_shipping_package`, `track_storage_location`), synced to `auction-schema.sql`.
+- Extended `GET/PUT /api/sync/settings` (and `/api/v1/sync/settings`) to read/write both toggles using differential `INSERT ... ON CONFLICT(user_id) DO UPDATE` preserving all existing sync/freshness columns, with graceful fallback on minimal mock schemas lacking Migration `0031`.
+- When either toggle changes value on `PUT /api/sync/settings`, triggers a non-fatal `d1_only` Attention detection pass (`trigger: 'manual'`) so open/snoozed grouped alerts auto-resolve immediately when disabled and reopen immediately when re-enabled.
+- Extended `computeListingCompleteness` (`functions/utils/listingCompleteness.js`), `GET /api/comps/snapshots`, and `GET /api/items/completeness` (`functions/api/comps/pricing.js`):
+  - When `track_shipping_package = 0`, omits the 10-point `shipping_package` category and its deductions (`missing_weight_oz`, `missing_package_dims`, `shipping_estimate_low`), and re-normalizes scores over the remaining 90 active points to 0-100 (`Math.round((rawEarned / rawMax) * 100)`).
+  - Adds `max_raw_points`, `settings`, and `ops_checklist.storage_location_enabled` to completeness payloads (all additive, default ON for parity).
+- Updated `functions/utils/attentionEngine.js` to keep `MISSING_PACKAGE_WEIGHT_DIMS` and `MISSING_STORAGE_LOCATION` in `evaluatedRules` unconditionally while gating row collection on the toggles, guaranteeing automatic resolution without deleting or mutating underlying item package or storage fields.
+- Added the **"Item Readiness & Ops Checks"** card to `src/components/SettingsView.jsx` (`View & Categories` tab), refreshing completeness and Attention summaries on save.
+- Updated `src/components/comps/CompletenessBreakdownCard.jsx` to hide `"Ops checklist (unscored): storage missing/set"` when `storage_location_enabled === false` and added a subtle tooltip when scores are normalized from 90 active points.
+- Updated `functions/utils/v1RouteCatalog.js` and regenerated `docs/v1-api-reference.md` (150 routes).

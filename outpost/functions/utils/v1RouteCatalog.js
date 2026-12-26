@@ -138,7 +138,7 @@ export const V1_ROUTE_CATALOG = Object.freeze({
   'GET /api/sync/vinescout-catalog': { group: 'Export & Sync', summary: 'Pull VineScout catalog feed', payload: 'None', audit: 'Read-only' },
   'POST /api/sync/vinescout-catalog': { group: 'Export & Sync', summary: 'Push VineScout catalog sync updates', payload: '{ items }', audit: 'D1 batch' },
   'GET /api/sync/settings': { group: 'Export & Sync', summary: 'Read sync automation settings, history, and per-pipeline freshness', payload: 'None', audit: 'Read-only' },
-  'PUT /api/sync/settings': { group: 'Export & Sync', summary: 'Update sync automation intervals and toggles', payload: '{ ebay_auto_sync?, ebay_sync_interval_m?, vscout_auto_sync?, vscout_sync_interval_m? }', audit: 'D1 write' },
+  'PUT /api/sync/settings': { group: 'Export & Sync', summary: 'Update sync automation intervals and toggles', payload: '{ ebay_auto_sync?, ebay_sync_interval_m?, vscout_auto_sync?, vscout_sync_interval_m?, track_shipping_package?, track_storage_location? }', audit: 'D1 write' },
   'POST /api/sync/all': { group: 'Export & Sync', summary: 'Run full 4-step pipeline (Listing Pull -> Operations Pull -> Reconcile -> Attention) under 50 subrequests', payload: '{ force_analytics? }', audit: 'sync_audit (sync_all) + freshness timestamps' },
   'GET /api/sync/audit': { group: 'Export & Sync', summary: 'Read global append-only sync_audit activity feed', payload: '?actor&direction&operation&item_id&limit&offset', audit: 'Read-only' },
   'POST /api/sync/item': { group: 'Export & Sync', summary: 'Ingest single VineScout/Amazon item', payload: '{ order_id, asin, title, ... }', audit: 'D1 batch' },

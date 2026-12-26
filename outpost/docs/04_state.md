@@ -1085,3 +1085,16 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run build` + `npx wrangler deploy --dry-run`: PASS (`2804.08 KiB / gzip: 600.27 KiB`).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`413e33af-16fd-419a-b95e-43d44840bf6c`**, superseding `b2cfd174-c445-408d-ac03-f7a4a810d000`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`api_version: "1"`, `status: "ok"`).
+
+## 0-Required-Specifics Edge Case State [ACTION ID: RDY-002]
+
+- **Zero D1 schema changes / zero migrations / zero new routes**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **Loaded vs unloaded invariant (`functions/utils/listingCompleteness.js`)**: `parseOptionalJsonArray` distinguishes explicitly loaded `[]` (or `"[]"`) from `null`/`undefined`/missing keys. `category_specifics.meta.required_aspects_loaded` is emitted alongside `required_aspects_total`, and `getNonOverlappingSpecificsDetails` sets `required_aspects_known` true when explicitly loaded empty. Loaded `[]` with `category_id` awards full required-specifics credit (10/10, no `required_aspects_unknown`); `null`/`undefined` still emits `-5` pts.
+- **Persistence & UI state (`src/components/edit/EditTabDetails.jsx`)**: `handleLoadRequiredSpecifics` now sends `{ attributes: { ebay_aspects_required: reqNames } }` to match `PUT /api/items/:id` schema validation, stores `localRequiredAspects` for immediate badge transition to green `"0 required (verified)"`, auto-dismisses `activeFixGuide` when `code === 'required_aspects_unknown'`, and calls `onCompletenessRefresh()`.
+- **Local gates & deploy**:
+  - `npm test`: PASS (`1,317 / 1,317` passing across `261` suites, `0` failures, `0` skipped, including new unit + SSR assertions in `tests/readiness-tab-guided-fixes-cojo.test.js`).
+  - `npm run lint`: PASS (`261 files syntax-checked, 282 files em-dash scanned, 0 errors`).
+  - `npm run build`: PASS (SSR `4.35s`, client `4.98s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2804.75 KiB / gzip: 600.36 KiB`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`22c3f5f7-62e5-45b2-a58a-df3f8ca02dba`**, superseding `413e33af-16fd-419a-b95e-43d44840bf6c`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`api_version: "1"`, `status: "ok"`).

@@ -11,7 +11,7 @@ import {
   isNonNumberedAuthenticator,
   getAuthenticatorPolicy
 } from '../functions/utils/authenticatorPolicy.js';
-import { computeListingCompleteness } from '../functions/utils/listingCompleteness.js';
+import { computeListingCompleteness, getNonOverlappingSpecificsDetails } from '../functions/utils/listingCompleteness.js';
 import { evaluateAttentionRules, ATTENTION_RULES } from '../functions/utils/attentionEngine.js';
 import { resolveAttentionOpenTarget } from '../src/utils/attentionHelpers.js';
 import { DEDUCTION_FIX_MAP, resolveGuidedFixTarget } from '../src/utils/completenessFixMap.js';
@@ -235,6 +235,68 @@ describe('computeListingCompleteness COJO scoring and fix metadata', () => {
     assert.ok(seenCodes.has('title_short'));
     assert.ok(seenCodes.has('photos_under_8'));
   });
+
+  it('awards full credit with zero required_aspects_unknown deduction when ebay_aspects_required is explicitly []', () => {
+    const baseAspects = {
+      Brand: 'Riddell',
+      Player: 'Joe Montana',
+      Sport: 'Football',
+      Team: 'San Francisco 49ers',
+      Original: 'Original',
+      Signed: 'Yes',
+      Authentication: 'JSA',
+      Product: 'Helmet'
+    };
+
+    // Case 1: explicitly loaded empty array [] -> full 20/20, no required_aspects_unknown
+    const loadedEmpty = computeListingCompleteness({
+      attributes: JSON.stringify({
+        category_id: '27286',
+        ebay_aspects: baseAspects,
+        ebay_aspects_required: []
+      })
+    });
+    const catLoaded = loadedEmpty.categories.find(c => c.key === 'category_specifics');
+    assert.equal(catLoaded.earned, 20);
+    assert.equal(catLoaded.max, 20);
+    assert.equal(catLoaded.deductions.some(d => d.code === 'required_aspects_unknown'), false);
+    assert.equal(catLoaded.meta?.required_aspects_loaded, true);
+    assert.equal(catLoaded.meta?.required_aspects_total, 0);
+    assert.equal(getNonOverlappingSpecificsDetails(loadedEmpty).required_aspects_known, true);
+
+    // Case 2: null -> still emits required_aspects_unknown (-5 pts)
+    const explicitNull = computeListingCompleteness({
+      attributes: JSON.stringify({
+        category_id: '27286',
+        ebay_aspects: baseAspects,
+        ebay_aspects_required: null
+      })
+    });
+    const catNull = explicitNull.categories.find(c => c.key === 'category_specifics');
+    assert.equal(catNull.earned, 15);
+    assert.equal(catNull.max, 20);
+    const nullDed = catNull.deductions.find(d => d.code === 'required_aspects_unknown');
+    assert.ok(nullDed, 'Expected required_aspects_unknown deduction for null');
+    assert.equal(nullDed.points, 5);
+    assert.equal(catNull.meta?.required_aspects_loaded, false);
+    assert.equal(getNonOverlappingSpecificsDetails(explicitNull).required_aspects_known, false);
+
+    // Case 3: undefined / missing key -> still emits required_aspects_unknown (-5 pts)
+    const missingKey = computeListingCompleteness({
+      attributes: JSON.stringify({
+        category_id: '27286',
+        ebay_aspects: baseAspects
+      })
+    });
+    const catMissing = missingKey.categories.find(c => c.key === 'category_specifics');
+    assert.equal(catMissing.earned, 15);
+    assert.equal(catMissing.max, 20);
+    const missingDed = catMissing.deductions.find(d => d.code === 'required_aspects_unknown');
+    assert.ok(missingDed, 'Expected required_aspects_unknown deduction for undefined');
+    assert.equal(missingDed.points, 5);
+    assert.equal(catMissing.meta?.required_aspects_loaded, false);
+    assert.equal(getNonOverlappingSpecificsDetails(missingKey).required_aspects_known, false);
+  });
 });
 
 describe('attentionEngine COJO exemption and deep-link routing', () => {
@@ -329,6 +391,7 @@ describe('Readiness tab and GuidedFixBanner SSR smoke + em-dash guard', () => {
       const { EditItemModal } = await vite.ssrLoadModule('/src/components/EditItemModal.jsx');
       const { EditTabNav, TABS } = await vite.ssrLoadModule('/src/components/edit/EditTabNav.jsx');
       const { EditTabReadiness } = await vite.ssrLoadModule('/src/components/edit/EditTabReadiness.jsx');
+      const { EditTabDetails } = await vite.ssrLoadModule('/src/components/edit/EditTabDetails.jsx');
       const { GuidedFixBanner } = await vite.ssrLoadModule('/src/components/edit/GuidedFixBanner.jsx');
 
       assert.equal(TABS[2].id, 'readiness');
@@ -386,6 +449,36 @@ describe('Readiness tab and GuidedFixBanner SSR smoke + em-dash guard', () => {
         onUpdated: () => {}
       }));
       assert.ok(modalHtml.includes('Readiness &amp; Fixes'));
+
+      const detailsLoadedEmptyHtml = renderToString(React.createElement(EditTabDetails, {
+        form: { item_name: 'Test Item Cat 27286', status: 'Listed' },
+        updateField: () => {},
+        item: {
+          id: 'item-cat-27286-loaded',
+          attributes: JSON.stringify({
+            category_id: '27286',
+            ebay_aspects_required: []
+          })
+        }
+      }));
+      assert.ok(detailsLoadedEmptyHtml.includes('0 required (verified)'));
+      assert.ok(detailsLoadedEmptyHtml.includes('text-emerald-300'));
+      assert.equal(detailsLoadedEmptyHtml.includes('Required list not loaded'), false);
+      assert.ok(detailsLoadedEmptyHtml.includes('Reload Required Specifics'));
+
+      const detailsUnloadedHtml = renderToString(React.createElement(EditTabDetails, {
+        form: { item_name: 'Test Item Cat 27286 Unloaded', status: 'Listed' },
+        updateField: () => {},
+        item: {
+          id: 'item-cat-27286-unloaded',
+          attributes: JSON.stringify({
+            category_id: '27286'
+          })
+        }
+      }));
+      assert.ok(detailsUnloadedHtml.includes('Required list not loaded'));
+      assert.ok(detailsUnloadedHtml.includes('text-amber-300'));
+      assert.ok(detailsUnloadedHtml.includes('Load Required Specifics'));
     } finally {
       await vite.close();
     }

@@ -129,6 +129,7 @@ export function EditTabDetails({
   const [skuFeedback, setSkuFeedback] = useState(null);
   const [loadingRequiredAspects, setLoadingRequiredAspects] = useState(false);
   const [requiredAspectsMsg, setRequiredAspectsMsg] = useState(null);
+  const [localRequiredAspects, setLocalRequiredAspects] = useState(undefined);
   const [recentlyAutoFilled, setRecentlyAutoFilled] = useState(() => new Set());
   const [pinnedItemType, setPinnedItemType] = useState(false);
 
@@ -200,6 +201,8 @@ export function EditTabDetails({
     setRecentlyAutoFilled(new Set());
     setPinnedItemType(false);
     setForceShowMemorabilia(false);
+    setLocalRequiredAspects(undefined);
+    setRequiredAspectsMsg(null);
     setShowExtractor(!imageUrl);
     setShowListingSpecs(Boolean(
       form.specs || form.features || form.compatibility || form.condition_header || form.condition_subheader
@@ -227,7 +230,13 @@ export function EditTabDetails({
   const ebayCategoryPath = String(parsedItemAttrs?.category_path || item?.category_path || '').trim();
   const ebayAspectsObj = parsedItemAttrs?.ebay_aspects && typeof parsedItemAttrs.ebay_aspects === 'object' ? parsedItemAttrs.ebay_aspects : {};
   const filledAspectsCount = Object.values(ebayAspectsObj).filter(v => Array.isArray(v) ? v.some(x => String(x ?? '').trim() !== '') : String(v ?? '').trim() !== '').length;
-  const loadedRequiredAspects = Array.isArray(parsedItemAttrs?.ebay_aspects_required) ? parsedItemAttrs.ebay_aspects_required.filter(Boolean) : [];
+  const rawRequiredAspects = localRequiredAspects !== undefined
+    ? localRequiredAspects
+    : parsedItemAttrs?.ebay_aspects_required;
+  const hasLoadedRequiredList = Array.isArray(rawRequiredAspects);
+  const loadedRequiredAspects = hasLoadedRequiredList
+    ? rawRequiredAspects.map(r => String(r ?? '').trim()).filter(Boolean)
+    : [];
   const hasEbayDescription = String(parsedItemAttrs?.ebay_description || item?.ebay_description || '').replace(/<[^>]*>/g, ' ').trim().length > 0;
 
   const isAnchorActive = (id) => activeFixGuide?.anchorId === id;
@@ -253,13 +262,17 @@ export function EditTabDetails({
               .map(a => a?.name || a?.localizedAspectName)
             : []));
       const reqNames = Array.from(new Set(rawReq.map(n => String(n || '').trim()).filter(Boolean)));
-      await updateItem(item.id, { ebay_aspects_required: reqNames });
+      await updateItem(item.id, { attributes: { ebay_aspects_required: reqNames } });
+      setLocalRequiredAspects(reqNames);
       setRequiredAspectsMsg({
         type: 'success',
         text: reqNames.length > 0
           ? `Loaded ${reqNames.length} required specific(s) for category #${ebayCategoryId}.`
-          : `Category #${ebayCategoryId} returned 0 required specifics.`
+          : `Category #${ebayCategoryId} verified: 0 required specifics.`
       });
+      if (activeFixGuide?.code === 'required_aspects_unknown') {
+        onDismissFixGuide?.();
+      }
       await onCompletenessRefresh?.();
     } catch (err) {
       setRequiredAspectsMsg({
@@ -1002,9 +1015,11 @@ export function EditTabDetails({
                   {ebayCategoryId ? `Cat #${ebayCategoryId}${ebayCategoryPath ? ` (${ebayCategoryPath})` : ''}` : 'No category ID'}
                 </span>
                 <span>{filledAspectsCount} filled</span>
-                <span className={loadedRequiredAspects.length > 0 ? 'text-emerald-300' : 'text-amber-300'}>
-                  {loadedRequiredAspects.length > 0
-                    ? `${loadedRequiredAspects.length} required loaded`
+                <span className={hasLoadedRequiredList ? 'text-emerald-300' : 'text-amber-300'}>
+                  {hasLoadedRequiredList
+                    ? (loadedRequiredAspects.length > 0
+                      ? `${loadedRequiredAspects.length} required loaded`
+                      : '0 required (verified)')
                     : (ebayCategoryId ? 'Required list not loaded' : 'Assign category first')}
                 </span>
               </div>
@@ -1017,7 +1032,7 @@ export function EditTabDetails({
                     className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/35 inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
                   >
                     {loadingRequiredAspects && <Loader2 className="w-3 h-3 animate-spin" />}
-                    <span>{loadedRequiredAspects.length > 0 ? 'Reload Required Specifics' : 'Load Required Specifics'}</span>
+                    <span>{hasLoadedRequiredList ? 'Reload Required Specifics' : 'Load Required Specifics'}</span>
                   </button>
                 )}
                 {onOpenCopyModal && (

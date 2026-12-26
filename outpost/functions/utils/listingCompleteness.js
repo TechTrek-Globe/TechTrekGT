@@ -45,6 +45,17 @@ function parseJsonArray(raw) {
   }
 }
 
+function parseOptionalJsonArray(raw) {
+  if (Array.isArray(raw)) return raw;
+  if (!raw || typeof raw !== 'string') return null;
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : null;
+  } catch (_) {
+    return null;
+  }
+}
+
 function stripHtml(html) {
   return String(html || '')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
@@ -243,9 +254,14 @@ export function computeListingCompleteness(item = {}, options = {}) {
     const deductions = [];
     const categoryId = String(attrs.category_id || item?.category_id || '').trim();
     const aspects = parseJsonObject(attrs.ebay_aspects || item?.ebay_aspects);
-    const requiredList = parseJsonArray(attrs.ebay_aspects_required || item?.ebay_aspects_required)
-      .map(r => String(r || '').trim())
-      .filter(Boolean);
+    const rawRequiredSource = attrs.ebay_aspects_required != null
+      ? attrs.ebay_aspects_required
+      : item?.ebay_aspects_required;
+    const parsedRequiredList = parseOptionalJsonArray(rawRequiredSource);
+    const requiredAspectsLoaded = parsedRequiredList !== null;
+    const requiredList = requiredAspectsLoaded
+      ? parsedRequiredList.map(r => String(r || '').trim()).filter(Boolean)
+      : [];
 
     if (categoryId) {
       earned += 5;
@@ -286,6 +302,9 @@ export function computeListingCompleteness(item = {}, options = {}) {
           missing_aspects: missingRequiredNames
         });
       }
+    } else if (requiredAspectsLoaded && categoryId) {
+      // Required specifics list was explicitly loaded from Taxonomy with 0 required aspects.
+      earned += 10;
     } else if (categoryId) {
       earned += 5;
       deductions.push({
@@ -326,6 +345,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         has_category_id: Boolean(categoryId),
         filled_aspects: totalFilled,
         required_aspects_total: requiredList.length,
+        required_aspects_loaded: requiredAspectsLoaded,
         missing_required_aspects: missingRequiredNames
       }
     });
@@ -656,7 +676,7 @@ export function getNonOverlappingSpecificsDetails(completeness) {
   const has_category_id = Boolean(catSpec?.meta?.has_category_id);
   const filled_aspects = Number(catSpec?.meta?.filled_aspects || 0);
   const required_aspects_total = Number(catSpec?.meta?.required_aspects_total || 0);
-  const required_aspects_known = required_aspects_total > 0;
+  const required_aspects_known = Boolean(catSpec?.meta?.required_aspects_loaded) || required_aspects_total > 0;
 
   const photoSource = completeness.photo_source || 'none';
   const photoCount = Number(completeness.photo_count || 0);

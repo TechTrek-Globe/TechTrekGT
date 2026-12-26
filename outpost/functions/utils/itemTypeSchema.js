@@ -284,6 +284,7 @@ export const GUITAR_TYPES = Object.freeze([
 ]);
 
 export const MEDIA_FORMATS = Object.freeze([
+  'CD Insert',
   'CD Booklet',
   'Jewel Case + CD',
   '12x12 Album Flat',
@@ -302,6 +303,7 @@ export const SIGNATURE_LOCATIONS = Object.freeze([
   'Pickguard',
   'Guitar Body',
   'Headstock',
+  'CD Insert',
   'Front Booklet',
   'Album Cover',
   'On-Card',

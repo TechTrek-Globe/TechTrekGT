@@ -412,6 +412,197 @@ export function resolveSemanticAspectTarget(field, item = {}, attrs = {}) {
 }
 
 /**
+ * Classifies and removes polluted Sport/Team aspects on music/entertainment items
+ * when Outpost emits Genre and/or Band/Franchise.
+ * Sports items are untouched. Items where Outpost does NOT emit Genre/Band/Franchise
+ * are also left untouched so validateAspectSemantics still emits blocking warnings.
+ */
+export function classifySemanticAspectRemovals({
+  liveAspects = {},
+  outpostAspects = {},
+  item = {},
+  attrs = {}
+} = {}) {
+  const safeLive = liveAspects && typeof liveAspects === 'object' && !Array.isArray(liveAspects) ? liveAspects : {};
+  const safeOutpost = outpostAspects && typeof outpostAspects === 'object' && !Array.isArray(outpostAspects) ? outpostAspects : {};
+  const domain = classifyItemDomain(item, attrs);
+  if (domain !== 'music' && domain !== 'entertainment') {
+    return { semantic_removals: [], cleanedAspects: { ...safeLive }, infoNotices: [] };
+  }
+
+  const hasGenre = Object.keys(safeOutpost).some(k => normalizeLower(k) === 'genre');
+  const hasEntity = Object.keys(safeOutpost).some(k => {
+    const kl = normalizeLower(k);
+    return kl === 'band' || kl === 'franchise';
+  });
+
+  const cleanedAspects = { ...safeLive };
+  const removedSport = [];
+  const removedTeam = [];
+  const infoNotices = [];
+
+  for (const [rawKey, rawVal] of Object.entries(safeLive)) {
+    const key = normalizeStr(rawKey);
+    const keyLower = normalizeLower(key);
+    const values = (Array.isArray(rawVal) ? rawVal : [rawVal])
+      .map(v => normalizeStr(v))
+      .filter(Boolean);
+
+    if (hasGenre && keyLower === 'sport') {
+      const hasNonSport = values.some(v => !isControlledSport(v) || isEntertainmentGenre(v));
+      if (hasNonSport) {
+        delete cleanedAspects[rawKey];
+        if (!removedSport.includes(key)) removedSport.push(key);
+        infoNotices.push({
+          code: 'SEMANTIC_POLLUTION_REMOVED',
+          severity: 'info',
+          field: 'aspects',
+          aspect: key,
+          value: values.join(', '),
+          suggested_aspect: 'Genre',
+          message: `Removed polluted ${key} aspect ("${values.join(', ')}") on ${domain} item because Genre is emitted.`
+        });
+      }
+      continue;
+    }
+
+    if (hasEntity && (keyLower === 'team' || keyLower === 'sports team')) {
+      delete cleanedAspects[rawKey];
+      if (!removedTeam.includes(key)) removedTeam.push(key);
+      infoNotices.push({
+        code: 'SEMANTIC_POLLUTION_REMOVED',
+        severity: 'info',
+        field: 'aspects',
+        aspect: key,
+        value: values.join(', '),
+        suggested_aspect: domain === 'music' ? 'Band' : 'Franchise',
+        message: `Removed polluted ${key} aspect ("${values.join(', ')}") on ${domain} item because ${domain === 'music' ? 'Band' : 'Franchise'} is emitted.`
+      });
+    }
+  }
+
+  return {
+    semantic_removals: [...removedSport, ...removedTeam],
+    cleanedAspects,
+    infoNotices
+  };
+}
+
+export const BLANK_OVERWRITE_GUARDED_FIELDS = Object.freeze([
+  'title',
+  'description',
+  'condition_description',
+  'aspects'
+]);
+
+/**
+ * Returns true when a sync field value is considered blank/empty.
+ */
+export function isBlankSyncFieldValue(field, val) {
+  if (field === 'aspects') {
+    return val == null || typeof val !== 'object' || Array.isArray(val) || Object.keys(val).length === 0;
+  }
+  if (Array.isArray(val)) return val.length === 0;
+  return String(val ?? '').trim().length === 0;
+}
+
+const VAGUE_DIMENSION_SET = new Set([
+  'custom',
+  'custom display',
+  'custom size',
+  'custom frame',
+  'n/a',
+  'na',
+  'not applicable',
+  'unknown',
+  'unmeasured',
+  'varies',
+  'standard',
+  'assorted',
+  'none',
+  'tbd',
+  'see photos'
+]);
+
+/**
+ * Returns true for vague/non-measurement dimension placeholders (e.g. Custom, N/A, Unknown).
+ */
+export function isVagueDimensionValue(raw) {
+  const clean = normalizeLower(raw);
+  if (!clean) return false;
+  return VAGUE_DIMENSION_SET.has(clean);
+}
+
+/**
+ * Cleans a dimension value, returning '' when blank or vague/unmeasured.
+ */
+export function cleanDimensionValue(raw) {
+  const clean = normalizeStr(raw);
+  if (!clean || isVagueDimensionValue(clean)) return '';
+  return clean;
+}
+
+const CONTAINER_CLAIM_RE = /\b(jewel\s*case|display\s*case|acrylic\s*case|original\s*box|retail\s*box|box|case)\b/i;
+const CONTAINER_EVIDENCE_RE = /\b(jewel[_\s-]*case|display[_\s-]*case|acrylic[_\s-]*case|case|box|packaging)\b/i;
+
+/**
+ * Returns true when text claims a physical container (Jewel Case, Box, Case).
+ */
+export function isContainerClaim(raw) {
+  return CONTAINER_CLAIM_RE.test(normalizeStr(raw));
+}
+
+/**
+ * Returns true only when photo evidence or inspected photo types explicitly confirm a container.
+ */
+export function hasContainerPhotoEvidence(claimText = '', photoEvidence = {}, inspectedPhotoTypes = []) {
+  const claim = normalizeLower(claimText);
+  if (!claim) return false;
+  const typesList = Array.isArray(inspectedPhotoTypes) ? inspectedPhotoTypes : [];
+  for (const t of typesList) {
+    if (CONTAINER_EVIDENCE_RE.test(normalizeStr(t))) return true;
+  }
+  const safeEv = photoEvidence && typeof photoEvidence === 'object' && !Array.isArray(photoEvidence)
+    ? photoEvidence
+    : {};
+  for (const [k, v] of Object.entries(safeEv)) {
+    const combined = `${k} ${typeof v === 'string' ? v : JSON.stringify(v || '')}`;
+    if (CONTAINER_EVIDENCE_RE.test(combined)) return true;
+  }
+  return false;
+}
+
+/**
+ * Derives canonical signature location from item type/specs context when an item is an insert.
+ * Returns 'CD Insert' instead of 'Album Cover' (or blank) when context indicates a CD insert.
+ */
+export function deriveSignatureLocationFromItemType(rawSigLoc = '', context = {}) {
+  const current = normalizeStr(rawSigLoc);
+  const ctx = context && typeof context === 'object' ? context : {};
+  let specsText = '';
+  if (typeof ctx.specs === 'string') {
+    specsText = ctx.specs;
+  } else if (ctx.specs && typeof ctx.specs === 'object' && !Array.isArray(ctx.specs)) {
+    specsText = Object.entries(ctx.specs).map(([k, v]) => `${k}: ${v}`).join(' ');
+  }
+  const combined = [
+    specsText,
+    ctx.item_subtype,
+    ctx.category,
+    ctx.title,
+    ctx.item_name,
+    ctx.media_format
+  ].map(v => normalizeStr(v)).filter(Boolean).join(' ');
+
+  if (/\bcd\s+insert\b|\binsert\b/i.test(combined)) {
+    if (!current || /^album\s*cover$/i.test(current)) {
+      return 'CD Insert';
+    }
+  }
+  return current;
+}
+
+/**
  * Validates an aspects map for placeholder Brands and semantic pollution
  * (e.g., Sport=Movie/Music/Alternative, Team=Coldplay/Simpsons/Friday the 13th).
  *
@@ -726,12 +917,14 @@ export function evaluateExtractionConflicts({
   fieldConfidence = {},
   authPhotoInspected = true,
   certVerified = false,
-  photoEvidence = {}
+  photoEvidence = {},
+  inspectedPhotoTypes = []
 } = {}) {
   const safeRecord = record && typeof record === 'object' ? record : {};
   const safeExtracted = extracted && typeof extracted === 'object' ? extracted : {};
   const safeConf = fieldConfidence && typeof fieldConfidence === 'object' ? fieldConfidence : {};
   const safeEvidence = photoEvidence && typeof photoEvidence === 'object' ? photoEvidence : {};
+  const safePhotoTypes = Array.isArray(inspectedPhotoTypes) ? inspectedPhotoTypes : [];
   const isCertVerified = Boolean(certVerified || safeRecord.cert_verified);
 
   const COMPARE_KEYS = [
@@ -755,6 +948,7 @@ export function evaluateExtractionConflicts({
     ['cert_number', 'cert_number'],
     ['item_condition', 'item_condition'],
     ['dimensions', 'dimensions'],
+    ['media_format', 'media_format'],
     ['card_year', 'card_year'],
     ['card_set', 'card_set'],
     ['card_number', 'card_number'],
@@ -769,6 +963,8 @@ export function evaluateExtractionConflicts({
   const blockedFields = [];
   const blankFills = [];
   const lowConfidence = [];
+  const unmeasuredFields = [];
+  const semanticFlaggedConflicts = [];
 
   for (const [extKey, recKey] of COMPARE_KEYS) {
     let propVal = normalizeStr(safeExtracted[extKey] ?? safeExtracted[recKey]);
@@ -776,6 +972,30 @@ export function evaluateExtractionConflicts({
       propVal = cleanBrandValue(propVal);
     }
     if (!propVal) continue;
+
+    // Vague dimension values (Custom, Custom Display, N/A, Unknown) do not count as fills
+    if (recKey === 'dimensions' || recKey === 'frame_dimensions') {
+      if (isVagueDimensionValue(propVal)) {
+        const entry = {
+          field: recKey,
+          status: 'unmeasured',
+          raw_value: propVal,
+          can_override: false,
+          can_fill_blank: false,
+          reason: `Unmeasured: vague dimension "${propVal}" omitted.`
+        };
+        entries[recKey] = entry;
+        unmeasuredFields.push(entry);
+        continue;
+      }
+    }
+
+    // Container claims (Jewel Case, Box, Case) require explicit photo evidence
+    if (recKey === 'media_format' && isContainerClaim(propVal)) {
+      if (!hasContainerPhotoEvidence(propVal, safeEvidence, safePhotoTypes)) {
+        continue;
+      }
+    }
 
     const recVal = normalizeStr(safeRecord[recKey]);
     const confRaw = normalizeLower(safeConf[extKey] || safeConf[recKey] || 'high');
@@ -904,6 +1124,42 @@ export function evaluateExtractionConflicts({
     }
 
     // General conflict: record wins by default; override requires explicit per-field selection
+    const semanticFlags = [];
+    if (recKey === 'brand') {
+      const entityCandidates = [
+        safeRecord.team_or_band,
+        safeRecord.athlete_person,
+        safeRecord.athlete,
+        safeExtracted.team_or_band,
+        safeExtracted.athlete_person,
+        safeExtracted.athlete
+      ].map(v => normalizeLower(v)).filter(Boolean);
+      if (entityCandidates.includes(normalizeLower(propVal))) {
+        semanticFlags.push({
+          code: 'SEMANTIC_BRAND_IS_ARTIST',
+          severity: 'warning',
+          current_value: recVal,
+          proposed_value: propVal,
+          message: `SEMANTIC_BRAND_IS_ARTIST: Proposed Brand "${propVal}" matches the artist/band/franchise instead of a label or manufacturer (current: "${recVal}").`
+        });
+      }
+    } else if (recKey === 'sport_genre') {
+      const recDomain = classifyItemDomain(safeRecord, safeRecord);
+      const extDomain = classifyItemDomain(safeExtracted, safeExtracted);
+      const isEnt = recDomain === 'music' || recDomain === 'entertainment' ||
+        extDomain === 'music' || extDomain === 'entertainment' ||
+        isEntertainmentGenre(recVal) || isEntertainmentGenre(propVal);
+      if (isEnt) {
+        semanticFlags.push({
+          code: 'SEMANTIC_GENRE_CHANGE',
+          severity: 'warning',
+          current_value: recVal,
+          proposed_value: propVal,
+          message: `SEMANTIC_GENRE_CHANGE: Genre change on entertainment item ("${recVal}" -> "${propVal}"). Verify before overriding.`
+        });
+      }
+    }
+
     const entry = {
       field: recKey,
       status: 'conflict',
@@ -915,12 +1171,18 @@ export function evaluateExtractionConflicts({
       near_miss: false,
       can_override: true,
       can_fill_blank: false,
-      reason: isVerifiedField
-        ? `Verified record field "${recKey}" ("${recVal}") differs from AI proposal ("${propVal}"). Explicit per-field selection required to override.`
-        : `Record "${recKey}" ("${recVal}") differs from AI proposal ("${propVal}").`
+      semantic_flags: semanticFlags,
+      reason: semanticFlags.length > 0
+        ? semanticFlags.map(f => f.message).join(' ')
+        : (isVerifiedField
+          ? `Verified record field "${recKey}" ("${recVal}") differs from AI proposal ("${propVal}"). Explicit per-field selection required to override.`
+          : `Record "${recKey}" ("${recVal}") differs from AI proposal ("${propVal}").`)
     };
     entries[recKey] = entry;
     conflicts.push(entry);
+    if (semanticFlags.length > 0) {
+      semanticFlaggedConflicts.push(entry);
+    }
   }
 
   return {
@@ -929,6 +1191,8 @@ export function evaluateExtractionConflicts({
     blockedFields,
     blankFills,
     lowConfidence,
+    unmeasuredFields,
+    semanticFlaggedConflicts,
     hasConflicts: conflicts.length > 0,
     hasBlocked: blockedFields.length > 0
   };
@@ -1005,10 +1269,20 @@ const VERIFIED_TITLE_PHRASES = [
   'game used',
   'team issued',
   'match worn',
+  'shadow box',
+  'display case',
+  'cd insert',
+  'album flat',
   'signed',
   'autographed',
   'inscribed',
   'framed',
+  'matted',
+  'display',
+  'insert',
+  'booklet',
+  'coa',
+  'loa',
   'psa/dna',
   'psa dna',
   'beckett',
@@ -1024,10 +1298,63 @@ const VERIFIED_TITLE_PHRASES = [
   'tristar'
 ];
 
+const TITLE_STOPWORDS = new Set([
+  'a', 'an', 'the', 'of', 'in', 'on', 'with', 'for', 'to', 'and', 'or', 'by', 'w', 'at', 'from', 'is', 'as'
+]);
+
+const SIGNED_MEDIUM_PATTERNS = Object.freeze([
+  ['insert', /\b(?:cd\s+)?insert\b|\bbooklet\b|\balbum\s+flat\b|\bart\s+card\b/i],
+  ['cd', /\bcd\b|\bcompact\s+disc\b|\bdisc\b/i],
+  ['vinyl', /\bvinyl\b|\blp\b|\brecord\b/i],
+  ['photo', /\bphoto\b|\bphotograph\b|\b8x10\b|\b11x14\b|\b16x20\b|\bposter\b|\bprint\b/i],
+  ['ball', /\b(?:base|foot|basket|soccer|volley|soft)?ball\b/i],
+  ['jersey', /\bjersey\b/i],
+  ['mini_helmet', /\bmini\s+helmet\b/i],
+  ['helmet', /\bhelmet\b/i],
+  ['bat', /\bbat\b/i],
+  ['puck', /\bpuck\b/i],
+  ['glove', /\bglove\b/i],
+  ['pickguard', /\bpick\s*guard\b/i],
+  ['guitar', /\bguitar\b/i],
+  ['card', /\b(?:trading\s+|sports\s+)?card\b/i],
+  ['funko', /\bfunko(?:\s+pop)?\b/i],
+  ['hat', /\bhat\b|\bcap\b/i]
+]);
+
+/**
+ * Detects the signed physical medium from title text and/or record fields.
+ * Ordered specific-before-generic so "CD Insert" resolves to "insert", never "cd".
+ */
+export function detectSignedMedium(text = '', record = {}) {
+  const safeRec = record && typeof record === 'object' ? record : {};
+  let specsText = '';
+  if (typeof safeRec.specs === 'string') {
+    specsText = safeRec.specs;
+  } else if (safeRec.specs && typeof safeRec.specs === 'object' && !Array.isArray(safeRec.specs)) {
+    specsText = Object.entries(safeRec.specs).map(([k, v]) => `${k}: ${v}`).join(' ');
+  }
+  const sources = [
+    safeRec.signature_location,
+    safeRec.signed_surface,
+    safeRec.item_subtype,
+    safeRec.media_format,
+    specsText,
+    safeRec.category,
+    text
+  ].map(v => normalizeStr(v)).filter(Boolean);
+
+  const combined = sources.join(' ');
+  if (!combined) return '';
+  for (const [medium, re] of SIGNED_MEDIUM_PATTERNS) {
+    if (re.test(combined)) return medium;
+  }
+  return '';
+}
+
 /**
  * Analyzes title changes between current title and AI-proposed title.
- * Highlights dropped/added meaningful tokens and flags dropped verified attribute
- * tokens (Custom Stitched, cert, authenticator, size, inscription) or conflicting values.
+ * Exhaustively flags every dropped meaningful token, preserves dropped Title-Case phrases
+ * (e.g. "Moon Music"), and flags signed-medium changes as a hard warning requiring acknowledgement.
  */
 export function analyzeTitleTokenChanges(oldTitleRaw = '', newTitleRaw = '', record = {}) {
   const oldTitle = normalizeStr(oldTitleRaw);
@@ -1040,6 +1367,26 @@ export function analyzeTitleTokenChanges(oldTitleRaw = '', newTitleRaw = '', rec
   const addedTokens = [];
   const warnings = [];
   const blockingConflicts = [];
+  const coveredWordsLower = new Set();
+
+  const addDropped = (token, code = 'TITLE_TOKEN_DROPPED', field = null, message = null) => {
+    const clean = normalizeStr(token);
+    if (!clean) return;
+    if (droppedTokens.some(t => t.toLowerCase() === clean.toLowerCase())) return;
+    droppedTokens.push(clean);
+    for (const w of clean.toLowerCase().split(/\s+/)) {
+      const stripped = w.replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, '');
+      if (stripped) coveredWordsLower.add(stripped);
+    }
+    const entry = {
+      code,
+      severity: 'warning',
+      token: clean,
+      message: message || `Proposed title dropped verified attribute "${clean}".`
+    };
+    if (field) entry.field = field;
+    warnings.push(entry);
+  };
 
   if (!newTitle || oldTitle === newTitle) {
     return {
@@ -1048,34 +1395,32 @@ export function analyzeTitleTokenChanges(oldTitleRaw = '', newTitleRaw = '', rec
       added_tokens: addedTokens,
       warnings,
       blocking_conflicts: blockingConflicts,
+      signed_medium_changed: false,
+      requires_acknowledgement: false,
       has_warnings: false
     };
   }
 
-  // 1. Check verified attribute phrases (e.g., "Custom Stitched")
-  for (const phrase of VERIFIED_TITLE_PHRASES) {
-    const re = new RegExp(`\\b${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
-    const inOld = re.test(oldLower);
-    const inNew = re.test(newLower);
-    if (inOld && !inNew) {
-      droppedTokens.push(phrase);
-      warnings.push({
-        code: 'TITLE_TOKEN_DROPPED',
-        severity: 'warning',
-        token: phrase,
-        message: `Proposed title dropped verified attribute "${phrase}".`
-      });
-    } else if (!inOld && inNew) {
-      addedTokens.push(phrase);
-    }
-  }
-
-  // 2. Check canonical record tokens (cert, authenticator, size, inscription)
+  // 1. Check canonical record tokens first (multi-word phrases like album_title stay intact)
   const recordChecks = [
     { key: 'cert_number', label: 'cert number', val: normalizeStr(safeRecord.cert_number).replace(/^#/, '') },
     { key: 'authenticator', label: 'authenticator', val: normalizeStr(safeRecord.authenticator) },
+    { key: 'auth_type', label: 'auth type', val: normalizeStr(safeRecord.auth_type) },
     { key: 'size', label: 'size', val: normalizeStr(safeRecord.size) },
-    { key: 'inscription', label: 'inscription', val: normalizeStr(safeRecord.inscription) }
+    { key: 'inscription', label: 'inscription', val: normalizeStr(safeRecord.inscription) },
+    { key: 'framing_status', label: 'framing/display type', val: normalizeStr(safeRecord.framing_status) },
+    { key: 'album_title', label: 'album title', val: normalizeStr(safeRecord.album_title) },
+    { key: 'card_set', label: 'card set', val: normalizeStr(safeRecord.card_set) },
+    { key: 'model', label: 'model', val: normalizeStr(safeRecord.model) },
+    { key: 'equipment_model', label: 'equipment model', val: normalizeStr(safeRecord.equipment_model) },
+    { key: 'item_subtype', label: 'item subtype', val: normalizeStr(safeRecord.item_subtype) },
+    { key: 'category', label: 'category', val: normalizeStr(safeRecord.category) },
+    { key: 'signature_location', label: 'signature location', val: normalizeStr(safeRecord.signature_location) },
+    { key: 'signed_surface', label: 'signed surface', val: normalizeStr(safeRecord.signed_surface) },
+    { key: 'media_format', label: 'media format', val: normalizeStr(safeRecord.media_format) },
+    { key: 'jersey_style', label: 'jersey style', val: normalizeStr(safeRecord.jersey_style) },
+    { key: 'athlete_person', label: 'athlete/signer', val: normalizeStr(safeRecord.athlete_person) },
+    { key: 'team_or_band', label: 'team/band', val: normalizeStr(safeRecord.team_or_band) }
   ];
   for (const chk of recordChecks) {
     if (!chk.val) continue;
@@ -1083,21 +1428,73 @@ export function analyzeTitleTokenChanges(oldTitleRaw = '', newTitleRaw = '', rec
     const re = chk.key === 'size'
       ? new RegExp(`(?:\\bsize\\s+)?\\b${escaped}\\b`, 'i')
       : new RegExp(escaped, 'i');
-    const inOld = re.test(oldTitle);
-    const inNew = re.test(newTitle);
-    if (inOld && !inNew && !droppedTokens.some(t => t.toLowerCase() === chk.val.toLowerCase())) {
-      droppedTokens.push(chk.val);
-      warnings.push({
-        code: 'TITLE_VERIFIED_TOKEN_DROPPED',
-        severity: 'warning',
-        field: chk.key,
-        token: chk.val,
-        message: `Proposed title dropped verified ${chk.label} "${chk.val}".`
-      });
+    if (re.test(oldTitle) && !re.test(newTitle)) {
+      addDropped(
+        chk.val,
+        'TITLE_VERIFIED_TOKEN_DROPPED',
+        chk.key,
+        `Proposed title dropped verified ${chk.label} "${chk.val}".`
+      );
     }
   }
 
-  // 3. Detect conflicting cert number introduced in new title
+  // 2. Check verified attribute phrases (skip single words already covered by a dropped phrase)
+  for (const phrase of VERIFIED_TITLE_PHRASES) {
+    const re = new RegExp(`\\b${phrase.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i');
+    const inOld = re.test(oldLower);
+    const inNew = re.test(newLower);
+    if (inOld && !inNew) {
+      const phraseWords = phrase.toLowerCase().split(/\s+/).filter(Boolean);
+      const alreadyCovered = phraseWords.length === 1 && coveredWordsLower.has(phraseWords[0]);
+      if (!alreadyCovered) {
+        addDropped(phrase, 'TITLE_TOKEN_DROPPED');
+      }
+    } else if (!inOld && inNew) {
+      addedTokens.push(phrase);
+    }
+  }
+
+  // 3. Exhaustive remaining-token check, preserving dropped consecutive Title-Case phrases (e.g. "Moon Music")
+  const oldRawWords = oldTitle.split(/\s+/).filter(Boolean);
+  const newWordSet = new Set(
+    newTitle
+      .toLowerCase()
+      .split(/\s+/)
+      .map(w => w.replace(/^[^a-z0-9]+|[^a-z0-9]+$/gi, ''))
+      .filter(Boolean)
+  );
+  const isTitleCaseWord = (w) => /^[A-Z][a-z0-9]+$/.test(w);
+  const cleanWord = (w) => w.replace(/^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$/g, '');
+
+  for (let i = 0; i < oldRawWords.length; i++) {
+    const rawW = cleanWord(oldRawWords[i]);
+    if (!rawW || rawW.length < 2) continue;
+    const wl = rawW.toLowerCase();
+    if (TITLE_STOPWORDS.has(wl) || newWordSet.has(wl) || coveredWordsLower.has(wl)) continue;
+
+    // Group consecutive dropped Title-Case words into a single phrase (e.g., "Moon Music")
+    if (isTitleCaseWord(rawW)) {
+      const phraseParts = [rawW];
+      let j = i + 1;
+      while (j < oldRawWords.length) {
+        const nextW = cleanWord(oldRawWords[j]);
+        const nextL = nextW.toLowerCase();
+        if (!nextW || !isTitleCaseWord(nextW) || TITLE_STOPWORDS.has(nextL) || newWordSet.has(nextL) || coveredWordsLower.has(nextL)) {
+          break;
+        }
+        phraseParts.push(nextW);
+        j++;
+      }
+      const phrase = phraseParts.join(' ');
+      addDropped(phrase, 'TITLE_TOKEN_DROPPED');
+      i = j - 1;
+      continue;
+    }
+
+    addDropped(rawW, 'TITLE_TOKEN_DROPPED');
+  }
+
+  // 4. Detect conflicting cert number introduced in new title
   const canonCert = normalizeStr(safeRecord.cert_number).replace(/^#/, '').toUpperCase();
   if (canonCert) {
     const certMatches = newTitle.match(/\b[A-Z]{1,3}\d{5,9}\b/g) || [];
@@ -1114,12 +1511,32 @@ export function analyzeTitleTokenChanges(oldTitleRaw = '', newTitleRaw = '', rec
     }
   }
 
+  // 5. Hard warning: signed medium changed (e.g. insert -> cd, photo -> ball, jersey -> helmet)
+  const oldMedium = detectSignedMedium(oldTitle, safeRecord);
+  const newMedium = detectSignedMedium(newTitle, {});
+  const signedMediumChanged = Boolean(oldMedium && newMedium && oldMedium !== newMedium);
+  if (signedMediumChanged) {
+    const medMsg = `Proposed title changes signed medium from "${oldMedium}" to "${newMedium}". Explicit acknowledgement required before applying.`;
+    const medWarn = {
+      code: 'TITLE_SIGNED_MEDIUM_CHANGED',
+      severity: 'hard_warning',
+      from_medium: oldMedium,
+      to_medium: newMedium,
+      requires_acknowledgement: true,
+      message: medMsg
+    };
+    blockingConflicts.push(medWarn);
+    warnings.push(medWarn);
+  }
+
   return {
     changed: true,
     dropped_tokens: Array.from(new Set(droppedTokens)),
     added_tokens: Array.from(new Set(addedTokens)),
     warnings,
     blocking_conflicts: blockingConflicts,
+    signed_medium_changed: signedMediumChanged,
+    requires_acknowledgement: Boolean(signedMediumChanged || blockingConflicts.length > 0),
     has_warnings: warnings.length > 0
   };
 }

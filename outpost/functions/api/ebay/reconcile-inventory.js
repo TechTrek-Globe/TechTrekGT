@@ -21,7 +21,7 @@ import {
 } from '../../utils/syncSnapshot.js';
 import { runAttentionDetection } from '../../utils/attentionEngine.js';
 import { toIsoUtc, parseUtcDate } from '../../../src/utils/dateFormat.js';
-import { validateAspectSemantics } from '../../../src/utils/aiGuardrails.js';
+import { validateAspectSemantics, classifySemanticAspectRemovals } from '../../../src/utils/aiGuardrails.js';
 import {
   resolveEffectiveItemBrand,
   isBrandRequiredByCategory,
@@ -495,9 +495,15 @@ export async function executeReconcileInventory(env, userId, options = {}) {
                 }
               }
 
-              // AI-004 / AI-004b: classify aspects semantics & placeholder Brand drift for Reconcile queue safety
+              // AI-004 / AI-004b / AI-005: classify aspects semantics & placeholder Brand drift for Reconcile queue safety
               const attrsObj = attrsParsed.value || {};
-              const semanticCheck = validateAspectSemantics(ebayState.aspects || {}, item, attrsObj);
+              const semRemovalRes = classifySemanticAspectRemovals({
+                liveAspects: ebayState.aspects || {},
+                outpostAspects: outpostState.aspects || {},
+                item,
+                attrs: attrsObj
+              });
+              const semanticCheck = validateAspectSemantics(semRemovalRes.cleanedAspects, item, attrsObj);
               const effectiveBrand = resolveEffectiveItemBrand(item, attrsObj);
               const brandRequiredByCategory = isBrandRequiredByCategory(item, attrsObj);
               const liveBrandStrip = stripPlaceholderBrandFromAspects(ebayState.aspects || {});
@@ -541,6 +547,7 @@ export async function executeReconcileInventory(env, userId, options = {}) {
                 fieldSummary.classification = {
                   safe_additions: safeAdditions,
                   placeholder_removals: placeholderRemovals,
+                  semantic_removals: semRemovalRes.semantic_removals,
                   warnings: reviewWarnings
                 };
               }
@@ -554,10 +561,11 @@ export async function executeReconcileInventory(env, userId, options = {}) {
                 outcome,
                 warnings: [
                   ...(Array.isArray(preview.warnings) ? preview.warnings : []),
+                  ...semRemovalRes.infoNotices,
                   ...semanticWarnings,
                   ...extraWarnings
                 ],
-                classification: fieldSummary?.classification || { safe_additions: [], placeholder_removals: [], warnings: [] },
+                classification: fieldSummary?.classification || { safe_additions: [], placeholder_removals: [], semantic_removals: semRemovalRes.semantic_removals, warnings: [] },
                 three_way_fields: threeWay.fields,
                 field_summary: fieldSummary,
                 has_converged_fields: threeWay.has_converged_fields,

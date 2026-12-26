@@ -1362,3 +1362,16 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`2931.58 KiB / gzip: 628.23 KiB`, `3` Worker modules).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`4d6db861-8869-45a6-919f-b4eb680bd019`**, superseding `1db928aa-9ba6-48a2-b5b1-a61ed33f037c`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`). No live eBay writes were executed.
+
+## Coldplay Pilot AI Guardrail Gaps State [ACTION ID: AI-005 / SYNC-023]
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables, `src/worker.js` remains at `150` routes, and `package.json` is unchanged.
+- **Title token-drop and signed-medium state (`src/utils/aiGuardrails.js`, `src/components/listing/WorkspaceAiPanel.jsx`)**: `analyzeTitleTokenChanges` returns `signed_medium_changed` and `requires_acknowledgement`; `WorkspaceAiPanel` adds `titleWarningAck` state (reset on proposal change) gating Apply when a hard title warning is present.
+- **Semantic aspect removal and blank-overwrite state (`functions/utils/syncPreview.js`, `functions/api/ebay/reconcile-inventory.js`, `SyncDiffModal.jsx`, `ReconcileQueueModal.jsx`)**: `classification` now includes `semantic_removals` identically across `buildPushPreview` and `executeReconcileInventory` (`['Sport', 'Team']` for Coldplay, `[]` for sports items). `BLANK_OVERWRITE` prevents default-selection on blank `title`, `description`, `condition_description`, or `aspects` over non-blank counterparts in both push and pull previews.
+- **Extraction conflict and Fill Blank state (`src/utils/itemFormMapper.js`, `src/components/listing/PhotoDropExtractor.jsx`, `functions/utils/extractionNormalizer.js`, `functions/utils/itemTypeSchema.js`)**: `computeFillBlankPlan` is the single source of truth for Fill Blank offered/applied/highlighted counts. `evaluateExtractionConflicts` returns additive `unmeasuredFields` and `semanticFlaggedConflicts` (`SEMANTIC_BRAND_IS_ARTIST`, `SEMANTIC_GENRE_CHANGE`). Vague dimensions (`Custom`, `Custom Display`, `N/A`, `Unknown`) are never saved; container claims require photo evidence; `'CD Insert'` is added to `MEDIA_FORMATS` and `SIGNATURE_LOCATIONS` and derived from insert context.
+- **Local gates & deploy**:
+  - `npm test` (from canonical `E:\TechTrekGT\outpost`): PASS (`1,430 / 1,430` passing across `288` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 60133.4573`).
+  - `npm run lint`: PASS (`277 files syntax-checked, 292 files em-dash scanned, 0 errors`).
+  - `npm run build`: PASS (SSR `7.16s`, client `13.83s`; deploy build SSR `8.23s`, client `9.48s`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`7d04d2d1-f9e9-4f5d-89e7-4594e60cada1`**, superseding `4d6db861-8869-45a6-919f-b4eb680bd019`, URL `https://techtrekgt.com/outpost/`).
+- **Live push status**: Zero live eBay pushes executed; MUSE verifies live previews next.

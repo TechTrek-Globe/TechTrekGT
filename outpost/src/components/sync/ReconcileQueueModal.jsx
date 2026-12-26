@@ -416,6 +416,7 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied, initialRunI
                       const cls = fs?.classification || null;
                       const safeAdditions = Array.isArray(cls?.safe_additions) ? cls.safe_additions : [];
                       const placeholderRemovals = Array.isArray(cls?.placeholder_removals) ? cls.placeholder_removals : [];
+                      const semanticRemovals = Array.isArray(cls?.semantic_removals) ? cls.semantic_removals : [];
                       const clsWarnings = Array.isArray(cls?.warnings) ? cls.warnings : [];
                       const isBaselineMissing = meta.key === 'baseline_missing';
                       const canDismiss = !isBaselineMissing && (pullFields.length > 0 || pushFields.length > 0 || conflictFields.length > 0);
@@ -477,6 +478,11 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied, initialRunI
                                   {placeholderRemovals.length > 0 && (
                                     <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-sky-500/15 text-sky-200 border border-sky-500/35">
                                       Placeholder removals: {placeholderRemovals.join(', ')}
+                                    </span>
+                                  )}
+                                  {semanticRemovals.length > 0 && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-cyan-500/15 text-cyan-200 border border-cyan-500/35">
+                                      Semantic removals: {semanticRemovals.join(', ')}
                                     </span>
                                   )}
                                   {clsWarnings.length > 0 && (

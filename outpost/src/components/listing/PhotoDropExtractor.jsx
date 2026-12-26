@@ -12,6 +12,7 @@ import {
 } from '../../utils/pristineParser';
 import { mergeExtractionSources } from '../../utils/extractionMerge';
 import { evaluateExtractionConflicts, prioritizeGalleryPhotos } from '../../utils/aiGuardrails';
+import { computeFillBlankPlan } from '../../utils/itemFormMapper';
 
 const PREVIEW_GROUPS = [
   {
@@ -117,14 +118,24 @@ export function PhotoDropExtractor({
   );
 
   const conflictReport = useMemo(() => {
-    if (!extracted) return { entries: {}, conflicts: [], blockedFields: [], blankFills: [], lowConfidence: [] };
+    if (!extracted) return { entries: {}, conflicts: [], blockedFields: [], blankFills: [], lowConfidence: [], unmeasuredFields: [], semanticFlaggedConflicts: [] };
     return evaluateExtractionConflicts({
       record: currentForm || {},
       extracted,
       fieldConfidence: extracted.field_confidence || {},
       authPhotoInspected: extracted.coverage?.auth_photo_inspected ?? (extracted.cert_fill_blocked ? false : true),
       certVerified: Boolean(currentForm?.cert_verified),
-      photoEvidence: extracted.photo_evidence || {}
+      photoEvidence: extracted.photo_evidence || {},
+      inspectedPhotoTypes: extracted.coverage?.inspected_photo_types || []
+    });
+  }, [extracted, currentForm]);
+
+  const fillBlankPlan = useMemo(() => {
+    if (!extracted) return null;
+    return computeFillBlankPlan(currentForm || {}, extracted, {
+      authPhotoInspected: extracted.coverage?.auth_photo_inspected ?? (extracted.cert_fill_blocked ? false : true),
+      fieldConfidence: extracted.field_confidence || {},
+      certVerified: Boolean(currentForm?.cert_verified)
     });
   }, [extracted, currentForm]);
 
@@ -165,8 +176,8 @@ export function PhotoDropExtractor({
         .filter(Boolean);
       return { ...g, items };
     }).filter(g => g.items.length > 0);
-    return { groups, blankCount, totalCount, conflictCount, blockedCount };
-  }, [extracted, currentForm, fieldSources, pristineExtracted, conflictReport]);
+    return { groups, blankCount: fillBlankPlan ? fillBlankPlan.appliedKeys.length : blankCount, totalCount, conflictCount, blockedCount };
+  }, [extracted, currentForm, fieldSources, pristineExtracted, conflictReport, fillBlankPlan]);
 
   useEffect(() => {
     setPhotos([]);
@@ -810,7 +821,7 @@ export function PhotoDropExtractor({
             </div>
           )}
 
-          {(conflictReport.blockedFields.length > 0 || conflictReport.conflicts.length > 0) && (
+          {(conflictReport.blockedFields.length > 0 || conflictReport.conflicts.length > 0 || (conflictReport.unmeasuredFields || []).length > 0) && (
             <div className="p-2 rounded-lg bg-rose-950/40 border border-rose-500/35 text-[10px] text-rose-200 space-y-1">
               <div className="font-bold flex items-center gap-1">
                 <Lock className="w-3 h-3 text-rose-300 shrink-0" />
@@ -821,6 +832,16 @@ export function PhotoDropExtractor({
               {conflictReport.blockedFields.map(b => (
                 <div key={`blk-${b.field}`} className="text-rose-100/90">
                   <strong>{b.field}:</strong> {b.reason}
+                </div>
+              ))}
+              {(conflictReport.semanticFlaggedConflicts || []).map(sc => (
+                <div key={`sem-${sc.field}`} className="text-amber-200">
+                  <strong>{sc.field}:</strong> {(sc.semantic_flags || []).map(sf => sf.message).join(' ')}
+                </div>
+              ))}
+              {(conflictReport.unmeasuredFields || []).map(uf => (
+                <div key={`unm-${uf.field}`} className="text-slate-300">
+                  <strong>Unmeasured (not saved) {uf.field}:</strong> {uf.reason}
                 </div>
               ))}
             </div>
@@ -873,6 +894,14 @@ export function PhotoDropExtractor({
                         )}
                         {currentForm && item.status === 'replace' && (
                           <span className="text-[9px] font-bold uppercase text-amber-400 shrink-0">Conflict</span>
+                        )}
+                        {item.guardEntry?.semantic_flags?.length > 0 && (
+                          <span
+                            data-testid={`conflict-semantic-flag-${item.formKey}`}
+                            className="text-[9px] font-bold text-rose-300 bg-rose-950/70 border border-rose-500/40 rounded px-1 shrink-0"
+                          >
+                            {item.guardEntry.semantic_flags.map(sf => sf.code).join(', ')}
+                          </span>
                         )}
                         {currentForm && item.status === 'blocked' && (
                           <span className="text-[9px] font-bold uppercase text-rose-300 shrink-0">Blocked</span>

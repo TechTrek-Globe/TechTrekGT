@@ -45,7 +45,11 @@ import {
   sanitizeSpecsWithCanonical,
   analyzeTitleTokenChanges,
   hashAiOutput,
-  evaluateExtractionConflicts
+  evaluateExtractionConflicts,
+  cleanDimensionValue,
+  isContainerClaim,
+  hasContainerPhotoEvidence,
+  deriveSignatureLocationFromItemType
 } from '../../../src/utils/aiGuardrails.js';
 
 /**
@@ -770,8 +774,20 @@ export async function generateAiPlatformListing(env, itemData = {}) {
   const titleTokenDiff = analyzeTitleTokenChanges(trimmedTitle, merged.title, {
     cert_number: itemData.certNumber || itemData.cert_number || '',
     authenticator: itemData.authenticator || '',
+    auth_type: itemData.authType || itemData.auth_type || '',
     size: itemData.size || '',
-    inscription: itemData.inscription || ''
+    inscription: itemData.inscription || '',
+    framing_status: itemData.framingStatus || itemData.framing_status || '',
+    album_title: itemData.albumTitle || itemData.album_title || '',
+    item_subtype: itemData.itemSubtype || itemData.item_subtype || '',
+    category: itemData.productType || itemData.category || '',
+    signature_location: itemData.signatureLocation || itemData.signature_location || '',
+    signed_surface: itemData.signedSurface || itemData.signed_surface || '',
+    media_format: itemData.mediaFormat || itemData.media_format || '',
+    specs: itemData.specs || null,
+    athlete_person: itemData.athletePerson || itemData.athlete || itemData.athlete_person || '',
+    team_or_band: itemData.teamOrBand || itemData.team_or_band || '',
+    jersey_style: itemData.jerseyStyle || itemData.jersey_style || ''
   });
   const modelOutputHash = hashAiOutput(aiJson);
 
@@ -1041,8 +1057,20 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
         ...analyzeTitleTokenChanges(trimmedTitle, cand, {
           cert_number: itemData.certNumber || itemData.cert_number || '',
           authenticator: itemData.authenticator || '',
+          auth_type: itemData.authType || itemData.auth_type || '',
           size: itemData.size || '',
-          inscription: itemData.inscription || ''
+          inscription: itemData.inscription || '',
+          framing_status: itemData.framingStatus || itemData.framing_status || '',
+          album_title: itemData.albumTitle || itemData.album_title || '',
+          item_subtype: itemData.itemSubtype || itemData.item_subtype || '',
+          category: itemData.productType || itemData.category || '',
+          signature_location: itemData.signatureLocation || itemData.signature_location || '',
+          signed_surface: itemData.signedSurface || itemData.signed_surface || '',
+          media_format: itemData.mediaFormat || itemData.media_format || '',
+          specs: itemData.specs || null,
+          athlete_person: itemData.athletePerson || itemData.athlete || itemData.athlete_person || '',
+          team_or_band: itemData.teamOrBand || itemData.team_or_band || '',
+          jersey_style: itemData.jerseyStyle || itemData.jersey_style || ''
         })
       }));
     }
@@ -1295,8 +1323,9 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     '9. MANDATORY Visual Memorabilia Specifics: Whenever inspecting photos of a helmet, mini helmet, ball, jersey, hat, photo, Funko Pop, card, or instrument, inspect the item visually and populate:',
     '   - "color": primary base color of the item shell/fabric/body from Allowed color (e.g. Navy, Black, White, Red, Chrome). Never leave blank when visible in the photo.',
     '   - "ink_color": marker/pen color of any visible handwritten signature from Allowed ink_color (e.g. Silver Paint Pen, Gold Paint Pen, Black Sharpie, Blue Sharpie, White Paint Pen).',
-    '   - "signature_location" and "signed_surface": exact spot where the autograph is placed from Allowed signature_location (e.g. Side Panel, Crown, Front Panel, Sweet Spot, Number, Pickguard, Album Cover).',
+    '   - "signature_location" and "signed_surface": exact spot where the autograph is placed from Allowed signature_location (e.g. Side Panel, Crown, Front Panel, Sweet Spot, Number, Pickguard, CD Insert, Album Cover). Use "CD Insert" (not "Album Cover") when the signature is on a CD insert.',
     '   - "inscription": carefully read and transcribe ALL visible handwritten inscription text near/below the signature(s) (e.g. "HOF 98", "SB XX", "#54", "MVP"); separate multiple inscriptions with " / " or use "" only if no inscription is present.',
+    '   - Vague dimensions & evidence: NEVER output vague dimension placeholders ("Custom", "Custom Display", "N/A", "Unknown"); leave blank if not measured. NEVER claim "Jewel Case", "Box", or "Case" unless clearly visible in the photos. NEVER write "Ready to hang" if the back photo shows an easel stand.',
     '10. Return ONLY valid JSON matching this schema:',
     '{',
     '  "item_type": "string (exact ID from catalog)",',
@@ -1431,6 +1460,22 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     : {};
   const modelOutputHash = hashAiOutput(parsed);
 
+  const cleanedMediaFormat = (parsed.media_format && isContainerClaim(parsed.media_format) && !hasContainerPhotoEvidence(parsed.media_format, photoEvidence, coverage.inspected_photo_types))
+    ? ''
+    : parsed.media_format;
+  const cleanedCaseIncluded = parsed.case_included
+    ? hasContainerPhotoEvidence('case', photoEvidence, coverage.inspected_photo_types)
+    : false;
+  const sigContext = {
+    specs: specsClamp.aspects,
+    item_subtype: parsed.item_subtype,
+    category: rawCategory,
+    title: rawTitle,
+    media_format: cleanedMediaFormat
+  };
+  const derivedSigLoc = deriveSignatureLocationFromItemType(parsed.signature_location, sigContext);
+  const derivedSignedSurface = deriveSignatureLocationFromItemType(parsed.signed_surface || derivedSigLoc, sigContext);
+
   const extracted = normalizeExtractedItemPayload({
     ...parsed,
     brand: cleanBrandValue(parsed.brand),
@@ -1438,6 +1483,12 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     title: rawTitle,
     category: rawCategory,
     product_type: rawCategory,
+    dimensions: cleanDimensionValue(parsed.dimensions),
+    frame_dimensions: cleanDimensionValue(parsed.frame_dimensions),
+    media_format: cleanedMediaFormat,
+    case_included: cleanedCaseIncluded,
+    signature_location: derivedSigLoc,
+    signed_surface: derivedSignedSurface,
     condition_notes: condClamp.value,
     specs: Object.keys(specsClamp.aspects).length > 0 ? specsClamp.aspects : {}
   });

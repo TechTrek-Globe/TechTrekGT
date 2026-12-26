@@ -24,8 +24,13 @@ import { cleanBrandValue } from './ebayTemplate.js';
 import {
   evaluateExtractionConflicts,
   sanitizeSpecsWithCanonical,
-  buildAiApplyAuditSummary
+  buildAiApplyAuditSummary,
+  cleanDimensionValue,
+  isContainerClaim,
+  hasContainerPhotoEvidence,
+  deriveSignatureLocationFromItemType
 } from './aiGuardrails.js';
+import { mergeAspectsIntoSpecs as defaultMergeAspectsIntoSpecs } from './ebayEnrichment.js';
 
 export const EMPTY_FORM = {
   item_name: '',
@@ -376,8 +381,8 @@ export function buildItemPayloadFromForm(form) {
     ink_color: form.ink_color?.trim() || null,
     signed_surface: form.signed_surface?.trim() || null,
     signature_location: form.signature_location?.trim() || null,
-    dimensions: form.dimensions?.trim() || null,
-    frame_dimensions: form.frame_dimensions?.trim() || null,
+    dimensions: cleanDimensionValue(form.dimensions) || null,
+    frame_dimensions: cleanDimensionValue(form.frame_dimensions) || null,
     jersey_style: form.jersey_style?.trim() || null,
     colorway: form.colorway?.trim() || null,
     jersey_number: form.jersey_number?.trim() || null,
@@ -492,11 +497,11 @@ export function isItemFormDirty(form, initialForm) {
  */
 export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {}) {
   if (!rawExtracted) {
-    return { patch: {}, appliedKeys: [], conflictsBlocked: [], specsNotices: [], auditSummary: null };
+    return { patch: {}, appliedKeys: [], conflictsBlocked: [], specsNotices: [], unmeasuredFields: [], auditSummary: null };
   }
   const {
     overwrite = false,
-    mergeAspectsIntoSpecs,
+    mergeAspectsIntoSpecs = defaultMergeAspectsIntoSpecs,
     allowedOverrideFields = null,
     authPhotoInspected = rawExtracted?.coverage?.auth_photo_inspected ?? (rawExtracted?.cert_fill_blocked ? false : true),
     fieldConfidence = rawExtracted?.field_confidence || {},
@@ -504,8 +509,20 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
     modelOutputHash = rawExtracted?.model_output_hash || '',
     coverage = rawExtracted?.coverage || null
   } = opts;
+  const photoEvidence = rawExtracted?.photo_evidence || {};
+  const inspectedPhotoTypes = coverage?.inspected_photo_types || [];
   const extracted = normalizeExtractedItemPayload(rawExtracted);
   extracted.brand = cleanBrandValue(extracted.brand);
+
+  const sigCtx = {
+    specs: extracted.specs || form.specs,
+    item_subtype: extracted.item_subtype || form.item_subtype,
+    category: extracted.category || form.category,
+    title: extracted.title || form.item_name,
+    media_format: extracted.media_format || form.media_format
+  };
+  extracted.signature_location = deriveSignatureLocationFromItemType(extracted.signature_location, sigCtx);
+  extracted.signed_surface = deriveSignatureLocationFromItemType(extracted.signed_surface, sigCtx);
 
   const overrideSet = allowedOverrideFields
     ? new Set(Array.from(allowedOverrideFields))
@@ -513,11 +530,16 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
 
   const evaluation = evaluateExtractionConflicts({
     record: { ...form, cert_verified: certVerified },
-    extracted,
+    extracted: {
+      ...extracted,
+      dimensions: rawExtracted?.dimensions ?? extracted.dimensions,
+      frame_dimensions: rawExtracted?.frame_dimensions ?? extracted.frame_dimensions
+    },
     fieldConfidence,
     authPhotoInspected,
     certVerified,
-    photoEvidence: rawExtracted?.photo_evidence || {}
+    photoEvidence,
+    inspectedPhotoTypes
   });
 
   const conflictsBlocked = [];
@@ -536,7 +558,15 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
   const setText = (formKey, nextVal) => {
     let cleanNext = String(nextVal || '').trim();
     if (formKey === 'brand') cleanNext = cleanBrandValue(cleanNext);
+    if (formKey === 'dimensions' || formKey === 'frame_dimensions') {
+      cleanNext = cleanDimensionValue(cleanNext);
+    }
     if (!cleanNext) return;
+    if (formKey === 'media_format' && isContainerClaim(cleanNext)) {
+      if (!hasContainerPhotoEvidence(cleanNext, photoEvidence, inspectedPhotoTypes)) {
+        return;
+      }
+    }
     if (blockedFieldSet.has(formKey) || lowConfFieldSet.has(formKey)) {
       return;
     }
@@ -680,7 +710,11 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
   applyBool('is_wearable', extracted.is_wearable);
   applyBool('is_custom_jersey', extracted.is_custom_jersey);
   applyBool('is_pickguard_guitar', extracted.is_pickguard_guitar);
-  applyBool('case_included', extracted.case_included);
+  if (hasContainerPhotoEvidence('case', photoEvidence, inspectedPhotoTypes)) {
+    applyBool('case_included', extracted.case_included);
+  } else if (overwrite && overrideSet && overrideSet.has('case_included')) {
+    applyBool('case_included', extracted.case_included);
+  }
   if (extracted.media_included && overwrite && (!overrideSet || overrideSet.has('media_included'))) {
     patch.media_included = true;
   }
@@ -700,6 +734,14 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
     appliedKeys,
     conflictsBlocked,
     specsNotices,
+    unmeasuredFields: evaluation.unmeasuredFields || [],
     auditSummary
   };
+}
+
+/**
+ * Single source of truth for Fill Blank offered count, applied count, and highlighted count.
+ */
+export function computeFillBlankPlan(form = {}, rawExtracted = null, opts = {}) {
+  return applyExtractionToForm(form, rawExtracted, { ...opts, overwrite: false });
 }

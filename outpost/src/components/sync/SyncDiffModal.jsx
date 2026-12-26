@@ -459,6 +459,11 @@ export function SyncDiffModal({
                   <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-200 border border-sky-500/35 font-semibold">
                     Placeholder removals: {(preview.classification.placeholder_removals || []).length}
                   </span>
+                  {(preview.classification.semantic_removals || []).length > 0 && (
+                    <span className="px-2 py-0.5 rounded-full bg-cyan-500/15 text-cyan-200 border border-cyan-500/35 font-semibold">
+                      Semantic removals: {(preview.classification.semantic_removals || []).length}
+                    </span>
+                  )}
                   <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-200 border border-amber-500/35 font-semibold">
                     Warnings (review): {(preview.classification.warnings || []).length}
                   </span>

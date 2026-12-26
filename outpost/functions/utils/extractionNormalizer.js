@@ -22,6 +22,7 @@ import {
   normalizeConditionLabel,
   getSmartListingWindow
 } from './itemTypeSchema.js';
+import { cleanDimensionValue, deriveSignatureLocationFromItemType } from '../../src/utils/aiGuardrails.js';
 
 function cleanStr(val, maxLen = 400) {
   if (val === null || val === undefined) return '';
@@ -218,6 +219,7 @@ export function snapSignatureLocation(raw) {
   if (/pick\s*guard/.test(lower)) return 'Pickguard';
   if (/guitar\s*body|\bbody\b/.test(lower)) return 'Guitar Body';
   if (/head\s*stock/.test(lower)) return 'Headstock';
+  if (/cd\s*insert|\binsert\b/.test(lower)) return 'CD Insert';
   if (/booklet/.test(lower)) return 'Front Booklet';
   if (/album\s*cover|jacket|sleeve|\bcover\b/.test(lower)) return 'Album Cover';
   if (/on[- ]?card/.test(lower)) return 'On-Card';
@@ -308,8 +310,9 @@ export function snapMediaFormat(raw) {
   if (exact) return exact;
   const lower = s.toLowerCase();
   if (/album\s*flat|12x12/.test(lower)) return '12x12 Album Flat';
+  if (/cd\s*insert|\binsert\b/.test(lower)) return 'CD Insert';
   if (/booklet/.test(lower)) return 'CD Booklet';
-  if (/jewel|cd/.test(lower)) return 'Jewel Case + CD';
+  if (/jewel\s*case/.test(lower)) return 'Jewel Case + CD';
   if (/vinyl|lp/.test(lower) && /disc|record/.test(lower)) return 'Vinyl LP + Disc';
   if (/vinyl|lp|jacket|sleeve/.test(lower)) return 'Vinyl LP Jacket';
   if (/poster/.test(lower)) return 'Concert Poster';
@@ -373,21 +376,34 @@ export function normalizeExtractedItemPayload(raw = {}, options = {}) {
     src.ink_color || src.pen_color || src.ink ||
     pickSpec('Ink Color', 'Pen Color', 'Ink / Pen Color', 'Autograph Color', 'Ink')
   );
-  const signatureLocation = snapSignatureLocation(
-    src.signature_location || src.sig_location || src.autograph_location ||
-    pickSpec('Signature Location', 'Autograph Location', 'Signed Location', 'Signed Surface')
+  const mediaFormat = snapMediaFormat(src.media_format || pickSpec('Media Format') || '');
+  const sigContext = {
+    specs: specsMap,
+    item_subtype: src.item_subtype,
+    category: finalCategory,
+    title,
+    media_format: mediaFormat
+  };
+  const signatureLocation = deriveSignatureLocationFromItemType(
+    snapSignatureLocation(
+      src.signature_location || src.sig_location || src.autograph_location ||
+      pickSpec('Signature Location', 'Autograph Location', 'Signed Location', 'Signed Surface')
+    ),
+    sigContext
   );
-  const signedSurface = snapSignatureLocation(src.signed_surface || pickSpec('Signed Surface', 'Signature Location') || '') || signatureLocation;
+  const signedSurface = deriveSignatureLocationFromItemType(
+    snapSignatureLocation(src.signed_surface || pickSpec('Signed Surface', 'Signature Location') || '') || signatureLocation,
+    sigContext
+  );
   const jerseyStyle = snapJerseyStyle(src.jersey_style || pickSpec('Jersey Style') || '');
   const photoFinish = snapPhotoFinish(src.photo_finish || pickSpec('Photo Finish') || '');
   const guitarType = snapGuitarType(src.guitar_type || pickSpec('Guitar Type', 'Instrument Type') || '');
   const framingStatus = snapFramingStatus(src.framing_status || pickSpec('Display / Framing', 'Framing', 'Framing Status') || '');
-  const mediaFormat = snapMediaFormat(src.media_format || pickSpec('Media Format') || '');
 
-  let dimensions = cleanStr(src.dimensions || '', 60);
+  let dimensions = cleanDimensionValue(cleanStr(src.dimensions || '', 60));
   if (resolvedType === ITEM_TYPES.AUTOGRAPHED_PHOTO_PRINT && dimensions) {
     const dimSnap = snapExact(dimensions.replace(/\s+/g, ''), PHOTO_DIMENSIONS);
-    if (dimSnap) dimensions = dimSnap;
+    if (dimSnap) dimensions = cleanDimensionValue(dimSnap);
   }
 
   const rawCondition = cleanStr(src.item_condition || src.condition || '', 60);
@@ -477,7 +493,7 @@ export function normalizeExtractedItemPayload(raw = {}, options = {}) {
     media_included: Boolean(src.media_included),
     photo_finish: photoFinish,
     framing_status: framingStatus,
-    frame_dimensions: cleanStr(src.frame_dimensions || '', 60),
+    frame_dimensions: cleanDimensionValue(cleanStr(src.frame_dimensions || '', 60)),
     card_year: cleanStr(src.card_year || '', 10),
     card_set: cleanStr(src.card_set || '', 80),
     card_number: cleanStr(src.card_number || '', 30),

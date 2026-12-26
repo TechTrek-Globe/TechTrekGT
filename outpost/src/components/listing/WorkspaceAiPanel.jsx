@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Sparkles, Loader2, AlertCircle, CheckCircle2, X, ShieldCheck, Check, Eye
 } from 'lucide-react';
@@ -44,6 +44,11 @@ export function WorkspaceAiPanel({
   onPickChannelTitle
 }) {
   const [expandedHtmlFields, setExpandedHtmlFields] = useState({});
+  const [titleWarningAck, setTitleWarningAck] = useState(false);
+
+  useEffect(() => {
+    setTitleWarningAck(false);
+  }, [pendingProposal]);
 
   if (!isOpen) return null;
 
@@ -57,6 +62,12 @@ export function WorkspaceAiPanel({
 
   const hasProposal = Boolean(pendingProposal);
   const isTitlePicker = hasProposal && pendingProposal.scope === AI_SCOPE_IDS.TITLE_SUGGESTIONS;
+  const requiresTitleAck = Boolean(
+    hasProposal && (
+      pendingProposal.title_token_diff?.requires_acknowledgement ||
+      (Array.isArray(pendingProposal.title_token_diff?.blocking_conflicts) && pendingProposal.title_token_diff.blocking_conflicts.length > 0)
+    )
+  );
   const diffs = hasProposal && Array.isArray(pendingProposal.diffs) ? pendingProposal.diffs : [];
   const ignoredFields = hasProposal && Array.isArray(pendingProposal.ignored_out_of_scope_fields)
     ? pendingProposal.ignored_out_of_scope_fields
@@ -230,18 +241,37 @@ export function WorkspaceAiPanel({
           </div>
         )}
 
-        {/* Title Token-Drop / Conflict Transparency Banner (AI-004) */}
+        {/* Title Token-Drop / Conflict Transparency Banner (AI-004 / AI-005) */}
         {hasProposal && pendingProposal.title_token_diff?.has_warnings && (
           <div
             className="p-2 rounded-lg bg-rose-950/50 border border-rose-500/45 text-rose-200 text-[11px] flex items-start gap-2"
             data-testid="workspace-ai-title-warning"
           >
             <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-400 mt-0.5" />
-            <div className="space-y-0.5">
-              <div className="font-bold">Title Review Warning:</div>
+            <div className="space-y-1 flex-1">
+              <div className="font-bold">
+                {requiresTitleAck ? 'Title Hard Warning (Acknowledgement Required):' : 'Title Review Warning:'}
+              </div>
+              {Array.isArray(pendingProposal.title_token_diff.dropped_tokens) && pendingProposal.title_token_diff.dropped_tokens.length > 0 && (
+                <div>
+                  <span className="font-semibold">Dropped tokens:</span> {pendingProposal.title_token_diff.dropped_tokens.join(', ')}
+                </div>
+              )}
               {pendingProposal.title_token_diff.warnings.map((w, idx) => (
                 <div key={`ttw-${idx}`}>{w.message}</div>
               ))}
+              {requiresTitleAck && (
+                <label className="flex items-center gap-2 pt-1 text-rose-100 font-semibold cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={titleWarningAck}
+                    onChange={(e) => setTitleWarningAck(e.target.checked)}
+                    data-testid="workspace-ai-title-ack"
+                    className="rounded border-rose-400/70 bg-slate-950 text-rose-400 cursor-pointer"
+                  />
+                  <span>I acknowledge the signed-medium / blocking title warning and want to apply anyway.</span>
+                </label>
+              )}
             </div>
           </div>
         )}
@@ -351,8 +381,9 @@ export function WorkspaceAiPanel({
               {diffs.length > 0 && (
                 <button
                   type="button"
+                  disabled={requiresTitleAck && !titleWarningAck}
                   onClick={onApplyProposal}
-                  className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 flex items-center gap-1.5 shadow-md shadow-emerald-500/15 cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-950 bg-emerald-400 hover:bg-emerald-300 disabled:opacity-45 disabled:cursor-not-allowed flex items-center gap-1.5 shadow-md shadow-emerald-500/15 cursor-pointer"
                 >
                   <CheckCircle2 className="w-3.5 h-3.5" />
                   <span>{`Apply ${diffs.length} Change${diffs.length === 1 ? '' : 's'}`}</span>

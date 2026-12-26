@@ -626,10 +626,11 @@ describe('OP-260727-ZD24 (Acuna) Brand placeholder contract regressions', () => 
     const graysonRow = byId.get(grayson.id);
     assert.deepEqual(graysonRow.field_summary.classification.placeholder_removals, ['Brand']);
 
-    // Coldplay semantic sport/team pollution unchanged
+    // Coldplay semantic Team pollution moved to semantic_removals under AI-005
     const coldplayRow = byId.get(coldplay.id);
     assert.equal(
-      coldplayRow.field_summary.classification.warnings.some(w => w.code === 'SEMANTIC_SPORT_POLLUTION' || w.code === 'SEMANTIC_TEAM_POLLUTION'),
+      Array.isArray(coldplayRow.field_summary.classification.semantic_removals) &&
+        coldplayRow.field_summary.classification.semantic_removals.includes('Team'),
       true
     );
   });

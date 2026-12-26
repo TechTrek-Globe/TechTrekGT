@@ -57,7 +57,12 @@ import {
   isBrandRequiredByCategory,
   stripPlaceholderBrandFromAspects
 } from './ebayAspects.js';
-import { validateAspectSemantics } from '../../src/utils/aiGuardrails.js';
+import {
+  validateAspectSemantics,
+  classifySemanticAspectRemovals,
+  isBlankSyncFieldValue,
+  BLANK_OVERWRITE_GUARDED_FIELDS
+} from '../../src/utils/aiGuardrails.js';
 
 export const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'format', 'status', 'listing'];
 export const INVENTORY_DESCRIPTION_MAX_CHARS = EBAY_FIELD_LIMITS.inventoryDescription;
@@ -809,12 +814,16 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
 
   const fields = [];
   const allRiskFlags = [];
+  const pullWarnings = [];
 
   for (const field of candidateFields) {
     const outpostVal = outpostState[field];
     const ebayVal = ebayState[field];
+    const isBlankOverwrite = BLANK_OVERWRITE_GUARDED_FIELDS.includes(field) &&
+      isBlankSyncFieldValue(field, ebayVal) &&
+      !isBlankSyncFieldValue(field, outpostVal);
     const isNullOnEbay = ebayVal === null || ebayVal === undefined || (Array.isArray(ebayVal) && ebayVal.length === 0) || (field === 'aspects' && Object.keys(ebayVal || {}).length === 0);
-    if (isNullOnEbay && field !== 'quantity_sold' && field !== 'listing_status') {
+    if (isNullOnEbay && field !== 'quantity_sold' && field !== 'listing_status' && !isBlankOverwrite) {
       continue;
     }
 
@@ -831,7 +840,18 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     });
     const riskFlags = isFieldEqual && field === 'current_list_price'
       ? rawRiskFlags.filter(f => f.code === 'price_below_floor')
-      : rawRiskFlags;
+      : [...rawRiskFlags];
+
+    if (isBlankOverwrite) {
+      const boWarn = {
+        code: 'BLANK_OVERWRITE',
+        severity: 'warning',
+        field,
+        message: `Blank-overwrite guard: eBay ${field} is blank while Outpost has a non-blank value. Unchecked by default to prevent erasing Outpost data.`
+      };
+      riskFlags.push(boWarn);
+      pullWarnings.push(boWarn);
+    }
 
     const isStatusSoldConflict = (field === 'listing_status' || field === 'quantity_sold') &&
       riskFlags.some(f => f.code === 'status_conflict');
@@ -843,8 +863,11 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     // - eBay-authoritative fields default selected when changed and not a sold/ended status conflict
     // - Shared fields default UNSELECTED so cert/title/price/aspects always require explicit choice
     // - Outpost-only fields are never included as changeable
+    // - Blank-overwrite fields never default selected
     let defaultSelected = false;
-    if (selectedSet) {
+    if (isBlankOverwrite) {
+      defaultSelected = false;
+    } else if (selectedSet) {
       defaultSelected = selectedSet.has(field) && !isFieldEqual && !isStatusSoldConflict && field !== 'quantity_sold';
     } else if (!conflict && !isFieldEqual && EBAY_AUTHORITATIVE_SET.has(field) && field !== 'quantity_sold') {
       defaultSelected = true;
@@ -974,6 +997,7 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     sale_conflict: saleConflict,
     conflicts,
     risk_flags: allRiskFlags,
+    warnings: pullWarnings,
     fields,
     changed_fields: changedFields,
     unchanged_fields: fields.filter(f => !f.changed),
@@ -1213,6 +1237,19 @@ export async function buildPushPreview({
       });
     }
   }
+  const semRemovalRes = classifySemanticAspectRemovals({
+    liveAspects: mergedAspects,
+    outpostAspects: outpostState.aspects || {},
+    item,
+    attrs: attrsParsed.value
+  });
+  if (semRemovalRes.semantic_removals.length > 0) {
+    mergedAspects = semRemovalRes.cleanedAspects;
+    for (const rk of semRemovalRes.semantic_removals) {
+      if (!aspectsDiff.removed.includes(rk)) aspectsDiff.removed.push(rk);
+    }
+    warnings.push(...semRemovalRes.infoNotices);
+  }
   const aspectSemanticCheck = validateAspectSemantics(mergedAspects, item, attrsParsed.value);
   const aspectsRiskFlags = [];
   if (aspectSemanticCheck.hasWarnings) {
@@ -1297,6 +1334,45 @@ export async function buildPushPreview({
     : rawCondDescNext;
   const conditionDescriptionChanged = hasConditionDescription &&
     snapshotValuesDiffer('condition_description', nextConditionDescription, liveConditionDescription);
+
+  const blankOverwriteWarningsByField = {};
+  const addBlankOverwrite = (fieldName, label) => {
+    const warn = {
+      code: 'BLANK_OVERWRITE',
+      severity: 'warning',
+      field: fieldName,
+      message: `Blank-overwrite guard: Outpost ${label} is blank while eBay has a non-blank value. Unchecked by default to prevent erasing live eBay data.`
+    };
+    blankOverwriteWarningsByField[fieldName] = warn;
+    warnings.push(warn);
+    allRiskFlags.push(warn);
+  };
+
+  if (isBlankSyncFieldValue('title', hasTitle ? requestedTitle : outpostState.title) && !isBlankSyncFieldValue('title', liveTitle)) {
+    addBlankOverwrite('title', 'Title');
+  }
+  if (isBlankSyncFieldValue('description', (hasDescription || hasDescriptionReplace) ? nextDescription : outpostState.description) && !isBlankSyncFieldValue('description', liveDescription)) {
+    addBlankOverwrite('description', 'Description');
+  }
+  if (isBlankSyncFieldValue('condition_description', hasConditionDescription ? nextConditionDescription : outpostState.condition_description) && !isBlankSyncFieldValue('condition_description', liveConditionDescription)) {
+    addBlankOverwrite('condition_description', 'Condition Description');
+  }
+  if (isBlankSyncFieldValue('aspects', (hasAspects || placeholderBrandRemovals.length > 0 || semRemovalRes.semantic_removals.length > 0) ? mergedAspects : outpostState.aspects) && !isBlankSyncFieldValue('aspects', liveAspects)) {
+    addBlankOverwrite('aspects', 'Item Specifics');
+  }
+
+  // Push blank-overwrite guard into titleRisk
+  if (blankOverwriteWarningsByField.title) {
+    titleDiff.risk_flags = [...(titleDiff.risk_flags || []), blankOverwriteWarningsByField.title];
+    titleDiff.default_selected = false;
+  }
+  if (blankOverwriteWarningsByField.description) {
+    const existingDescField = fields.find(f => f.field === 'description');
+    if (existingDescField) {
+      existingDescField.risk_flags = [...(existingDescField.risk_flags || []), blankOverwriteWarningsByField.description];
+      existingDescField.default_selected = false;
+    }
+  }
   if (conditionDescriptionTruncated) {
     warnings.push({
       code: 'CONDITION_DESCRIPTION_TRUNCATED',
@@ -1324,6 +1400,7 @@ export async function buildPushPreview({
   }
   const condDescRawDiffers = snapshotValuesDiffer('condition_description', outpostState.condition_description, liveConditionDescription);
   if (hasConditionDescription || condDescRawDiffers) {
+    const condDescRisk = blankOverwriteWarningsByField.condition_description ? [blankOverwriteWarningsByField.condition_description] : [];
     const condDescField = makeDiffField({
       field: 'condition_description',
       outpost_value: hasConditionDescription ? nextConditionDescription : outpostState.condition_description,
@@ -1331,7 +1408,8 @@ export async function buildPushPreview({
       proposed_value: conditionDescriptionChanged ? nextConditionDescription : liveConditionDescription,
       winning_side: conditionDescriptionChanged ? 'outpost' : 'none',
       direction: 'push',
-      default_selected: conditionDescriptionChanged && (!explicitSelectedSet || explicitSelectedSet.has('condition_description')),
+      risk_flags: condDescRisk,
+      default_selected: conditionDescriptionChanged && !blankOverwriteWarningsByField.condition_description && (!explicitSelectedSet || explicitSelectedSet.has('condition_description')),
       meta: {
         from_length: liveConditionDescription.length,
         to_length: nextConditionDescription.length,
@@ -1346,10 +1424,14 @@ export async function buildPushPreview({
 
   // Aspects
   const hasBlockingAspectWarning = aspectSemanticCheck.hasWarnings ||
-    warnings.some(w => w.code === 'BRAND_REQUIRED_BY_CATEGORY');
+    warnings.some(w => w.code === 'BRAND_REQUIRED_BY_CATEGORY') ||
+    Boolean(blankOverwriteWarningsByField.aspects);
+  if (blankOverwriteWarningsByField.aspects) {
+    aspectsRiskFlags.push(blankOverwriteWarningsByField.aspects);
+  }
   const aspectsField = makeDiffField({
     field: 'aspects',
-    outpost_value: (hasAspects || placeholderBrandRemovals.length > 0) ? mergedAspects : outpostState.aspects,
+    outpost_value: (hasAspects || placeholderBrandRemovals.length > 0 || semRemovalRes.semantic_removals.length > 0) ? mergedAspects : outpostState.aspects,
     ebay_value: liveAspects,
     proposed_value: aspectsChanged ? mergedAspects : liveAspects,
     winning_side: aspectsChanged ? 'outpost' : 'none',
@@ -1359,6 +1441,7 @@ export async function buildPushPreview({
     meta: {
       ...aspectsDiff,
       placeholder_brand_removals: placeholderBrandRemovals,
+      semantic_removals: semRemovalRes.semantic_removals,
       semantic_warnings: aspectSemanticCheck.warnings.filter(w => w.severity === 'warning')
     }
   });
@@ -1519,7 +1602,13 @@ export async function buildPushPreview({
     ...placeholderBrandRemovals.map(k => ({ field: 'aspects', aspect: k, reason: 'placeholder_brand' })),
     ...(warnings.some(w => w.code === 'PLACEHOLDER_BRAND_REMOVED') ? [{ field: 'description', aspect: 'Brand', reason: 'placeholder_brand' }] : [])
   ];
-  const reviewWarnings = warnings.filter(w => w.severity === 'warning' || w.code === 'BRAND_REQUIRED_BY_CATEGORY' || w.code === 'SEMANTIC_SPORT_POLLUTION' || w.code === 'SEMANTIC_TEAM_POLLUTION');
+  const reviewWarnings = warnings.filter(w =>
+    w.severity === 'warning' ||
+    w.code === 'BRAND_REQUIRED_BY_CATEGORY' ||
+    w.code === 'SEMANTIC_SPORT_POLLUTION' ||
+    w.code === 'SEMANTIC_TEAM_POLLUTION' ||
+    w.code === 'BLANK_OVERWRITE'
+  );
 
   return {
     success: true,
@@ -1553,9 +1642,10 @@ export async function buildPushPreview({
     classification: {
       safe_additions: safeAdditions,
       placeholder_removals: placeholderRemovals,
+      semantic_removals: semRemovalRes.semantic_removals,
       warnings: reviewWarnings
     },
-    aspects_merged: (hasAspects || placeholderBrandRemovals.length > 0) ? mergedAspects : null,
+    aspects_merged: (hasAspects || placeholderBrandRemovals.length > 0 || semRemovalRes.semantic_removals.length > 0) ? mergedAspects : null,
     inventory_description_skipped: inventoryDescriptionSkipped,
     inventory_weight_dropped: inventoryWeightDropped,
     no_changes: changedFields.length === 0
@@ -1723,6 +1813,15 @@ export async function executePushWrite({
             delete mergedAspects[k];
           }
         }
+      }
+      const semRemovalExec = classifySemanticAspectRemovals({
+        liveAspects: mergedAspects,
+        outpostAspects: outpostState.aspects || {},
+        item,
+        attrs: attrsParsed.value
+      });
+      if (semRemovalExec.semantic_removals.length > 0) {
+        mergedAspects = semRemovalExec.cleanedAspects;
       }
     }
     aspectsChanged = snapshotValuesDiffer('aspects', mergedAspects, liveAspects);

@@ -2052,6 +2052,10 @@ export function ListingCopyModal({
 
     // Existing live listing -> route strictly through Push to eBay diff preview
     if (publishAction.mode === 'push') {
+      if (isWorkspaceDirty || savingItem || savingAndPushing) {
+        await handleSaveAndPushToEbay();
+        return;
+      }
       const aspectsObj = resolveCombinedPushAspects(item);
       setPushDiffPatch({
         title: curEbay.title || title || item.item_name,

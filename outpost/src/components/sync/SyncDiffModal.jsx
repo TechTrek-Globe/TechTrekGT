@@ -5,7 +5,12 @@ import {
   ChevronDown, ChevronRight, Loader2, CheckCircle2, Lock, EyeOff
 } from 'lucide-react';
 import { previewEbaySync, applyEbaySync, dismissReconcileFields, updateReconcileItemStatus } from '../../utils/auctionApi';
-import { buildDynamicSyncHeaderSummary } from '../../../functions/utils/syncModel.js';
+import { buildDynamicSyncHeaderSummary, canonicalizeSelectedFields } from '../../../functions/utils/syncModel.js';
+import {
+  buildPatchForSelection,
+  doesPushPatchDifferFromSelection,
+  executeApplyWithAutoRecovery
+} from '../../utils/syncDiffHelpers';
 import { DiffFieldView } from './DiffFieldView';
 
 function formatSummaryValue(val) {
@@ -44,6 +49,7 @@ export function SyncDiffModal({
 }) {
   const [preview, setPreview] = useState(initialPreview);
   const [loading, setLoading] = useState(false);
+  const [refreshingPreview, setRefreshingPreview] = useState(false);
   const [applying, setApplying] = useState(false);
   const [dismissingField, setDismissingField] = useState('');
   const [dismissingAll, setDismissingAll] = useState(false);
@@ -63,6 +69,8 @@ export function SyncDiffModal({
   const scrollBodyRef = useRef(null);
   const closeBtnRef = useRef(null);
   const prevFocusRef = useRef(null);
+  const previewRefreshReqIdRef = useRef(0);
+  const tokenSelectedFieldsKeyRef = useRef('');
 
   useEffect(() => {
     if (isOpen) {
@@ -100,40 +108,62 @@ export function SyncDiffModal({
     setDismissNotice('');
     setShowUnchanged(false);
     setShowProtected(false);
+    setRefreshingPreview(false);
     setIdemKey(makeClientIdempotencyKey(isPull ? 'pull' : 'push'));
+    previewRefreshReqIdRef.current += 1;
 
     if (initialPreview) {
       setPreview(initialPreview);
       const validNames = new Set((initialPreview.changed_fields || []).map(f => f.field));
-      setSelectedFields(Array.isArray(initialPreview.selected_fields_default)
+      const nextSelected = Array.isArray(initialPreview.selected_fields_default)
         ? initialPreview.selected_fields_default.filter(f => validNames.has(f))
-        : []);
+        : [];
+      setSelectedFields(nextSelected);
+      tokenSelectedFieldsKeyRef.current = (canonicalizeSelectedFields(nextSelected) || []).join(',');
       return;
     }
 
     if (!item?.id) return;
     let active = true;
+    const reqId = previewRefreshReqIdRef.current;
     setLoading(true);
     setPreview(null);
+    tokenSelectedFieldsKeyRef.current = '';
     previewEbaySync({
       item_id: item.id,
       direction,
       ...(pushPatch && !isPull ? { patch: pushPatch } : {})
     })
-      .then((res) => {
-        if (!active) return;
-        setPreview(res);
+      .then(async (res) => {
+        if (!active || reqId !== previewRefreshReqIdRef.current) return;
         const validNames = new Set((res.changed_fields || []).map(f => f.field));
-        setSelectedFields(Array.isArray(res.selected_fields_default)
+        const nextSelected = Array.isArray(res.selected_fields_default)
           ? res.selected_fields_default.filter(f => validNames.has(f))
-          : []);
+          : [];
+        if (!isPull && pushPatch && nextSelected.length > 0 && doesPushPatchDifferFromSelection(pushPatch, nextSelected)) {
+          const scopedPatch = buildPatchForSelection(res, nextSelected, pushPatch, isPull);
+          const aligned = await previewEbaySync({
+            item_id: item.id,
+            direction,
+            selected_fields: nextSelected,
+            ...(scopedPatch ? { patch: scopedPatch } : {})
+          });
+          if (!active || reqId !== previewRefreshReqIdRef.current) return;
+          setPreview(aligned);
+          setSelectedFields(nextSelected);
+          tokenSelectedFieldsKeyRef.current = (canonicalizeSelectedFields(nextSelected) || []).join(',');
+          return;
+        }
+        setPreview(res);
+        setSelectedFields(nextSelected);
+        tokenSelectedFieldsKeyRef.current = (canonicalizeSelectedFields(nextSelected) || []).join(',');
       })
       .catch((e) => {
-        if (!active) return;
+        if (!active || reqId !== previewRefreshReqIdRef.current) return;
         setError(e?.message || 'Failed to build diff preview.');
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active && reqId === previewRefreshReqIdRef.current) setLoading(false);
       });
     return () => { active = false; };
   }, [isOpen, item?.id, direction, initialPreview, pushPatch, isPull]);
@@ -144,10 +174,42 @@ export function SyncDiffModal({
 
   if (!isOpen) return null;
 
+  const refreshPreviewForSelection = async (nextSelected, basePreview) => {
+    if (!item?.id || nextSelected.length === 0) {
+      previewRefreshReqIdRef.current += 1;
+      setRefreshingPreview(false);
+      return;
+    }
+    const reqId = ++previewRefreshReqIdRef.current;
+    setRefreshingPreview(true);
+    setError('');
+    try {
+      const patchForSelection = buildPatchForSelection(basePreview, nextSelected, pushPatch, isPull);
+      const refreshed = await previewEbaySync({
+        item_id: item.id,
+        direction,
+        selected_fields: nextSelected,
+        ...(patchForSelection ? { patch: patchForSelection } : {})
+      });
+      if (reqId !== previewRefreshReqIdRef.current) return;
+      setPreview(refreshed);
+      tokenSelectedFieldsKeyRef.current = (canonicalizeSelectedFields(nextSelected) || []).join(',');
+    } catch (e) {
+      if (reqId !== previewRefreshReqIdRef.current) return;
+      setError(e?.message || 'Failed to refresh preview for selected fields.');
+    } finally {
+      if (reqId === previewRefreshReqIdRef.current) {
+        setRefreshingPreview(false);
+      }
+    }
+  };
+
   const toggleField = (fieldName) => {
-    setSelectedFields(prev => (
-      prev.includes(fieldName) ? prev.filter(f => f !== fieldName) : [...prev, fieldName]
-    ));
+    const nextSelected = selectedFields.includes(fieldName)
+      ? selectedFields.filter(f => f !== fieldName)
+      : [...selectedFields, fieldName];
+    setSelectedFields(nextSelected);
+    void refreshPreviewForSelection(nextSelected, preview);
   };
 
   const count = selectedFields.length;
@@ -207,75 +269,56 @@ export function SyncDiffModal({
   };
 
   const handleApply = async () => {
-    if (!preview?.preview_token || count === 0 || blockedByDup) return;
+    if (!preview?.preview_token || count === 0 || blockedByDup || refreshingPreview) return;
     setApplying(true);
     setError('');
     setStaleNotice('');
     try {
-      let tokenToUse = preview.preview_token;
-      const effectivePatch = (pushPatch && !isPull)
-        ? pushPatch
-        : (!isPull && preview.proposed_patch ? preview.proposed_patch : undefined);
-      const defaultSorted = [...(preview.selected_fields_default || [])].sort().join(',');
-      const currentSorted = [...selectedFields].sort().join(',');
-      if (defaultSorted !== currentSorted) {
-        const patchForSelection = (pushPatch && !isPull)
-          ? pushPatch
-          : (!isPull ? (() => {
-            const next = {};
-            for (const f of changedFields) {
-              if (!selectedFields.includes(f.field)) continue;
-              if (f.field === 'aspects') {
-                if (f.outpost_value && typeof f.outpost_value === 'object') next.aspects = f.outpost_value;
-              } else if (f.proposed_value !== null && f.proposed_value !== undefined) {
-                next[f.field] = f.proposed_value;
-              }
-            }
-            return Object.keys(next).length > 0 ? next : undefined;
-          })() : undefined);
+      let activePreview = preview;
+      const currentKey = (canonicalizeSelectedFields(selectedFields) || []).join(',');
+      if (tokenSelectedFieldsKeyRef.current !== currentKey) {
+        const patchForSelection = buildPatchForSelection(activePreview, selectedFields, pushPatch, isPull);
         const refreshed = await previewEbaySync({
           item_id: item.id,
           direction,
           selected_fields: selectedFields,
           ...(patchForSelection ? { patch: patchForSelection } : {})
         });
-        tokenToUse = refreshed.preview_token;
+        activePreview = refreshed;
         setPreview(refreshed);
-        const refreshedPatch = (pushPatch && !isPull)
-          ? pushPatch
-          : (!isPull && refreshed.proposed_patch ? refreshed.proposed_patch : patchForSelection);
-        const res = await applyEbaySync({
-          item_id: item.id,
-          direction,
-          preview_token: tokenToUse,
-          selected_fields: selectedFields,
-          idempotency_key: idemKey,
-          ...(refreshedPatch ? { patch: refreshedPatch } : {})
-        });
-        onApplied?.(res);
-        onClose?.();
-        return;
+        tokenSelectedFieldsKeyRef.current = currentKey;
       }
 
-      const res = await applyEbaySync({
-        item_id: item.id,
+      const outcome = await executeApplyWithAutoRecovery({
+        itemId: item.id,
         direction,
-        preview_token: tokenToUse,
-        selected_fields: selectedFields,
-        idempotency_key: idemKey,
-        ...(effectivePatch ? { patch: effectivePatch } : {})
+        preview: activePreview,
+        selectedFields,
+        pushPatch,
+        idempotencyKey: idemKey,
+        makeIdempotencyKey: makeClientIdempotencyKey,
+        previewFn: previewEbaySync,
+        applyFn: applyEbaySync,
+        onPreviewRefreshed: (refreshedPreview, nextSelected) => {
+          setPreview(refreshedPreview);
+          tokenSelectedFieldsKeyRef.current = (canonicalizeSelectedFields(nextSelected) || []).join(',');
+        },
+        onStaleDiffChanged: (refreshedPreview, nextSelected, notice) => {
+          setPreview(refreshedPreview);
+          setSelectedFields(nextSelected);
+          tokenSelectedFieldsKeyRef.current = (canonicalizeSelectedFields(nextSelected) || []).join(',');
+          setIdemKey(makeClientIdempotencyKey(isPull ? 'pull' : 'push'));
+          setStaleNotice(notice);
+        },
+        maxRetries: 1
       });
-      onApplied?.(res);
-      onClose?.();
-    } catch (e) {
-      if (e?.status === 409 && e?.fresh_preview) {
-        setPreview(e.fresh_preview);
-        setSelectedFields(Array.isArray(e.fresh_preview.selected_fields_default) ? e.fresh_preview.selected_fields_default : []);
-        setIdemKey(makeClientIdempotencyKey(isPull ? 'pull' : 'push'));
-        setStaleNotice(e.message || 'Either Outpost or eBay changed since preview. Review the refreshed diff below.');
-      } else {
-        setError(e?.message || 'Operation failed.');
+
+      if (outcome.status === 'applied') {
+        onApplied?.(outcome.response);
+        onClose?.();
       }
+    } catch (e) {
+      setError(e?.message || 'Operation failed.');
     } finally {
       setApplying(false);
     }
@@ -602,7 +645,7 @@ export function SyncDiffModal({
           ) : (
             <button
               type="button"
-              disabled={loading || applying || !preview || blockedByDup || count === 0}
+              disabled={loading || refreshingPreview || applying || !preview || blockedByDup || count === 0}
               onClick={handleApply}
               className={`w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer ${
                 isPull
@@ -610,8 +653,8 @@ export function SyncDiffModal({
                   : 'bg-amber-500 hover:bg-amber-400 text-slate-950'
               }`}
             >
-              {applying && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>{applying ? 'Applying...' : applyLabel}</span>
+              {(applying || refreshingPreview) && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              <span>{applying ? 'Applying...' : (refreshingPreview ? 'Updating preview...' : applyLabel)}</span>
             </button>
           )}
         </div>

@@ -255,6 +255,7 @@ export function EditItemModal({
   const [showDiscardConfirm, setShowDiscardConfirm] = useState(false);
   const [syncDiffOpen, setSyncDiffOpen] = useState(false);
   const [syncDiffDirection, setSyncDiffDirection] = useState('pull');
+  const [syncDiffItem, setSyncDiffItem] = useState(null);
   const [saleConfirmState, setSaleConfirmState] = useState(null);
 
   // Auto-saving state for immediate seller assumption synchronization
@@ -265,35 +266,46 @@ export function EditItemModal({
   const [autoSaveError, setAutoSaveError] = useState('');
   const autoSaveTimerRef = useRef(null);
   const pendingAutoSaveRef = useRef(null);
+  const autoSaveInFlightRef = useRef(null);
 
   const autoSaveField = useCallback(async (fieldName, value) => {
     if (!item?.id) return;
-    try {
-      setAutoSaving(true);
-      setAutoSaveError('');
-      const rawParsedVal = value === '' ? 0 : parseFloat(value);
-      const coercedVal = fieldName === 'est_shipping_cost'
-        ? enforceMinShippingCost(rawParsedVal)
-        : rawParsedVal;
-      const payload = {
-        [fieldName]: fieldName === 'target_margin_pct' ? (coercedVal / 100) : coercedVal
-      };
-      const res = await updateItem(item.id, payload);
-      if (res?.item || res) {
-        const merged = { ...item, ...payload, ...(res.item || res) };
-        if (onUpdated) onUpdated(item.id, merged);
-        setInitialForm(prev => ({
-          ...prev,
-          [fieldName]: fieldName === 'est_shipping_cost' ? coercedVal.toFixed(2) : value
-        }));
-        setAutoSavedTime(Date.now());
+    const runPromise = (async () => {
+      try {
+        setAutoSaving(true);
+        setAutoSaveError('');
+        const rawParsedVal = value === '' ? 0 : parseFloat(value);
+        const coercedVal = fieldName === 'est_shipping_cost'
+          ? enforceMinShippingCost(rawParsedVal)
+          : rawParsedVal;
+        const payload = {
+          [fieldName]: fieldName === 'target_margin_pct' ? (coercedVal / 100) : coercedVal
+        };
+        const res = await updateItem(item.id, payload);
+        if (res?.item || res) {
+          const merged = { ...item, ...payload, ...(res.item || res) };
+          if (onUpdated) onUpdated(item.id, merged);
+          setInitialForm(prev => ({
+            ...prev,
+            [fieldName]: fieldName === 'est_shipping_cost' ? coercedVal.toFixed(2) : value
+          }));
+          setAutoSavedTime(Date.now());
+        }
+      } catch (e) {
+        const msg = e?.message || 'Auto-save failed';
+        console.warn('[EditItemModal] Auto-save error:', e);
+        setAutoSaveError(`Could not save ${fieldName.replace(/_/g, ' ')}: ${msg}`);
+      } finally {
+        setAutoSaving(false);
       }
-    } catch (e) {
-      const msg = e?.message || 'Auto-save failed';
-      console.warn('[EditItemModal] Auto-save error:', e);
-      setAutoSaveError(`Could not save ${fieldName.replace(/_/g, ' ')}: ${msg}`);
+    })();
+    autoSaveInFlightRef.current = runPromise;
+    try {
+      await runPromise;
     } finally {
-      setAutoSaving(false);
+      if (autoSaveInFlightRef.current === runPromise) {
+        autoSaveInFlightRef.current = null;
+      }
     }
   }, [item, onUpdated]);
 
@@ -306,6 +318,21 @@ export function EditItemModal({
     if (pending) {
       pendingAutoSaveRef.current = null;
       void autoSaveField(pending.fieldName, pending.value);
+    }
+  }, [autoSaveField]);
+
+  const flushPendingAutoSaveAsync = useCallback(async () => {
+    if (autoSaveTimerRef.current) {
+      clearTimeout(autoSaveTimerRef.current);
+      autoSaveTimerRef.current = null;
+    }
+    const pending = pendingAutoSaveRef.current;
+    if (pending) {
+      pendingAutoSaveRef.current = null;
+      await autoSaveField(pending.fieldName, pending.value);
+    }
+    if (autoSaveInFlightRef.current) {
+      await autoSaveInFlightRef.current;
     }
   }, [autoSaveField]);
 
@@ -643,16 +670,42 @@ export function EditItemModal({
   const handleSyncWithEbay = async (targetListingId = null) => {
     const listingIdToSync = targetListingId || form.ebay_listing_id;
     if (!listingIdToSync || !item?.id) return;
+    await flushPendingAutoSaveAsync();
     // Open side-by-side Pull from eBay diff preview before writing anything
+    setSyncDiffItem(item);
     setSyncDiffDirection('pull');
     setSyncDiffOpen(true);
   };
 
-  const handleOpenPushPreview = useCallback(() => {
+  const handleOpenPushPreview = useCallback(async () => {
     if (!item?.id || !form.ebay_listing_id || form.status === 'Sold') return;
+    await flushPendingAutoSaveAsync();
+    let targetItem = item;
+    if (isDirty) {
+      setSaving(true);
+      setError('');
+      try {
+        const payload = buildItemPayloadFromForm(form);
+        const res = await updateItem(item.id, payload);
+        const merged = {
+          ...item,
+          ...payload,
+          ...(res?.item || res || {})
+        };
+        targetItem = merged;
+        if (onUpdated) onUpdated(item.id, merged);
+        setInitialForm(form);
+      } catch (err) {
+        setError(err?.message || 'Failed to save changes before opening Push preview.');
+        return;
+      } finally {
+        setSaving(false);
+      }
+    }
+    setSyncDiffItem(targetItem);
     setSyncDiffDirection('push');
     setSyncDiffOpen(true);
-  }, [item?.id, form.ebay_listing_id, form.status]);
+  }, [item, form, isDirty, flushPendingAutoSaveAsync, onUpdated]);
 
   const handlePairEbayListing = async (listingOrId) => {
     let id = '';
@@ -1355,9 +1408,12 @@ export function EditItemModal({
 
       <SyncDiffModal
         isOpen={syncDiffOpen}
-        item={item}
+        item={syncDiffItem || item}
         direction={syncDiffDirection}
-        onClose={() => setSyncDiffOpen(false)}
+        onClose={() => {
+          setSyncDiffOpen(false);
+          setSyncDiffItem(null);
+        }}
         onApplied={(res) => {
           if (res?.item) {
             const refreshed = buildFormFromItem(res.item);

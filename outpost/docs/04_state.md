@@ -1286,3 +1286,20 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`20deb324-18fa-4314-8fba-b04d968d784e`**, superseding `8c6650a7-0aa9-49d1-ac12-0b7e31e17a4f`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`).
 
+## Sync Preview Auto-Save, Auto-Refresh & Recovery State [ACTION ID: SYNC-020 / UI-025]
+
+- **Zero backend / D1 schema / migration / route / dependency changes**: `functions/*`, `outpost-db` (`43` tables), `src/worker.js` (`150` routes), and `package.json` were not modified. Server-side `preview_token` validation and `dry_run` gating remain strictly intact (`revise-item.js` compatibility preserved).
+- **Client helper & state additions**:
+  - `src/utils/syncDiffHelpers.js`: Pure ESM helpers for selection-scoped patch building, proposed payload comparison, mismatch classification, and 1-retry stale-preview recovery (`executeApplyWithAutoRecovery`).
+  - `src/utils/auctionApi.js`: `attachApiError` now preserves `data.mismatch_component`.
+  - `src/components/sync/SyncDiffModal.jsx`: Added `refreshingPreview` state, `previewRefreshReqIdRef` monotonic race guard, and `tokenSelectedFieldsKeyRef` (all above early return) to keep `preview_token` synchronized with `selected_fields` on open and checkbox toggle, and to auto-recover cleanly on `mismatch: proposed_payload` / stale 409 (max 1 automatic retry; identical selected-field payload retries silently; changed selected-field payload updates diff in place and prompts user review).
+  - `src/components/EditItemModal.jsx`: Added `autoSaveInFlightRef`, `flushPendingAutoSaveAsync`, and `syncDiffItem` state (all above early return); flushes pending/in-flight auto-save before Pull/Push preview and saves dirty form edits before opening Push preview.
+  - `src/components/ListingCopyModal.jsx`: Routes dirty/in-flight `handlePublishToEbay` push clicks through `handleSaveAndPushToEbay()`.
+- **Local gates & deploy**:
+  - `npm test` (from canonical `E:\TechTrekGT\outpost`): PASS (`1,402 / 1,402` passing across `281` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 20980.3999`, including `12` new tests in `tests/sync-preview-auto-recovery.test.js`).
+  - `npm run lint`: PASS (`273 files syntax-checked, 290 files em-dash scanned, 0 errors`).
+  - `npm run build`: PASS (SSR `4.63s`, client `5.46s`; deploy build SSR `4.57s`, client `6.59s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2861.41 KiB / gzip: 612.19 KiB`, `3` Worker modules).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`31dffef3-85db-418d-92d1-f4c20ddefec8`**, superseding `20deb324-18fa-4314-8fba-b04d968d784e`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`).
+

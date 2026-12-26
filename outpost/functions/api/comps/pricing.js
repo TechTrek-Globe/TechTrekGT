@@ -36,6 +36,7 @@ import {
   computeListingCompleteness,
   resolveItemPhotoInfo
 } from '../../utils/listingCompleteness.js';
+import { computeDescriptionSyncStatus } from '../../utils/syncSnapshot.js';
 import { SYNC_OPERATIONS, resolveItemEffectiveFloor } from '../../utils/syncModel.js';
 import { resolveActor, createOperationId, buildAuditStatement, writeSyncAuditSafe } from '../../utils/syncAudit.js';
 import {
@@ -139,12 +140,17 @@ async function loadSnapshotEntries(db, userId, snapshotId) {
   }
 }
 
-async function loadBaselineSnapshotJson(db, userId, itemId) {
+async function loadBaselineSnapshotRow(db, userId, itemId) {
   try {
     const row = await db.prepare(
-      'SELECT ebay_snapshot_json FROM ebay_sync_snapshots WHERE user_id = ? AND item_id = ? LIMIT 1'
+      'SELECT ebay_snapshot_json, baseline_established_at, last_advanced_at FROM ebay_sync_snapshots WHERE user_id = ? AND item_id = ? LIMIT 1'
     ).bind(userId, itemId).first();
-    return row?.ebay_snapshot_json ? safeJsonParse(row.ebay_snapshot_json) : null;
+    if (!row) return null;
+    return {
+      ebay_snapshot: row.ebay_snapshot_json ? safeJsonParse(row.ebay_snapshot_json) : null,
+      baseline_established_at: row.baseline_established_at || null,
+      last_advanced_at: row.last_advanced_at || null
+    };
   } catch (_) {
     return null;
   }
@@ -943,11 +949,12 @@ export async function onRequestSnapshotsGet(context) {
     }
 
     const latestSuccessful = snapshots.find(s => s.status === 'success' || s.status === 'empty') || null;
-    const [entries, soldComps, baselineSnap] = await Promise.all([
+    const [entries, soldComps, baselineRow] = await Promise.all([
       latestSuccessful ? loadSnapshotEntries(env.DB, userId, latestSuccessful.id) : Promise.resolve([]),
       loadValidSoldComps(env.DB, userId, itemId),
-      loadBaselineSnapshotJson(env.DB, userId, itemId)
+      loadBaselineSnapshotRow(env.DB, userId, itemId)
     ]);
+    const baselineSnap = baselineRow?.ebay_snapshot || null;
 
     let photoVerif = null;
     try {
@@ -961,6 +968,7 @@ export async function onRequestSnapshotsGet(context) {
     const photoInfo = resolveItemPhotoInfo(item, baselineSnap);
     const trackingPrefs = await loadUserItemTrackingPrefs(env.DB, userId);
     const completeness = computeListingCompleteness(item, { ...photoInfo, photoVerification: photoVerif, ...trackingPrefs });
+    const descriptionSync = computeDescriptionSyncStatus(item, baselineSnap, baselineRow);
     const guidance = evaluatePricingGuidance({ item, activeSnapshot: latestSuccessful, soldComps });
     const defaultQuery = latestSuccessful?.query_text || buildDefaultItemQuery(item);
 
@@ -973,6 +981,7 @@ export async function onRequestSnapshotsGet(context) {
       sold_comps: soldComps,
       guidance,
       completeness,
+      description_sync: descriptionSync,
       query: defaultQuery,
       ebay_search_url: buildEbaySoldSearchUrl(defaultQuery),
       terapeak_url: buildTerapeakSoldUrl(defaultQuery),

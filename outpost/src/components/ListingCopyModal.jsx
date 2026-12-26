@@ -1756,7 +1756,7 @@ export function ListingCopyModal({
         },
         buildPushPatch: () => ({
           title: nextTitle,
-          description_html: sanitizedHtml,
+          description: sanitizedHtml,
           ...(aspectsObj && Object.keys(aspectsObj).length > 0 ? { aspects: aspectsObj } : {})
         }),
         onOpenPushPreview: (savedItem, patch) => {

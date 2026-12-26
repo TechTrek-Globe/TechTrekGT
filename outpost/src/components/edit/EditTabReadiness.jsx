@@ -4,6 +4,7 @@ import { CompletenessBreakdownCard } from '../comps/CompletenessBreakdownCard';
 
 export function EditTabReadiness({
   completeness,
+  descriptionSync = null,
   loading = false,
   error = '',
   highlightDeductionCodes = [],
@@ -57,6 +58,7 @@ export function EditTabReadiness({
         <>
           <CompletenessBreakdownCard
             completeness={completeness}
+            descriptionSync={descriptionSync}
             onSwitchTab={onSwitchTab}
             onFixDeduction={onFixDeduction}
             highlightDeductionCodes={highlightDeductionCodes}

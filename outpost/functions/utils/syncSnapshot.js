@@ -419,6 +419,43 @@ export function valuesEqualNormalized(field, a, b) {
   return valuesEqual(a, b);
 }
 
+/**
+ * Computes read-only description sync state comparing Outpost attributes.ebay_description
+ * against the last-synced eBay baseline snapshot using normalized snapshot equality.
+ */
+export function computeDescriptionSyncStatus(item = {}, ebaySnapshot = null, baselineMeta = null) {
+  const attrs = safeParseJson(item?.attributes, {});
+  const outpostRaw = attrs.ebay_description != null
+    ? String(attrs.ebay_description)
+    : (item?.ebay_description != null ? String(item.ebay_description) : '');
+  const hasEbayLink = Boolean(String(item?.ebay_listing_id || '').trim());
+  const hasSnapshot = Boolean(
+    ebaySnapshot &&
+    typeof ebaySnapshot === 'object' &&
+    Object.prototype.hasOwnProperty.call(ebaySnapshot, 'description')
+  );
+  const ebayRaw = hasSnapshot && ebaySnapshot.description != null ? String(ebaySnapshot.description) : '';
+  const outpostLen = outpostRaw.length;
+  const ebayLen = ebayRaw.length;
+  const baselineAt = baselineMeta?.last_advanced_at || baselineMeta?.baseline_established_at || null;
+
+  if (!hasEbayLink || !hasSnapshot) {
+    return {
+      status: 'unknown',
+      outpost_length: outpostLen,
+      ebay_length: hasSnapshot ? ebayLen : null,
+      baseline_at: baselineAt
+    };
+  }
+  const inSync = valuesEqualNormalized('description', outpostRaw, ebayRaw);
+  return {
+    status: inSync ? 'in_sync' : 'differs',
+    outpost_length: outpostLen,
+    ebay_length: ebayLen,
+    baseline_at: baselineAt
+  };
+}
+
 /** Computes normalized snapshot values and per-field SHA-256 hashes for one side. */
 export async function buildSideSnapshot(stateObj = {}) {
   const snapshot = {};

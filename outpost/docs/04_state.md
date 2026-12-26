@@ -1177,3 +1177,17 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`2812.37 KiB / gzip: 602.28 KiB`).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`433004b8-4305-4ad4-a799-9b7cb111d9b1`**, superseding `bac1945b-da36-4848-b40e-83027da35802`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`).
+
+## Description Push Drift Fix & Sync Visibility State [ACTION ID: SYNC-017 / UI-019]
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables, `src/worker.js` remains at `150` routes, and `sync-preview` response shape is unchanged.
+- **Root cause resolved (`src/components/ListingCopyModal.jsx`, `functions/utils/syncPreview.js`, `functions/utils/syncModel.js`)**: `ListingCopyModal.jsx` emitted `description_html` instead of `description` in `pushPatch`; `extractPushPatchFromBody()` dropped unknown keys, causing explicit push previews to set `descriptionChanged = false` and bury real diffs under Unchanged Fields. Live D1 read-only trace verified `OP-260727-RPX6` (`item-f9989806-0f74-4871-8c06-5e7ead236e1f`) had its latest reconcile run at `2026-12-26 15:36:47` (`snap_o_desc_len = 9826`, `snap_e_desc_len = 9826`) three minutes before Outpost `attributes.ebay_description` changed to `6,138` chars (`updated_at = 2026-12-26 15:39:47`).
+- **Baseline semantics preserved**: `normalizeDescriptionForSnapshot()` hash semantics (entity decoding and whitespace reflow) were intentionally kept unchanged so existing `ebay_sync_snapshots` hashes are not invalidated (`typeof` and HTML attribute order remain distinct until a planned re-baseline).
+- **Read-only drift visibility**: `computeDescriptionSyncStatus()` in `functions/utils/syncSnapshot.js` compares `attributes.ebay_description` against `ebay_sync_snapshots.ebay_snapshot_json.description` via `valuesEqualNormalized('description', ...)` and returns additive `description_sync` on `GET /api/comps/snapshots` (0 subrequests). Rendered in `EditTabDetails`, `EditTabReadiness` / `CompletenessBreakdownCard` (without altering the `10/10` Description score), and `EditTabFinancials` (`section="listing"`) with a direct `Review push` trigger opening `SyncDiffModal` (`direction="push"`).
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`266 files syntax-checked, 287 files em-dash scanned, 0 errors`).
+  - `npm test`: PASS (`1,354 / 1,354` passing across `271` suites, `0` failures, `0` skipped, `duration_ms 36170.0948`, including 7 new tests in `tests/description-push-drift-fix.test.js`).
+  - `npm run build`: PASS (SSR `4.57s`, client `5.62s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2813.36 KiB` modules).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`fda93cf0-957e-4a94-8a94-0530559b5555`**, superseding `433004b8-4305-4ad4-a799-9b7cb111d9b1`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `POST https://techtrekgt.com/outpost/api/v1/ebay/sync-preview` -> `401`.

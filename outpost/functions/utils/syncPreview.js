@@ -203,8 +203,8 @@ export function extractPushPatchFromBody(body = {}) {
     ? safeBody.patch
     : safeBody;
 
-  const hasBodyDesc = safeBody.description !== undefined || safeBody.ebay_description !== undefined;
-  const hasSourceDesc = patchSource.description !== undefined || patchSource.ebay_description !== undefined;
+  const hasBodyDesc = safeBody.description !== undefined || safeBody.ebay_description !== undefined || safeBody.description_html !== undefined;
+  const hasSourceDesc = patchSource.description !== undefined || patchSource.ebay_description !== undefined || patchSource.description_html !== undefined;
   const hasDescReplace = safeBody.description_replace !== undefined || patchSource.description_replace !== undefined;
   if ((hasBodyDesc || hasSourceDesc) && hasDescReplace) {
     return { ok: false, error: 'Provide either description or description_replace, not both.' };
@@ -225,19 +225,23 @@ export function extractPushPatchFromBody(body = {}) {
     patch.title = t;
   }
 
-  // description / ebay_description
-  if (patchSource.description !== undefined || patchSource.ebay_description !== undefined) {
-    if (patchSource.description !== undefined && patchSource.ebay_description !== undefined) {
-      if (typeof patchSource.description !== 'string' || typeof patchSource.ebay_description !== 'string') {
-        return { ok: false, error: 'description must be a string' };
-      }
-      if (patchSource.description !== patchSource.ebay_description) {
-        return { ok: false, error: 'Conflicting values provided for description and ebay_description.' };
+  // description / ebay_description / description_html
+  if (patchSource.description !== undefined || patchSource.ebay_description !== undefined || patchSource.description_html !== undefined) {
+    const descCandidates = [
+      ['description', patchSource.description],
+      ['ebay_description', patchSource.ebay_description],
+      ['description_html', patchSource.description_html]
+    ].filter(([, val]) => val !== undefined);
+    for (const [, val] of descCandidates) {
+      if (typeof val !== 'string') return { ok: false, error: 'description must be a string' };
+    }
+    const firstDesc = descCandidates[0][1];
+    for (let i = 1; i < descCandidates.length; i++) {
+      if (descCandidates[i][1] !== firstDesc) {
+        return { ok: false, error: `Conflicting values provided for ${descCandidates[0][0]} and ${descCandidates[i][0]}.` };
       }
     }
-    const rawDesc = patchSource.description !== undefined ? patchSource.description : patchSource.ebay_description;
-    if (typeof rawDesc !== 'string') return { ok: false, error: 'description must be a string' };
-    patch.description = rawDesc;
+    patch.description = firstDesc;
   }
 
   // description_replace
@@ -999,11 +1003,8 @@ export async function buildPushPreview({
       });
     }
   }
-  const descriptionChanged = (hasDescription || hasDescriptionReplace) && (
-    isImplicitCompare
-      ? snapshotValuesDiffer('description', nextDescription, liveDescription)
-      : nextDescription !== liveDescription
-  );
+  const descriptionChanged = (hasDescription || hasDescriptionReplace) &&
+    snapshotValuesDiffer('description', nextDescription, liveDescription);
   const inventoryDescriptionSkipped = descriptionChanged && nextDescription.length > INVENTORY_DESCRIPTION_MAX_CHARS;
   const liveWeight = liveInventory?.packageWeightAndSize?.weight;
   const inventoryWeightDropped = Boolean(liveWeight) && !(Number(liveWeight.value) > 0);

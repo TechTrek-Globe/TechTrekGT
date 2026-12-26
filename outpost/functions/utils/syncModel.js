@@ -248,6 +248,7 @@ export const FIELD_LABELS = Object.freeze({
 
 export const SYNC_FIELD_ALIASES = Object.freeze({
   ebay_description: 'description',
+  description_html: 'description',
   ebay_aspects: 'aspects',
   ebay_title: 'title',
   price: 'current_list_price'

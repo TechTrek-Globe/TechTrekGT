@@ -648,6 +648,12 @@ export function EditItemModal({
     setSyncDiffOpen(true);
   };
 
+  const handleOpenPushPreview = useCallback(() => {
+    if (!item?.id || !form.ebay_listing_id || form.status === 'Sold') return;
+    setSyncDiffDirection('push');
+    setSyncDiffOpen(true);
+  }, [item?.id, form.ebay_listing_id, form.status]);
+
   const handlePairEbayListing = async (listingOrId) => {
     let id = '';
     let price = null;
@@ -1137,6 +1143,8 @@ export function EditItemModal({
               onBackToReadiness={handleBackToReadiness}
               onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
               onCompletenessRefresh={loadSnapshotData}
+              descriptionSync={snapshotData?.description_sync || null}
+              onReviewPush={form.ebay_listing_id && form.status !== 'Sold' ? handleOpenPushPreview : undefined}
               trackShippingPackage={trackShippingPackage}
               trackStorageLocation={trackStorageLocation}
               isVineLocked={isVineLocked}
@@ -1221,6 +1229,7 @@ export function EditItemModal({
           {activeTab === 'readiness' && (
             <EditTabReadiness
               completeness={snapshotData?.completeness || null}
+              descriptionSync={snapshotData?.description_sync || null}
               loading={snapshotLoading}
               error={snapshotError}
               highlightDeductionCodes={highlightDeductionCodes}
@@ -1263,6 +1272,8 @@ export function EditItemModal({
                 } catch (_) {}
               }}
               onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
+              descriptionSync={snapshotData?.description_sync || null}
+              onReviewPush={form.ebay_listing_id && form.status !== 'Sold' ? handleOpenPushPreview : undefined}
               activeFixGuide={activeFixGuide}
               onDismissFixGuide={handleDismissFixGuide}
               onBackToReadiness={handleBackToReadiness}
@@ -1352,6 +1363,7 @@ export function EditItemModal({
             setInitialForm(refreshed);
             onUpdated?.(item.id, res.item, { fromEbaySync: true });
           }
+          void loadSnapshotData();
           setSuccess(res?.message || 'Applied diff successfully.');
         }}
       />

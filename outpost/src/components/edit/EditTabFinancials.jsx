@@ -52,6 +52,8 @@ export function EditTabFinancials({
   handlePairEbayListing,
   onBundleUpdated,
   onOpenCopyModal,
+  descriptionSync = null,
+  onReviewPush = null,
   activeFixGuide = null,
   onDismissFixGuide,
   onBackToReadiness,
@@ -718,6 +720,34 @@ export function EditTabFinancials({
                   >
                     <ExternalLink className="w-3 h-3" /> View live listing on eBay.com ↗
                   </a>
+                  <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
+                    <span className="text-slate-300">
+                      Description:{' '}
+                      <strong className={
+                        descriptionSync?.status === 'differs'
+                          ? 'text-amber-300'
+                          : descriptionSync?.status === 'in_sync'
+                            ? 'text-emerald-300'
+                            : 'text-slate-400'
+                      }>
+                        {descriptionSync?.status === 'differs'
+                          ? 'Differs from eBay'
+                          : descriptionSync?.status === 'in_sync'
+                            ? 'In sync'
+                            : 'Not yet compared'}
+                      </strong>
+                    </span>
+                    {onReviewPush && (
+                      <button
+                        type="button"
+                        onClick={onReviewPush}
+                        className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-bold text-amber-200 hover:text-white bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 transition-colors cursor-pointer"
+                      >
+                        <ArrowUpRight className="w-3 h-3" />
+                        <span>Review push</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
 

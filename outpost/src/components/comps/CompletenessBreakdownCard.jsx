@@ -10,6 +10,7 @@ const GRADE_STYLES = {
 
 export function CompletenessBreakdownCard({
   completeness,
+  descriptionSync = null,
   onSwitchTab,
   onFixDeduction,
   highlightDeductionCodes = [],
@@ -66,15 +67,25 @@ export function CompletenessBreakdownCard({
           const barCls = pct === 100 ? 'bg-emerald-400' : pct >= 60 ? 'bg-amber-400' : 'bg-red-400';
           return (
             <div key={cat.key} className="p-2 rounded-lg bg-slate-950/60 border border-slate-800 space-y-1">
-              <div className="flex items-center justify-between text-[11px]">
-                <span className="text-slate-300 font-medium">
-                  {cat.label}
-                  {cat.not_applicable ? <span className="text-slate-500 ml-1">(N/A)</span> : null}
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-slate-300 font-medium flex flex-wrap items-center gap-1.5 min-w-0">
+                  <span>{cat.label}</span>
+                  {cat.not_applicable ? <span className="text-slate-500">(N/A)</span> : null}
                   {cat.meta?.auth_mode === 'non_numbered_coa' ? (
-                    <span className="text-cyan-400/90 ml-1 text-[10px]">(Paper COA)</span>
+                    <span className="text-cyan-400/90 text-[10px]">(Paper COA)</span>
+                  ) : null}
+                  {cat.key === 'description' && descriptionSync?.status === 'differs' ? (
+                    <span className="px-1.5 py-0 rounded bg-amber-500/15 text-amber-200 border border-amber-500/35 text-[9.5px] font-semibold">
+                      Differs from eBay
+                    </span>
+                  ) : null}
+                  {cat.key === 'description' && descriptionSync?.status === 'in_sync' ? (
+                    <span className="px-1.5 py-0 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[9.5px] font-semibold">
+                      In sync
+                    </span>
                   ) : null}
                 </span>
-                <span className="font-mono font-semibold text-slate-200">{cat.earned}/{cat.max}</span>
+                <span className="font-mono font-semibold text-slate-200 shrink-0">{cat.earned}/{cat.max}</span>
               </div>
               <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
                 <div className={`h-full rounded-full ${barCls}`} style={{ width: `${pct}%` }} />

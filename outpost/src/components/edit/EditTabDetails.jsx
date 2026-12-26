@@ -122,6 +122,8 @@ export function EditTabDetails({
   onBackToReadiness,
   onOpenCopyModal,
   onCompletenessRefresh,
+  descriptionSync = null,
+  onReviewPush = null,
   trackShippingPackage = true,
   trackStorageLocation = true,
   isVineLocked = false,
@@ -1270,21 +1272,44 @@ export function EditTabDetails({
         </div>
 
         <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-950/60 border border-slate-800/80 text-[11px]">
-          <span className="text-slate-300">
-            Buyer-facing eBay description:{' '}
-            <strong className={hasEbayDescription ? 'text-emerald-300' : 'text-amber-300'}>
-              {hasEbayDescription ? 'Populated' : 'Empty'}
-            </strong>
-          </span>
-          {onOpenCopyModal && (
-            <button
-              type="button"
-              onClick={onOpenCopyModal}
-              className="text-[10.5px] font-bold text-amber-300 hover:text-amber-200 cursor-pointer"
-            >
-              Edit in Listing Builder
-            </button>
-          )}
+          <div className="flex flex-wrap items-center gap-2 text-slate-300">
+            <span>
+              Buyer-facing eBay description:{' '}
+              <strong className={hasEbayDescription ? 'text-emerald-300' : 'text-amber-300'}>
+                {hasEbayDescription ? 'Populated' : 'Empty'}
+              </strong>
+            </span>
+            {descriptionSync?.status === 'differs' && (
+              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-200 border border-amber-500/35 text-[10px] font-semibold">
+                Differs from eBay
+              </span>
+            )}
+            {descriptionSync?.status === 'in_sync' && (
+              <span className="px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold">
+                In sync
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2.5">
+            {descriptionSync?.status === 'differs' && onReviewPush && (
+              <button
+                type="button"
+                onClick={onReviewPush}
+                className="text-[10.5px] font-bold text-cyan-300 hover:text-cyan-200 cursor-pointer"
+              >
+                Review push
+              </button>
+            )}
+            {onOpenCopyModal && (
+              <button
+                type="button"
+                onClick={onOpenCopyModal}
+                className="text-[10.5px] font-bold text-amber-300 hover:text-amber-200 cursor-pointer"
+              >
+                Edit in Listing Builder
+              </button>
+            )}
+          </div>
         </div>
 
         <div className={`grid grid-cols-1 sm:grid-cols-2 ${showFrameDims ? 'lg:grid-cols-4' : 'lg:grid-cols-3'} gap-3`}>

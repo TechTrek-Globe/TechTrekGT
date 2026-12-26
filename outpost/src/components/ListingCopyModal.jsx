@@ -78,6 +78,13 @@ import { SyncDiffModal } from './sync/SyncDiffModal';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { getEbayPublishAction } from '../../functions/utils/syncModel.js';
 
+export const LISTING_WORKSPACE_NAME = 'Listing Workspace';
+export const INITIAL_WORKSPACE_STATE = Object.freeze({
+  showEditor: true,
+  platform: 'ebay',
+  format: 'html_preview'
+});
+
 export function isSaveAndPushEligible(item, hasPushHandler = true) {
   if (!item || !hasPushHandler) return false;
   const status = String(item.status || '').trim().toLowerCase();
@@ -149,16 +156,17 @@ const DRAFT_PRESERVE_KEYS = [
 export function ListingCopyModal({
   isOpen,
   onClose,
+  onBackToItemDetails,
   item,
   onListingCreated,
   onItemUpdated,
   launchedFromEdit = false,
   hasUnsavedDraft = false
 }) {
-  const [platform, setPlatform] = useState('ebay');
-  const [format, setFormat] = useState('html_preview'); // 'text' | 'html_preview' | 'html_code'
+  const [platform, setPlatform] = useState(INITIAL_WORKSPACE_STATE.platform);
+  const [format, setFormat] = useState(INITIAL_WORKSPACE_STATE.format); // 'text' | 'html_preview' | 'html_code'
   const [copiedField, setCopiedField] = useState('');
-  const [showEditor, setShowEditor] = useState(true);
+  const [showEditor, setShowEditor] = useState(INITIAL_WORKSPACE_STATE.showEditor);
   const [showAmazonAssist, setShowAmazonAssist] = useState(false);
 
   // Persistence State
@@ -400,6 +408,9 @@ export function ListingCopyModal({
     const isNewSession = !lastSessionRef.current.isOpen || lastSessionRef.current.itemId !== item.id;
     lastSessionRef.current = { itemId: item.id, isOpen: Boolean(isOpen) };
     if (isNewSession) {
+      setShowEditor(INITIAL_WORKSPACE_STATE.showEditor);
+      setPlatform(INITIAL_WORKSPACE_STATE.platform);
+      setFormat(INITIAL_WORKSPACE_STATE.format);
       setAiPlatformPayloads({});
       setGeneratingPlatformAi(false);
       setPlatformAiMsg(null);
@@ -1848,27 +1859,22 @@ export function ListingCopyModal({
             </div>
             <div className="flex-1 min-w-0">
               <h2 className="text-sm font-black text-slate-100 flex items-center gap-2 min-w-0">
-                <span className="min-w-0 break-words line-clamp-2 sm:block sm:truncate">Multi-Channel Listing Creator</span>
-                <span className="hidden sm:inline px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20 shrink-0">
-                  Enhanced
-                </span>
+                <span className="min-w-0 break-words line-clamp-2 sm:block sm:truncate">{LISTING_WORKSPACE_NAME}</span>
               </h2>
               <p className="text-[11px] text-slate-400 truncate sm:max-w-md">{title || item.item_name}</p>
             </div>
           </div>
           <div className="flex items-center gap-1.5 sm:gap-2 flex-shrink-0">
-            {launchedFromEdit && (
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border cursor-pointer bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white"
-                title="Return to Item Details modal on your active tab"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">Back to Item Details</span>
-                <span className="md:hidden">Back</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={onBackToItemDetails || onClose}
+              className="px-2.5 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border cursor-pointer bg-slate-800 text-slate-200 border-slate-700 hover:bg-slate-700 hover:text-white"
+              title="Return to Item Details"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Back to Item Details</span>
+              <span className="md:hidden">Back</span>
+            </button>
             <button
               type="button"
               onClick={handleSaveItem}
@@ -2622,16 +2628,14 @@ export function ListingCopyModal({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {launchedFromEdit && (
-              <button
-                type="button"
-                onClick={onClose}
-                className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors cursor-pointer flex items-center gap-1.5"
-              >
-                <ArrowLeft className="w-3.5 h-3.5" />
-                <span>Back to Item Details</span>
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={onBackToItemDetails || onClose}
+              className="px-3.5 py-1.5 rounded-xl text-xs font-bold text-slate-200 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 transition-colors cursor-pointer flex items-center gap-1.5"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" />
+              <span>Back to Item Details</span>
+            </button>
             <button
               type="button"
               onClick={handleSaveItem}

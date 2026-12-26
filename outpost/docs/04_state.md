@@ -1204,3 +1204,16 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`2817.17 KiB / gzip: 603.34 KiB`).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`2599f42a-a4d3-41d7-a459-717e844682ed`**, superseding `fda93cf0-957e-4a94-8a94-0530559b5555`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `POST https://techtrekgt.com/outpost/api/v1/ebay/sync-preview` -> `401`.
+
+## Listing Workspace Tranche 1 Entry & Labeling State [ACTION ID: UI-021]
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes. Push/pull/reconcile staging semantics unchanged.
+- **Deterministic modal entry state (`src/components/ListingCopyModal.jsx`)**: Exported `LISTING_WORKSPACE_NAME = 'Listing Workspace'` and `INITIAL_WORKSPACE_STATE = Object.freeze({ showEditor: true, platform: 'ebay', format: 'html_preview' })`. `useEffect([item, isOpen])` resets `showEditor`, `platform`, and `format` on every `isNewSession` open so row icon, PricingCard, Details/Listing buttons, and EditItemModal footer open identically.
+- **Unconditional Back navigation (`src/components/InventoryHubView.jsx`, `src/components/ListingCopyModal.jsx`)**: Both header and footer `Back to Item Details` buttons render unconditionally and invoke `onBackToItemDetails || onClose`. `InventoryHubView.jsx` returns to the active `EditItemModal` tab when launched from Item Details, or opens `EditItemModal` on `details` when launched from Inventory or PricingCard.
+- **Footer CTA alignment (`src/components/edit/EditModalFooter.jsx`)**: Removed unused `getEbayPublishAction` import; footer launcher now renders `Open Listing Workspace` (mobile `Workspace`) and is hidden on `Sold` items.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`268 files syntax-checked, 287 files em-dash scanned, 0 errors`).
+  - `npm test`: PASS (`1,362 / 1,362` passing across `273` suites, `0` failures, `0` skipped, `duration_ms 21574.8683`).
+  - `npm run build`: PASS (SSR `3.92s`, client `5.08s`; deploy build SSR `4.46s`, client `6.18s`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`e142e463-acf8-41da-a17d-06cfa004d63d`**, superseding `2599f42a-a4d3-41d7-a459-717e844682ed`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.

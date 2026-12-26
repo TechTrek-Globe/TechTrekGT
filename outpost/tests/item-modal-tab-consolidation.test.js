@@ -213,8 +213,9 @@ describe('Item Edit Modal SSR smoke matrix and em-dash guard', () => {
       assert.ok(availHtml.includes('Listing'));
       assert.ok(availHtml.includes('Activity'));
       assert.equal((availHtml.match(/role="tab"/g) || []).length, 5);
-      // Single Push/Publish CTA in footer only
-      assert.equal((availHtml.match(/Open Multi-Channel Listing Creator/g) || []).length, 1);
+      // Single footer CTA labeled Open Listing Workspace (never Push to eBay)
+      assert.equal((availHtml.match(/title="Open Listing Workspace"/g) || []).length, 1);
+      assert.equal(availHtml.includes('Push to eBay'), false);
 
       // Sold item: Sale label, zero Push CTA
       const soldHtml = renderToString(React.createElement(EditItemModal, {
@@ -225,7 +226,7 @@ describe('Item Edit Modal SSR smoke matrix and em-dash guard', () => {
         initialTab: 'financial'
       }));
       assert.ok(soldHtml.includes('Sale'));
-      assert.equal(soldHtml.includes('Open Multi-Channel Listing Creator'), false);
+      assert.equal(soldHtml.includes('Open Listing Workspace'), false);
 
       // Vine item: 6 tabs
       const vineNavHtml = renderToString(React.createElement(EditTabNav, {
@@ -886,7 +887,8 @@ describe('Attention Open deep-link hydration and FROM ATTENTION highlight matchi
       assert.ok(modalText.includes(fmtCurrency(expectedPricing.landedCost)), 'Expected Inventory-matching COGS');
       assert.ok(modalText.includes(fmtCurrency(expectedPricing.breakEvenFloor)), 'Expected Inventory-matching Floor');
       assert.ok(modalText.includes(fmtCurrency(expectedPricing.breakdown.netProfit)), 'Expected Inventory-matching Net');
-      assert.ok(modalText.includes('Push to eBay'), 'Expected Push to eBay footer CTA');
+      assert.ok(modalText.includes('Open Listing Workspace'), 'Expected Open Listing Workspace footer CTA');
+      assert.equal(modalText.includes('Push to eBay'), false, 'Footer must not label workspace launcher as Push to eBay');
       assert.equal(modalText.includes('Publish to eBay'), false, 'Must not show Publish to eBay on linked Listed item');
       assert.equal(modalText.includes('Ready 5/6'), false, 'Must not show stale Ready 5/6 pill');
 
@@ -901,7 +903,8 @@ describe('Attention Open deep-link hydration and FROM ATTENTION highlight matchi
         onOpenCopyModal: () => {},
         onUpdated: () => {}
       }));
-      assert.ok(stubHtml.includes('Publish to eBay'), 'Sanity check: stub lacks listing_id');
+      assert.ok(stubHtml.includes('Open Listing Workspace'), 'Stub renders Open Listing Workspace footer CTA');
+      assert.equal(stubHtml.includes('Publish to eBay'), false, 'Stub must not label workspace launcher as Publish to eBay');
 
       // Simulate React 19 stateful hook transition stub -> hydrated (running effects)
       const internals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;

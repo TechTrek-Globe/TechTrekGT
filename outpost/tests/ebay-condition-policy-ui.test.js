@@ -667,8 +667,8 @@ describe('Category condition policy frontend wiring (source-level)', () => {
 
     // Option A: sole publish/creator CTA lives in EditModalFooter, not inline in EditTabFinancials.
     assert.equal(editFin.includes('createEbayListingApi'), false);
-    assert.ok(editFooter.includes('getEbayPublishAction'));
-    assert.ok(editFooter.includes('Open Multi-Channel Listing Creator'));
+    assert.ok(editFooter.includes('Open Listing Workspace'));
+    assert.equal(editFooter.includes('Push to eBay'), false);
 
     // Category switch handler only sets id + path.
     const switchMatch = modal.match(/const handleChangeCategory = \(categoryId, categoryPath = ''\) => \{([\s\S]*?)\n  \};/);

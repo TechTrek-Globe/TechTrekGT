@@ -1,6 +1,5 @@
 import React from 'react';
 import { Save, Loader2, CheckCircle2, AlertCircle, Sparkles } from 'lucide-react';
-import { getEbayPublishAction } from '../../../functions/utils/syncModel.js';
 
 export function EditModalFooter({
   form,
@@ -14,8 +13,7 @@ export function EditModalFooter({
   onOpenCopyModal
 }) {
   const isSold = form?.status === 'Sold' || item?.status === 'Sold';
-  const publishAction = getEbayPublishAction({ ...item, ...form });
-  const showPushCta = !isSold && Boolean(onOpenCopyModal);
+  const showWorkspaceCta = !isSold && Boolean(onOpenCopyModal);
 
   return (
     <div className="border-t border-slate-800 bg-slate-950/95 backdrop-blur-md px-3 py-2.5 sm:px-6 sm:py-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
@@ -30,16 +28,16 @@ export function EditModalFooter({
           Cancel
         </button>
 
-        {showPushCta && (
+        {showWorkspaceCta && (
           <button
             type="button"
             onClick={onOpenCopyModal}
             className="inline-flex items-center gap-1.5 px-3 sm:px-4 min-h-[36px] py-1.5 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 border border-amber-400/60 rounded-xl shadow-md shadow-amber-500/20 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
-            title={`Open Multi-Channel Listing Creator (${publishAction.label})`}
+            title="Open Listing Workspace"
           >
             <Sparkles className="w-3.5 h-3.5 flex-shrink-0" />
-            <span className="hidden sm:inline">{publishAction.label}</span>
-            <span className="sm:hidden">{publishAction.shortLabel}</span>
+            <span className="hidden sm:inline">Open Listing Workspace</span>
+            <span className="sm:hidden">Workspace</span>
           </button>
         )}
       </div>

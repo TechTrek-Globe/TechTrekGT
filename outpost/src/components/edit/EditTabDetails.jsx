@@ -1071,7 +1071,7 @@ export function EditTabDetails({
                     onClick={onOpenCopyModal}
                     className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 inline-flex items-center gap-1 cursor-pointer"
                   >
-                    <span>Open Listing Builder</span>
+                    <span>Open Listing Workspace</span>
                   </button>
                 ) : null
               }
@@ -1111,7 +1111,7 @@ export function EditTabDetails({
                     onClick={onOpenCopyModal}
                     className="px-2.5 py-1 rounded-lg text-[10.5px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
                   >
-                    Open Listing Builder
+                    Open Listing Workspace
                   </button>
                 )}
               </div>
@@ -1306,7 +1306,7 @@ export function EditTabDetails({
                 onClick={onOpenCopyModal}
                 className="text-[10.5px] font-bold text-amber-300 hover:text-amber-200 cursor-pointer"
               >
-                Edit in Listing Builder
+                Open Listing Workspace
               </button>
             )}
           </div>
@@ -1328,7 +1328,7 @@ export function EditTabDetails({
                   onClick={onOpenCopyModal}
                   className="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
                 >
-                  Open Listing Builder
+                  Open Listing Workspace
                 </button>
               ) : null}
             />

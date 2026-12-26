@@ -43,7 +43,7 @@ export function ListingCopySpecsCard({
             onClick={onOpenCopyModal}
             className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-400/40 cursor-pointer"
           >
-            Open Listing Builder
+            Open Listing Workspace
           </button>
         ) : null}
       />

@@ -692,6 +692,20 @@ export function InventoryHubView({ onNavigate }) {
           setCopyModalFromEdit(false);
           setCopyModalHasDraft(false);
         }}
+        onBackToItemDetails={() => {
+          const targetItem = copyModalItem;
+          const wasFromEdit = copyModalFromEdit || (editModalItem?.id && targetItem?.id && editModalItem.id === targetItem.id);
+          setCopyModalItem(null);
+          setCopyModalFromEdit(false);
+          setCopyModalHasDraft(false);
+          if (!wasFromEdit && targetItem) {
+            deepLinkReqIdRef.current += 1;
+            setEditModalTab('details');
+            setEditModalFixGuide(null);
+            setEditModalHighlightCodes([]);
+            setEditModalItem(targetItem);
+          }
+        }}
         onListingCreated={(createdItem) => {
           fetchItems();
           if (createdItem?.id) {

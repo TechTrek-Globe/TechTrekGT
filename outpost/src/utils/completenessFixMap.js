@@ -47,7 +47,7 @@ export const DEDUCTION_FIX_MAP = Object.freeze({
     tab: 'details',
     anchorId: 'fix-anchor-ebay-specifics',
     title: 'Assign eBay Category ID',
-    instructions: 'Assign an eBay leaf category ID in Listing Builder so required item specifics can be validated.',
+    instructions: 'Assign an eBay leaf category ID in Listing Workspace so required item specifics can be validated.',
     actionType: 'open_listing_builder'
   },
   required_aspects_unknown: {
@@ -61,7 +61,7 @@ export const DEDUCTION_FIX_MAP = Object.freeze({
     tab: 'details',
     anchorId: 'fix-anchor-ebay-specifics',
     title: 'Fill Required Item Specifics',
-    instructions: 'Fill all missing required eBay item specifics using Listing Builder.',
+    instructions: 'Fill all missing required eBay item specifics using Listing Workspace.',
     actionType: 'open_listing_builder'
   },
   few_aspects_filled: {
@@ -82,7 +82,7 @@ export const DEDUCTION_FIX_MAP = Object.freeze({
     tab: 'details',
     anchorId: 'fix-anchor-condition',
     title: 'Fill Condition Descriptors',
-    instructions: 'Fill required eBay condition descriptor(s) in Listing Builder.',
+    instructions: 'Fill required eBay condition descriptor(s) in Listing Workspace.',
     actionType: 'open_listing_builder'
   },
   missing_photos: {

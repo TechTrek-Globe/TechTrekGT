@@ -237,11 +237,11 @@ export function InventoryGridRow({
             <button
               type="button"
               onClick={() => onOpenCopyModal && onOpenCopyModal(item)}
-              aria-label={`Manage listing copy for ${item.item_name || 'item'}`}
+              aria-label={`Open Listing Workspace for ${item.item_name || 'item'}`}
               title={
                 item.fb_channel_status
-                  ? `Facebook: ${item.fb_channel_status.replace(/_/g, ' ')} (click to manage listing copy)`
-                  : 'Generate listing copy'
+                  ? `Facebook: ${item.fb_channel_status.replace(/_/g, ' ')} (click to open Listing Workspace)`
+                  : 'Open Listing Workspace'
               }
               className={`w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center transition-all relative ${
                 item.fb_channel_status === 'needs_delist'

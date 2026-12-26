@@ -85,6 +85,23 @@ export const INITIAL_WORKSPACE_STATE = Object.freeze({
   format: 'html_preview'
 });
 
+export function resolveListingWorkspaceSession(lastSession, isOpen, item) {
+  if (!isOpen || !item) {
+    return {
+      isNewSession: false,
+      shouldInitialize: false,
+      nextSession: { itemId: null, isOpen: false }
+    };
+  }
+  const itemId = item.id ?? null;
+  const isNewSession = !lastSession?.isOpen || lastSession?.itemId !== itemId;
+  return {
+    isNewSession,
+    shouldInitialize: true,
+    nextSession: { itemId, isOpen: true }
+  };
+}
+
 export function isSaveAndPushEligible(item, hasPushHandler = true) {
   if (!item || !hasPushHandler) return false;
   const status = String(item.status || '').trim().toLowerCase();
@@ -280,7 +297,9 @@ export function ListingCopyModal({
 
   // Initialize fields when item changes or modal opens
   useEffect(() => {
-    if (!item) return;
+    const session = resolveListingWorkspaceSession(lastSessionRef.current, isOpen, item);
+    lastSessionRef.current = session.nextSession;
+    if (!session.shouldInitialize) return;
     let parsedAttrs = {};
     if (item.attributes) {
       try {
@@ -405,8 +424,7 @@ export function ListingCopyModal({
     }
     setAspectValues(hydratedAspectValues);
     aspectTouchedRef.current = new Set();
-    const isNewSession = !lastSessionRef.current.isOpen || lastSessionRef.current.itemId !== item.id;
-    lastSessionRef.current = { itemId: item.id, isOpen: Boolean(isOpen) };
+    const { isNewSession } = session;
     if (isNewSession) {
       setShowEditor(INITIAL_WORKSPACE_STATE.showEditor);
       setPlatform(INITIAL_WORKSPACE_STATE.platform);

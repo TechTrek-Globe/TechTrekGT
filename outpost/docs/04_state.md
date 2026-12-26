@@ -1217,3 +1217,14 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run build`: PASS (SSR `3.92s`, client `5.08s`; deploy build SSR `4.46s`, client `6.18s`).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`e142e463-acf8-41da-a17d-06cfa004d63d`**, superseding `2599f42a-a4d3-41d7-a459-717e844682ed`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.
+
+## Listing Workspace Session Reset Fix [ACTION ID: UI-021b]
+
+- **Root cause (`src/components/ListingCopyModal.jsx`)**: `ListingCopyModal` remains mounted when closed (`if (!isOpen || !item) return null;`), and `useEffect([item, isOpen])` returned early on `if (!item) return;` before clearing `lastSessionRef.current`. Reopening the same `item.id` saw `{ itemId, isOpen: true }` and skipped `isNewSession` resets.
+- **Fix**: Exported `resolveListingWorkspaceSession(lastSession, isOpen, item)` and updated `lastSessionRef.current = session.nextSession` before checking `if (!session.shouldInitialize) return;`. Closing via `item = null` or `isOpen = false` clears `lastSessionRef` so every reopen starts at `INITIAL_WORKSPACE_STATE` (`showEditor: true, platform: 'ebay', format: 'html_preview'`), while same-id updates while open preserve active view state.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`268 files syntax-checked, 287 files em-dash scanned, 0 errors`).
+  - `npm test`: PASS (`1,363 / 1,363` passing across `273` suites, `0` failures, `0` skipped, `duration_ms 21065.031`).
+  - `npm run build`: PASS (SSR `4.28s`, client `4.93s`; deploy build SSR `4.33s`, client `5.66s`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`df40ca71-1a96-47e9-8728-4ec257cd9aa1`**, superseding `e142e463-acf8-41da-a17d-06cfa004d63d`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.

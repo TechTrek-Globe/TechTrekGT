@@ -61,6 +61,9 @@ export function WorkspaceAiPanel({
   const ignoredFields = hasProposal && Array.isArray(pendingProposal.ignored_out_of_scope_fields)
     ? pendingProposal.ignored_out_of_scope_fields
     : [];
+  const clampedFields = hasProposal && Array.isArray(pendingProposal.clamped_fields)
+    ? pendingProposal.clamped_fields
+    : [];
 
   const orderedChannels = [
     activePlatform,
@@ -210,6 +213,19 @@ export function WorkspaceAiPanel({
             <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-sky-400" />
             <span>
               {`Scope guard ignored out-of-scope AI field(s): ${ignoredFields.join(', ')}.`}
+            </span>
+          </div>
+        )}
+
+        {/* eBay Field Limit Clamped Notice */}
+        {clampedFields.length > 0 && (
+          <div
+            className="p-2 rounded-lg bg-amber-950/50 border border-amber-500/40 text-amber-200 text-[11px] flex items-start gap-2"
+            data-testid="workspace-ai-clamped-notice"
+          >
+            <AlertCircle className="w-3.5 h-3.5 shrink-0 text-amber-400 mt-0.5" />
+            <span>
+              {`Clamped ${clampedFields.length} field(s) to fit eBay character limits: ${clampedFields.map(cf => `${cf.field} (${cf.original_length} -> ${cf.clamped_length}, max ${cf.limit})`).join(', ')}.`}
             </span>
           </div>
         )}

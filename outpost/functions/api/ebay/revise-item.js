@@ -23,6 +23,7 @@ import {
   buildPushPreview,
   executePushWrite
 } from '../../utils/syncPreview.js';
+import { EBAY_FIELD_LIMITS } from '../../../src/utils/ebayFieldLimits.js';
 
 /**
  * POST /api/ebay/revise-item
@@ -66,17 +67,17 @@ export async function onRequestPost(context) {
     if (hasTitle) {
       if (body.title !== undefined && body.ebay_title !== undefined) {
         if (typeof body.title !== 'string' || typeof body.ebay_title !== 'string') {
-          return err('title must be 1-80 characters', 400);
+          return err(`title must be 1-${EBAY_FIELD_LIMITS.title} characters`, 400);
         }
         if (body.title.trim() !== body.ebay_title.trim()) {
           return err('Conflicting values provided for title and ebay_title.', 400);
         }
       }
       const rawTitle = body.title !== undefined ? body.title : body.ebay_title;
-      if (typeof rawTitle !== 'string') return err('title must be 1-80 characters', 400);
+      if (typeof rawTitle !== 'string') return err(`title must be 1-${EBAY_FIELD_LIMITS.title} characters`, 400);
       requestedTitle = rawTitle.trim();
-      if (requestedTitle.length < 1 || requestedTitle.length > 80) {
-        return err('title must be 1-80 characters', 400);
+      if (requestedTitle.length < 1 || requestedTitle.length > EBAY_FIELD_LIMITS.title) {
+        return err(`title must be 1-${EBAY_FIELD_LIMITS.title} characters`, 400);
       }
     }
 

@@ -7,6 +7,12 @@
 import { getCertVerificationUrl } from './certLookup.js';
 import { generateEbayListingHtml, wrapEbayFullTemplate, stripInternalTrackingNotes, escapeHtml, sanitizeListingHtml, cleanBrandValue } from './ebayTemplate.js';
 import { resolveDefaultItemCondition } from './itemCategories.js';
+import {
+  EBAY_FIELD_LIMITS,
+  buildEbayFieldLimitsPromptBlock,
+  clampEbayFieldValue,
+  clampEbayAspects
+} from './ebayFieldLimits.js';
 
 export const SUPPORTED_PLATFORMS = Object.freeze([
   'ebay',
@@ -262,11 +268,11 @@ export const PLATFORM_RULES_REGISTRY = Object.freeze({
     name: 'eBay',
     shortLabel: 'eBay',
     tagline: 'SEO & Clean HTML',
-    titleMaxUtf16: 80,
+    titleMaxUtf16: EBAY_FIELD_LIMITS.title,
     titleTargetMin: 68,
-    titleTargetMax: 80,
+    titleTargetMax: EBAY_FIELD_LIMITS.title,
     descriptionFormat: 'html',
-    descriptionMaxChars: null,
+    descriptionMaxChars: EBAY_FIELD_LIMITS.offerListingDescription,
     supportsRelistTitle: false,
     supportsHashtags: false,
     supportsProductTags: false,
@@ -2032,10 +2038,11 @@ export function buildPlatformSystemPrompt(platform) {
 
   return [
     'You are an expert eBay Listing Optimization Agent for TechTrek Outpost covering all item types (sports memorabilia, music/entertainment collectibles, electronics, tools, vintage glass, apparel, and general merchandise).',
-    'Title budget: <= 80 eBay UTF-16 chars (target 68-80). Enforce exact slot order: [1. Signer] [2. Signed] [3. Team/Band] [4. Base Item Type] [5. Wearable Size] [6. Verbatim Inscription in quotes or Milestone] [7. Authenticator + COA] [8. Single Emoji]. NEVER use both Signed and Autographed, never write the filler word Inscribed, and never append redundant sport nouns (Basketball, Football, Baseball).',
+    buildEbayFieldLimitsPromptBlock(),
+    `Title budget: <= ${EBAY_FIELD_LIMITS.title} eBay UTF-16 chars (target 68-${EBAY_FIELD_LIMITS.title}). Enforce exact slot order: [1. Signer] [2. Signed] [3. Team/Band] [4. Base Item Type] [5. Wearable Size] [6. Verbatim Inscription in quotes or Milestone] [7. Authenticator + COA] [8. Single Emoji]. NEVER use both Signed and Autographed, never write the filler word Inscribed, and never append redundant sport nouns (Basketball, Football, Baseball).`,
     'Zero marketing clickbait (LOOK, WOW, RARE, HTF, MUST SEE, MINT, NICE, INVEST, NR), zero unauthorized ALL-CAPS, zero brand-spoofing on custom jerseys or unbranded display guitars. NEVER claim "official [Team] jersey" or "authentic jersey" on custom jerseys unless explicitly marked as an official licensed retail/on-field brand.',
     'Category routing: Sports Mem, Cards & Fan Shop > Autographs-Original or Entertainment Memorabilia > Autographs-Original for signed memorabilia; accurate eBay category for non-signed electronics, tools, glass, apparel, and general goods. Reject banned COA issuers.',
-    'Description HTML: clean semantic HTML (<p>, <ul>, <li>, <strong>) for Block 2 Item Details & Specifications using white background (#ffffff) and dark text (#111111). NEVER include <span property="description">, dark #111111 wrappers, or duplicate Authentication blocks (Block 1 and Block 3 are rendered automatically by the template). NEVER include heading tags like <h3>Item Details & Specifications</h3> in description_html. If including a lead paragraph, use format-neutral phrasing: "This listing features a custom..." (NEVER use "auction" or "an custom"). NEVER include custom jersey disclosures in Block 2 (Block 4 renders the collector disclosure automatically).',
+    'Description HTML: clean semantic HTML (<p>, <ul>, <li>, <strong>) for Block 2 Item Details & Specifications using white background (#ffffff) and dark text (#111111). NEVER include <span property="description">, dark #111111 wrappers, or duplicate Authentication blocks (Block 1 and Block 3 are rendered automatically by the template). NEVER include heading tags like <h3>Item Details & Specifications</h3> in description_html. NEVER repeat the Block 1 item overview paragraph inside Block 2 HTML or Condition highlights. If including a lead paragraph, use format-neutral phrasing: "This listing features a custom..." (NEVER use "auction" or "an custom"). NEVER include custom jersey disclosures in Block 2 (Block 4 renders the collector disclosure automatically).',
     baseHeader,
     'Respond ONLY with a valid JSON object matching keys: title, ebay_char_count, category_path, item_specifics, description_html, recommended_photo_order, validation_passed.'
   ].join('\n\n');

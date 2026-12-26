@@ -1150,6 +1150,21 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`d0d96e88-7c7c-4cf6-94d6-e3e9a20675c0`**, superseding `8b9f85ae-6f1c-4b5b-9fef-0b358253b9e8`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`).
 
+## Canonical eBay Field Limits, Description Push Fix & Paragraph Deduplication State [ACTION ID: SYNC-021 / AI-003]
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables, `src/worker.js` remains at `150` routes, and `package.json` is unchanged.
+- **Canonical registry (`src/utils/ebayFieldLimits.js`)**: Pure ESM `EBAY_FIELD_LIMITS` (`title: 80`, `subtitle: 55`, `sku: 50`, `conditionDescription: 1000`, `aspectName: 40`, `aspectValue: 65`, `inventoryDescription: 4000`, `offerListingDescription: 500000`) imported by `platformListingRules.js`, `aiScopes.js`, `generate-ebay-details.js`, `syncPreview.js`, `revise-item.js`, and `ListingDetailsForm.jsx`.
+- **AI clamping & UI state**: `aiPendingProposal` in `ListingCopyModal.jsx` stores `clamped_fields`; `WorkspaceAiPanel.jsx` renders an amber notice banner (`workspace-ai-clamped-notice`) when any AI field was clamped to eBay limits.
+- **Description push & D1 persistence**: `ListingCopyModal.jsx` tracks `latestEbayHtmlRef` so plain "Save Item" persists sanitized `attributes.ebay_description`, and `handlePublishToEbay()` emits canonical `description` + `condition_description`. `executePushWrite()` strips placeholder Brand consistently, compares via `snapshotValuesDiffer`, guards missing offer / `> 500,000`-char offer HTML, omits `product.description` when `> 4,000` chars while writing full HTML to `offer.listingDescription`, and always updates `attributes.ebay_description` on D1 commit.
+- **HTML deduplication**: `ebayTemplate.js` uses `isDuplicateParagraph` to eliminate repeated full paragraphs across Block 1, Block 2 (including AI middle `<p>` tags and Condition bullet), and Block 4 (`Buyer Note`).
+- **Local gates & deploy**:
+  - `npm test` (from canonical `E:\TechTrekGT\outpost`): PASS (`1,411 / 1,411` passing across `285` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 20430.9673`, including `9` new tests in `tests/ebay-limits-desc-push-dedupe.test.js`).
+  - `npm run lint`: PASS (`274 files syntax-checked, 291 files em-dash scanned, 0 errors`).
+  - `npm run build`: PASS (SSR `4.62s`, client `5.49s`; deploy build SSR `4.61s`, client `5.41s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2880.78 KiB / gzip: 616.50 KiB`, `3` Worker modules).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`82d8dca0-ec79-4e7a-8c9d-7c8b29e38f6f`**, superseding `31dffef3-85db-418d-92d1-f4c20ddefec8`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`).
+
 ## Pull-from-eBay Checkbox Isolation & Structured Aspects Diff State [ACTION ID: SYNC-016 / UI-018]
 
 - **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.

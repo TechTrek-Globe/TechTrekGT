@@ -252,6 +252,56 @@ function truncateAtWordBoundary(text, maxChars) {
 }
 
 /**
+ * Normalizes prose for paragraph-level deduplication.
+ */
+export function normalizeParagraphForDedupe(text) {
+  return String(text == null ? '' : text)
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;|&#34;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * Returns true if candidate duplicates any text in existingTexts
+ * (exact match >=20 chars, containment >=40 chars, or >=85% token overlap on >=8-word paragraphs).
+ */
+export function isDuplicateParagraph(candidate, existingTexts = []) {
+  const candNorm = normalizeParagraphForDedupe(candidate);
+  if (!candNorm || candNorm.length < 20) return false;
+  const candWords = candNorm.split(' ').filter(Boolean);
+  const candSet = new Set(candWords);
+
+  for (const raw of existingTexts) {
+    const refNorm = normalizeParagraphForDedupe(raw);
+    if (!refNorm || refNorm.length < 20) continue;
+    if (candNorm === refNorm) return true;
+    const shorter = candNorm.length <= refNorm.length ? candNorm : refNorm;
+    const longer = candNorm.length <= refNorm.length ? refNorm : candNorm;
+    if (shorter.length >= 40 && longer.includes(shorter)) return true;
+
+    const refWords = refNorm.split(' ').filter(Boolean);
+    if (candWords.length >= 8 && refWords.length >= 8) {
+      const refSet = new Set(refWords);
+      let overlap = 0;
+      for (const w of candSet) {
+        if (refSet.has(w)) overlap += 1;
+      }
+      const ratio = overlap / Math.min(candSet.size, refSet.size);
+      if (ratio >= 0.85) return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Builds a category-tailored ~160-character SEO lead hook for Block 1 <span property="description">.
  */
 function buildCategorySeoHook(ctx) {
@@ -348,7 +398,7 @@ export function scrubCustomJerseyClaims(text) {
  * Clean White Specifications Card without duplicating <span property="description">,
  * dark #111111 wrappers, or redundant Authentication sections.
  */
-function normalizeAiMiddleForBlock2(rawAiHtml, { hasAuthenticationBlock = false } = {}) {
+function normalizeAiMiddleForBlock2(rawAiHtml, { hasAuthenticationBlock = false, leadParagraphs = [] } = {}) {
   let html = sanitizeListingHtml(stripInternalTrackingNotes(String(rawAiHtml || '').trim()));
   if (!html) return '';
 
@@ -392,6 +442,14 @@ function normalizeAiMiddleForBlock2(rawAiHtml, { hasAuthenticationBlock = false 
   html = html.replace(/\bin\s+this\s+auction\b/gi, 'in this listing');
   html = html.replace(/\ban\s+custom\b/gi, 'a custom');
   html = html.replace(/\bthis\s+auction\b/gi, 'this listing');
+
+  // 8. Strip any AI <p> that repeats Block 1 lead/overview paragraphs
+  if (Array.isArray(leadParagraphs) && leadParagraphs.length > 0) {
+    html = html.replace(/<p\b[^>]*>([\s\S]*?)<\/p>\s*/gi, (match, inner) => {
+      if (isDuplicateParagraph(inner, leadParagraphs)) return '';
+      return match;
+    });
+  }
 
   return `  <!-- Block 2: Clean White Specifications Card -->
   <div style="background-color: #ffffff; border: 1px solid #dddddd; color: #111111; padding: 18px; margin-bottom: 15px; border-radius: 6px;">
@@ -620,7 +678,7 @@ export const generateEbayListingHtml = (item = {}) => {
     ? subtitleParts.join(' | ')
     : 'TechTrek Outpost | Inspected & Ready to Ship';
 
-  // Block 1: 160-char SEO hook (or cleaned seller summary strictly < 800 chars) inside <span property="description">
+  // Block 1: concise SEO hook inside <span property="description"> + optional full body below (never repeating)
   const customSeoHook = (item.seoSummary || item.seo_summary || '').trim();
   const autoSeoHook = buildCategorySeoHook({
     title,
@@ -636,11 +694,19 @@ export const generateEbayListingHtml = (item = {}) => {
     authentication,
     categoryBucket
   });
-  let schemaDescription = customSeoHook || description || autoSeoHook;
+  let schemaDescription = '';
   let overflowDescription = '';
-  if (schemaDescription.length > 780) {
-    schemaDescription = truncateAtWordBoundary(schemaDescription, 780);
-    overflowDescription = description;
+  if (customSeoHook) {
+    schemaDescription = truncateAtWordBoundary(customSeoHook, 780);
+    if (description && !isDuplicateParagraph(description, [schemaDescription])) {
+      overflowDescription = description;
+    }
+  } else if (description && description.length > 780) {
+    schemaDescription = autoSeoHook;
+    overflowDescription = isDuplicateParagraph(description, [schemaDescription]) ? '' : description;
+  } else {
+    schemaDescription = description || autoSeoHook;
+    overflowDescription = '';
   }
   if (isCustomJersey) {
     schemaDescription = scrubCustomJerseyClaims(schemaDescription);
@@ -685,7 +751,7 @@ export const generateEbayListingHtml = (item = {}) => {
     addSpec('Display / Framing', frameDimensions ? `${framingStatus} (${frameDimensions})` : framingStatus);
   }
   if (inscription) addSpec('Inscription', `"${inscription}"`);
-  addSpec('Condition', conditionHeader && conditionSubheader ? `${conditionHeader} - ${conditionSubheader}` : (condition || 'Pre-Owned / See Photos'));
+  addSpec('Condition', condition || 'Pre-Owned / See Photos');
   for (const s of parsedSpecs) {
     addSpec(s.label, s.value);
   }
@@ -725,7 +791,8 @@ export const generateEbayListingHtml = (item = {}) => {
   }
 
   const cleanConditionSummary = isCustomJersey ? scrubCustomJerseyClaims(conditionDetails) : conditionDetails;
-  const conditionCalloutHtml = cleanConditionSummary
+  const conditionDuplicatesLead = isDuplicateParagraph(cleanConditionSummary, [schemaDescription, overflowDescription]);
+  const conditionCalloutHtml = (cleanConditionSummary && !conditionDuplicatesLead)
     ? `<div style="background-color: #f8f5ee; border-left: 4px solid #b37a16; color: #111111; padding: 10px 12px; margin: 0 0 12px 0; border-radius: 4px; font-size: 13px; line-height: 1.5;">
       <strong style="color: #111111;">Condition Highlights (${escapeHtml(condition || 'Inspected')}):</strong> ${escapeHtml(cleanConditionSummary)}
     </div>`
@@ -736,7 +803,8 @@ export const generateEbayListingHtml = (item = {}) => {
   let middleSectionHtml = '';
   if (hasAiMiddle) {
     let normalizedAi = normalizeAiMiddleForBlock2(item.aiGeneratedMiddleSection, {
-      hasAuthenticationBlock: Boolean(authentication)
+      hasAuthenticationBlock: Boolean(authentication),
+      leadParagraphs: [schemaDescription, overflowDescription].filter(Boolean)
     });
     if (isCustomJersey) normalizedAi = scrubCustomJerseyClaims(normalizedAi);
     middleSectionHtml = normalizedAi + block3Html;
@@ -766,7 +834,7 @@ export const generateEbayListingHtml = (item = {}) => {
   } else if (isPickguardSignedGuitar) {
     conditionalDisclosure = '<li>Collector Disclosure: Autograph is on the custom insert pickguard mounted to a brand-new, non-stage-played 38-inch display acoustic guitar intended for wall or case display.</li>';
   } else {
-    conditionalDisclosure = `<li>Buyer Note: ${escapeHtml(conditionDetails)}</li>`;
+    conditionalDisclosure = '<li>Buyer Note: Exact item pictured. Please review all photos carefully for full details.</li>';
   }
 
   const block4Heading = isAutographed

@@ -31,6 +31,12 @@ import {
   isValidAiScope,
   enforceAiScopeFields
 } from '../../../src/utils/aiScopes.js';
+import {
+  EBAY_FIELD_LIMITS,
+  buildEbayFieldLimitsPromptBlock,
+  clampEbayFieldValue,
+  clampEbayAspects
+} from '../../../src/utils/ebayFieldLimits.js';
 
 /**
  * Extracts plain text from Gemini API response structures.
@@ -373,8 +379,9 @@ export async function generateAiListingDetails(env, itemData = {}) {
     '   - Heading MUST be: <h3 style="color: #111111; margin: 0 0 10px 0; padding-bottom: 6px; border-bottom: 2px solid #b37a16;">Item Details &amp; Specifications</h3>',
     '   - Bullet list MUST use: <ul style="margin: 0; padding-left: 20px; color: #111111; line-height: 1.7;"><li><strong>Label:</strong> Value</li></ul> (omit empty or N/A rows).',
     '   - If adding a brief condition/feature paragraph inside the white card, use: <p style="margin: 0 0 10px 0; color: #111111;">...</p>',
-    '   - Lead paragraph phrasing: If adding a lead paragraph, use format-neutral, grammatically correct phrasing: "This listing features a custom..." (NEVER use "auction", and NEVER use "an custom" - always use "a custom" and "this listing").',
+    '   - Lead paragraph phrasing: If adding a lead paragraph, use format-neutral, grammatically correct phrasing: "This listing features a custom..." (NEVER use "auction", and NEVER use "an custom" - always use "a custom" and "this listing"). NEVER repeat the Block 1 item overview paragraph inside Block 2.',
     '   - Disclosure Placement: NEVER include any "Custom Jersey Disclosure" or "Collector Disclosure" paragraph in Block 2 (disclosures are handled automatically in Block 4 What\'s Included & Collector Notes). Keep Block 2 strictly focused on Item Details & Specifications.',
+    buildEbayFieldLimitsPromptBlock(),
     '2. Custom Jersey Anti-Spoofing Rule: NEVER claim "official [Team] jersey", "authentic jersey", or mention Nike, Adidas, Mitchell & Ness, Reebok, Fanatics, NFL, MLB, NBA, NHL, or NCAA unless the item is explicitly marked as an official licensed retail/on-field brand. Describe custom jerseys strictly as custom stitched collectible display jerseys.',
     '3. Strict Punctuation Rule: NEVER use em dashes or en dashes anywhere. Use standard hyphens (-), colons (:), or parentheses () exclusively.',
     '4. Output ONLY the raw HTML code for the single Block 2 <div> element. Do NOT output markdown code fences (no ```html), do not output outer page wrappers or commentary.',
@@ -462,9 +469,20 @@ export async function generateAiListingDetails(env, itemData = {}) {
     .replace(/<p\b[^>]*>\s*(?:<strong>)?\s*(?:(?:Collectible\s+)?Custom\s+Jersey\s+Disclosure|Collector\s+Disclosure):?[\s\S]*?<\/p>\s*/gi, '')
     .replace(/<div\b[^>]*>\s*(?:<strong>)?\s*(?:(?:Collectible\s+)?Custom\s+Jersey\s+Disclosure|Collector\s+Disclosure):?[\s\S]*?<\/div>\s*/gi, '');
 
+  const htmlClamp = clampEbayFieldValue('offerListingDescription', sanitizedHtml);
+  const clampedFields = htmlClamp.clamped
+    ? [{
+        field: 'html',
+        original_length: htmlClamp.original_length,
+        clamped_length: htmlClamp.clamped_length,
+        limit: htmlClamp.limit
+      }]
+    : [];
+
   return {
     success: true,
-    html: sanitizedHtml
+    html: htmlClamp.value,
+    clamped_fields: clampedFields
   };
 }
 
@@ -531,10 +549,13 @@ export async function generateAiPlatformListing(env, itemData = {}) {
   const { payload: baseline } = buildPlatformPayload(normPlatform, itemData, itemData);
   const ALLOWED_PLATFORM_AI_KEYS = new Set([
     'title',
+    'subtitle',
+    'sku',
     'relist_title',
     'description_html',
     'insert_html',
     'description_plain_text',
+    'condition_description',
     'hashtags',
     'product_tags',
     'item_specifics',
@@ -582,12 +603,67 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     merged.brand = normPlatform === 'facebook' ? null : '';
   }
 
+  const clampedFields = [];
+
   merged.title = normalizeListingTitleTokens(
     sanitizeNoEmDash(stripInternalTrackingNotes(String(merged.title || baseline.title))),
     itemData
   );
-  if (computeUtf16Length(merged.title) > 80 || !merged.title) {
+  if (computeUtf16Length(merged.title) > EBAY_FIELD_LIMITS.title) {
+    const titleClamp = clampEbayFieldValue('title', merged.title);
+    merged.title = titleClamp.value || baseline.title;
+    if (titleClamp.clamped) {
+      clampedFields.push({
+        field: 'title',
+        original_length: titleClamp.original_length,
+        clamped_length: titleClamp.clamped_length,
+        limit: titleClamp.limit
+      });
+    }
+  } else if (!merged.title) {
     merged.title = baseline.title;
+  }
+
+  if (typeof merged.subtitle === 'string' && merged.subtitle.trim()) {
+    const subClamp = clampEbayFieldValue('subtitle', merged.subtitle);
+    merged.subtitle = subClamp.value;
+    if (subClamp.clamped) {
+      clampedFields.push({
+        field: 'subtitle',
+        original_length: subClamp.original_length,
+        clamped_length: subClamp.clamped_length,
+        limit: subClamp.limit
+      });
+    }
+  }
+  if (typeof merged.sku === 'string' && merged.sku.trim()) {
+    const skuClamp = clampEbayFieldValue('sku', merged.sku);
+    merged.sku = skuClamp.value;
+    if (skuClamp.clamped) {
+      clampedFields.push({
+        field: 'sku',
+        original_length: skuClamp.original_length,
+        clamped_length: skuClamp.clamped_length,
+        limit: skuClamp.limit
+      });
+    }
+  }
+  if (typeof merged.condition_description === 'string' && merged.condition_description.trim()) {
+    const condClamp = clampEbayFieldValue('conditionDescription', merged.condition_description);
+    merged.condition_description = condClamp.value;
+    if (condClamp.clamped) {
+      clampedFields.push({
+        field: 'condition_description',
+        original_length: condClamp.original_length,
+        clamped_length: condClamp.clamped_length,
+        limit: condClamp.limit
+      });
+    }
+  }
+  if (normPlatform === 'ebay' && merged.item_specifics && typeof merged.item_specifics === 'object' && !Array.isArray(merged.item_specifics)) {
+    const aspClamp = clampEbayAspects(merged.item_specifics, { arrayValues: false });
+    merged.item_specifics = aspClamp.aspects;
+    for (const cf of aspClamp.clamped_fields) clampedFields.push(cf);
   }
 
   if (normPlatform === 'facebook') {
@@ -671,6 +747,20 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     }
   }
 
+  if (normPlatform === 'ebay' && typeof merged.description_html === 'string') {
+    const sanitizedDescHtml = sanitizeListingHtml(merged.description_html);
+    const descClamp = clampEbayFieldValue('offerListingDescription', sanitizedDescHtml);
+    merged.description_html = descClamp.value;
+    if (descClamp.clamped) {
+      clampedFields.push({
+        field: 'description_html',
+        original_length: descClamp.original_length,
+        clamped_length: descClamp.clamped_length,
+        limit: descClamp.limit
+      });
+    }
+  }
+
   const validation = validatePlatformPayload(normPlatform, merged, itemData);
   merged.validation_passed = validation.passed;
 
@@ -681,7 +771,8 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     payload: merged,
     validation,
     html: merged.description_html || '',
-    ignored_out_of_scope_fields: ignoredOutOfScope
+    ignored_out_of_scope_fields: ignoredOutOfScope,
+    clamped_fields: clampedFields
   };
 }
 
@@ -801,7 +892,11 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
       proposed: enforced.proposed,
       payload: res.payload,
       validation: res.validation,
-      ignored_out_of_scope_fields: combinedIgnored
+      ignored_out_of_scope_fields: combinedIgnored,
+      clamped_fields: [
+        ...(Array.isArray(res.clamped_fields) ? res.clamped_fields : []),
+        ...(Array.isArray(enforced.clamped_fields) ? enforced.clamped_fields : [])
+      ]
     };
   }
 
@@ -812,6 +907,7 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
     systemInstruction = [
       'You are an eBay listing copywriter for TechTrek Outpost.',
       'Generate ONLY buyer-facing description components as valid JSON.',
+      buildEbayFieldLimitsPromptBlock(),
       'Return strictly this JSON shape and NO other keys:',
       '{',
       '  "condition_subheader": "concise single-line buyer-facing condition highlight",',
@@ -820,15 +916,17 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
       '}',
       'Rules:',
       '1. NEVER include title, price, quantity, shipping, photos, category, condition label, specs, fitment, or item aspects.',
-      '2. NEVER use em dashes or en dashes. Use hyphens (-), colons (:), or parentheses () only.',
-      '3. NEVER include internal tracking numbers (Lot #, Item #, Order ID, ASIN, invoice numbers).',
-      '4. For custom jerseys, never claim official/authentic jersey or pro brand names (Nike, Adidas, Fanatics, NFL, MLB, NBA, NHL, NCAA).',
-      '5. Return ONLY raw valid JSON with no markdown fences.'
+      '2. Non-duplication rule: condition_subheader is strictly a 1-sentence condition highlight; features are scannable bullets that do NOT repeat description or condition_subheader; description is a single 2 to 4 sentence overview that does NOT repeat condition_subheader or bullets.',
+      '3. NEVER use em dashes or en dashes. Use hyphens (-), colons (:), or parentheses () only.',
+      '4. NEVER include internal tracking numbers (Lot #, Item #, Order ID, ASIN, invoice numbers).',
+      '5. For custom jerseys, never claim official/authentic jersey or pro brand names (Nike, Adidas, Fanatics, NFL, MLB, NBA, NHL, NCAA).',
+      '6. Return ONLY raw valid JSON with no markdown fences.'
     ].join('\n');
   } else if (scope === AI_SCOPE_IDS.LISTING_COPY) {
     systemInstruction = [
       'You are an eBay listing copywriter for TechTrek Outpost.',
       'Generate buyer-facing description components plus specifications and compatibility lines as valid JSON.',
+      buildEbayFieldLimitsPromptBlock(),
       'Return strictly this JSON shape and NO other keys:',
       '{',
       '  "condition_subheader": "concise single-line buyer-facing condition highlight",',
@@ -839,15 +937,17 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
       '}',
       'Rules:',
       '1. NEVER include title, price, quantity, shipping, photos, category, condition label, or item aspects.',
-      '2. Leave "compatibility" as "" for non-automotive/powersports items.',
-      '3. NEVER use em dashes or en dashes. Use hyphens (-), colons (:), or parentheses () only.',
-      '4. NEVER include internal tracking numbers (Lot #, Item #, Order ID, ASIN, invoice numbers).',
-      '5. Return ONLY raw valid JSON with no markdown fences.'
+      '2. Non-duplication rule: condition_subheader is strictly a 1-sentence condition highlight; features are scannable bullets that do NOT repeat description or condition_subheader; description is a single 2 to 4 sentence overview that does NOT repeat condition_subheader or bullets.',
+      '3. Leave "compatibility" as "" for non-automotive/powersports items.',
+      '4. NEVER use em dashes or en dashes. Use hyphens (-), colons (:), or parentheses () only.',
+      '5. NEVER include internal tracking numbers (Lot #, Item #, Order ID, ASIN, invoice numbers).',
+      '6. Return ONLY raw valid JSON with no markdown fences.'
     ].join('\n');
   } else if (scope === AI_SCOPE_IDS.TITLE_SUGGESTIONS) {
     systemInstruction = [
       'You are a multi-channel resale SEO copywriter for TechTrek Outpost.',
       'Generate up to 3 concise, policy-compliant title suggestions per channel as valid JSON.',
+      buildEbayFieldLimitsPromptBlock(),
       'Return strictly this JSON shape and NO other keys:',
       '{',
       '  "channel_titles": {',
@@ -859,7 +959,7 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
       '  }',
       '}',
       'Rules:',
-      '1. Every title must be <= 80 UTF-16 characters with zero em dashes, zero en dashes, and zero banned hype words.',
+      `1. Every title must be <= ${EBAY_FIELD_LIMITS.title} UTF-16 characters with zero em dashes, zero en dashes, and zero banned hype words.`,
       '2. NEVER include description, price, quantity, shipping, photos, specs, or aspects.',
       '3. NEVER include internal tracking numbers (Lot #, Item #, Order ID, ASIN).',
       '4. For custom jerseys, never include Nike, Adidas, Mitchell & Ness, Reebok, Fanatics, NFL, MLB, NBA, NHL, or NCAA.',
@@ -912,7 +1012,8 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
     platform: safePlatform,
     allowed_fields: enforced.allowed_fields,
     proposed: enforced.proposed,
-    ignored_out_of_scope_fields: enforced.ignored_out_of_scope_fields
+    ignored_out_of_scope_fields: enforced.ignored_out_of_scope_fields,
+    clamped_fields: Array.isArray(enforced.clamped_fields) ? enforced.clamped_fields : []
   };
 }
 
@@ -1126,6 +1227,7 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
   const systemInstruction = [
     'You are an expert resale inventory appraiser and cataloging specialist for TechTrek Outpost.',
     'Analyze the provided 1 to 3 item photographs carefully and extract accurate, grounded product details strictly from visual evidence.',
+    buildEbayFieldLimitsPromptBlock(),
     'Rules:',
     '1. Do NOT invent cert numbers, brands, sizes, or vehicle fitments unless clearly visible in the photos or existing seller hint.',
     '2. Choose the single best matching "item_type" ID from this exact catalog:\n' + profileCatalogText,
@@ -1233,22 +1335,35 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     );
   }
 
+  const visionClampedFields = [];
   const rawCategory = sanitizeVisionValue(parsed.category || parsed.product_type || payload?.existingCategory || '');
-  const rawTitle = sanitizeVisionValue(parsed.title || '').slice(0, 80);
+  const titleClamp = clampEbayFieldValue('title', sanitizeVisionValue(parsed.title || ''));
+  if (titleClamp.clamped) {
+    visionClampedFields.push({ field: 'title', original_length: titleClamp.original_length, clamped_length: titleClamp.clamped_length, limit: titleClamp.limit });
+  }
+  const rawTitle = titleClamp.value;
+  const condClamp = clampEbayFieldValue('conditionDescription', sanitizeVisionValue(String(parsed.condition_notes || parsed.condition_subheader || '')));
+  if (condClamp.clamped) {
+    visionClampedFields.push({ field: 'condition_notes', original_length: condClamp.original_length, clamped_length: condClamp.clamped_length, limit: condClamp.limit });
+  }
+  const specsClamp = clampEbayAspects(parsed.specs && typeof parsed.specs === 'object' ? parsed.specs : {}, { arrayValues: false });
+  for (const cf of specsClamp.clamped_fields) visionClampedFields.push(cf);
 
   const extracted = normalizeExtractedItemPayload({
     ...parsed,
     title: rawTitle,
     category: rawCategory,
     product_type: rawCategory,
-    condition_notes: sanitizeVisionValue(String(parsed.condition_notes || parsed.condition_subheader || ''))
+    condition_notes: condClamp.value,
+    specs: Object.keys(specsClamp.aspects).length > 0 ? specsClamp.aspects : parsed.specs
   });
 
   return {
     success: true,
     extracted,
     images_analyzed: validImages.length,
-    rules_version: '2026.2'
+    rules_version: '2026.2',
+    clamped_fields: visionClampedFields
   };
 }
 

@@ -21,6 +21,11 @@ import {
   sanitizeListingHtml,
   scrubCustomJerseyClaims
 } from './ebayTemplate.js';
+import {
+  EBAY_FIELD_LIMITS,
+  clampEbayFieldValue,
+  clampEbayAspects
+} from './ebayFieldLimits.js';
 
 export const AI_SCOPE_IDS = Object.freeze({
   DESCRIPTION_ONLY: 'description_only',
@@ -217,14 +222,25 @@ function normalizeTagArray(raw, flags = {}) {
   return out;
 }
 
-function normalizeSingleChannelTitle(raw, itemData = {}, options = {}) {
+function normalizeSingleChannelTitle(raw, itemData = {}, options = {}, fieldLabel = 'channel_title', clampedFields = null) {
   const cleaned = normalizeListingTitleTokens(
     sanitizeNoEmDash(stripInternalTrackingNotes(String(raw == null ? '' : raw))).trim(),
     itemData,
     options
   );
   if (!cleaned) return '';
-  if (computeUtf16Length(cleaned) > 80) return '';
+  if (computeUtf16Length(cleaned) > EBAY_FIELD_LIMITS.title) {
+    const clamped = clampEbayFieldValue('title', cleaned);
+    if (clamped.clamped && Array.isArray(clampedFields)) {
+      clampedFields.push({
+        field: fieldLabel,
+        original_length: clamped.original_length,
+        clamped_length: clamped.clamped_length,
+        limit: clamped.limit
+      });
+    }
+    return clamped.value;
+  }
   return cleaned;
 }
 
@@ -258,6 +274,7 @@ export function enforceAiScopeFields(scopeId, rawOutput, { itemData = {}, platfo
   const flags = detectItemVariantFlags(itemData, itemData);
   const proposed = {};
   const ignoredOutOfScope = [];
+  const clampedFields = [];
 
   for (const key of Object.keys(input)) {
     if (!allowedSet.has(key)) {
@@ -269,11 +286,58 @@ export function enforceAiScopeFields(scopeId, rawOutput, { itemData = {}, platfo
     if (!Object.prototype.hasOwnProperty.call(input, field)) continue;
     const rawVal = input[field];
 
-    if (field === 'condition_subheader' || field === 'description') {
+    if (field === 'condition_subheader') {
+      const cleaned = sanitizeTextLine(rawVal, flags);
+      const clamped = clampEbayFieldValue('conditionDescription', cleaned);
+      if (clamped.clamped) {
+        clampedFields.push({
+          field: 'condition_subheader',
+          original_length: clamped.original_length,
+          clamped_length: clamped.clamped_length,
+          limit: clamped.limit
+        });
+      }
+      proposed[field] = clamped.value;
+    } else if (field === 'description') {
       proposed[field] = sanitizeTextLine(rawVal, flags);
     } else if (field === 'features') {
       proposed[field] = normalizeFeaturesValue(rawVal, flags);
-    } else if (field === 'specs' || field === 'compatibility') {
+    } else if (field === 'specs') {
+      const lines = normalizeKeyValueLines(rawVal, flags);
+      if (!lines) {
+        proposed[field] = '';
+      } else {
+        const clampedLines = [];
+        for (const line of lines.split('\n')) {
+          const idx = line.indexOf(':');
+          if (idx === -1) continue;
+          const kRaw = line.slice(0, idx).trim();
+          const vRaw = line.slice(idx + 1).trim();
+          const kClamp = clampEbayFieldValue('aspectName', kRaw);
+          const vClamp = clampEbayFieldValue('aspectValue', vRaw);
+          if (kClamp.clamped) {
+            clampedFields.push({
+              field: `spec_name:${kClamp.value}`,
+              original_length: kClamp.original_length,
+              clamped_length: kClamp.clamped_length,
+              limit: kClamp.limit
+            });
+          }
+          if (vClamp.clamped) {
+            clampedFields.push({
+              field: `spec:${kClamp.value}`,
+              original_length: vClamp.original_length,
+              clamped_length: vClamp.clamped_length,
+              limit: vClamp.limit
+            });
+          }
+          if (kClamp.value && vClamp.value) {
+            clampedLines.push(`${kClamp.value}: ${vClamp.value}`);
+          }
+        }
+        proposed[field] = clampedLines.join('\n');
+      }
+    } else if (field === 'compatibility') {
       proposed[field] = normalizeKeyValueLines(rawVal, flags);
     } else if (field === 'channel_titles') {
       const source = (rawVal && typeof rawVal === 'object' && !Array.isArray(rawVal)) ? rawVal : {};
@@ -291,7 +355,7 @@ export function enforceAiScopeFields(scopeId, rawOutput, { itemData = {}, platfo
         const valid = [];
         const seen = new Set();
         for (const cand of candidates) {
-          const norm = normalizeSingleChannelTitle(cand, itemData);
+          const norm = normalizeSingleChannelTitle(cand, itemData, {}, `channel_titles.${ch}`, clampedFields);
           if (!norm) continue;
           const lower = norm.toLowerCase();
           if (seen.has(lower)) continue;
@@ -303,17 +367,26 @@ export function enforceAiScopeFields(scopeId, rawOutput, { itemData = {}, platfo
       }
       proposed.channel_titles = byChannel;
     } else if (field === 'channel_title') {
-      const norm = normalizeSingleChannelTitle(rawVal, itemData);
+      const norm = normalizeSingleChannelTitle(rawVal, itemData, {}, 'channel_title', clampedFields);
       if (norm) proposed.channel_title = norm;
     } else if (field === 'relist_title') {
-      const norm = normalizeSingleChannelTitle(rawVal, itemData, { authVerb: 'Autographed' });
+      const norm = normalizeSingleChannelTitle(rawVal, itemData, { authVerb: 'Autographed' }, 'relist_title', clampedFields);
       if (norm) proposed.relist_title = norm;
     } else if (field === 'description_html' || field === 'insert_html') {
       let cleanHtml = sanitizeNoEmDash(stripInternalTrackingNotes(sanitizeListingHtml(String(rawVal == null ? '' : rawVal))));
       if (flags.isCustomJersey && cleanHtml) {
         cleanHtml = scrubCustomJerseyClaims(cleanHtml);
       }
-      if (cleanHtml) proposed[field] = cleanHtml;
+      const htmlClamp = clampEbayFieldValue('offerListingDescription', cleanHtml);
+      if (htmlClamp.clamped) {
+        clampedFields.push({
+          field,
+          original_length: htmlClamp.original_length,
+          clamped_length: htmlClamp.clamped_length,
+          limit: htmlClamp.limit
+        });
+      }
+      if (htmlClamp.value) proposed[field] = htmlClamp.value;
     } else if (field === 'description_plain_text') {
       let cleanPlain = sanitizeNoEmDash(stripInternalTrackingNotes(String(rawVal == null ? '' : rawVal).replace(/<[^>]+>/g, ' ')));
       if (flags.isCustomJersey && cleanPlain) {
@@ -332,6 +405,39 @@ export function enforceAiScopeFields(scopeId, rawOutput, { itemData = {}, platfo
             }
           }
         }
+        if (platform === 'ebay' || safePayload.item_specifics || safePayload.condition_description !== undefined) {
+          if (typeof safePayload.title === 'string') {
+            const c = clampEbayFieldValue('title', safePayload.title);
+            safePayload.title = c.value;
+            if (c.clamped) clampedFields.push({ field: 'platform_payload.title', original_length: c.original_length, clamped_length: c.clamped_length, limit: c.limit });
+          }
+          if (typeof safePayload.subtitle === 'string') {
+            const c = clampEbayFieldValue('subtitle', safePayload.subtitle);
+            safePayload.subtitle = c.value;
+            if (c.clamped) clampedFields.push({ field: 'platform_payload.subtitle', original_length: c.original_length, clamped_length: c.clamped_length, limit: c.limit });
+          }
+          if (typeof safePayload.sku === 'string') {
+            const c = clampEbayFieldValue('sku', safePayload.sku);
+            safePayload.sku = c.value;
+            if (c.clamped) clampedFields.push({ field: 'platform_payload.sku', original_length: c.original_length, clamped_length: c.clamped_length, limit: c.limit });
+          }
+          if (typeof safePayload.condition_description === 'string') {
+            const c = clampEbayFieldValue('conditionDescription', safePayload.condition_description);
+            safePayload.condition_description = c.value;
+            if (c.clamped) clampedFields.push({ field: 'platform_payload.condition_description', original_length: c.original_length, clamped_length: c.clamped_length, limit: c.limit });
+          }
+          if (safePayload.item_specifics && typeof safePayload.item_specifics === 'object' && !Array.isArray(safePayload.item_specifics)) {
+            const aspClamped = clampEbayAspects(safePayload.item_specifics, { arrayValues: false });
+            safePayload.item_specifics = aspClamped.aspects;
+            for (const cf of aspClamped.clamped_fields) clampedFields.push(cf);
+          }
+          if (typeof safePayload.description_html === 'string') {
+            const san = sanitizeListingHtml(safePayload.description_html);
+            const c = clampEbayFieldValue('offerListingDescription', san);
+            safePayload.description_html = c.value;
+            if (c.clamped) clampedFields.push({ field: 'platform_payload.description_html', original_length: c.original_length, clamped_length: c.clamped_length, limit: c.limit });
+          }
+        }
         proposed.platform_payload = safePayload;
       }
     }
@@ -342,7 +448,8 @@ export function enforceAiScopeFields(scopeId, rawOutput, { itemData = {}, platfo
     platform: SUPPORTED_PLATFORMS.includes(platform) ? platform : 'ebay',
     allowed_fields: [...config.allowedFields],
     proposed,
-    ignored_out_of_scope_fields: ignoredOutOfScope
+    ignored_out_of_scope_fields: ignoredOutOfScope,
+    clamped_fields: clampedFields
   };
 }
 

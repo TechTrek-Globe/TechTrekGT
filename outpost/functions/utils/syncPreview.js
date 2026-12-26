@@ -50,11 +50,13 @@ import {
   normalizeHttps
 } from '../api/ebay/tokenHelper.js';
 import { sanitizeEbayDescription } from '../../src/utils/ebayTemplate.js';
+import { EBAY_FIELD_LIMITS } from '../../src/utils/ebayFieldLimits.js';
 import { resolveOutpostComparableAspects } from './ebayAspects.js';
 
 export const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'format', 'status', 'listing'];
-export const INVENTORY_DESCRIPTION_MAX_CHARS = 4000;
-export const CONDITION_DESCRIPTION_MAX_CHARS = 1000;
+export const INVENTORY_DESCRIPTION_MAX_CHARS = EBAY_FIELD_LIMITS.inventoryDescription;
+export const CONDITION_DESCRIPTION_MAX_CHARS = EBAY_FIELD_LIMITS.conditionDescription;
+export const OFFER_DESCRIPTION_MAX_CHARS = EBAY_FIELD_LIMITS.offerListingDescription;
 const MAX_ASPECT_VALUES_PER_NAME = 10;
 const NEW_CONDITION_ENUMS = new Set(['NEW', 'NEW_OTHER', 'NEW_WITH_TAGS', 'NEW_WITHOUT_TAGS', 'BRAND_NEW']);
 
@@ -233,7 +235,7 @@ export function extractPushPatchFromBody(body = {}) {
     }
     const rawTitle = patchSource.title !== undefined ? patchSource.title : patchSource.ebay_title;
     const t = String(rawTitle || '').trim();
-    if (!t || t.length > 80) return { ok: false, error: 'title must be 1-80 characters' };
+    if (!t || t.length > EBAY_FIELD_LIMITS.title) return { ok: false, error: `title must be 1-${EBAY_FIELD_LIMITS.title} characters` };
     patch.title = t;
   }
 
@@ -1089,6 +1091,12 @@ export async function buildPushPreview({
   const descriptionChanged = (hasDescription || hasDescriptionReplace) &&
     snapshotValuesDiffer('description', nextDescription, liveDescription);
   const inventoryDescriptionSkipped = descriptionChanged && nextDescription.length > INVENTORY_DESCRIPTION_MAX_CHARS;
+  if (descriptionChanged && nextDescription.length > OFFER_DESCRIPTION_MAX_CHARS) {
+    warnings.push({
+      code: 'OFFER_DESCRIPTION_TRUNCATED',
+      message: `Description exceeds eBay's ${OFFER_DESCRIPTION_MAX_CHARS}-character offer limit (${nextDescription.length} chars) and must be shortened before pushing.`
+    });
+  }
   const liveWeight = liveInventory?.packageWeightAndSize?.weight;
   const inventoryWeightDropped = Boolean(liveWeight) && !(Number(liveWeight.value) > 0);
 
@@ -1535,14 +1543,27 @@ export async function executePushWrite({
   let nextDescription = liveDescription;
   if (canonSelectedFields.includes('description')) {
     if (patch.description !== undefined) {
-      nextDescription = sanitizeEbayDescription(String(patch.description));
+      const brandCleaned = stripPlaceholderBrandFromDescription(
+        String(patch.description),
+        item?.brand ?? attrsParsed.value?.brand ?? null
+      );
+      nextDescription = sanitizeEbayDescription(brandCleaned.cleaned);
     } else if (Array.isArray(patch.description_replace)) {
       nextDescription = sanitizeEbayDescription(applyDescriptionReplace(liveDescription, patch.description_replace).nextDescription);
     }
   }
-  const descriptionChanged = canonSelectedFields.includes('description') && nextDescription !== liveDescription;
+  const descriptionChanged = canonSelectedFields.includes('description') &&
+    snapshotValuesDiffer('description', nextDescription, liveDescription);
   if (descriptionChanged && nextDescription.length === 0) {
     return { ok: false, httpStatus: 400, code: 'VALIDATION_ERROR', error: 'description must be at least 1 character' };
+  }
+  if (descriptionChanged && nextDescription.length > OFFER_DESCRIPTION_MAX_CHARS) {
+    return {
+      ok: false,
+      httpStatus: 400,
+      code: 'VALIDATION_ERROR',
+      error: `description must be at most ${OFFER_DESCRIPTION_MAX_CHARS} characters`
+    };
   }
   const inventoryDescriptionSkipped = descriptionChanged && nextDescription.length > INVENTORY_DESCRIPTION_MAX_CHARS;
   const liveWeight = liveInventory?.packageWeightAndSize?.weight;
@@ -1710,6 +1731,15 @@ export async function executePushWrite({
 
   let offerPayload = null;
   if (needOfferWrite) {
+    if (!liveOffer || !ebayOfferId) {
+      return {
+        ok: false,
+        operation_id: operationId,
+        httpStatus: 409,
+        code: 'EBAY_OFFER_NOT_FOUND',
+        error: 'Cannot push description/price/quantity because no live eBay offer ID was found for this item.'
+      };
+    }
     offerPayload = { ...liveOffer };
     if (descriptionChanged) offerPayload.listingDescription = nextDescription;
     if (priceChanged) {
@@ -1927,7 +1957,7 @@ export async function executePushWrite({
     nextAttrs.ebay_title = String(patch.title).trim();
     attrsDirty = true;
   }
-  if (descriptionChanged && (route !== '/api/ebay/revise-item' || Object.prototype.hasOwnProperty.call(nextAttrs, 'ebay_description'))) {
+  if (descriptionChanged) {
     nextAttrs.ebay_description = nextDescription;
     attrsDirty = true;
   }

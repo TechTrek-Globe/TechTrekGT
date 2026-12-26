@@ -301,6 +301,7 @@ export function ListingCopyModal({
   const [cardGrade, setCardGrade] = useState('');
   const descriptorTouchedRef = useRef(new Set());
   const lastDescriptorConditionIdRef = useRef('');
+  const latestEbayHtmlRef = useRef('');
 
   // Phase 3c Category Aspect State (required/recommended eBay Item Specifics)
   const [aspectDefs, setAspectDefs] = useState([]);
@@ -837,9 +838,10 @@ export function ListingCopyModal({
 
       const rawEbayHtmlOverride = pendingSaveHtmlRef.current;
       pendingSaveHtmlRef.current = '';
+      const fallbackEbayHtml = latestEbayHtmlRef.current || aiPlatformPayloads?.ebay?.payload?.description_html || '';
       const sanitizedEbayDescription = rawEbayHtmlOverride
         ? sanitizeListingHtml(rawEbayHtmlOverride)
-        : '';
+        : (fallbackEbayHtml ? sanitizeListingHtml(fallbackEbayHtml) : '');
 
       const nextChannelMeta = { ...(channelMeta || {}) };
       for (const chKey of ['facebook', 'mercari', 'whatnot', 'reverb']) {
@@ -1451,7 +1453,8 @@ export function ListingCopyModal({
           rules_version: res.rules_version
         },
         diffs,
-        ignored_out_of_scope_fields: Array.isArray(res.ignored_out_of_scope_fields) ? res.ignored_out_of_scope_fields : []
+        ignored_out_of_scope_fields: Array.isArray(res.ignored_out_of_scope_fields) ? res.ignored_out_of_scope_fields : [],
+        clamped_fields: Array.isArray(res.clamped_fields) ? res.clamped_fields : []
       });
     } catch (err) {
       if (reqId !== aiRequestIdRef.current) return;
@@ -1783,6 +1786,7 @@ export function ListingCopyModal({
     aiGeneratedMiddleSection, customEbayTitle, customChannelTitles, aiPlatformPayloads
   ]);
   const isWorkspaceDirty = Boolean(workspaceBaselineKey && currentDirtyKey !== workspaceBaselineKey);
+  latestEbayHtmlRef.current = aiPlatformPayloads?.ebay?.payload?.description_html || generated?.ebay?.htmlBody || '';
 
   const copyToClipboard = (text, fieldName, noticeText = '') => {
     navigator.clipboard.writeText(text);
@@ -2057,9 +2061,11 @@ export function ListingCopyModal({
         return;
       }
       const aspectsObj = resolveCombinedPushAspects(item);
+      const nextCondDesc = String(conditionSubheader || '').trim();
       setPushDiffPatch({
         title: curEbay.title || title || item.item_name,
-        description_html: curEbay.htmlBody,
+        description: sanitizeListingHtml(curEbay.htmlBody || ''),
+        ...(nextCondDesc ? { condition_description: nextCondDesc } : {}),
         ...(aspectsObj ? { aspects: aspectsObj } : {})
       });
       setPushDiffOpen(true);

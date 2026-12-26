@@ -14,6 +14,7 @@ import { PhotoDropExtractor } from './PhotoDropExtractor';
 import { EbayCategoryPicker } from './EbayCategoryPicker';
 import { EbayAspectFields } from './EbayAspectFields';
 import { formatTargetNetInput } from '../../utils/ebayEnrichment';
+import { EBAY_FIELD_LIMITS } from '../../utils/ebayFieldLimits';
 
 export function ListingDetailsForm({
   itemId,
@@ -633,9 +634,9 @@ export function ListingDetailsForm({
             placeholder={formConfig.isMemorabilia ? 'e.g. Clean display condition, exact item pictured' : 'e.g. Never installed or used'}
             className="w-full px-3 py-2 rounded-xl bg-slate-950 border border-slate-800 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
           />
-          {String(conditionSubheader || '').length > 1000 && (
+          {String(conditionSubheader || '').length > EBAY_FIELD_LIMITS.conditionDescription && (
             <p className="text-[10px] text-rose-400 font-medium">
-              Exceeds eBay&apos;s 1000-character limit and will be capped at 1000 characters on push.
+              {`Exceeds eBay's ${EBAY_FIELD_LIMITS.conditionDescription}-character limit and will be capped at ${EBAY_FIELD_LIMITS.conditionDescription} characters on push.`}
             </p>
           )}
         </div>

@@ -89,7 +89,7 @@ export const DEDUCTION_FIX_MAP = Object.freeze({
     tab: 'details',
     anchorId: 'fix-anchor-photos',
     title: 'Attach Listing Photos',
-    instructions: 'Attach listing photos using AI Photo / Pristine Import or pull from eBay.',
+    instructions: 'Attach listing photos using Add Photo / Import via Link or pull from eBay.',
     actionType: 'expand_extractor'
   },
   photos_under_4: {

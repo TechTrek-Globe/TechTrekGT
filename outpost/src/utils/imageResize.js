@@ -12,6 +12,53 @@ export const ACCEPTED_VISION_IMAGE_TYPES = new Set([
   'image/gif'
 ]);
 
+/**
+ * Detects HEIC/HEIF files by MIME type or filename extension (case-insensitive).
+ * Windows browsers often report an empty or generic MIME type for .HEIC files.
+ *
+ * @param {File|Blob|{ name?: string, type?: string }} file
+ * @returns {boolean}
+ */
+export function isHeicFile(file) {
+  if (!file) return false;
+  const rawMime = String(file.type || '').toLowerCase().trim();
+  if (/heic|heif/i.test(rawMime)) return true;
+  return /\.(heic|heif)$/i.test(String(file.name || '').trim());
+}
+
+/**
+ * Lazily loads the CSP-safe client HEIC decoder (`heic-to/csp`) only when a
+ * HEIC/HEIF file is encountered and converts it into a JPEG Blob/File.
+ */
+async function convertHeicToJpeg(file, { quality = 0.85, heicLoader = null } = {}) {
+  const mod = heicLoader ? await heicLoader() : await import('heic-to/csp');
+  const heicTo = mod?.heicTo || mod?.default?.heicTo || mod?.default;
+  if (typeof heicTo !== 'function') {
+    throw new Error('HEIC decoder failed to initialize.');
+  }
+  const output = await heicTo({
+    blob: file,
+    type: 'image/jpeg',
+    quality
+  });
+  const jpegBlob = Array.isArray(output) ? output[0] : output;
+  if (!jpegBlob || (typeof jpegBlob.size === 'number' && jpegBlob.size === 0)) {
+    throw new Error('HEIC decoder returned empty image data.');
+  }
+  const normalizedName = String(file.name || 'photo.heic').replace(/\.(heic|heif)$/i, '.jpg');
+  if (typeof globalThis.File === 'function' && jpegBlob instanceof Blob) {
+    try {
+      return {
+        blob: new globalThis.File([jpegBlob], normalizedName, { type: 'image/jpeg' }),
+        name: normalizedName
+      };
+    } catch {
+      // Fall back to raw Blob if File construction is unavailable
+    }
+  }
+  return { blob: jpegBlob, name: normalizedName };
+}
+
 function readFileAsDataUrl(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -32,25 +79,50 @@ function loadImageElement(src) {
 
 /**
  * Normalizes a File or Blob image into a resized JPEG (<= 1280px longest edge)
- * ready for Gemini Vision extraction and lightweight inline preview.
+ * ready for gallery preview and optional Gemini Vision extraction.
+ * HEIC/HEIF files are converted client-side via lazy dynamic import of `heic-to/csp`.
  *
  * @param {File|Blob} file
  * @param {object} [opts]
  * @param {number} [opts.maxEdge=1280]
  * @param {number} [opts.quality=0.82]
- * @returns {Promise<{ id: string, name: string, mimeType: string, data: string, previewUrl: string, width: number|null, height: number|null }>}
+ * @param {number} [opts.heicQuality=0.85]
+ * @param {Function|null} [opts.heicLoader=null] Optional loader override for unit tests
+ * @param {Function|null} [opts.onStatus=null] Optional progress callback ('converting_heic' | 'resizing')
+ * @returns {Promise<{ id: string, name: string, mimeType: string, data: string, previewUrl: string, width: number|null, height: number|null, convertedFromHeic?: boolean }>}
  */
-export async function preparePhotoForVision(file, { maxEdge = 1280, quality = 0.82 } = {}) {
+export async function preparePhotoForVision(
+  file,
+  { maxEdge = 1280, quality = 0.82, heicQuality = 0.85, heicLoader = null, onStatus = null } = {}
+) {
   if (!file) throw new Error('No file provided.');
   const rawMime = String(file.type || '').toLowerCase().trim();
-  const isHeic = /heic|heif/i.test(rawMime) || /\.(heic|heif)$/i.test(String(file.name || ''));
+  const isHeic = isHeicFile(file);
   if (rawMime && !ACCEPTED_VISION_IMAGE_TYPES.has(rawMime) && !isHeic) {
-    throw new Error(`Unsupported file "${file.name || 'image'}". Please drop a JPG, PNG, WEBP, or GIF photo.`);
+    throw new Error(`Unsupported file "${file.name || 'image'}". Please drop a JPG, PNG, WebP, GIF, or HEIC photo.`);
   }
 
-  const rawDataUrl = await readFileAsDataUrl(file);
+  const origName = String(file.name || (isHeic ? 'photo.heic' : 'photo.jpg'));
+  let sourceFile = file;
+  let name = origName;
+  let convertedFromHeic = false;
+
+  if (isHeic) {
+    if (typeof onStatus === 'function') onStatus('converting_heic');
+    try {
+      const converted = await convertHeicToJpeg(file, { quality: heicQuality, heicLoader });
+      sourceFile = converted.blob;
+      name = converted.name;
+      convertedFromHeic = true;
+    } catch (convErr) {
+      const detail = convErr?.message ? ` (${convErr.message})` : '';
+      throw new Error(`Could not convert HEIC photo "${origName}" to JPEG${detail}. The file may be corrupted or unsupported.`);
+    }
+  }
+
+  if (typeof onStatus === 'function') onStatus('resizing');
+  const rawDataUrl = await readFileAsDataUrl(sourceFile);
   const id = `photo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-  const name = String(file.name || 'photo.jpg');
 
   // Resize via canvas when in browser DOM so multi-megapixel photos stay compact (~150-250 KB)
   if (typeof document !== 'undefined') {
@@ -78,13 +150,14 @@ export async function preparePhotoForVision(file, { maxEdge = 1280, quality = 0.
             data: base64Data,
             previewUrl: jpegDataUrl,
             width: targetW,
-            height: targetH
+            height: targetH,
+            ...(convertedFromHeic ? { convertedFromHeic: true } : {})
           };
         }
       }
     } catch (canvasErr) {
-      if (isHeic) {
-        throw new Error(`Could not decode "${name}" in browser. Convert HEIC to JPG/PNG or try a screenshot.`);
+      if (convertedFromHeic) {
+        throw new Error(`Could not decode converted JPEG for "${origName}". The file may be corrupted or unsupported.`);
       }
       // Fall through to raw DataURL if canvas failed on a standard format
     }
@@ -102,6 +175,7 @@ export async function preparePhotoForVision(file, { maxEdge = 1280, quality = 0.
     data: match[2],
     previewUrl: rawDataUrl,
     width: null,
-    height: null
+    height: null,
+    ...(convertedFromHeic ? { convertedFromHeic: true } : {})
   };
 }

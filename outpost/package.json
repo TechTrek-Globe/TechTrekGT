@@ -19,6 +19,7 @@
     "check:legacy-hashes": "node scripts/check-legacy-hashes.js"
   },
   "dependencies": {
+    "heic-to": "^1.6.7",
     "lucide-react": "^0.469.0",
     "pdfjs-dist": "^6.2.108",
     "react": "^19.0.0",

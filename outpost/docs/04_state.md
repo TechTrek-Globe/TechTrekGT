@@ -1269,3 +1269,20 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run build`: PASS (SSR `4.51s`, client `5.13s`).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`8c6650a7-0aa9-49d1-ac12-0b7e31e17a4f`**, superseding `120bb369-a048-4f0a-992a-ce5cb6c17f2a`, URL `https://techtrekgt.com/outpost/`).
 - **Live push status**: Awaits owner approval; no unapproved live eBay writes were executed.
+
+## Product Media Upload Copy & HEIC Conversion State [ACTION ID: UI-024 / MEDIA-001]
+
+- **Zero backend / D1 schema / migration / route changes**: `functions/*`, `outpost-db` (`43` tables), and `src/worker.js` (`150` routes, existing CSP untouched) were not modified.
+- **New dependency (`package.json` / `package-lock.json`)**: Added `heic-to@^1.6.7` (imported strictly as lazy `await import('heic-to/csp')` inside `src/utils/imageResize.js` when `isHeicFile(file)` is true). Emitted as standalone client chunk `dist/client/assets/heic-to-D5EPI-5F.js` (`3,224.69 kB` / `790.27 kB` gzipped), excluded from the Cloudflare Worker SSR bundle (`Total Upload: 2861.41 KiB / gzip: 612.19 KiB`).
+- **Component & helper state (`src/components/listing/PhotoDropExtractor.jsx`, `src/components/edit/EditTabDetails.jsx`, `src/utils/completenessFixMap.js`, `src/utils/imageResize.js`)**:
+  - Toggle label updated to `"Add Photo / Import via Link"`; dropzone heading/subtext updated to `"Add Item Photos"` / `"Drag & drop, choose files (JPG, PNG, WebP, HEIC), or Ctrl+V paste"`.
+  - Added `convertingHeic` state hook (reset on item switch and inside `finally {}`) driven by `preparePhotoForVision`'s `onStatus` callback; `ingestFiles` adds converted JPEGs to local `photos` preview state without triggering AI interpretation.
+  - `isHeicFile` detects `image/heic`, `image/heif`, and case-insensitive `.heic`/`.heif` extensions including empty MIME types; `globalThis.File` satisfies `tests/client-bundle-integrity.test.js`.
+- **Local gates & deploy**:
+  - `npm test` (from canonical `E:\TechTrekGT\outpost`): PASS (`1,390 / 1,390` passing across `279` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 20849.7927`, including `6` new tests in `tests/heic-and-photo-upload-ui.test.js`).
+  - `npm run lint`: PASS (`272 files syntax-checked, 289 files em-dash scanned, 0 errors`).
+  - `npm run build`: PASS (SSR `4.59s`, client `6.30s`; deploy build SSR `4.59s`, client `5.45s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2861.41 KiB / gzip: 612.19 KiB`, `3` Worker modules, `heic-to` absent from Worker bundle).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`20deb324-18fa-4314-8fba-b04d968d784e`**, superseding `8c6650a7-0aa9-49d1-ac12-0b7e31e17a4f`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`).
+

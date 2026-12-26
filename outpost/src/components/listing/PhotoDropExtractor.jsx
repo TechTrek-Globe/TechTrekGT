@@ -3,7 +3,7 @@ import {
   Camera, Upload, Sparkles, X, Loader2, CheckCircle2, AlertCircle, Check,
   Link, ExternalLink, ClipboardPaste, ChevronDown, ChevronUp
 } from 'lucide-react';
-import { MAX_VISION_PHOTOS, preparePhotoForVision } from '../../utils/imageResize';
+import { MAX_VISION_PHOTOS, isHeicFile, preparePhotoForVision } from '../../utils/imageResize';
 import { interpretListingPhotosApi, fetchPristineMetadataApi } from '../../utils/auctionApi';
 import {
   isPristineAuctionUrl,
@@ -79,6 +79,7 @@ export function PhotoDropExtractor({
   const [photos, setPhotos] = useState([]);
   const [isDragging, setIsDragging] = useState(false);
   const [preparing, setPreparing] = useState(false);
+  const [convertingHeic, setConvertingHeic] = useState(false);
   const [analyzing, setAnalyzing] = useState(false);
   const [msg, setMsg] = useState(null);
   const [pristineExtracted, setPristineExtracted] = useState(null);
@@ -142,6 +143,7 @@ export function PhotoDropExtractor({
     setAnalyzing(false);
     setFetchingPristine(false);
     setPreparing(false);
+    setConvertingHeic(false);
     setPristineUrl('');
     setShowPristinePaste(false);
     setPristinePasteText('');
@@ -160,11 +162,20 @@ export function PhotoDropExtractor({
 
     const toProcess = files.slice(0, remainingSlots);
     setPreparing(true);
+    setConvertingHeic(false);
     setMsg(null);
     try {
       const processed = [];
       for (const file of toProcess) {
-        const prepared = await preparePhotoForVision(file);
+        if (isHeicFile(file)) {
+          setConvertingHeic(true);
+        }
+        const prepared = await preparePhotoForVision(file, {
+          onStatus: (status) => {
+            setConvertingHeic(status === 'converting_heic');
+          }
+        });
+        setConvertingHeic(false);
         processed.push(prepared);
       }
       setPhotos(prev => [...prev, ...processed].slice(0, MAX_VISION_PHOTOS));
@@ -175,6 +186,7 @@ export function PhotoDropExtractor({
     } catch (e) {
       setMsg({ type: 'error', text: e?.message || 'Could not process one or more photos.' });
     } finally {
+      setConvertingHeic(false);
       setPreparing(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
@@ -350,9 +362,11 @@ export function PhotoDropExtractor({
     if (!items) return;
     const imageFiles = [];
     for (const item of items) {
-      if (item.kind === 'file' && item.type.startsWith('image/')) {
+      if (item.kind === 'file') {
         const f = item.getAsFile();
-        if (f) imageFiles.push(f);
+        if (f && (item.type.startsWith('image/') || isHeicFile(f))) {
+          imageFiles.push(f);
+        }
       }
     }
     if (imageFiles.length > 0) {
@@ -438,7 +452,7 @@ export function PhotoDropExtractor({
         <input
           ref={fileInputRef}
           type="file"
-          accept="image/*"
+          accept="image/*,.heic,.heif"
           multiple
           onChange={e => ingestFiles(e.target.files)}
           className="hidden"
@@ -450,10 +464,12 @@ export function PhotoDropExtractor({
           </div>
           <div className="min-w-0">
             <div className="text-xs font-bold text-slate-200">
-              Drop 1-2 Item Photos to Auto-Interpret Details
+              Add Item Photos
             </div>
             <div className="text-[10px] text-slate-400">
-              Drag &amp; drop, tap to choose from phone/desktop, or Ctrl+V paste (front, COA sticker, label, or UPC)
+              {convertingHeic
+                ? 'Converting HEIC photo to JPEG...'
+                : 'Drag & drop, choose files (JPG, PNG, WebP, HEIC), or Ctrl+V paste'}
             </div>
           </div>
         </div>

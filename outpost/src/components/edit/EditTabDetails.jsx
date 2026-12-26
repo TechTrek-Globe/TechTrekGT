@@ -488,7 +488,7 @@ export function EditTabDetails({
                 )}
               </div>
               <p className="text-xs text-slate-400">
-                Drop photos or paste a Pristine Auction URL to auto-fill category specifics, COA lookup, and eBay listing fields.
+                Add item photos (JPG, PNG, WebP, HEIC) or paste a Pristine Auction URL to import details.
               </p>
             </div>
 
@@ -514,7 +514,7 @@ export function EditTabDetails({
                 }`}
               >
                 <Camera className="w-3.5 h-3.5 text-amber-400" />
-                <span>AI Photo / Pristine Import</span>
+                <span>Add Photo / Import via Link</span>
                 {showExtractor ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
               </button>
               {onSwitchTab && (

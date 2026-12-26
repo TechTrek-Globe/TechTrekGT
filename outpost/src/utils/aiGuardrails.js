@@ -426,7 +426,10 @@ export function validateAspectSemantics(aspects = {}, item = {}, attrs = {}) {
   const placeholderBrands = [];
   const pollutedKeys = [];
   const sanitizedAspects = {};
-  const itemBrand = cleanBrandValue(item?.brand ?? attrs?.brand ?? '');
+  const isSuppressedBrand = Boolean(
+    attrs?.is_custom_jersey || attrs?.is_pickguard_guitar || item?.is_custom_jersey || item?.is_pickguard_guitar
+  );
+  const itemBrand = isSuppressedBrand ? '' : cleanBrandValue(item?.brand ?? attrs?.brand ?? '');
   const domain = classifyItemDomain(item, attrs);
 
   for (const [rawKey, rawVal] of Object.entries(safeAspects)) {
@@ -438,10 +441,10 @@ export function validateAspectSemantics(aspects = {}, item = {}, attrs = {}) {
       .filter(Boolean);
     if (values.length === 0) continue;
 
-    // 1. Placeholder Brand check
+    // 1. Placeholder Brand check: never retain placeholder Brand values regardless of attrs.brand
     if (keyLower === 'brand') {
       const cleanedValues = values.filter(v => Boolean(cleanBrandValue(v)));
-      if (cleanedValues.length === 0 && !itemBrand) {
+      if (cleanedValues.length === 0) {
         placeholderBrands.push(key);
         warnings.push({
           code: 'PLACEHOLDER_BRAND_ASPECT',
@@ -449,14 +452,12 @@ export function validateAspectSemantics(aspects = {}, item = {}, attrs = {}) {
           field: 'aspects',
           aspect: key,
           value: values.join(', '),
-          message: `Placeholder Brand "${values.join(', ')}" should be omitted when item has no real manufacturer brand.`
+          message: `Placeholder Brand "${values.join(', ')}" should be omitted when no real manufacturer brand applies${itemBrand ? ` (record brand: "${itemBrand}")` : ''}.`
         });
         continue;
       }
-      if (cleanedValues.length > 0) {
-        sanitizedAspects[key] = Array.isArray(rawVal) ? cleanedValues : cleanedValues[0];
-        continue;
-      }
+      sanitizedAspects[key] = Array.isArray(rawVal) ? cleanedValues : cleanedValues[0];
+      continue;
     }
 
     // 2. Semantic Sport check

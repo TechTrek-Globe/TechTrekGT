@@ -1331,3 +1331,19 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run build`: PASS (SSR `5.79s`, client `7.17s`; deploy build SSR `4.79s`, client `6.66s`).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`f8fe68a0-71b2-4b44-8afd-ee35d49f9b1c`**, superseding `82d8dca0-ec79-4e7a-8c9d-7c8b29e38f6f`, URL `https://techtrekgt.com/outpost/`).
 - **Live push status**: Smoke-checked site load and API version endpoint; no live eBay pushes executed (MUSE verifies live behavior separately).
+
+## Brand Placeholder Contract State (Acuna OP-260727-ZD24) [ACTION ID: AI-004b / SYNC-022b]
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables, `src/worker.js` remains at `150` routes, and `package.json` is unchanged.
+- **Read-only D1 state verified (`OP-260727-ZD24`)**: `id = item-5af0db37-0739-4d40-b83c-e1a12a92561e`, `category_id = "27264"`, `ebay_aspects_required = null` (unknown in D1), `attributes.brand = "Majestic"`, `attributes.is_custom_jersey = 1`, explicit `attributes.ebay_aspects.Brand = ["Unbranded"]`, and `ebay_sync_snapshots` (`2026-12-22 03:23:44`) holds `aspects.brand = ["Unbranded"]` plus `<li><strong>Brand:</strong>Unbranded</li>` in description HTML.
+- **Contract enforced across both halves**:
+  - Optional/unknown Brand categories strip placeholder Brand values (`Unbranded`, `Does Not Apply`, `N/A`, `Not Applicable`, `Unknown`, `No Brand`, `None`) from structured attributes, explicit stored `attributes.ebay_aspects`, `patch.aspects`, and live `mergedAspects`, recording `Brand` in `classification.placeholder_removals` and never proposing `"Brand: Unbranded"`.
+  - Required-Brand categories (`ebay_aspects_required` includes `brand`) with placeholder or empty Brand emit `BRAND_REQUIRED_BY_CATEGORY` and force `aspects` `default_selected = false`.
+  - `resolveCanonicalPushPatch` strips placeholder Brand idempotently so `preview_token` / `payload_hash` verification stays aligned between `sync-preview` and `sync-apply`.
+- **Local gates & deploy**:
+  - `npm test` (from canonical `E:\TechTrekGT\outpost`): PASS (`1,423 / 1,423` passing across `287` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 22586.3828`).
+  - `npm run lint`: PASS (`276 files syntax-checked, 292 files em-dash scanned, 0 errors`).
+  - `npm run build`: PASS (SSR `4.95s`, client `5.59s`; deploy build SSR `4.59s`, client `5.45s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2929.79 KiB / gzip: 627.80 KiB`, `3` Worker modules).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`1db928aa-9ba6-48a2-b5b1-a61ed33f037c`**, superseding `f8fe68a0-71b2-4b44-8afd-ee35d49f9b1c`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","legacy_prefix":"/outpost/api","supported_versions":["v1"],"status":"ok"}`). No live eBay writes were executed.

@@ -5,7 +5,7 @@
  */
 import { resolveDefaultItemCondition, resolveDefaultConditionNotes, isAuthenticUsedMemorabilia } from './itemCategories.js';
 
-const BRAND_PLACEHOLDER_SET = new Set(['unbranded', 'unknown', 'n/a', 'na', 'none', 'no brand']);
+const BRAND_PLACEHOLDER_SET = new Set(['unbranded', 'unknown', 'n/a', 'na', 'none', 'no brand', 'does not apply', 'not applicable']);
 
 /**
  * Returns a trimmed real brand value, or '' when null/empty/placeholder

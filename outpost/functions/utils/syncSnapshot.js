@@ -431,7 +431,7 @@ export function valuesEqualNormalized(field, a, b) {
   return valuesEqual(a, b);
 }
 
-export const BRAND_PLACEHOLDER_SET = new Set(['unbranded', 'unknown', 'n/a', 'na', 'none', 'no brand']);
+export const BRAND_PLACEHOLDER_SET = new Set(['unbranded', 'unknown', 'n/a', 'na', 'none', 'no brand', 'does not apply', 'not applicable']);
 
 /**
  * Returns true when a brand value is null, empty, or a known placeholder.
@@ -442,8 +442,8 @@ export function isPlaceholderBrandValue(raw) {
   return !trimmed || BRAND_PLACEHOLDER_SET.has(trimmed);
 }
 
-const PLACEHOLDER_BRAND_HTML_LI_RE = /[ \t]*<li\b[^>]*>\s*(?:<(?:strong|b)\b[^>]*>)?\s*Brand\s*:?\s*(?:<\/(?:strong|b)>)?\s*:?\s*(?:Unbranded|Unknown|N\/A|NA|None|No Brand)\s*<\/li>[ \t]*\r?\n?/gi;
-const PLACEHOLDER_BRAND_PLAIN_LINE_RE = /^[ \t]*(?:[-*\u2022]\s*)?Brand\s*:\s*(?:Unbranded|Unknown|N\/A|NA|None|No Brand)[ \t]*\r?\n?/gmi;
+const PLACEHOLDER_BRAND_HTML_LI_RE = /[ \t]*<li\b[^>]*>\s*(?:<(?:strong|b)\b[^>]*>)?\s*Brand\s*:?\s*(?:<\/(?:strong|b)>)?\s*:?\s*(?:Unbranded|Unknown|N\/A|NA|None|No Brand|Does Not Apply|Not Applicable)\s*<\/li>[ \t]*\r?\n?/gi;
+const PLACEHOLDER_BRAND_PLAIN_LINE_RE = /^[ \t]*(?:[-*\u2022]\s*)?Brand\s*:\s*(?:Unbranded|Unknown|N\/A|NA|None|No Brand|Does Not Apply|Not Applicable)[ \t]*\r?\n?/gmi;
 
 /**
  * Strips placeholder Brand rows from stored HTML or plain-text description copy

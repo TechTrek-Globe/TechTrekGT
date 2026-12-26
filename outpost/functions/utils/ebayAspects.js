@@ -50,6 +50,64 @@ export const CANONICAL_ASPECT_NAME_BY_FIELD = Object.freeze({
 });
 
 /**
+ * Returns the effective real brand for an item, or '' when null, empty, placeholder,
+ * or suppressed by custom-jersey / pickguard-guitar flags (e.g. OP-260727-ZD24).
+ */
+export function resolveEffectiveItemBrand(item = {}, attrs = {}) {
+  const safeItem = item && typeof item === 'object' ? item : {};
+  const safeAttrs = attrs && typeof attrs === 'object' ? attrs : {};
+  if (
+    safeAttrs.is_custom_jersey ||
+    safeAttrs.is_pickguard_guitar ||
+    safeItem.is_custom_jersey ||
+    safeItem.is_pickguard_guitar
+  ) {
+    return '';
+  }
+  return cleanBrandValue(safeItem.brand ?? safeAttrs.brand ?? '');
+}
+
+/**
+ * Returns true when the item's category explicitly requires the Brand aspect.
+ */
+export function isBrandRequiredByCategory(item = {}, attrs = {}) {
+  const safeItem = item && typeof item === 'object' ? item : {};
+  const safeAttrs = attrs && typeof attrs === 'object' ? attrs : {};
+  const rawRequired = Array.isArray(safeAttrs.ebay_aspects_required)
+    ? safeAttrs.ebay_aspects_required
+    : (Array.isArray(safeItem.ebay_aspects_required) ? safeItem.ebay_aspects_required : []);
+  return rawRequired.some(a => String(a || '').trim().toLowerCase() === 'brand');
+}
+
+/**
+ * Strips placeholder Brand values (e.g. Unbranded, Does Not Apply, N/A) from an aspects map.
+ * Preserves real Brand values and all non-Brand keys untouched.
+ */
+export function stripPlaceholderBrandFromAspects(aspects = {}) {
+  const safe = aspects && typeof aspects === 'object' && !Array.isArray(aspects) ? aspects : {};
+  const cleaned = {};
+  const removedKeys = [];
+  for (const [rawKey, rawVal] of Object.entries(safe)) {
+    const key = String(rawKey || '').trim();
+    if (!key) continue;
+    if (key.toLowerCase() === 'brand') {
+      const rawList = (Array.isArray(rawVal) ? rawVal : [rawVal])
+        .map(v => String(v == null ? '' : v).trim())
+        .filter(Boolean);
+      const realVals = rawList.filter(v => Boolean(cleanBrandValue(v)));
+      if (rawList.length > 0 && realVals.length < rawList.length) {
+        if (!removedKeys.includes(key)) removedKeys.push(key);
+      }
+      if (realVals.length === 0) continue;
+      cleaned[rawKey] = Array.isArray(rawVal) ? realVals : realVals[0];
+      continue;
+    }
+    cleaned[rawKey] = Array.isArray(rawVal) ? [...rawVal] : rawVal;
+  }
+  return { aspects: cleaned, removedKeys };
+}
+
+/**
  * Resolves the structured Outpost profile value for an ASPECT_TO_ITEM_FIELD key.
  * Mirrors src/utils/ebayAspectsForm.js and create-listing.js precedence.
  */
@@ -79,12 +137,8 @@ export function getStructuredAspectFieldValue(field, item = {}, attrs = {}) {
       return pick(safeAttrs.size, safeItem.size);
     case 'color':
       return pick(safeAttrs.color, safeAttrs.colorway, safeAttrs.instrument_finish);
-    case 'brand': {
-      if (safeAttrs.is_custom_jersey || safeAttrs.is_pickguard_guitar) return '';
-      const rawBrand = pick(safeItem.brand, safeAttrs.brand);
-      if (!rawBrand || ['unbranded', 'unknown', 'n/a', 'na', 'none', 'no brand'].includes(rawBrand.toLowerCase())) return '';
-      return rawBrand;
-    }
+    case 'brand':
+      return resolveEffectiveItemBrand(safeItem, safeAttrs);
     case 'jersey_number':
       return pick(safeAttrs.jersey_number);
     case 'card_set':
@@ -116,21 +170,21 @@ export function resolveOutpostComparableAspects(item = {}, attrs = {}) {
 
   const out = {};
   const coveredFields = new Set();
-  const realItemBrand = cleanBrandValue(item?.brand ?? safeAttrs?.brand ?? '');
+  const effectiveBrand = resolveEffectiveItemBrand(item, safeAttrs);
   for (const [rawKey, rawVal] of Object.entries(explicit)) {
     const key = String(rawKey || '').trim();
     if (!key) continue;
     const keyLower = key.toLowerCase();
-    // AI-004 / SYNC-019: omit placeholder Brand from Outpost comparable aspects when item has no real brand
+    // AI-004 / SYNC-019: always omit placeholder Brand values from Outpost comparable aspects
     if (keyLower === 'brand') {
       const vals = (Array.isArray(rawVal) ? rawVal : [rawVal])
         .map(v => String(v == null ? '' : v).trim())
         .filter(v => Boolean(cleanBrandValue(v)));
-      if (vals.length === 0 && !realItemBrand) continue;
-      if (vals.length > 0) {
-        out[key] = vals;
-        coveredFields.add('brand');
-      }
+      if (vals.length === 0) continue;
+      // Suppress conflicting manufacturer Brand on custom jerseys / pickguard guitars
+      if (!effectiveBrand && (safeAttrs.is_custom_jersey || safeAttrs.is_pickguard_guitar)) continue;
+      out[key] = vals;
+      coveredFields.add('brand');
       continue;
     }
     out[key] = Array.isArray(rawVal) ? [...rawVal] : rawVal;

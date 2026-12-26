@@ -51,7 +51,12 @@ import {
 } from '../api/ebay/tokenHelper.js';
 import { sanitizeEbayDescription, cleanBrandValue } from '../../src/utils/ebayTemplate.js';
 import { EBAY_FIELD_LIMITS } from '../../src/utils/ebayFieldLimits.js';
-import { resolveOutpostComparableAspects } from './ebayAspects.js';
+import {
+  resolveOutpostComparableAspects,
+  resolveEffectiveItemBrand,
+  isBrandRequiredByCategory,
+  stripPlaceholderBrandFromAspects
+} from './ebayAspects.js';
 import { validateAspectSemantics } from '../../src/utils/aiGuardrails.js';
 
 export const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'format', 'status', 'listing'];
@@ -375,6 +380,15 @@ export function resolveCanonicalPushPatch({ selectedFields = null, explicitPatch
     }
   };
 
+  const finalize = (obj) => {
+    if (obj.aspects !== undefined) {
+      const cleaned = stripPlaceholderBrandFromAspects(obj.aspects).aspects;
+      if (Object.keys(cleaned).length > 0) obj.aspects = cleaned;
+      else delete obj.aspects;
+    }
+    return obj;
+  };
+
   if (canonicalSelected !== null && canonicalSelected.length > 0) {
     for (const field of canonicalSelected) {
       if (field === 'description' && safePatch.description_replace !== undefined) {
@@ -385,7 +399,7 @@ export function resolveCanonicalPushPatch({ selectedFields = null, explicitPatch
         assignFromOutpost(field);
       }
     }
-    return out;
+    return finalize(out);
   }
 
   if (Object.keys(safePatch).length > 0) {
@@ -393,7 +407,7 @@ export function resolveCanonicalPushPatch({ selectedFields = null, explicitPatch
       if (v !== undefined) out[k] = v;
     }
   }
-  return out;
+  return finalize(out);
 }
 
 export function mergeAspects(liveAspects, requestedAspects) {
@@ -487,7 +501,7 @@ export function buildOutpostComparableState(item, attrs = {}) {
     title: String(attrs.ebay_title || '').trim() || (item.ebay_listing_id ? '' : String(item.item_name || '').trim()),
     description: stripPlaceholderBrandFromDescription(
       attrs.ebay_description != null ? String(attrs.ebay_description) : '',
-      item?.brand ?? attrs?.brand ?? null
+      resolveEffectiveItemBrand(item, attrs)
     ).cleaned,
     condition_description: String(item.condition_notes || attrs.condition_subheader || '').trim(),
     aspects,
@@ -994,7 +1008,8 @@ function sanitizeImplicitAspectsPatch(rawAspects) {
     }
     if (values.length > 0) out[name] = values.slice(0, MAX_ASPECT_VALUES_PER_NAME);
   }
-  return Object.keys(out).length > 0 ? out : null;
+  const cleaned = stripPlaceholderBrandFromAspects(out).aspects;
+  return Object.keys(cleaned).length > 0 ? cleaned : null;
 }
 
 /**
@@ -1060,9 +1075,10 @@ export async function buildPushPreview({
   let nextDescription = liveDescription;
   let descriptionMatches = [];
   const warnings = [];
+  const effectiveItemBrand = resolveEffectiveItemBrand(item, attrsParsed.value);
   if (hasDescription) {
     const rawInput = String(patch.description !== undefined ? patch.description : implicitDescription);
-    const brandCleaned = stripPlaceholderBrandFromDescription(rawInput, item?.brand ?? attrsParsed.value?.brand ?? null);
+    const brandCleaned = stripPlaceholderBrandFromDescription(rawInput, effectiveItemBrand);
     const rawNext = brandCleaned.cleaned;
     nextDescription = sanitizeEbayDescription(rawNext);
     if (brandCleaned.changed) {
@@ -1106,52 +1122,95 @@ export async function buildPushPreview({
     !Array.isArray(liveInventory.product.aspects)
     ? liveInventory.product.aspects
     : {};
-  const itemBrandClean = cleanBrandValue(item?.brand ?? attrsParsed.value?.brand ?? '');
-  const requiredAspectsList = Array.isArray(attrsParsed.value?.ebay_aspects_required)
-    ? attrsParsed.value.ebay_aspects_required.map(a => String(a || '').trim().toLowerCase())
-    : [];
-  const brandRequiredByCategory = requiredAspectsList.includes('brand');
+  const brandRequiredByCategory = isBrandRequiredByCategory(item, attrsParsed.value);
+  const storedExplicitAspects = attrsParsed.value?.ebay_aspects &&
+    typeof attrsParsed.value.ebay_aspects === 'object' &&
+    !Array.isArray(attrsParsed.value.ebay_aspects)
+    ? attrsParsed.value.ebay_aspects
+    : {};
+  const storedBrandStrip = stripPlaceholderBrandFromAspects(storedExplicitAspects);
   let mergedAspects = { ...liveAspects };
   let aspectsDiff = { added: [], updated: [], removed: [], unchanged_names: Object.keys(liveAspects).length };
   let aspectsChanged = false;
   const placeholderBrandRemovals = [];
-  const aspectsInput = patch.aspects !== undefined ? patch.aspects : implicitAspects;
+  const storedOrPatchPlaceholderKeys = new Set(storedBrandStrip.removedKeys);
+  const rawAspectsInput = patch.aspects !== undefined ? patch.aspects : implicitAspects;
+  const sanitizedInputRes = rawAspectsInput
+    ? stripPlaceholderBrandFromAspects(rawAspectsInput)
+    : { aspects: null, removedKeys: [] };
+  for (const k of sanitizedInputRes.removedKeys) storedOrPatchPlaceholderKeys.add(k);
+  const aspectsInput = sanitizedInputRes.aspects && Object.keys(sanitizedInputRes.aspects).length > 0
+    ? sanitizedInputRes.aspects
+    : null;
   if (hasAspects && aspectsInput) {
     const merged = mergeAspects(liveAspects, aspectsInput);
     mergedAspects = merged.mergedAspects;
     aspectsDiff = { added: merged.added, updated: merged.updated, removed: [], unchanged_names: merged.unchanged };
   }
-  // AI-004 / SYNC-019: remove placeholder Brand aspects from mergedAspects when item brand is null/placeholder
-  if (!itemBrandClean) {
-    for (const k of Object.keys(mergedAspects)) {
-      if (k.trim().toLowerCase() !== 'brand') continue;
-      const vals = (Array.isArray(mergedAspects[k]) ? mergedAspects[k] : [mergedAspects[k]])
-        .map(v => String(v == null ? '' : v).trim())
-        .filter(Boolean);
-      const allPlaceholder = vals.length > 0 && vals.every(v => !cleanBrandValue(v));
-      if (!allPlaceholder) continue;
-      if (brandRequiredByCategory) {
-        warnings.push({
-          code: 'BRAND_REQUIRED_BY_CATEGORY',
-          severity: 'warning',
-          field: 'aspects',
-          aspect: k,
-          value: vals.join(', '),
-          message: `Category requires Brand aspect; placeholder "${vals.join(', ')}" will not be auto-removed. Verify category or real brand.`
-        });
-      } else {
-        delete mergedAspects[k];
-        placeholderBrandRemovals.push(k);
-        if (!aspectsDiff.removed.includes(k)) aspectsDiff.removed.push(k);
-        warnings.push({
-          code: 'PLACEHOLDER_BRAND_ASPECT_REMOVAL',
-          severity: 'info',
-          field: 'aspects',
-          aspect: k,
-          value: vals.join(', '),
-          message: `Proposed removal of placeholder Brand aspect ("${vals.join(', ')}") because item has no real brand.`
-        });
-      }
+  // AI-004 / SYNC-019: enforce both halves of the Brand contract across live + stored/explicit aspects
+  let emittedBrandRequired = false;
+  for (const k of Object.keys(mergedAspects)) {
+    if (k.trim().toLowerCase() !== 'brand') continue;
+    const vals = (Array.isArray(mergedAspects[k]) ? mergedAspects[k] : [mergedAspects[k]])
+      .map(v => String(v == null ? '' : v).trim())
+      .filter(Boolean);
+    const allPlaceholder = vals.length > 0 && vals.every(v => !cleanBrandValue(v));
+    if (!allPlaceholder) continue;
+    if (brandRequiredByCategory) {
+      emittedBrandRequired = true;
+      warnings.push({
+        code: 'BRAND_REQUIRED_BY_CATEGORY',
+        severity: 'warning',
+        field: 'aspects',
+        aspect: k,
+        value: vals.join(', '),
+        message: `Category requires Brand aspect; placeholder "${vals.join(', ')}" will not be auto-removed. Verify category or real brand.`
+      });
+    } else {
+      delete mergedAspects[k];
+      if (!placeholderBrandRemovals.includes(k)) placeholderBrandRemovals.push(k);
+      if (!aspectsDiff.removed.includes(k)) aspectsDiff.removed.push(k);
+      warnings.push({
+        code: 'PLACEHOLDER_BRAND_ASPECT_REMOVAL',
+        severity: 'info',
+        field: 'aspects',
+        aspect: k,
+        value: vals.join(', '),
+        message: `Proposed removal of placeholder Brand aspect ("${vals.join(', ')}") because no real brand applies.`
+      });
+    }
+  }
+  if (!brandRequiredByCategory && storedOrPatchPlaceholderKeys.size > 0) {
+    for (const k of storedOrPatchPlaceholderKeys) {
+      if (placeholderBrandRemovals.some(existing => existing.toLowerCase() === k.toLowerCase())) continue;
+      placeholderBrandRemovals.push(k);
+      if (!aspectsDiff.removed.includes(k)) aspectsDiff.removed.push(k);
+      warnings.push({
+        code: 'PLACEHOLDER_BRAND_ASPECT_REMOVAL',
+        severity: 'info',
+        field: 'aspects',
+        aspect: k,
+        value: 'placeholder',
+        message: `Stripped placeholder Brand aspect ("${k}") from stored/proposed attributes because no real brand applies.`
+      });
+    }
+  }
+  if (brandRequiredByCategory && !emittedBrandRequired) {
+    const hasRealBrandInMerged = Object.entries(mergedAspects).some(([k, rawV]) => {
+      if (k.trim().toLowerCase() !== 'brand') return false;
+      const vals = Array.isArray(rawV) ? rawV : [rawV];
+      return vals.some(v => Boolean(cleanBrandValue(v)));
+    });
+    if (!hasRealBrandInMerged) {
+      const hasStoredPlaceholder = storedOrPatchPlaceholderKeys.size > 0;
+      warnings.push({
+        code: 'BRAND_REQUIRED_BY_CATEGORY',
+        severity: 'warning',
+        field: 'aspects',
+        aspect: 'Brand',
+        value: hasStoredPlaceholder ? 'placeholder' : '',
+        message: 'Category requires Brand aspect, but item only has a placeholder or empty Brand. Verify category or real brand before pushing.'
+      });
     }
   }
   const aspectSemanticCheck = validateAspectSemantics(mergedAspects, item, attrsParsed.value);
@@ -1619,7 +1678,7 @@ export async function executePushWrite({
     if (patch.description !== undefined) {
       const brandCleaned = stripPlaceholderBrandFromDescription(
         String(patch.description),
-        item?.brand ?? attrsParsed.value?.brand ?? null
+        resolveEffectiveItemBrand(item, attrsParsed.value)
       );
       nextDescription = sanitizeEbayDescription(brandCleaned.cleaned);
     } else if (Array.isArray(patch.description_replace)) {
@@ -1650,14 +1709,11 @@ export async function executePushWrite({
       // Used strictly by guarded undo to restore the exact prior aspects object
       mergedAspects = patch.aspects;
     } else if (patch.aspects) {
-      mergedAspects = mergeAspects(liveAspects, patch.aspects).mergedAspects;
+      const sanitizedPushAspects = stripPlaceholderBrandFromAspects(patch.aspects).aspects;
+      mergedAspects = mergeAspects(liveAspects, sanitizedPushAspects).mergedAspects;
     }
     if (patch._replaceAspectsExact !== true) {
-      const realItemBrand = cleanBrandValue(item?.brand ?? attrsParsed.value?.brand ?? '');
-      const reqList = Array.isArray(attrsParsed.value?.ebay_aspects_required)
-        ? attrsParsed.value.ebay_aspects_required.map(a => String(a || '').trim().toLowerCase())
-        : [];
-      if (!realItemBrand && !reqList.includes('brand')) {
+      if (!isBrandRequiredByCategory(item, attrsParsed.value)) {
         for (const k of Object.keys(mergedAspects)) {
           if (k.trim().toLowerCase() !== 'brand') continue;
           const vals = (Array.isArray(mergedAspects[k]) ? mergedAspects[k] : [mergedAspects[k]])

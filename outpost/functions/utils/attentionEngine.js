@@ -544,11 +544,32 @@ export function evaluateAttentionRules({
       });
     }
 
-    // Reconcile conflict or error
+    // Reconcile conflict or error (excludes items whose only conflict is known condition_description non-persistence)
     evaluatedRules.add(ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR);
     if (latestReconcileRun) {
-      const conflicts = Number(latestReconcileRun.conflict_count || 0);
+      let conflicts = Number(latestReconcileRun.conflict_count || 0);
       const errors = Number(latestReconcileRun.error_count || 0);
+      if (conflicts > 0 && Array.isArray(reconcileItems) && reconcileItems.length > 0) {
+        const conflictRows = reconcileItems.filter(ri => ri?.outcome === 'conflict');
+        if (conflictRows.length > 0) {
+          let effectiveConflicts = 0;
+          for (const ri of conflictRows) {
+            const parsedDiff = safeJsonParse(ri.diff_json, {});
+            const parsedSummary = parsedDiff?.field_summary || {};
+            const cFields = Array.isArray(parsedSummary.conflict_fields) ? parsedSummary.conflict_fields : [];
+            const npFields = new Set(
+              (Array.isArray(parsedSummary.known_non_persistence) ? parsedSummary.known_non_persistence : [])
+                .map(np => (typeof np === 'string' ? np : np?.field))
+                .filter(Boolean)
+            );
+            const hasRealConflict = cFields.length === 0
+              ? true
+              : cFields.some(f => !npFields.has(f));
+            if (hasRealConflict) effectiveConflicts += 1;
+          }
+          conflicts = effectiveConflicts;
+        }
+      }
       if (conflicts > 0 || errors > 0) {
         pushFinding({
           rule: ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR,

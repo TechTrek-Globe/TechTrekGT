@@ -662,6 +662,96 @@ export function validateSnapshotIdentity(snapshotRow, item, ebayState = null) {
   return { valid: true, reason: null };
 }
 
+export const NEW_CONDITION_ENUMS = new Set(['NEW', 'NEW_OTHER', 'NEW_WITH_TAGS', 'NEW_WITHOUT_TAGS', 'BRAND_NEW']);
+
+/**
+ * Returns true when eBay Sell Inventory API is known not to persist conditionDescription
+ * for the given inventory condition enum (missing/empty or NEW* enum).
+ */
+export function isConditionDescriptionUnsupported(liveCondUpper) {
+  const norm = String(liveCondUpper || '').trim().toUpperCase();
+  return !norm || NEW_CONDITION_ENUMS.has(norm);
+}
+
+/**
+ * Classifies whether an Outpost vs eBay condition_description mismatch is known
+ * non-persistence rather than an actionable push/pull/conflict diff.
+ *
+ * Persistence rules:
+ *   1. Explicit snapshot _non_persistent_fields entry (e.g. verified EBAY_WRITE_NOT_PERSISTED)
+ *      applies while the normalized Outpost condition_description hash matches.
+ *   2. Explicit snapshot _dismissed_fields entry persists across runs and baseline
+ *      re-establishments until the Outpost value hash changes.
+ *   3. Verified EBAY_WRITE_NOT_PERSISTED audit entry matching the current normalized Outpost
+ *      value applies when eBay read-back is blank.
+ *   4. Missing/blank or NEW* condition enum on live eBay with blank eBay condition_description
+ *      is classified as known non-persistence by eBay category/condition policy.
+ */
+export function evaluateConditionDescriptionNonPersistence({
+  outpostValue,
+  ebayValue,
+  ebayCondition,
+  outpostHash = null,
+  nonPersistentMeta = null,
+  dismissedMeta = null,
+  verifiedNonPersistentAudit = null
+} = {}) {
+  const normOutpost = normalizeConditionDescriptionForSnapshot(outpostValue);
+  const normEbay = normalizeConditionDescriptionForSnapshot(ebayValue);
+  if (!normOutpost || normOutpost === normEbay) {
+    return { isNonPersistent: false, reason: null, source: null };
+  }
+
+  if (
+    nonPersistentMeta &&
+    typeof nonPersistentMeta === 'object' &&
+    outpostHash &&
+    nonPersistentMeta.outpost_hash === outpostHash
+  ) {
+    return {
+      isNonPersistent: true,
+      reason: nonPersistentMeta.reason || 'verified_ebay_write_not_persisted',
+      source: nonPersistentMeta.source || 'snapshot'
+    };
+  }
+
+  if (
+    dismissedMeta &&
+    typeof dismissedMeta === 'object' &&
+    outpostHash &&
+    dismissedMeta.outpost_hash === outpostHash
+  ) {
+    return {
+      isNonPersistent: true,
+      reason: 'dismissed_until_outpost_change',
+      source: 'dismissed'
+    };
+  }
+
+  if (!normEbay && verifiedNonPersistentAudit && typeof verifiedNonPersistentAudit === 'object') {
+    const auditProposed = normalizeConditionDescriptionForSnapshot(verifiedNonPersistentAudit.proposed_value);
+    const auditReadBack = normalizeConditionDescriptionForSnapshot(verifiedNonPersistentAudit.read_back_value);
+    if (auditProposed && auditProposed === normOutpost && !auditReadBack) {
+      return {
+        isNonPersistent: true,
+        reason: 'verified_ebay_write_not_persisted',
+        source: 'sync_audit'
+      };
+    }
+  }
+
+  if (!normEbay && isConditionDescriptionUnsupported(ebayCondition)) {
+    const condNorm = String(ebayCondition || '').trim().toUpperCase();
+    return {
+      isNonPersistent: true,
+      reason: condNorm ? 'unsupported_condition_enum' : 'missing_condition_enum',
+      source: 'condition_policy'
+    };
+  }
+
+  return { isNonPersistent: false, reason: null, source: null };
+}
+
 /**
  * Performs the exact three-way compare per field:
  *   O = current Outpost, OB = Outpost baseline
@@ -669,7 +759,7 @@ export function validateSnapshotIdentity(snapshotRow, item, ebayState = null) {
  *
  * Returns { outcome, fields, field_summary, has_converged_fields }.
  */
-export async function compareThreeWay(snapshotRow, item, outpostState, ebayState) {
+export async function compareThreeWay(snapshotRow, item, outpostState, ebayState, options = {}) {
   const identity = validateSnapshotIdentity(snapshotRow, item, ebayState);
   if (!identity.valid) {
     return {
@@ -683,7 +773,8 @@ export async function compareThreeWay(snapshotRow, item, outpostState, ebayState
         unchanged_fields: [],
         converged_fields: [],
         reordered_only_fields: [],
-        live_diff_fields: []
+        live_diff_fields: [],
+        known_non_persistence: []
       },
       has_converged_fields: false
     };
@@ -696,6 +787,10 @@ export async function compareThreeWay(snapshotRow, item, outpostState, ebayState
   const dismissedMap = (obSnap._dismissed_fields && typeof obSnap._dismissed_fields === 'object' && !Array.isArray(obSnap._dismissed_fields))
     ? obSnap._dismissed_fields
     : {};
+  const nonPersistentMap = (obSnap._non_persistent_fields && typeof obSnap._non_persistent_fields === 'object' && !Array.isArray(obSnap._non_persistent_fields))
+    ? obSnap._non_persistent_fields
+    : {};
+  const verifiedNonPersistentAudit = options?.verifiedNonPersistentAudit || null;
 
   const [curOutpost, curEbay] = await Promise.all([
     buildSideSnapshot(outpostState),
@@ -710,10 +805,54 @@ export async function compareThreeWay(snapshotRow, item, outpostState, ebayState
   const convergedFields = [];
   const reorderedOnlyFields = [];
   const liveDiffFields = [];
+  const knownNonPersistence = [];
 
   for (const field of SNAPSHOT_FIELDS) {
     const oHash = curOutpost.fieldHashes[field];
     const eHash = curEbay.fieldHashes[field];
+
+    // Known non-persistence for condition_description: never conflict, never push, never pull,
+    // persists across runs and baseline re-establishments until Outpost value changes.
+    if (field === 'condition_description') {
+      const np = evaluateConditionDescriptionNonPersistence({
+        outpostValue: outpostState?.condition_description,
+        ebayValue: ebayState?.condition_description,
+        ebayCondition: ebayState?.condition,
+        outpostHash: oHash,
+        nonPersistentMeta: nonPersistentMap.condition_description || null,
+        dismissedMeta: dismissedMap.condition_description || null,
+        verifiedNonPersistentAudit: verifiedNonPersistentAudit?.condition_description || null
+      });
+      if (np.isNonPersistent) {
+        unchangedFields.push(field);
+        knownNonPersistence.push({
+          field,
+          reason: np.reason,
+          source: np.source,
+          ebay_condition: ebayState?.condition || null
+        });
+        fields.push({
+          field,
+          outcome: 'no_changes',
+          outpost_moved: false,
+          ebay_moved: false,
+          converged: false,
+          pushable: false,
+          known_non_persistence: true,
+          non_persistence_reason: np.reason,
+          non_persistence_source: np.source,
+          outpost_hash: oHash,
+          outpost_baseline_hash: obHashes[field] || null,
+          ebay_hash: eHash,
+          ebay_baseline_hash: ebHashes[field] || null,
+          outpost_baseline: obSnap[field] ?? null,
+          ebay_baseline: ebSnap[field] ?? null,
+          outpost_value: outpostState?.[field] ?? null,
+          ebay_value: ebayState?.[field] ?? null
+        });
+        continue;
+      }
+    }
     // Old baseline tolerance: if a newly introduced field (like condition_description) is absent
     // from an existing baseline row, treat it as unknown (no_changes) until the next baseline advance.
     const obHasKey = Object.prototype.hasOwnProperty.call(obHashes, field) || Object.prototype.hasOwnProperty.call(obSnap, field);
@@ -826,7 +965,8 @@ export async function compareThreeWay(snapshotRow, item, outpostState, ebayState
       unchanged_fields: unchangedFields,
       converged_fields: convergedFields,
       reordered_only_fields: reorderedOnlyFields,
-      live_diff_fields: liveDiffFields
+      live_diff_fields: liveDiffFields,
+      known_non_persistence: knownNonPersistence
     },
     has_converged_fields: convergedFields.length > 0
   };
@@ -834,10 +974,47 @@ export async function compareThreeWay(snapshotRow, item, outpostState, ebayState
 
 /**
  * Prepares an UPSERT statement to explicitly establish or refresh a baseline snapshot row.
+ * Preserves matching `_dismissed_fields` and `_non_persistent_fields` metadata while the
+ * Outpost field value hash remains unchanged.
  * NEVER modifies auction_items or eBay.
  */
 export async function buildEstablishBaselineStatement(db, userId, item, outpostState, ebayState, operationId = null, fetchMeta = null) {
   const pair = await buildSnapshotPair(outpostState, ebayState);
+  const outpostSnapshotStored = { ...pair.outpost_snapshot };
+
+  try {
+    const existing = await db.prepare(
+      'SELECT outpost_snapshot_json FROM ebay_sync_snapshots WHERE user_id = ? AND item_id = ?'
+    ).bind(String(userId), String(item.id)).first();
+    if (existing?.outpost_snapshot_json) {
+      const prevOb = safeParseJson(existing.outpost_snapshot_json, {});
+      if (prevOb._dismissed_fields && typeof prevOb._dismissed_fields === 'object' && !Array.isArray(prevOb._dismissed_fields)) {
+        const preservedDismissed = {};
+        for (const [f, meta] of Object.entries(prevOb._dismissed_fields)) {
+          if (meta && typeof meta === 'object' && meta.outpost_hash && meta.outpost_hash === pair.outpost_field_hashes[f]) {
+            preservedDismissed[f] = meta;
+          }
+        }
+        if (Object.keys(preservedDismissed).length > 0) {
+          outpostSnapshotStored._dismissed_fields = preservedDismissed;
+        }
+      }
+      if (prevOb._non_persistent_fields && typeof prevOb._non_persistent_fields === 'object' && !Array.isArray(prevOb._non_persistent_fields)) {
+        const preservedNp = {};
+        for (const [f, meta] of Object.entries(prevOb._non_persistent_fields)) {
+          if (meta && typeof meta === 'object' && meta.outpost_hash && meta.outpost_hash === pair.outpost_field_hashes[f]) {
+            preservedNp[f] = meta;
+          }
+        }
+        if (Object.keys(preservedNp).length > 0) {
+          outpostSnapshotStored._non_persistent_fields = preservedNp;
+        }
+      }
+    }
+  } catch (e) {
+    if (!/no such table/i.test(String(e?.message || ''))) throw e;
+  }
+
   const ebaySnapshotStored = fetchMeta
     ? { ...pair.ebay_snapshot, _meta: fetchMeta }
     : (ebayState?._fetch_meta ? { ...pair.ebay_snapshot, _meta: ebayState._fetch_meta } : pair.ebay_snapshot);
@@ -889,7 +1066,7 @@ export async function buildEstablishBaselineStatement(db, userId, item, outpostS
     invSku,
     item.sku || null,
     item.item_name || null,
-    JSON.stringify(pair.outpost_snapshot),
+    JSON.stringify(outpostSnapshotStored),
     JSON.stringify(ebaySnapshotStored),
     JSON.stringify(pair.outpost_field_hashes),
     JSON.stringify(pair.ebay_field_hashes),
@@ -931,8 +1108,17 @@ export async function buildAdvanceBaselineStatement(db, userId, item, fieldUpdat
   const obHashes = safeParseJson(existing.outpost_field_hashes_json, {});
   const ebHashes = safeParseJson(existing.ebay_field_hashes_json, {});
   const markDismissed = Boolean(options && options.markDismissed);
+  const nonPersistentEntries = Array.isArray(options?.markNonPersistent) ? options.markNonPersistent : [];
+  const nonPersistentByField = new Map();
+  for (const entry of nonPersistentEntries) {
+    const f = canonicalizeSyncFieldName(entry?.field);
+    if (f) nonPersistentByField.set(f, entry);
+  }
   if (markDismissed && (!obSnap._dismissed_fields || typeof obSnap._dismissed_fields !== 'object' || Array.isArray(obSnap._dismissed_fields))) {
     obSnap._dismissed_fields = {};
+  }
+  if (nonPersistentByField.size > 0 && (!obSnap._non_persistent_fields || typeof obSnap._non_persistent_fields !== 'object' || Array.isArray(obSnap._non_persistent_fields))) {
+    obSnap._non_persistent_fields = {};
   }
   let touched = 0;
 
@@ -952,13 +1138,41 @@ export async function buildAdvanceBaselineStatement(db, userId, item, fieldUpdat
       ebSnap[field] = eNorm;
       ebHashes[field] = await sha256Hex(getHashPayloadForField(field, eNorm));
     }
-    if (markDismissed) {
+    if (nonPersistentByField.has(field)) {
+      const meta = nonPersistentByField.get(field);
+      obSnap._non_persistent_fields[field] = {
+        outpost_hash: obHashes[field],
+        ebay_hash: ebHashes[field],
+        reason: meta.reason || 'verified_ebay_write_not_persisted',
+        source: meta.source || 'ebay_readback',
+        proposed_value: meta.proposed ?? null,
+        read_back_value: meta.read_back ?? '',
+        verified_at: new Date().toISOString()
+      };
+    } else if (markDismissed) {
       obSnap._dismissed_fields[field] = {
         outpost_hash: obHashes[field],
         ebay_hash: ebHashes[field]
       };
-    } else if (obSnap._dismissed_fields && obSnap._dismissed_fields[field]) {
-      delete obSnap._dismissed_fields[field];
+      if (field === 'condition_description' && obHashes[field] !== ebHashes[field]) {
+        if (!obSnap._non_persistent_fields || typeof obSnap._non_persistent_fields !== 'object' || Array.isArray(obSnap._non_persistent_fields)) {
+          obSnap._non_persistent_fields = {};
+        }
+        obSnap._non_persistent_fields[field] = {
+          outpost_hash: obHashes[field],
+          ebay_hash: ebHashes[field],
+          reason: 'dismissed_until_outpost_change',
+          source: 'dismissed',
+          verified_at: new Date().toISOString()
+        };
+      }
+    } else {
+      if (obSnap._dismissed_fields && obSnap._dismissed_fields[field]) {
+        delete obSnap._dismissed_fields[field];
+      }
+      if (obSnap._non_persistent_fields && obSnap._non_persistent_fields[field]) {
+        delete obSnap._non_persistent_fields[field];
+      }
     }
     touched++;
   }
@@ -1001,9 +1215,9 @@ export async function buildAdvanceBaselineStatement(db, userId, item, fieldUpdat
  * Convenience wrapper for advancing baseline safely (never fails the primary committed sync write
  * if the snapshot table isn't migrated yet in an older unit test fixture).
  */
-export async function advanceBaselineSafe(db, userId, item, fieldUpdates, operationId, fetchMeta = null) {
+export async function advanceBaselineSafe(db, userId, item, fieldUpdates, operationId, fetchMeta = null, options = null) {
   try {
-    const stmt = await buildAdvanceBaselineStatement(db, userId, item, fieldUpdates, operationId, fetchMeta);
+    const stmt = await buildAdvanceBaselineStatement(db, userId, item, fieldUpdates, operationId, fetchMeta, options);
     if (stmt) await stmt.run();
   } catch (e) {
     console.warn('[syncSnapshot] advanceBaselineSafe skipped:', e?.message || e);

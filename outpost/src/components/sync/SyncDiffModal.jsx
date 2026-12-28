@@ -464,6 +464,14 @@ export function SyncDiffModal({
                       Semantic removals: {(preview.classification.semantic_removals || []).length}
                     </span>
                   )}
+                  {(preview.classification.known_non_persistence || []).length > 0 && (
+                    <span
+                      className="px-2 py-0.5 rounded-full bg-slate-700/60 text-slate-200 border border-slate-500/40 font-semibold"
+                      title="Excluded from conflicts and safe additions because eBay does not persist this field or it was dismissed until Outpost changes."
+                    >
+                      Known non-persistence: {(preview.classification.known_non_persistence || []).map(k => (typeof k === 'string' ? k : k?.field)).filter(Boolean).join(', ')}
+                    </span>
+                  )}
                   <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-200 border border-amber-500/35 font-semibold">
                     Warnings (review): {(preview.classification.warnings || []).length}
                   </span>

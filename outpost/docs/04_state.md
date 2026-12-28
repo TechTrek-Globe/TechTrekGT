@@ -1375,3 +1375,26 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run build`: PASS (SSR `7.16s`, client `13.83s`; deploy build SSR `8.23s`, client `9.48s`).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`7d04d2d1-f9e9-4f5d-89e7-4594e60cada1`**, superseding `4d6db861-8869-45a6-919f-b4eb680bd019`, URL `https://techtrekgt.com/outpost/`).
 - **Live push status**: Zero live eBay pushes executed; MUSE verifies live previews next.
+
+## D1 Retention Pruning, Diff Compaction, DB Health & Known Non-Persistence State [ACTION ID: DB-RET-001 / SYNC-024]
+
+- **Zero D1 schema migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables, `src/worker.js` remains at `150` routes, and `package.json` is unchanged.
+- **Pre-backfill remote D1 Time Travel bookmark**: `0000068d-00000056-0000514f-268f8ee9e1d7c6f0384436f717b48989`.
+- **Remote D1 backfill executed (10 batches of <= 15 runs, latest 5 runs preserved)**:
+  - `sync_reconcile_items`: `4,547` -> `153` (`-4,394` rows).
+  - `sync_reconcile_runs`: `148` -> `5` (`-143` runs).
+  - `outpost-db` size: `498,360,320` bytes -> `37,298,176` bytes (`461.06 MB` reclaimed, `462.70 MB` headroom under `500,000,000` bytes; `VACUUM` not required).
+  - Preserved intact: `auction_items` (`66`), `auction_sales` (`27`), `auction_invoices` (`36`), `sync_audit` (`1,168`), `ebay_sync_snapshots` (`32`), `webhook_events` (`5,743` post-backfill live flow), `ebay_webhook_events` (`5,741`).
+  - Post-backfill `PRAGMA foreign_key_check`: `[]` (empty).
+- **Snapshot & preview state**:
+  - `ebay_sync_snapshots.outpost_snapshot_json` preserves matching `_dismissed_fields` and `_non_persistent_fields` entries across `buildEstablishBaselineStatement()` until the field's Outpost hash changes.
+  - `executePushWrite()` writes `_non_persistent_fields.condition_description` when read-back flags `EBAY_WRITE_NOT_PERSISTED`; `reconcile-inventory.js` also reads prior `EBAY_WRITE_NOT_PERSISTED` audit rows to classify all `27` pre-existing items cleanly.
+  - `GET /api/admin/stats` adds read-only `db_health`; `AdminView.jsx` renders DB usage/headroom/retention table.
+  - `ReconcileQueueModal.jsx` and `SyncDiffModal.jsx` render neutral `Known non-persistence` badges separately from Conflicts and Safe additions.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`279 files syntax-checked, 293 files em-dash scanned, 0 errors`).
+  - `npm test` (from canonical `E:\TechTrekGT\outpost`): PASS (`1,435 / 1,435` passing across `290` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 23295.966`, including `5` new tests in `tests/db-retention-and-non-persistence.test.js`).
+  - `npm run build`: PASS (SSR `4.99s`, client `5.65s`).
+  - `npx wrangler deploy --dry-run`: PASS (`2986.14 KiB / gzip: 639.95 KiB`, `3` Worker modules).
+  - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`bbb03d4d-c35d-41e8-8849-df7da82516d2`**, superseding `7d04d2d1-f9e9-4f5d-89e7-4594e60cada1`, URL `https://techtrekgt.com/outpost/`).
+- **Live push status**: Zero live eBay pushes executed; MUSE must run authenticated `POST /v1/ebay/reconcile-inventory` and `POST /v1/sync/all` to verify live Coldplay outcome, `OP-260626-ZFEE` real conflict preservation, and Attention Critical count.

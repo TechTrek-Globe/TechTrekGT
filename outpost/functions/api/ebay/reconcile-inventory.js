@@ -184,6 +184,140 @@ async function loadSnapshotsMap(db, userId) {
 }
 
 /**
+ * Loads the most recent verified EBAY_WRITE_NOT_PERSISTED condition_description record
+ * per item from append-only sync_audit so pre-existing items classify cleanly on Reconcile.
+ */
+async function loadVerifiedNonPersistentAuditMap(db, userId) {
+  const map = new Map();
+  try {
+    const res = await db.prepare(`
+      SELECT item_id, ebay_error_json, created_at
+      FROM sync_audit
+      WHERE user_id = ?
+        AND item_id IS NOT NULL
+        AND ebay_error_json LIKE '%EBAY_WRITE_NOT_PERSISTED%'
+      ORDER BY created_at DESC, rowid DESC
+      LIMIT 200
+    `).bind(userId).all();
+    for (const row of (res?.results || [])) {
+      const itemId = String(row?.item_id || '');
+      if (!itemId || map.has(itemId)) continue;
+      try {
+        const parsed = JSON.parse(row.ebay_error_json || '{}');
+        const hit = Array.isArray(parsed?.unpersisted_fields)
+          ? parsed.unpersisted_fields.find(f => f?.field === 'condition_description')
+          : null;
+        if (hit) {
+          map.set(itemId, {
+            condition_description: {
+              proposed_value: hit.proposed ?? '',
+              read_back_value: hit.read_back ?? '',
+              created_at: row.created_at || null
+            }
+          });
+        }
+      } catch (_) {}
+    }
+  } catch (e) {
+    if (!/no such table/i.test(String(e?.message || ''))) {
+      console.warn('[reconcile] non-persistence audit lookup skipped:', e?.message || e);
+    }
+  }
+  return map;
+}
+
+const COMPACT_VALUE_KEEP_FIELDS = new Set(['cert_number', 'authenticator']);
+
+function compactValueLength(val) {
+  if (val === null || val === undefined) return 0;
+  if (typeof val === 'string') return val.length;
+  if (Array.isArray(val)) return val.length;
+  if (typeof val === 'object') return Object.keys(val).length;
+  return String(val).length;
+}
+
+/**
+ * Strips duplicated field arrays and large HTML/object payloads from diff_json before
+ * persisting to sync_reconcile_items (keeps row size ~3-5 KB instead of ~100 KB).
+ * Retains cert_number/authenticator values required by attentionEngine d1_only checks.
+ */
+export function compactReconcileDiffPayload(diffPayload) {
+  if (!diffPayload || typeof diffPayload !== 'object') return diffPayload;
+  const compactThreeWay = Array.isArray(diffPayload.three_way_fields)
+    ? diffPayload.three_way_fields.map((f) => {
+        const entry = {
+          field: f.field,
+          outcome: f.outcome,
+          outpost_moved: Boolean(f.outpost_moved),
+          ebay_moved: Boolean(f.ebay_moved),
+          converged: Boolean(f.converged),
+          pushable: Boolean(f.pushable),
+          outpost_hash: f.outpost_hash || null,
+          outpost_baseline_hash: f.outpost_baseline_hash || null,
+          ebay_hash: f.ebay_hash || null,
+          ebay_baseline_hash: f.ebay_baseline_hash || null
+        };
+        if (f.baseline_unknown) entry.baseline_unknown = true;
+        if (f.known_non_persistence) {
+          entry.known_non_persistence = true;
+          entry.non_persistence_reason = f.non_persistence_reason || null;
+          entry.non_persistence_source = f.non_persistence_source || null;
+        }
+        if (f.photo_diff) entry.photo_diff = f.photo_diff;
+        if (COMPACT_VALUE_KEEP_FIELDS.has(f.field)) {
+          entry.outpost_value = f.outpost_value ?? null;
+          entry.ebay_value = f.ebay_value ?? null;
+        } else {
+          entry.outpost_len = compactValueLength(f.outpost_value);
+          entry.ebay_len = compactValueLength(f.ebay_value);
+        }
+        return entry;
+      })
+    : undefined;
+
+  const compactChanged = Array.isArray(diffPayload.changed_fields)
+    ? diffPayload.changed_fields.map((f) => ({
+        field: f.field,
+        label: f.label || f.field,
+        ownership: f.ownership || null,
+        changed: Boolean(f.changed),
+        default_selected: Boolean(f.default_selected),
+        conflict: Boolean(f.conflict),
+        risk_flags: Array.isArray(f.risk_flags) ? f.risk_flags : []
+      }))
+    : undefined;
+
+  return {
+    outcome: diffPayload.outcome || null,
+    baseline_reason: diffPayload.baseline_reason || null,
+    ebay_listing_id: diffPayload.ebay_listing_id || null,
+    ebay_inventory_sku: diffPayload.ebay_inventory_sku || null,
+    ebay_offer_id: diffPayload.ebay_offer_id || null,
+    item_id: diffPayload.item_id || null,
+    sku: diffPayload.sku || null,
+    title: diffPayload.title || null,
+    blocked_by_duplicate: Boolean(diffPayload.blocked_by_duplicate),
+    duplicate_conflicts: Array.isArray(diffPayload.duplicate_conflicts) ? diffPayload.duplicate_conflicts : [],
+    sale_conflict: diffPayload.sale_conflict || null,
+    conflicts: Array.isArray(diffPayload.conflicts) ? diffPayload.conflicts : [],
+    warnings: Array.isArray(diffPayload.warnings) ? diffPayload.warnings : [],
+    risk_flags: Array.isArray(diffPayload.risk_flags) ? diffPayload.risk_flags : [],
+    classification: diffPayload.classification || null,
+    field_summary: diffPayload.field_summary || null,
+    has_converged_fields: Boolean(diffPayload.has_converged_fields),
+    selected_fields_default: Array.isArray(diffPayload.selected_fields_default) ? diffPayload.selected_fields_default : [],
+    changed_count: Number(diffPayload.changed_count || 0),
+    selected_count: Number(diffPayload.selected_count || 0),
+    no_changes: Boolean(diffPayload.no_changes),
+    baseline_established_at: diffPayload.baseline_established_at || null,
+    baseline_last_advanced_at: diffPayload.baseline_last_advanced_at || null,
+    _fetch_meta: diffPayload._fetch_meta || null,
+    ...(compactThreeWay ? { three_way_fields: compactThreeWay } : {}),
+    ...(compactChanged ? { changed_fields: compactChanged } : {})
+  };
+}
+
+/**
  * POST /api/ebay/reconcile-inventory
  *
  * Three-way read-only Reconcile across all listed Outpost items vs live eBay using the
@@ -247,10 +381,11 @@ export async function executeReconcileInventory(env, userId, options = {}) {
       r => ({ status: 'rejected', reason: r })
     );
 
-  const [canonicalRes, ordersRes, snapshotsMap, listedCounts, recordedSalesRes] = await Promise.all([
+  const [canonicalRes, ordersRes, snapshotsMap, nonPersistentAuditMap, listedCounts, recordedSalesRes] = await Promise.all([
     canonicalPromise,
     ordersPromise,
     loadSnapshotsMap(env.DB, userId),
+    loadVerifiedNonPersistentAuditMap(env.DB, userId),
     getListedCountsBreakdown(env.DB, userId).catch(() => null),
     env.DB.prepare(
       'SELECT ebay_order_id FROM auction_sales WHERE user_id = ? AND ebay_order_id IS NOT NULL'
@@ -359,7 +494,10 @@ export async function executeReconcileInventory(env, userId, options = {}) {
               has_offer: Boolean(liveOffer)
             };
 
-            const threeWay = await compareThreeWay(snapshotRow, item, outpostState, ebayState);
+            const itemAuditNp = nonPersistentAuditMap.get(String(item.id)) || null;
+            const threeWay = await compareThreeWay(snapshotRow, item, outpostState, ebayState, {
+              verifiedNonPersistentAudit: itemAuditNp
+            });
             fieldSummary = threeWay.field_summary;
 
             if (threeWay.outcome === 'baseline_missing') {
@@ -543,11 +681,15 @@ export async function executeReconcileInventory(env, userId, options = {}) {
               const safeAdditions = Array.isArray(fieldSummary?.pull_fields)
                 ? fieldSummary.pull_fields.filter(f => f !== 'aspects' || reviewWarnings.length === 0)
                 : [];
+              const knownNonPersistence = Array.isArray(fieldSummary?.known_non_persistence)
+                ? fieldSummary.known_non_persistence
+                : [];
               if (fieldSummary) {
                 fieldSummary.classification = {
                   safe_additions: safeAdditions,
                   placeholder_removals: placeholderRemovals,
                   semantic_removals: semRemovalRes.semantic_removals,
+                  known_non_persistence: knownNonPersistence,
                   warnings: reviewWarnings
                 };
               }
@@ -565,7 +707,13 @@ export async function executeReconcileInventory(env, userId, options = {}) {
                   ...semanticWarnings,
                   ...extraWarnings
                 ],
-                classification: fieldSummary?.classification || { safe_additions: [], placeholder_removals: [], semantic_removals: semRemovalRes.semantic_removals, warnings: [] },
+                classification: fieldSummary?.classification || {
+                  safe_additions: [],
+                  placeholder_removals: [],
+                  semantic_removals: semRemovalRes.semantic_removals,
+                  known_non_persistence: knownNonPersistence,
+                  warnings: []
+                },
                 three_way_fields: threeWay.fields,
                 field_summary: fieldSummary,
                 has_converged_fields: threeWay.has_converged_fields,
@@ -618,7 +766,7 @@ export async function executeReconcileInventory(env, userId, options = {}) {
           rowObj.title_snapshot,
           rowObj.ebay_listing_id,
           rowObj.outcome,
-          rowObj.diff ? JSON.stringify(rowObj.diff) : null,
+          rowObj.diff ? JSON.stringify(compactReconcileDiffPayload(rowObj.diff)) : null,
           rowObj.field_summary ? JSON.stringify(rowObj.field_summary) : null,
           rowObj.preview_token,
           rowObj.error_message,

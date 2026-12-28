@@ -125,6 +125,7 @@ import { onRequestGet as vinescoutCatalogHandler } from '../functions/api/sync/v
 import { onRequestPost as vinescoutCatalogPostHandler } from '../functions/api/sync/vinescout-catalog.js';
 import { onRequestGet as syncSettingsGetHandler, onRequestPut as syncSettingsPutHandler } from '../functions/api/sync/settings.js';
 import { onRequestPost as syncAllHandler, executeSyncAllPipeline } from '../functions/api/sync/all.js';
+import { pruneDatabaseRetention } from '../functions/utils/dbRetention.js';
 import { onRequestGet as integrationsListHandler, onRequestPost as integrationsCreateHandler } from '../functions/api/integrations/index.js';
 import { onRequestPost as integrationRevokeHandler, onRequestDelete as integrationDeleteHandler } from '../functions/api/integrations/[id].js';
 import { onRequestPost as generateEbayDetailsHandler } from '../functions/api/ai/generate-ebay-details.js';
@@ -1141,8 +1142,13 @@ export default {
 
     let job;
     if (cronExpr === SCHEDULED_PULL_CRON) {
-      // Dedicated 30-minute Scheduled Pull invocation (separate subrequest budget from nightly Attention).
-      job = runScheduledPullCron(env, now, pullFn);
+      // Dedicated 30-minute Scheduled Pull invocation: prune old operational rows first so D1 stays well below limits.
+      job = (async () => {
+        await pruneDatabaseRetention(env.DB, { maxReconcileRunsPerBatch: 10, maxRowsPerTable: 200 }).catch((e) => {
+          console.error('[scheduled:retention] prune failed:', e?.message || e);
+        });
+        return runScheduledPullCron(env, now, pullFn);
+      })();
     } else {
       // Runs at 10:00 and 11:00 UTC; executes strictly during the 6:00 AM America/New_York hour (DST-safe).
       const etHour = parseInt(
@@ -1176,6 +1182,10 @@ export default {
             console.error(`[scheduled] Attention detection failed for ${userId}:`, err?.message || err);
           }
         }
+
+        await pruneDatabaseRetention(env.DB, { maxReconcileRunsPerBatch: 15, maxRowsPerTable: 300 }).catch((e) => {
+          console.error('[scheduled:retention] nightly prune failed:', e?.message || e);
+        });
       })();
     }
 

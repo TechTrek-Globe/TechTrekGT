@@ -1,4 +1,5 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
+import { getDbHealthStats } from '../../utils/dbRetention.js';
 
 export async function onRequestGet(context) {
   return withAuth(async () => {
@@ -53,12 +54,15 @@ export async function onRequestGet(context) {
     const active_users = Number(userAgg?.active_users || 0);
     const locked_users = Number(userAgg?.locked_users || 0);
 
+    const db_health = await getDbHealthStats(db);
+
     return ok({
       total_users,
       total_items,
       active_users,
       locked_users,
       users,
+      db_health,
       pagination: {
         total: total_users,
         page,

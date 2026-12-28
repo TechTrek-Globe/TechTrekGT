@@ -417,6 +417,7 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied, initialRunI
                       const safeAdditions = Array.isArray(cls?.safe_additions) ? cls.safe_additions : [];
                       const placeholderRemovals = Array.isArray(cls?.placeholder_removals) ? cls.placeholder_removals : [];
                       const semanticRemovals = Array.isArray(cls?.semantic_removals) ? cls.semantic_removals : [];
+                      const knownNonPersistence = Array.isArray(cls?.known_non_persistence) ? cls.known_non_persistence : [];
                       const clsWarnings = Array.isArray(cls?.warnings) ? cls.warnings : [];
                       const isBaselineMissing = meta.key === 'baseline_missing';
                       const canDismiss = !isBaselineMissing && (pullFields.length > 0 || pushFields.length > 0 || conflictFields.length > 0);
@@ -448,7 +449,7 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied, initialRunI
                               </div>
 
                               {/* Explicit per-field direction badges (never collapses pull+push!) */}
-                              {(pullFields.length > 0 || pushFields.length > 0 || conflictFields.length > 0 || reorderedFields.length > 0) && (
+                              {(pullFields.length > 0 || pushFields.length > 0 || conflictFields.length > 0 || reorderedFields.length > 0 || knownNonPersistence.length > 0) && (
                                 <div className="flex flex-wrap gap-1">
                                   {conflictFields.length > 0 && (
                                     <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-200 border border-rose-500/35">
@@ -483,6 +484,14 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied, initialRunI
                                   {semanticRemovals.length > 0 && (
                                     <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-cyan-500/15 text-cyan-200 border border-cyan-500/35">
                                       Semantic removals: {semanticRemovals.join(', ')}
+                                    </span>
+                                  )}
+                                  {knownNonPersistence.length > 0 && (
+                                    <span
+                                      className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-700/60 text-slate-200 border border-slate-500/40"
+                                      title="Field is known not to persist on eBay for this category/condition or was dismissed until Outpost changes."
+                                    >
+                                      Known non-persistence: {knownNonPersistence.map(k => (typeof k === 'string' ? k : k?.field)).filter(Boolean).join(', ')}
                                     </span>
                                   )}
                                   {clsWarnings.length > 0 && (

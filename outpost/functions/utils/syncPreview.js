@@ -39,7 +39,10 @@ import {
   getHashPayloadForField,
   valuesEqualNormalized,
   normalizeAspectKeyAlias,
-  stripPlaceholderBrandFromDescription
+  normalizeConditionDescriptionForSnapshot,
+  stripPlaceholderBrandFromDescription,
+  isConditionDescriptionUnsupported,
+  evaluateConditionDescriptionNonPersistence
 } from './syncSnapshot.js';
 import {
   getInventoryItemBySku,
@@ -69,10 +72,58 @@ export const INVENTORY_DESCRIPTION_MAX_CHARS = EBAY_FIELD_LIMITS.inventoryDescri
 export const CONDITION_DESCRIPTION_MAX_CHARS = EBAY_FIELD_LIMITS.conditionDescription;
 export const OFFER_DESCRIPTION_MAX_CHARS = EBAY_FIELD_LIMITS.offerListingDescription;
 const MAX_ASPECT_VALUES_PER_NAME = 10;
-const NEW_CONDITION_ENUMS = new Set(['NEW', 'NEW_OTHER', 'NEW_WITH_TAGS', 'NEW_WITHOUT_TAGS', 'BRAND_NEW']);
 
-function isConditionDescriptionUnsupported(liveCondUpper) {
-  return !liveCondUpper || NEW_CONDITION_ENUMS.has(liveCondUpper);
+async function loadCondDescNonPersistenceContext(db, userId, itemId, providedSnapshotRow = null, providedAudit = null) {
+  let snapshotRow = providedSnapshotRow;
+  let verifiedAudit = providedAudit;
+  if (!db || !userId || !itemId) {
+    return { nonPersistentMeta: null, dismissedMeta: null, verifiedAudit };
+  }
+  if (!snapshotRow) {
+    try {
+      snapshotRow = await db.prepare(
+        'SELECT outpost_snapshot_json FROM ebay_sync_snapshots WHERE user_id = ? AND item_id = ?'
+      ).bind(userId, itemId).first();
+    } catch (e) {
+      if (!/no such table/i.test(String(e?.message || ''))) snapshotRow = null;
+    }
+  }
+  let nonPersistentMeta = null;
+  let dismissedMeta = null;
+  if (snapshotRow?.outpost_snapshot_json) {
+    try {
+      const ob = JSON.parse(snapshotRow.outpost_snapshot_json);
+      if (ob?._non_persistent_fields?.condition_description) {
+        nonPersistentMeta = ob._non_persistent_fields.condition_description;
+      }
+      if (ob?._dismissed_fields?.condition_description) {
+        dismissedMeta = ob._dismissed_fields.condition_description;
+      }
+    } catch (_) {}
+  }
+  if (!verifiedAudit && !nonPersistentMeta && !dismissedMeta) {
+    try {
+      const aud = await db.prepare(`
+        SELECT ebay_error_json
+        FROM sync_audit
+        WHERE user_id = ? AND item_id = ?
+          AND ebay_error_json LIKE '%EBAY_WRITE_NOT_PERSISTED%'
+        ORDER BY created_at DESC, rowid DESC
+        LIMIT 5
+      `).bind(userId, itemId).all();
+      for (const r of (aud?.results || [])) {
+        try {
+          const parsed = JSON.parse(r.ebay_error_json || '{}');
+          const hit = (parsed.unpersisted_fields || []).find(f => f?.field === 'condition_description');
+          if (hit) {
+            verifiedAudit = { proposed_value: hit.proposed ?? '', read_back_value: hit.read_back ?? '' };
+            break;
+          }
+        } catch (_) {}
+      }
+    } catch (_) {}
+  }
+  return { nonPersistentMeta, dismissedMeta, verifiedAudit };
 }
 
 export const PULL_ALLOWED_DIRECT_FIELDS = new Set([
@@ -1052,7 +1103,9 @@ export async function buildPushPreview({
   liveOffer,
   patch = {},
   selectedFields = null,
-  includeStoredAspectsWhenOmitted = false
+  includeStoredAspectsWhenOmitted = false,
+  snapshotRow = null,
+  verifiedNonPersistentAudit = null
 }) {
   const attrsParsed = parseAttributesObject(item.attributes);
   const outpostState = buildOutpostComparableState(item, attrsParsed.value);
@@ -1332,8 +1385,45 @@ export async function buildPushPreview({
   const nextConditionDescription = conditionDescriptionTruncated
     ? rawCondDescNext.slice(0, CONDITION_DESCRIPTION_MAX_CHARS)
     : rawCondDescNext;
-  const conditionDescriptionChanged = hasConditionDescription &&
+  let conditionDescriptionChanged = hasConditionDescription &&
     snapshotValuesDiffer('condition_description', nextConditionDescription, liveConditionDescription);
+  const liveCondUpper = String(ebayState.condition || '').toUpperCase();
+  const knownNonPersistence = [];
+  let condDescNonPersistent = { isNonPersistent: false, reason: null, source: null };
+  const outpostCondDescCandidate = String(outpostState.condition_description || '').trim();
+  if (outpostCondDescCandidate && snapshotValuesDiffer('condition_description', outpostCondDescCandidate, liveConditionDescription)) {
+    const outpostCondHash = await sha256Hex(normalizeConditionDescriptionForSnapshot(outpostCondDescCandidate));
+    const npCtx = await loadCondDescNonPersistenceContext(env?.DB, userId, item?.id, snapshotRow, verifiedNonPersistentAudit);
+    condDescNonPersistent = evaluateConditionDescriptionNonPersistence({
+      outpostValue: hasConditionDescription ? nextConditionDescription : outpostCondDescCandidate,
+      ebayValue: liveConditionDescription,
+      ebayCondition: liveCondUpper,
+      outpostHash: hasConditionDescription
+        ? await sha256Hex(normalizeConditionDescriptionForSnapshot(nextConditionDescription))
+        : outpostCondHash,
+      nonPersistentMeta: npCtx.nonPersistentMeta,
+      dismissedMeta: npCtx.dismissedMeta,
+      verifiedNonPersistentAudit: npCtx.verifiedAudit
+    });
+    if (condDescNonPersistent.isNonPersistent) {
+      knownNonPersistence.push({
+        field: 'condition_description',
+        reason: condDescNonPersistent.reason,
+        source: condDescNonPersistent.source,
+        ebay_condition: liveCondUpper || null,
+        message: condDescNonPersistent.reason === 'missing_condition_enum'
+          ? 'Known non-persistence: category/item has no eBay condition enum, so condition_description is not persisted by eBay.'
+          : (condDescNonPersistent.reason === 'unsupported_condition_enum'
+            ? `Known non-persistence: eBay condition ${liveCondUpper} does not persist condition_description.`
+            : (condDescNonPersistent.reason === 'dismissed_until_outpost_change'
+              ? 'Known non-persistence: condition_description dismissed until the Outpost value changes.'
+              : 'Known non-persistence: prior write verified EBAY_WRITE_NOT_PERSISTED for this condition_description value.'))
+      });
+      if (isImplicitCompare && patch.condition_description === undefined) {
+        conditionDescriptionChanged = false;
+      }
+    }
+  }
 
   const blankOverwriteWarningsByField = {};
   const addBlankOverwrite = (fieldName, label) => {
@@ -1379,7 +1469,6 @@ export async function buildPushPreview({
       message: `Condition Description exceeds eBay's ${CONDITION_DESCRIPTION_MAX_CHARS}-character limit (${rawCondDescNext.length} chars) and will be capped at ${CONDITION_DESCRIPTION_MAX_CHARS} chars on push.`
     });
   }
-  const liveCondUpper = String(ebayState.condition || '').toUpperCase();
   if (conditionDescriptionChanged && nextConditionDescription && isConditionDescriptionUnsupported(liveCondUpper)) {
     if (liveCondUpper === 'NEW') {
       warnings.push({
@@ -1401,6 +1490,7 @@ export async function buildPushPreview({
   const condDescRawDiffers = snapshotValuesDiffer('condition_description', outpostState.condition_description, liveConditionDescription);
   if (hasConditionDescription || condDescRawDiffers) {
     const condDescRisk = blankOverwriteWarningsByField.condition_description ? [blankOverwriteWarningsByField.condition_description] : [];
+    const suppressCondDescSelect = Boolean(blankOverwriteWarningsByField.condition_description) || condDescNonPersistent.isNonPersistent;
     const condDescField = makeDiffField({
       field: 'condition_description',
       outpost_value: hasConditionDescription ? nextConditionDescription : outpostState.condition_description,
@@ -1409,16 +1499,21 @@ export async function buildPushPreview({
       winning_side: conditionDescriptionChanged ? 'outpost' : 'none',
       direction: 'push',
       risk_flags: condDescRisk,
-      default_selected: conditionDescriptionChanged && !blankOverwriteWarningsByField.condition_description && (!explicitSelectedSet || explicitSelectedSet.has('condition_description')),
+      default_selected: conditionDescriptionChanged && !suppressCondDescSelect && (!explicitSelectedSet || explicitSelectedSet.has('condition_description')),
       meta: {
         from_length: liveConditionDescription.length,
         to_length: nextConditionDescription.length,
         raw_length: rawCondDescNext.length,
         truncated: conditionDescriptionTruncated,
-        max_length: CONDITION_DESCRIPTION_MAX_CHARS
+        max_length: CONDITION_DESCRIPTION_MAX_CHARS,
+        known_non_persistence: condDescNonPersistent.isNonPersistent,
+        non_persistence_reason: condDescNonPersistent.reason,
+        non_persistence_source: condDescNonPersistent.source
       }
     });
-    if (isImplicitCompare && !conditionDescriptionChanged) condDescField.changed = false;
+    if ((isImplicitCompare || condDescNonPersistent.isNonPersistent) && !conditionDescriptionChanged) {
+      condDescField.changed = false;
+    }
     fields.push(condDescField);
   }
 
@@ -1594,9 +1689,12 @@ export async function buildPushPreview({
     inventory_weight_dropped: inventoryWeightDropped
   };
 
+  const knownNonPersistentFieldSet = new Set(knownNonPersistence.map(k => k.field));
   const safeAdditions = [
     ...aspectsDiff.added.map(k => ({ field: 'aspects', aspect: k })),
-    ...changedFields.filter(f => f.default_selected && f.field !== 'aspects' && !(f.risk_flags || []).some(r => r.severity === 'warning')).map(f => ({ field: f.field }))
+    ...changedFields
+      .filter(f => f.default_selected && f.field !== 'aspects' && !knownNonPersistentFieldSet.has(f.field) && !(f.risk_flags || []).some(r => r.severity === 'warning'))
+      .map(f => ({ field: f.field }))
   ];
   const placeholderRemovals = [
     ...placeholderBrandRemovals.map(k => ({ field: 'aspects', aspect: k, reason: 'placeholder_brand' })),
@@ -1643,6 +1741,7 @@ export async function buildPushPreview({
       safe_additions: safeAdditions,
       placeholder_removals: placeholderRemovals,
       semantic_removals: semRemovalRes.semantic_removals,
+      known_non_persistence: knownNonPersistence,
       warnings: reviewWarnings
     },
     aspects_merged: (hasAspects || placeholderBrandRemovals.length > 0 || semRemovalRes.semantic_removals.length > 0) ? mergedAspects : null,
@@ -2330,7 +2429,24 @@ export async function executePushWrite({
         }
       }
     }
-    await advanceBaselineSafe(env.DB, userId, postItem, baselineUpdates, operationId, readBackEbayState._fetch_meta || null);
+    const markNonPersistent = unpersistedFields
+      .filter(u => u?.field === 'condition_description')
+      .map(u => ({
+        field: u.field,
+        reason: 'verified_ebay_write_not_persisted',
+        source: 'ebay_readback',
+        proposed: u.proposed ?? null,
+        read_back: u.read_back ?? ''
+      }));
+    await advanceBaselineSafe(
+      env.DB,
+      userId,
+      postItem,
+      baselineUpdates,
+      operationId,
+      readBackEbayState._fetch_meta || null,
+      markNonPersistent.length > 0 ? { markNonPersistent } : null
+    );
   } catch (d1Err) {
     console.error('[syncPreview] D1 batch failed after eBay update:', d1Err);
     warnings.push({

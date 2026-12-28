@@ -1439,6 +1439,7 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 
 - **Status**: Remediated High 1 (Issue 3), High 2 (Issue 6), Genre Other push preview flagging, Issue 7 BottleBuddies Brand false-positive, and Issues 9/15/19 guards. Documented Issue 18 (`comps/refresh` `dry_run` behavior) and Issue 21 (`listed_counts` labeling) without modifying out-of-scope files. Zero D1 schema migrations, zero route changes, zero new dependencies, zero live eBay pushes executed.
 - **Deployed**: `techtrek-outpost` Version ID **`c9bea44c-776c-46c2-a172-d76f463317b7`** (superseding `dd3c76cf-2150-4620-8885-62587b3500bb`, URL `https://techtrekgt.com/outpost/`).
+- **HOLD closure (with caveat)**: Closed locally and on live unauthenticated endpoints (`GET /outpost/api/v1/version` -> `200`, unauth `POST /outpost/api/ai/generate-ebay-details` / `POST /outpost/api/ebay/sync-apply` / `GET /outpost/api/admin/stats` -> `401`, `tests/ai-008-muse-hold-remediation.test.js` `7/7` pass). Caveat: live authenticated preview-only probes (`X-Muse-Api-Key` / session cookie) were not run in this environment; run them from your MUSE client when convenient (zero live eBay pushes).
 - **Boundaries preserved**: `docs/_plans/`, R1-R6, O1-O5, Issue 22 COGS writes, `functions/api/comps/pricing.js`, and `functions/api/ebay/reconcile-inventory.js` untouched.
 - **Local gates** (run from `E:\TechTrekGT\outpost`):
   - `npm run lint`: PASS (`283 files syntax-checked, 297 files em-dash scanned, 0 errors.`).

@@ -25,6 +25,10 @@ import {
   valuesEqualNormalized
 } from '../../utils/syncSnapshot.js';
 import { canonicalizeJson } from '../../utils/syncModel.js';
+import {
+  detectPlaceholderInCopyWhenCertExists,
+  evaluateDescriptionDowngrade
+} from '../../../src/utils/aiGuardrails.js';
 import { supersedeReconcileItemAfterApply } from './reconcile-inventory.js';
 import {
   parseAttributesObject,
@@ -495,6 +499,40 @@ export async function onRequestPost(context) {
         preview_token: freshPreview.preview_token,
         fresh_preview: freshPreview
       }, 409);
+    }
+
+    // AI-008 Issue 6: server-side push guardrails (re-evaluated independently of client preview)
+    if (selectedFields.includes('description')) {
+      const liveDescApply = String(liveState.liveOffer?.listingDescription || liveState.liveInventory?.product?.description || '');
+      const outboundDescApply = String(
+        effectivePatch?.description !== undefined
+          ? effectivePatch.description
+          : (outpostState.description || '')
+      );
+      const placeholderCheck = detectPlaceholderInCopyWhenCertExists(item, attrsParsed.value, outboundDescApply);
+      if (placeholderCheck.blocked) {
+        return ok({
+          success: false,
+          code: 'CERT_PRESENT_PLACEHOLDER_COPY',
+          matches: placeholderCheck.matches,
+          error: placeholderCheck.message
+        }, 409);
+      }
+      const downgradeCheck = evaluateDescriptionDowngrade(liveDescApply, outboundDescApply, {
+        item,
+        attrs: attrsParsed.value
+      });
+      if (downgradeCheck.downgrade_detected && body.acknowledge_description_downgrade !== true) {
+        return ok({
+          success: false,
+          code: 'DESCRIPTION_DOWNGRADE_ACK_REQUIRED',
+          live_plain_len: downgradeCheck.live_plain_len,
+          next_plain_len: downgradeCheck.next_plain_len,
+          char_loss_pct: downgradeCheck.char_loss_pct,
+          dropped_live_tokens: downgradeCheck.dropped_live_tokens,
+          error: downgradeCheck.message
+        }, 409);
+      }
     }
 
     const pushResult = await executePushWrite({

@@ -56,6 +56,7 @@ export function SyncDiffModal({
   const [error, setError] = useState('');
   const [staleNotice, setStaleNotice] = useState('');
   const [dismissNotice, setDismissNotice] = useState('');
+  const [ackDescriptionDowngrade, setAckDescriptionDowngrade] = useState(false);
   const [selectedFields, setSelectedFields] = useState(() => {
     if (!initialPreview) return [];
     const validNames = new Set((initialPreview.changed_fields || []).map(f => f.field));
@@ -106,6 +107,7 @@ export function SyncDiffModal({
     setError('');
     setStaleNotice('');
     setDismissNotice('');
+    setAckDescriptionDowngrade(false);
     setShowUnchanged(false);
     setShowProtected(false);
     setRefreshingPreview(false);
@@ -220,6 +222,18 @@ export function SyncDiffModal({
 
   const listingId = preview?.ebay_listing_id || item?.ebay_listing_id || 'unlinked';
   const blockedByDup = Boolean(preview?.blocked_by_duplicate);
+  const descriptionSelected = selectedFields.includes('description');
+  const blockedByGuard = !isPull && Boolean(preview?.blocked_by_guard) && descriptionSelected;
+  const guardWarnings = !isPull && Array.isArray(preview?.warnings)
+    ? preview.warnings.filter(w => w?.severity === 'blocking' || w?.code === 'CERT_PRESENT_PLACEHOLDER_COPY')
+    : [];
+  const downgradeWarning = !isPull && Array.isArray(preview?.warnings)
+    ? preview.warnings.find(w => w?.code === 'DESCRIPTION_MATERIAL_DOWNGRADE')
+    : null;
+  const descFieldMeta = !isPull ? changedFields.find(f => f.field === 'description')?.meta : null;
+  const hasDowngradeWarning = Boolean(!isPull && (downgradeWarning || descFieldMeta?.downgrade_detected));
+  const requiresDowngradeAck = Boolean(hasDowngradeWarning && descriptionSelected);
+  const applyBlocked = blockedByDup || blockedByGuard || (requiresDowngradeAck && !ackDescriptionDowngrade);
 
   const handleDismissField = async (fieldName) => {
     if (!item?.id) return;
@@ -269,7 +283,7 @@ export function SyncDiffModal({
   };
 
   const handleApply = async () => {
-    if (!preview?.preview_token || count === 0 || blockedByDup || refreshingPreview) return;
+    if (!preview?.preview_token || count === 0 || applyBlocked || refreshingPreview) return;
     setApplying(true);
     setError('');
     setStaleNotice('');
@@ -298,7 +312,11 @@ export function SyncDiffModal({
         idempotencyKey: idemKey,
         makeIdempotencyKey: makeClientIdempotencyKey,
         previewFn: previewEbaySync,
-        applyFn: applyEbaySync,
+        applyFn: (payload) => applyEbaySync(
+          requiresDowngradeAck && ackDescriptionDowngrade
+            ? { ...payload, acknowledge_description_downgrade: true }
+            : payload
+        ),
         onPreviewRefreshed: (refreshedPreview, nextSelected) => {
           setPreview(refreshedPreview);
           tokenSelectedFieldsKeyRef.current = (canonicalizeSelectedFields(nextSelected) || []).join(',');
@@ -306,6 +324,7 @@ export function SyncDiffModal({
         onStaleDiffChanged: (refreshedPreview, nextSelected, notice) => {
           setPreview(refreshedPreview);
           setSelectedFields(nextSelected);
+          setAckDescriptionDowngrade(false);
           tokenSelectedFieldsKeyRef.current = (canonicalizeSelectedFields(nextSelected) || []).join(',');
           setIdemKey(makeClientIdempotencyKey(isPull ? 'pull' : 'push'));
           setStaleNotice(notice);
@@ -420,6 +439,33 @@ export function SyncDiffModal({
                   {(preview.duplicate_conflicts || []).map((c, idx) => (
                     <p key={idx} className="text-[11px]">{c.message}</p>
                   ))}
+                </div>
+              )}
+
+              {/* Server guardrail hard-block banner (AI-008 Issue 6) */}
+              {!isPull && preview.blocked_by_guard && (
+                <div
+                  className="p-3 rounded-xl bg-red-500/15 border border-red-500/45 text-red-100 space-y-1"
+                  data-testid="sync-diff-blocked-guard"
+                >
+                  <div className="font-bold flex items-center gap-1.5">
+                    <Lock className="w-4 h-4 text-red-300" />
+                    <span>
+                      {`Push blocked by safety guard${preview.push_blocked_reason ? ` (${preview.push_blocked_reason})` : ''}`}
+                    </span>
+                  </div>
+                  {guardWarnings.length > 0 ? guardWarnings.map((w, idx) => (
+                    <p key={`gw-${idx}`} className="text-[11px]">{w.message || String(w)}</p>
+                  )) : (
+                    <p className="text-[11px]">
+                      This item cannot push description copy containing placeholder text while a canonical cert number exists.
+                    </p>
+                  )}
+                  {descriptionSelected && (
+                    <p className="text-[11px] font-semibold text-red-200">
+                      Uncheck Description to push other eligible fields, or fix the description copy first.
+                    </p>
+                  )}
                 </div>
               )}
 
@@ -576,6 +622,39 @@ export function SyncDiffModal({
                 )}
               </div>
 
+              {/* Materially richer live copy downgrade confirmation (AI-008 Issue 6) */}
+              {hasDowngradeWarning && (
+                <div
+                  className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/45 text-amber-100 space-y-2"
+                  data-testid="sync-diff-downgrade-ack"
+                >
+                  <div className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-300" />
+                    <span>Materially richer live copy detected</span>
+                  </div>
+                  <p className="text-[11px]">
+                    {downgradeWarning?.message || 'Outbound description is materially shorter or drops verified live tokens compared to eBay.'}
+                  </p>
+                  {requiresDowngradeAck ? (
+                    <label className="flex items-start gap-2 text-[11px] text-amber-50 font-semibold cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={ackDescriptionDowngrade}
+                        onChange={(e) => setAckDescriptionDowngrade(e.target.checked)}
+                        onClick={(e) => e.stopPropagation()}
+                        data-testid="sync-diff-downgrade-ack-checkbox"
+                        className="mt-0.5 rounded border-amber-400/70 bg-slate-950 text-amber-400 cursor-pointer"
+                      />
+                      <span>I acknowledge this push replaces richer live eBay copy and want to proceed.</span>
+                    </label>
+                  ) : (
+                    <p className="text-[11px] text-amber-200">
+                      Description is unchecked by default to protect live copy. Checking Description requires explicit confirmation.
+                    </p>
+                  )}
+                </div>
+              )}
+
               {/* Unchanged fields (collapsed by default) */}
               {unchangedFields.length > 0 && (
                 <div className="border border-slate-800 rounded-xl overflow-hidden">
@@ -690,7 +769,7 @@ export function SyncDiffModal({
           ) : (
             <button
               type="button"
-              disabled={loading || refreshingPreview || applying || !preview || blockedByDup || count === 0}
+              disabled={loading || refreshingPreview || applying || !preview || applyBlocked || count === 0}
               onClick={handleApply}
               className={`w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 disabled:opacity-50 cursor-pointer ${
                 isPull

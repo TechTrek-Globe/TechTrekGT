@@ -21,7 +21,7 @@ import { ALLOWED_ITEM_WRITE_KEYS } from './index.js';
 import { SYNC_OPERATIONS, createPreviewToken, verifyPreviewToken, sha256Hex } from '../../utils/syncModel.js';
 import { resolveActor, createOperationId, buildAuditStatement, writeSyncAuditSafe, diffSnapshotsForAudit, extractIdempotencyKey } from '../../utils/syncAudit.js';
 import { buildLocalDiff } from '../../utils/syncPreview.js';
-import { validateSpecsAgainstCanonical } from '../../../src/utils/aiGuardrails.js';
+import { validateSpecsAgainstCanonical, isPlaceholderCertValue, AUTH_IMMUTABLE_FIELDS } from '../../../src/utils/aiGuardrails.js';
 import { cleanBrandValue } from '../../../src/utils/ebayTemplate.js';
 
 export { CLIENT_SETTABLE_ATTR_KEYS };
@@ -29,7 +29,8 @@ export { CLIENT_SETTABLE_ATTR_KEYS };
 const ALLOWED_ITEM_PUT_KEYS = new Set([
   ...ALLOWED_ITEM_WRITE_KEYS,
   'dry_run',
-  'ai_apply_audit'
+  'ai_apply_audit',
+  'ai_apply_mode'
 ]);
 
 // ============================================================
@@ -838,7 +839,56 @@ export async function onRequestPut(context) {
       }
     }
 
-    // AI-004: block saving free-text specs that conflict with canonical cert/team/player/brand/condition
+    // AI-008 Issues 2, 3, 4: server-side Fill Blank, AI auth immutability, and cert_verified guards
+    const aiApplyMode = typeof body.ai_apply_mode === 'string' ? body.ai_apply_mode.trim().toLowerCase() : '';
+    if (aiApplyMode === 'fill_blank' || aiApplyMode === 'ai_optimize') {
+      for (const authKey of AUTH_IMMUTABLE_FIELDS) {
+        if (body[authKey] === undefined) continue;
+        const curAuthVal = String(item[authKey] ?? existingAttrsEarly[authKey] ?? '').trim();
+        const nextAuthVal = String(body[authKey] ?? '').trim();
+        if (curAuthVal && nextAuthVal.toLowerCase() !== curAuthVal.toLowerCase()) {
+          return ok({
+            success: false,
+            code: 'AUTH_IMMUTABLE_BY_AI',
+            field: authKey,
+            error: `AI cannot modify existing ${authKey} ("${curAuthVal}"). Edit manually in Item Details if needed.`
+          }, 409);
+        }
+      }
+    }
+    if (aiApplyMode === 'fill_blank') {
+      const nonBlankFields = [];
+      const checkFillBlankKeys = [
+        'item_name', 'category', 'sport_genre', 'athlete_person', 'authenticator',
+        'cert_number', 'auth_type', 'item_subtype', 'item_condition', 'condition_notes',
+        'team_or_band', 'inscription', 'size', 'color', 'brand', 'model', 'dimensions'
+      ];
+      for (const key of checkFillBlankKeys) {
+        if (body[key] === undefined) continue;
+        const curVal = String(item[key] ?? existingAttrsEarly[key] ?? '').trim();
+        const nextVal = String(body[key] ?? '').trim();
+        if (curVal && nextVal && nextVal.toLowerCase() !== curVal.toLowerCase()) {
+          nonBlankFields.push(key);
+        }
+      }
+      if (nonBlankFields.length > 0) {
+        return ok({
+          success: false,
+          code: 'FILL_BLANK_NON_BLANK_TARGET',
+          non_blank_fields: nonBlankFields,
+          error: `Fill Blank rejected: target field(s) already populated (${nonBlankFields.join(', ')}).`
+        }, 409);
+      }
+    }
+    if (body.cert_verified === true && isPlaceholderCertValue(updated.cert_number || '')) {
+      return ok({
+        success: false,
+        code: 'CERT_VERIFIED_REQUIRES_CERT_NUMBER',
+        error: 'Cannot mark cert_verified = true when cert_number is empty or a placeholder.'
+      }, 400);
+    }
+
+    // AI-004 / AI-008: block saving free-text specs that have duplicate keys or conflict with canonical fields
     if (body.specs !== undefined || (body.attributes && typeof body.attributes === 'object' && body.attributes.specs !== undefined)) {
       const specsVal = nextAttrs.specs;
       if (specsVal) {
@@ -850,10 +900,15 @@ export async function onRequestPut(context) {
           item_condition: updated.item_condition || ''
         });
         if (!specsCheck.ok) {
+          const hasDup = Array.isArray(specsCheck.duplicates) && specsCheck.duplicates.length > 0;
           return err(
             `Specs conflict with canonical record fields: ${specsCheck.conflicts.map(c => c.message).join(' ')}`,
             400,
-            { code: 'SPECS_CANONICAL_CONFLICT', conflicts: specsCheck.conflicts }
+            {
+              code: hasDup ? 'SPECS_DUPLICATE_KEY' : 'SPECS_CANONICAL_CONFLICT',
+              conflicts: specsCheck.conflicts,
+              duplicates: specsCheck.duplicates || []
+            }
           );
         }
       }

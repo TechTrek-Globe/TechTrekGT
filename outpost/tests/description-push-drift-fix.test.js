@@ -191,7 +191,9 @@ describe('Description push drift fix', () => {
       const aspField = preview.fields.find(f => f.field === 'aspects');
       assert.ok(descField, `${tc.name}: description field must exist`);
       assert.equal(descField.changed, true, `${tc.name}: description must have changed=true`);
-      assert.equal(descField.default_selected, true, `${tc.name}: description must default selected`);
+      // AI-008 Issue 6: 10,340 -> 6,138 plain-text drop triggers material downgrade guard (default unchecked)
+      assert.equal(descField.default_selected, false, `${tc.name}: description must default unchecked on material downgrade`);
+      assert.ok(preview.warnings.some(w => w.code === 'DESCRIPTION_MATERIAL_DOWNGRADE'), `${tc.name}: expected DESCRIPTION_MATERIAL_DOWNGRADE warning`);
       assert.ok(preview.changed_fields.some(f => f.field === 'description'), `${tc.name}: description must be in changed_fields`);
       assert.ok(!preview.unchanged_fields.some(f => f.field === 'description'), `${tc.name}: description must not be in unchanged_fields`);
       assert.equal(aspField.changed, true, `${tc.name}: aspects must have changed=true`);
@@ -207,7 +209,7 @@ describe('Description push drift fix', () => {
       const headline = buildDynamicSyncHeaderSummary({
         direction: 'push',
         listingId: '336816268836',
-        selectedFields: preview.selected_fields_default,
+        selectedFields: ['description', 'aspects'],
         changedFields: preview.changed_fields
       });
       assert.equal(headline, 'Push to eBay: 2 fields (Description, Item Specifics (Aspects)) on listing 336816268836 will change.');

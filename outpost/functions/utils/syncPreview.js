@@ -64,7 +64,10 @@ import {
   validateAspectSemantics,
   classifySemanticAspectRemovals,
   isBlankSyncFieldValue,
-  BLANK_OVERWRITE_GUARDED_FIELDS
+  BLANK_OVERWRITE_GUARDED_FIELDS,
+  containsUnsupportedSealedClaim,
+  detectPlaceholderInCopyWhenCertExists,
+  evaluateDescriptionDowngrade
 } from '../../src/utils/aiGuardrails.js';
 
 export const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'format', 'status', 'listing'];
@@ -1354,9 +1357,108 @@ export async function buildPushPreview({
   fields.push(titleDiff);
   allRiskFlags.push(...titleRisk);
 
+  // AI-008 Issues 5 & 6: Sealed overclaim, cert-with-placeholder block, and materially richer live copy downgrade guard
+  let blockedByGuard = false;
+  let pushBlockedReason = null;
+  const sealedPushCtx = {
+    item,
+    attrs: attrsParsed.value,
+    condition: item?.item_condition || ebayState.condition || attrsParsed.value?.condition || ''
+  };
+  const descPlaceholderCheck = (hasDescription || hasDescriptionReplace)
+    ? detectPlaceholderInCopyWhenCertExists(item, attrsParsed.value, nextDescription)
+    : { blocked: false, code: null, matches: [], message: null };
+  const descDowngradeCheck = descriptionChanged
+    ? evaluateDescriptionDowngrade(liveDescription, nextDescription, { item, attrs: attrsParsed.value })
+    : { downgrade_detected: false, code: null, live_plain_len: 0, next_plain_len: 0, char_loss_pct: 0, dropped_live_tokens: [], message: null };
+  const titleSealedUnsupported = hasTitle && requestedTitle !== liveTitle && containsUnsupportedSealedClaim(requestedTitle, sealedPushCtx);
+  const descSealedUnsupported = descriptionChanged && containsUnsupportedSealedClaim(nextDescription, sealedPushCtx);
+
+  if (descPlaceholderCheck.blocked) {
+    blockedByGuard = true;
+    pushBlockedReason = descPlaceholderCheck.code;
+    warnings.push({
+      code: descPlaceholderCheck.code,
+      severity: 'blocking',
+      field: 'description',
+      matches: descPlaceholderCheck.matches,
+      message: descPlaceholderCheck.message
+    });
+    allRiskFlags.push({
+      code: descPlaceholderCheck.code,
+      severity: 'blocking',
+      field: 'description',
+      message: descPlaceholderCheck.message
+    });
+  }
+  if (descDowngradeCheck.downgrade_detected) {
+    warnings.push({
+      code: descDowngradeCheck.code,
+      severity: 'warning',
+      field: 'description',
+      live_plain_len: descDowngradeCheck.live_plain_len,
+      next_plain_len: descDowngradeCheck.next_plain_len,
+      char_loss_pct: descDowngradeCheck.char_loss_pct,
+      dropped_live_tokens: descDowngradeCheck.dropped_live_tokens,
+      message: descDowngradeCheck.message
+    });
+    allRiskFlags.push({
+      code: descDowngradeCheck.code,
+      severity: 'warning',
+      field: 'description',
+      message: descDowngradeCheck.message
+    });
+  }
+  if (titleSealedUnsupported) {
+    const sw = {
+      code: 'SEALED_CLAIM_UNSUPPORTED',
+      severity: 'warning',
+      field: 'title',
+      message: 'Unsupported "sealed" claim in title without New condition and unbroken packaging evidence. Defaulted unchecked.'
+    };
+    warnings.push(sw);
+    allRiskFlags.push(sw);
+    titleDiff.risk_flags = [...(titleDiff.risk_flags || []), sw];
+    titleDiff.default_selected = false;
+  }
+  if (descSealedUnsupported) {
+    warnings.push({
+      code: 'SEALED_CLAIM_UNSUPPORTED',
+      severity: 'warning',
+      field: 'description',
+      message: 'Unsupported "sealed" claim in description without New condition and unbroken packaging evidence. Defaulted unchecked.'
+    });
+  }
+
   // Description
   const descRawDiffers = snapshotValuesDiffer('description', outpostState.description, liveDescription);
   if (hasDescription || hasDescriptionReplace || descRawDiffers) {
+    const descRiskFlags = [];
+    if (descPlaceholderCheck.blocked) {
+      descRiskFlags.push({
+        code: descPlaceholderCheck.code,
+        severity: 'blocking',
+        field: 'description',
+        message: descPlaceholderCheck.message
+      });
+    }
+    if (descDowngradeCheck.downgrade_detected) {
+      descRiskFlags.push({
+        code: descDowngradeCheck.code,
+        severity: 'warning',
+        field: 'description',
+        message: descDowngradeCheck.message
+      });
+    }
+    if (descSealedUnsupported) {
+      descRiskFlags.push({
+        code: 'SEALED_CLAIM_UNSUPPORTED',
+        severity: 'warning',
+        field: 'description',
+        message: 'Unsupported "sealed" claim in description without New condition and unbroken packaging evidence.'
+      });
+    }
+    const suppressDescSelect = descPlaceholderCheck.blocked || descDowngradeCheck.downgrade_detected || descSealedUnsupported;
     const descField = makeDiffField({
       field: 'description',
       outpost_value: hasDescription || hasDescriptionReplace ? nextDescription : outpostState.description,
@@ -1364,10 +1466,17 @@ export async function buildPushPreview({
       proposed_value: descriptionChanged ? nextDescription : liveDescription,
       winning_side: descriptionChanged ? 'outpost' : 'none',
       direction: 'push',
-      default_selected: descriptionChanged && (!explicitSelectedSet || explicitSelectedSet.has('description')),
+      risk_flags: descRiskFlags,
+      default_selected: descriptionChanged && !suppressDescSelect && (!explicitSelectedSet || explicitSelectedSet.has('description')),
       meta: {
         from_length: liveDescription.length,
         to_length: nextDescription.length,
+        live_plain_len: descDowngradeCheck.live_plain_len,
+        next_plain_len: descDowngradeCheck.next_plain_len,
+        char_loss_pct: descDowngradeCheck.char_loss_pct,
+        dropped_live_tokens: descDowngradeCheck.dropped_live_tokens,
+        downgrade_detected: descDowngradeCheck.downgrade_detected,
+        placeholder_blocked: descPlaceholderCheck.blocked,
         description_matches: descriptionMatches,
         inventory_description_skipped: inventoryDescriptionSkipped
       }
@@ -1488,9 +1597,26 @@ export async function buildPushPreview({
     }
   }
   const condDescRawDiffers = snapshotValuesDiffer('condition_description', outpostState.condition_description, liveConditionDescription);
+  const condSealedUnsupported = conditionDescriptionChanged && containsUnsupportedSealedClaim(nextConditionDescription, sealedPushCtx);
+  if (condSealedUnsupported) {
+    warnings.push({
+      code: 'SEALED_CLAIM_UNSUPPORTED',
+      severity: 'warning',
+      field: 'condition_description',
+      message: 'Unsupported "sealed" claim in condition description without New condition and unbroken packaging evidence. Defaulted unchecked.'
+    });
+  }
   if (hasConditionDescription || condDescRawDiffers) {
     const condDescRisk = blankOverwriteWarningsByField.condition_description ? [blankOverwriteWarningsByField.condition_description] : [];
-    const suppressCondDescSelect = Boolean(blankOverwriteWarningsByField.condition_description) || condDescNonPersistent.isNonPersistent;
+    if (condSealedUnsupported) {
+      condDescRisk.push({
+        code: 'SEALED_CLAIM_UNSUPPORTED',
+        severity: 'warning',
+        field: 'condition_description',
+        message: 'Unsupported "sealed" claim in condition description without New condition and unbroken packaging evidence.'
+      });
+    }
+    const suppressCondDescSelect = Boolean(blankOverwriteWarningsByField.condition_description) || condDescNonPersistent.isNonPersistent || condSealedUnsupported;
     const condDescField = makeDiffField({
       field: 'condition_description',
       outpost_value: hasConditionDescription ? nextConditionDescription : outpostState.condition_description,
@@ -1702,10 +1828,14 @@ export async function buildPushPreview({
   ];
   const reviewWarnings = warnings.filter(w =>
     w.severity === 'warning' ||
+    w.severity === 'blocking' ||
     w.code === 'BRAND_REQUIRED_BY_CATEGORY' ||
     w.code === 'SEMANTIC_SPORT_POLLUTION' ||
     w.code === 'SEMANTIC_TEAM_POLLUTION' ||
-    w.code === 'BLANK_OVERWRITE'
+    w.code === 'BLANK_OVERWRITE' ||
+    w.code === 'CERT_PRESENT_PLACEHOLDER_COPY' ||
+    w.code === 'DESCRIPTION_MATERIAL_DOWNGRADE' ||
+    w.code === 'SEALED_CLAIM_UNSUPPORTED'
   );
 
   return {
@@ -1726,6 +1856,8 @@ export async function buildPushPreview({
     confirm_summary: confirmSummary,
     blocked_by_duplicate: dupCheck.blocked,
     duplicate_conflicts: dupCheck.conflicts,
+    blocked_by_guard: blockedByGuard,
+    push_blocked_reason: pushBlockedReason,
     risk_flags: allRiskFlags,
     fields,
     changed_fields: changedFields,

@@ -742,17 +742,34 @@ export function formatAuthToken(rawAuth, authType = '') {
   const auth = String(rawAuth || '').trim();
   if (!auth) return '';
   const lower = auth.toLowerCase();
+  const typeLower = String(authType || '').toLowerCase();
+  const isHoloOnly = Boolean(
+    typeLower &&
+    !/\b(?:coa|loa|certificate\s+of\s+authenticity|letter\s+of\s+authenticity|basic\s+cert)\b/.test(typeLower) &&
+    /\b(?:hologram(?:\s+only)?|sticker(?:\s+only)?|holo|team\s*\/?\s*league\s*holo)\b/.test(typeLower)
+  );
   if (lower === 'psa' || lower.includes('psa/dna')) return 'PSA/DNA';
   if (lower.includes('beckett') || lower === 'bas') {
     return /witness/i.test(authType) ? 'Beckett BAS Witness' : 'Beckett BAS';
   }
-  if (lower === 'jsa') return /loa/i.test(authType) ? 'JSA LOA' : 'JSA COA';
-  if (lower === 'swau') return 'SWAU COA';
+  if (lower === 'jsa') {
+    if (isHoloOnly) return 'JSA';
+    if (/loa/i.test(authType)) return 'JSA LOA';
+    if (/coa|basic\s+cert|certificate/i.test(authType)) return 'JSA COA';
+    return 'JSA';
+  }
+  if (lower === 'swau') {
+    if (isHoloOnly) return 'SWAU';
+    return /coa|loa|basic\s+cert|certificate/i.test(authType) ? 'SWAU COA' : 'SWAU';
+  }
   if (lower === 'fanatics') return 'Fanatics';
   if (lower === 'steiner') return 'Steiner';
   if (lower.includes('upper deck') || lower === 'uda') return 'UDA';
   if (/\b(coa|loa|bas|dna)\b/i.test(auth)) return auth;
-  return `${auth} COA`;
+  if (!isHoloOnly && /\b(?:loa|letter\s+of\s+authenticity)\b/i.test(authType)) return `${auth} LOA`;
+  if (!isHoloOnly && /\b(?:coa|certificate\s+of\s+authenticity|basic\s+cert)\b/i.test(authType)) return `${auth} COA`;
+  // AI-008 Issue 1 & 4: never invent generic COA when auth_type is empty or hologram-only
+  return auth;
 }
 
 /**
@@ -1166,7 +1183,7 @@ export function resolvePlatformLogistics(platform, itemData = {}, options = {}) 
       packaging = 'Rigid photo/cardboard mailer with top-loader, sleeve, and corner protectors';
     } else if (/\b(jersey|shirt|hoodie|jacket)\b/.test(text)) {
       weight = '1-2 lbs';
-      packaging = 'Poly-bagged jersey sealed inside rigid weather-resistant shipping box';
+      packaging = 'Poly-bagged jersey packed inside rigid weather-resistant shipping box';
     } else if (/\b(baseball|puck)\b/.test(text)) {
       weight = '1-2 lbs';
       packaging = 'UV-protected ball/puck display cube inside bubble-wrapped shipping box';
@@ -1200,7 +1217,7 @@ export function resolvePlatformLogistics(platform, itemData = {}, options = {}) 
   } else if (/\b(glass|vase|crystal|milk glass|fenton|pyrex|ceramic|porcelain|pottery)\b/.test(text)) {
     ebayPackaging = 'Individually bubble-wrapped and double-boxed with protective cushioning fill';
   } else if (/\b(jersey|shirt|t-shirt|hoodie|jacket|sweatshirt|apparel|vest)\b/.test(text)) {
-    ebayPackaging = 'Poly-bagged and sealed inside a sturdy weather-resistant shipping box';
+    ebayPackaging = 'Poly-bagged and packed inside a sturdy weather-resistant shipping box';
   } else if (/\b(baseball|puck)\b/.test(text)) {
     ebayPackaging = 'UV-protected display cube inside a bubble-wrapped shipping box';
   } else if (/\b(photo|8x10|11x14|16x20|cd|vinyl|card|sheet music|ticket|book)\b/.test(text)) {
@@ -1468,6 +1485,16 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
       pickguardDisclosure
     ].filter(Boolean).join(' ').replace(/\s+/g, ' ').trim();
 
+    const storePolicies = (options?.storePolicies && typeof options.storePolicies === 'object') ? options.storePolicies : {};
+    const smokeFreeOk = Boolean(storePolicies.smokeFreeVerified === true || itemData?.smoke_free_verified === true || options?.smoke_free_verified === true);
+    const climateOk = Boolean(storePolicies.climateControlledVerified === true || itemData?.climate_controlled_verified === true || options?.climate_controlled_verified === true);
+    const storageLineHtml = smokeFreeOk && climateOk
+      ? '<li><strong>Care &amp; Storage:</strong> Smoke-Free Collection (stored in a clean, climate-controlled environment).</li>'
+      : (smokeFreeOk
+        ? '<li><strong>Care &amp; Storage:</strong> Smoke-Free Collection.</li>'
+        : (climateOk
+          ? '<li><strong>Care &amp; Storage:</strong> Stored in a climate-controlled environment.</li>'
+          : '<li><strong>Care &amp; Storage:</strong> Stored carefully prior to shipping.</li>'));
     const descriptionHtml = sanitizeListingHtml([
       `<p><strong>${escapeHtml(leadText)}</strong></p>`,
       '<ul>',
@@ -1481,7 +1508,7 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
         ? '<li><strong>Display vs. Stage-Played Disclosure:</strong> Note: The autograph is on the custom insert pickguard mounted to a brand-new, non-stage-played display instrument intended for wall or case display.</li>'
         : '',
       cleanNotes ? `<li><strong>Condition Notes:</strong> ${escapeHtml(cleanNotes)}</li>` : '',
-      '<li><strong>Care &amp; Storage:</strong> Smoke-Free Collection (stored in a clean, climate-controlled environment).</li>',
+      storageLineHtml,
       '</ul>',
       `<p><strong>Packaging &amp; Insured Shipping:</strong> ${escapeHtml(logistics.box_dimensions_note)}. Ships insured within ${logistics.handling_days} business days.</p>`
     ].filter(Boolean).join('\n'));
@@ -1516,6 +1543,7 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
     const whatnotCategory = isMusic
       ? 'Music & Entertainment > Autographs'
       : 'Sports Memorabilia > Autographed Memorabilia';
+    const smokeFreeWhatnot = Boolean(options?.storePolicies?.smokeFreeVerified === true || itemData?.smoke_free_verified === true || options?.smoke_free_verified === true);
     const bullets = [
       `${signer ? `${signer} signed ` : ''}${teamOrBand ? `${teamOrBand} ` : ''}${options.productType || itemData.item_name || 'collectible'}${inscription ? ` ("${inscription}")` : ''}${authEval.isCertified ? ` - ${authEval.authenticator}${certNumber ? ` Cert #${certNumber}` : ''}` : ''}.`,
       '',
@@ -1524,7 +1552,7 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
       `• Item Specs & Condition: ${condition}${size ? ` | Size ${size}` : ''}${cleanNotes ? ` | ${cleanNotes}` : '.'}`,
       flags.isCustomJersey ? '• Note: Custom stitched display jersey; not affiliated with or manufactured by any pro sports league or apparel brand.' : null,
       flags.isPickguardSignedGuitar ? '• Note: Autograph is on the custom pickguard mounted to a brand-new, non-stage-played display guitar.' : null,
-      '• Storage: Smoke-Free Collection.',
+      smokeFreeWhatnot ? '• Storage: Smoke-Free Collection.' : '• Storage: Stored carefully prior to shipping.',
       `• Packaging Guarantee: ${logistics.packaging_method} (${logistics.estimated_packed_weight}).`
     ].filter(line => line !== null);
 
@@ -1559,6 +1587,7 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
       ? `Verify cert #${certNumber} in the official ${authName} database.`
       : `Authenticated by ${authName}.`;
 
+    const smokeFreeMercari = Boolean(options?.storePolicies?.smokeFreeVerified === true || itemData?.smoke_free_verified === true || options?.smoke_free_verified === true);
     const bodyParts = [
       `${signer ? `${signer} signed ` : ''}${options.productType || itemData.item_name || 'collectible'}${inscription ? ` ("${inscription}")` : ''} - 100% authentic with ${authName}${certNumber ? ` #${certNumber}` : ''}.`,
       '',
@@ -1568,7 +1597,7 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
       `• Item & Condition: ${condition}${size ? ` (Size ${size})` : ''}${cleanNotes ? ` - ${cleanNotes}` : ''}`,
       flags.isCustomJersey ? '• Note: Custom stitched display jersey. Not affiliated with or manufactured by any pro sports league or apparel brand.' : null,
       flags.isPickguardSignedGuitar ? '• Note: Hand-signed on the custom pickguard mounted to a brand-new, non-stage-played display guitar.' : null,
-      '• Storage: Smoke-Free Collection.',
+      smokeFreeMercari ? '• Storage: Smoke-Free Collection.' : '• Storage: Stored carefully prior to shipping.',
       `• Shipping: ${logistics.packaging_method}. Reasonable offers welcome via Mercari Offer button.`,
       '',
       hashtagLine
@@ -1619,6 +1648,7 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
       ? 'Local meetup at a Local Police Precinct lot or QuikTrip (QT) Safe Place lot only. Cash or Apple Pay accepted at pickup.'
       : 'Local meetup at Mason Mill Park. Cash or Apple Pay accepted at pickup.';
 
+    const smokeFreeFb = Boolean(options?.storePolicies?.smokeFreeVerified === true || itemData?.smoke_free_verified === true || options?.smoke_free_verified === true);
     const bodyLines = [
       hookLine,
       '',
@@ -1630,7 +1660,7 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
       `• Item & Condition: ${condition}${size ? `, Size ${size}` : ''}${cleanNotes ? `. ${cleanNotes}` : '.'}`,
       flags.isCustomJersey ? '• Note: Custom-made display jersey with sewn tackle-twill name and numbers. Not affiliated with or manufactured by any pro sports league or apparel brand.' : null,
       flags.isPickguardSignedGuitar ? '• Note: Hand-signed on the custom pickguard mounted to a brand-new, non-stage-played display acoustic guitar.' : null,
-      '• Storage: Smoke-Free Collection.',
+      smokeFreeFb ? '• Storage: Smoke-Free Collection.' : '• Storage: Stored carefully prior to shipping.',
       `• Pickup & Payment: ${pickupText}`,
       `• Shipping: Shipping available - packaged securely for transit (UV display cube / poly-bagged box / double-boxed).${logistics.over_500_checkout_note ? ` ${logistics.over_500_checkout_note}` : ''}`,
       'If this listing is active, it is still available. Message with questions or to arrange pickup/shipping.'
@@ -1756,7 +1786,10 @@ export function buildPlatformPayload(platform, itemData = {}, options = {}) {
       verificationUrl: null
     } : null,
     includedItems: options.includedInSale ? [options.includedInSale] : (itemData.included_items ? [itemData.included_items] : []),
-    aiGeneratedMiddleSection: options.aiGeneratedMiddleSection || itemData.aiGeneratedMiddleSection || ''
+    aiGeneratedMiddleSection: options.aiGeneratedMiddleSection || itemData.aiGeneratedMiddleSection || '',
+    storePolicies: options.storePolicies || itemData.storePolicies,
+    smoke_free_verified: options.smoke_free_verified ?? itemData.smoke_free_verified,
+    climate_controlled_verified: options.climate_controlled_verified ?? itemData.climate_controlled_verified
   });
 
   const fullStyledHtml = wrapEbayFullTemplate(insertHtml, options);
@@ -1979,7 +2012,7 @@ export function buildPlatformSystemPrompt(platform) {
   const baseHeader = [
     'Strict Punctuation Rule: NEVER use em dashes or en dashes anywhere. Use standard hyphens (-), colons (:), or parentheses () exclusively.',
     'Strict Privacy Rule: NEVER include internal warehouse, lot, item, order ID, or ASIN metadata.',
-    'Collection Rule: Always include "Smoke-Free Collection" in the listing description.',
+    'Collection Rule: Only state "Smoke-Free Collection" or "climate-controlled" when explicitly verified by store/item policy flags (default false); otherwise omit.',
     'Emoji Rule: End the title with 1 single literal category/subject emoji preceded by 1 space. NEVER use hype emojis (🔥, 🚨, ⭐, 🌟, 👀, ✅, 💯, 💥, ⚡, 💎, 👑, 🏆, 💰, ❗, ‼️).',
     'Wearable Size Rule: Include standalone size token (S, M, L, XL, 2XL, 3XL, 48, 52) ONLY when the item is wearable apparel/jersey. Omit completely for balls, guitars, pickguards, drumheads, helmets, CDs, and photos. Never write Size: or Sz.'
   ].join('\n');

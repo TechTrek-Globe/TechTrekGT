@@ -24,11 +24,20 @@ import { cleanBrandValue } from './ebayTemplate.js';
 import {
   evaluateExtractionConflicts,
   sanitizeSpecsWithCanonical,
+  canonicalizeSpecsSingleValue,
   buildAiApplyAuditSummary,
   cleanDimensionValue,
   isContainerClaim,
   hasContainerPhotoEvidence,
-  deriveSignatureLocationFromItemType
+  deriveSignatureLocationFromItemType,
+  isNearMissOcr,
+  isCertVerificationEligible,
+  formatChildCertsForIncluded,
+  containsUnsupportedSealedClaim,
+  stripSealedClaims,
+  stripUnverifiedCertAndTrackingTokens,
+  stripVerificationClaims,
+  AUTH_IMMUTABLE_FIELDS
 } from './aiGuardrails.js';
 import { mergeAspectsIntoSpecs as defaultMergeAspectsIntoSpecs } from './ebayEnrichment.js';
 
@@ -497,7 +506,15 @@ export function isItemFormDirty(form, initialForm) {
  */
 export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {}) {
   if (!rawExtracted) {
-    return { patch: {}, appliedKeys: [], conflictsBlocked: [], specsNotices: [], unmeasuredFields: [], auditSummary: null };
+    return {
+      patch: {},
+      appliedKeys: [],
+      conflictsBlocked: [],
+      quarantinedFields: [],
+      specsNotices: [],
+      unmeasuredFields: [],
+      auditSummary: null
+    };
   }
   const {
     overwrite = false,
@@ -513,6 +530,100 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
   const inspectedPhotoTypes = coverage?.inspected_photo_types || [];
   const extracted = normalizeExtractedItemPayload(rawExtracted);
   extracted.brand = cleanBrandValue(extracted.brand);
+
+  const quarantinedFields = [];
+  const addQuarantine = (field, proposedValue, recordValue, reasonCode, message, evidence = null) => {
+    if (quarantinedFields.some(q => q.field === field && q.reason_code === reasonCode)) return;
+    quarantinedFields.push({
+      field,
+      proposed_value: proposedValue,
+      record_value: recordValue,
+      reason_code: reasonCode,
+      severity: 'warning',
+      message,
+      evidence,
+      requires_manual_review: true
+    });
+  };
+
+  // Issue 4: Child certs route strictly into included_in_sale, never primary cert_number
+  const childCertText = formatChildCertsForIncluded(
+    rawExtracted?.child_certs || extracted.child_certs || [],
+    form.cert_number || extracted.cert_number || ''
+  );
+  if (childCertText && !String(extracted.included_in_sale || '').toLowerCase().includes(childCertText.toLowerCase())) {
+    extracted.included_in_sale = [extracted.included_in_sale, childCertText].filter(Boolean).join('; ');
+  }
+
+  // Issue 3: Detect signer name OCR near-miss & cert/auth verification eligibility
+  const recAthlete = String(form.athlete_person || '').trim();
+  const extAthlete = String(extracted.athlete_person || extracted.athlete || '').trim();
+  const nameOcrCheck = (recAthlete && extAthlete) ? isNearMissOcr(recAthlete, extAthlete, 'athlete_person') : { nearMiss: false };
+  const certEligible = isCertVerificationEligible({
+    record: form,
+    coverage: coverage || { auth_photo_inspected: authPhotoInspected },
+    extractedCert: extracted.cert_number
+  });
+  const allowedCertList = [form.cert_number].filter(Boolean);
+  if (nameOcrCheck.nearMiss) {
+    addQuarantine(
+      'athlete_person',
+      extAthlete,
+      recAthlete,
+      'NAME_OCR_MISMATCH',
+      nameOcrCheck.reason || `Signer name OCR mismatch ("${extAthlete}" vs "${recAthlete}").`,
+      photoEvidence?.athlete_person || photoEvidence?.athlete || null
+    );
+  }
+  if (extracted.cert_number && !authPhotoInspected) {
+    addQuarantine(
+      'cert_number',
+      extracted.cert_number,
+      String(form.cert_number || ''),
+      'AUTH_PHOTO_UNINSPECTED',
+      'Auth sticker/COA photo was not inspected; cert fields withheld.',
+      photoEvidence?.cert_number || null
+    );
+  }
+
+  // Issue 5: Sealed claim gating on New condition + unbroken packaging evidence
+  const sealedCtx = {
+    item: form,
+    attrs: form,
+    photoEvidence,
+    inspectedPhotoTypes,
+    condition: form.item_condition || extracted.item_condition || extracted.condition || ''
+  };
+  for (const sealedField of ['condition_header', 'condition_subheader', 'condition_notes', 'title', 'description']) {
+    const val = String(extracted[sealedField] || '');
+    if (val && containsUnsupportedSealedClaim(val, sealedCtx)) {
+      addQuarantine(
+        sealedField,
+        val,
+        String(form[sealedField] || ''),
+        'SEALED_CLAIM_WITHOUT_EVIDENCE',
+        `Removed unsupported sealed claim on ${sealedField} (requires New condition and unbroken packaging evidence).`
+      );
+      extracted[sealedField] = stripSealedClaims(val);
+    }
+  }
+
+  // Issue 3: Strip unverified cert-like tokens and verification claims from free text
+  if (!certEligible) {
+    for (const txtField of ['condition_header', 'condition_subheader', 'condition_notes', 'description', 'title']) {
+      if (extracted[txtField]) {
+        extracted[txtField] = stripVerificationClaims(
+          stripUnverifiedCertAndTrackingTokens(String(extracted[txtField]), allowedCertList)
+        );
+      }
+    }
+  } else {
+    for (const txtField of ['condition_subheader', 'condition_notes', 'description']) {
+      if (extracted[txtField]) {
+        extracted[txtField] = stripUnverifiedCertAndTrackingTokens(String(extracted[txtField]), allowedCertList);
+      }
+    }
+  }
 
   const sigCtx = {
     specs: extracted.specs || form.specs,
@@ -555,6 +666,20 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
   }
 
   const patch = {};
+  const immutableAuthSet = new Set(AUTH_IMMUTABLE_FIELDS);
+  const certConflictOrBlocked = blockedFieldSet.has('cert_number') ||
+    !certEligible ||
+    Boolean(nameOcrCheck.nearMiss) ||
+    evaluation.conflicts.some(c => c.field === 'cert_number');
+  if (nameOcrCheck.nearMiss) {
+    blockedFieldSet.add('athlete_person');
+    blockedFieldSet.add('cert_number');
+    blockedFieldSet.add('cert_verification_url');
+  }
+  if (!authPhotoInspected) {
+    blockedFieldSet.add('cert_number');
+    blockedFieldSet.add('cert_verification_url');
+  }
   const setText = (formKey, nextVal) => {
     let cleanNext = String(nextVal || '').trim();
     if (formKey === 'brand') cleanNext = cleanBrandValue(cleanNext);
@@ -568,6 +693,10 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
       }
     }
     if (blockedFieldSet.has(formKey) || lowConfFieldSet.has(formKey)) {
+      const blk = evaluation.blockedFields.find(b => b.field === formKey);
+      if (blk) {
+        addQuarantine(formKey, cleanNext, String(form[formKey] || ''), blk.status.toUpperCase(), blk.reason, blk.evidence);
+      }
       return;
     }
     const cur = String(form[formKey] || '').trim();
@@ -576,14 +705,40 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
       return;
     }
     if (cur.toLowerCase() === cleanNext.toLowerCase()) return;
+    // Issue 4: authenticator and auth_type are immutable in Fill Blank / AI extraction paths
+    if (immutableAuthSet.has(formKey)) {
+      addQuarantine(
+        formKey,
+        cleanNext,
+        cur,
+        'AUTH_IMMUTABLE_BY_AI',
+        `${formKey} is immutable in Fill Blank/AI extraction ("${cur}" retained; proposed "${cleanNext}" quarantined).`
+      );
+      const authConflict = evaluation.conflicts.find(c => c.field === formKey) || {
+        field: formKey,
+        status: 'blocked_immutable',
+        record_value: cur,
+        ai_value: cleanNext,
+        can_override: false,
+        can_fill_blank: false,
+        reason: `${formKey} is immutable in Fill Blank/AI extraction.`
+      };
+      if (!conflictsBlocked.some(c => c.field === formKey)) {
+        conflictsBlocked.push(authConflict);
+      }
+      return;
+    }
     const allowedOverride = overwrite && (!overrideSet || overrideSet.has(formKey));
     if (allowedOverride) {
       patch[formKey] = cleanNext;
       overriddenFields.push(formKey);
     } else {
       const existingConflict = evaluation.conflicts.find(c => c.field === formKey);
-      if (existingConflict && !conflictsBlocked.some(c => c.field === formKey)) {
-        conflictsBlocked.push(existingConflict);
+      if (existingConflict) {
+        if (!conflictsBlocked.some(c => c.field === formKey)) {
+          conflictsBlocked.push(existingConflict);
+        }
+        addQuarantine(formKey, cleanNext, cur, 'FIELD_CONFLICT', existingConflict.reason, existingConflict.evidence);
       }
     }
   };
@@ -635,11 +790,11 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
   setText('best_listing_window', extracted.best_listing_window);
   setText('image_url', extracted.image_url);
 
-  // Auto-derive cert_verification_url strictly from the winning canonical cert/auth
+  // Auto-derive cert_verification_url strictly from the winning canonical cert/auth (never when conflicted/unverified)
   const effectiveAuth = patch.authenticator || form.authenticator || '';
   const effectiveCert = patch.cert_number || form.cert_number || '';
   const derivedCertUrl = deriveCertVerificationUrl(effectiveAuth, effectiveCert);
-  if (derivedCertUrl && !blockedFieldSet.has('cert_number')) {
+  if (derivedCertUrl && !certConflictOrBlocked && !String(form.cert_verification_url || '').trim()) {
     setText('cert_verification_url', derivedCertUrl);
   }
 
@@ -666,7 +821,7 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
     }
   }
 
-  // Canonical record values win when writing/merging free-text specs
+  // Issue 2: Canonical single-value-per-key specs enforcement + quarantine
   const canonicalPost = {
     cert_number: patch.cert_number || form.cert_number || '',
     team_or_band: patch.team_or_band || form.team_or_band || '',
@@ -676,9 +831,13 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
   };
   let specsNotices = [];
   if (extracted.specs && typeof extracted.specs === 'object' && Object.keys(extracted.specs).length > 0) {
-    const cleanedSpecsObj = sanitizeSpecsWithCanonical(extracted.specs, canonicalPost);
-    specsNotices = cleanedSpecsObj.notices;
-    const aspectArr = cleanedSpecsObj.specs
+    const canWriteSpecs = !String(form.specs || '').trim() || (overwrite && (!overrideSet || overrideSet.has('specs')));
+    const canonSingle = canonicalizeSpecsSingleValue(extracted.specs, canonicalPost);
+    specsNotices = [...canonSingle.notices];
+    for (const q of canonSingle.quarantined) {
+      addQuarantine(q.field, q.proposed_value, q.record_value, q.reason_code, q.message);
+    }
+    const aspectArr = canonSingle.specs
       .split(/\r?\n/)
       .map(line => {
         const idx = line.indexOf(':');
@@ -686,7 +845,7 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
         return { name: line.slice(0, idx).trim(), value: line.slice(idx + 1).trim() };
       })
       .filter(Boolean);
-    if (aspectArr.length > 0) {
+    if (aspectArr.length > 0 && canWriteSpecs) {
       const mergedSpecs = (overwrite && (!overrideSet || overrideSet.has('specs')) || !String(form.specs || '').trim() || !mergeAspectsIntoSpecs)
         ? aspectArr.map(a => `${a.name}: ${a.value}`).join('\n')
         : mergeAspectsIntoSpecs(form.specs || '', aspectArr);
@@ -696,6 +855,13 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
       }
       if (finalSanitized.specs !== String(form.specs || '').trim()) {
         patch.specs = finalSanitized.specs;
+      }
+    } else if (aspectArr.length > 0 && !canWriteSpecs) {
+      for (const a of aspectArr) {
+        const existingSpecMatch = new RegExp(`^${a.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:`, 'im').test(String(form.specs || ''));
+        if (existingSpecMatch) {
+          addQuarantine(`specs.${a.name}`, a.value, '(existing)', 'SPECS_CONFLICT_NON_BLANK', `Specs field "${a.name}" already populated; Fill Blank skipped.`);
+        }
       }
     }
   }
@@ -728,11 +894,15 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
     modelOutputHash,
     coverage
   });
+  if (quarantinedFields.length > 0) {
+    auditSummary.quarantined_fields = quarantinedFields;
+  }
 
   return {
     patch,
     appliedKeys,
     conflictsBlocked,
+    quarantinedFields,
     specsNotices,
     unmeasuredFields: evaluation.unmeasuredFields || [],
     auditSummary

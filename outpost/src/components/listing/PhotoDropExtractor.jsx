@@ -821,7 +821,7 @@ export function PhotoDropExtractor({
             </div>
           )}
 
-          {(conflictReport.blockedFields.length > 0 || conflictReport.conflicts.length > 0 || (conflictReport.unmeasuredFields || []).length > 0) && (
+          {(conflictReport.blockedFields.length > 0 || conflictReport.conflicts.length > 0 || (conflictReport.unmeasuredFields || []).length > 0 || (fillBlankPlan?.quarantinedFields || []).length > 0) && (
             <div className="p-2 rounded-lg bg-rose-950/40 border border-rose-500/35 text-[10px] text-rose-200 space-y-1">
               <div className="font-bold flex items-center gap-1">
                 <Lock className="w-3 h-3 text-rose-300 shrink-0" />
@@ -839,6 +839,18 @@ export function PhotoDropExtractor({
                   <strong>{sc.field}:</strong> {(sc.semantic_flags || []).map(sf => sf.message).join(' ')}
                 </div>
               ))}
+              {(fillBlankPlan?.quarantinedFields || []).length > 0 && (
+                <div className="space-y-0.5" data-testid="extractor-quarantined-fields">
+                  <div className="font-semibold text-rose-200">
+                    Quarantined for review ({fillBlankPlan.quarantinedFields.length}):
+                  </div>
+                  {fillBlankPlan.quarantinedFields.slice(0, 6).map((qf, idx) => (
+                    <div key={`ex-qf-${qf.field}-${idx}`} className="text-rose-100/85">
+                      <strong>{qf.field}</strong> [{qf.reason_code}]: {qf.message}
+                    </div>
+                  ))}
+                </div>
+              )}
               {(conflictReport.unmeasuredFields || []).map(uf => (
                 <div key={`unm-${uf.field}`} className="text-slate-300">
                   <strong>Unmeasured (not saved) {uf.field}:</strong> {uf.reason}

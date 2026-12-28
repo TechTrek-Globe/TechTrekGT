@@ -206,8 +206,8 @@ test('generateAiPlatformListing & onRequestPost support mode: platform_listing a
         content: {
           parts: [{
             text: JSON.stringify({
-              title: 'Brock Bowers Autographed Georgia Bulldogs Black Custom Jersey XL JSA \u2014 🏈',
-              relist_title: 'Brock Bowers Signed Black Georgia Bulldogs Custom Jersey XL JSA 🏈',
+              title: 'Brock Bowers Bulldogs Custom Stitched Black Jersey XL "Go Dawgs" WA123456 \u2014 🏈',
+              relist_title: 'Brock Bowers Signed Bulldogs Black Custom Stitched Jersey XL WA123456 🏈',
               brand: 'Nike',
               description_plain_text: 'Hand-signed custom jersey \u2014 verified by JSA.',
               pricing_guidance: { suggested_list_price: 9999, minimum_acceptable_price: 9999 }
@@ -234,6 +234,21 @@ test('generateAiPlatformListing & onRequestPost support mode: platform_listing a
     assert.equal(/\u2014|\u2013/.test(result.payload.description_plain_text), false);
 
     // Also test HTTP handler onRequestPost routing with mode: 'platform_listing'
+    globalThis.fetch = async () => ({
+      ok: true,
+      json: async () => ({
+        candidates: [{
+          content: {
+            parts: [{
+              text: JSON.stringify({
+                title: 'Taylor Swift Signed Pickguard 38" Display Guitar JJ98765 JSA 🎸',
+                description_html: '<p>Signed pickguard mounted to display acoustic guitar.</p>'
+              })
+            }]
+          }
+        }]
+      })
+    });
     const token = await createToken({ userId: 'usr-admin-1', tv: 1 }, 'dev-secret');
     const req = new Request('https://outpost.local/api/ai/generate-ebay-details', {
       method: 'POST',
@@ -320,9 +335,9 @@ test('Title builder eliminates Signed+Autographed duplication, strips redundant 
     is_custom_jersey: true
   });
   assert.equal(/\bInscribed\b/i.test(acunaStructured), false, `Must strip filler word Inscribed: "${acunaStructured}"`);
-  assert.equal(acunaStructured, 'Ronald Acuna Jr. Signed Braves Custom Jersey XL "El Abusador" JSA COA ⚾');
+  assert.equal(acunaStructured, 'Ronald Acuna Jr. Signed Braves Custom Jersey XL "El Abusador" JSA ⚾');
 
-  // Case 5: Raw item_name only with JSA Cert Inscribed El Abusador
+  // Case 5: Raw item_name only with explicit JSA Cert Inscribed El Abusador
   const acunaRaw = buildPlatformTitle('ebay', {
     item_name: 'Ronald Acuna Jr. Signed Braves Custom Jersey XL JSA Cert Inscribed El Abusador',
     sport_genre: 'Baseball'
@@ -420,17 +435,32 @@ test('eBay HTML template and Schema.org summary adapt dynamically across electro
   assert.equal(/custom stitched display jersey|insert pickguard/i.test(glass.htmlBody), false);
 });
 
-test('All 5 platforms always include Smoke-Free Collection in generated listings', () => {
+test('All 5 platforms include Smoke-Free Collection only when smoke_free_verified is enabled', () => {
   for (const platform of SUPPORTED_PLATFORMS) {
-    const { payload } = buildPlatformPayload(platform, BASE_PICKGUARD_GUITAR, {
+    const { payload: offPayload } = buildPlatformPayload(platform, BASE_PICKGUARD_GUITAR, {
       notes: 'Clean display piece.'
     });
-    const text = payload.description_plain_text || payload.description_html || '';
-    assert.ok(/Smoke-Free Collection/i.test(text), `${platform} payload must include Smoke-Free Collection`);
+    const offText = offPayload.description_plain_text || offPayload.description_html || '';
+    assert.equal(/Smoke-Free Collection/i.test(offText), false, `${platform} payload must omit Smoke-Free Collection when unverified`);
+
+    const { payload: onPayload } = buildPlatformPayload(platform, BASE_PICKGUARD_GUITAR, {
+      notes: 'Clean display piece.',
+      storePolicies: { smokeFreeVerified: true, climateControlledVerified: true }
+    });
+    const onText = onPayload.description_plain_text || onPayload.description_html || '';
+    assert.ok(/Smoke-Free Collection/i.test(onText), `${platform} payload must include Smoke-Free Collection when store toggle is enabled`);
   }
 
-  const ebayCopy = generateEbayCopy({ item_name: 'Sony WH-1000XM5 Headphones', brand: 'Sony', category: 'Electronics' });
-  assert.ok(/Smoke-Free Collection/i.test(ebayCopy.textBody), 'eBay plain text must include Smoke-Free Collection');
-  assert.ok(/Smoke-Free Collection/i.test(ebayCopy.htmlBody), 'eBay HTML must include Smoke-Free Collection');
+  const ebayUnverified = generateEbayCopy({ item_name: 'Sony WH-1000XM5 Headphones', brand: 'Sony', category: 'Electronics' });
+  assert.equal(/Smoke-Free Collection/i.test(ebayUnverified.htmlBody), false, 'eBay HTML must omit Smoke-Free Collection when unverified');
+
+  const ebayVerified = generateEbayCopy({
+    item_name: 'Sony WH-1000XM5 Headphones',
+    brand: 'Sony',
+    category: 'Electronics',
+    smoke_free_verified: true,
+    climate_controlled_verified: true
+  });
+  assert.ok(/Smoke-Free Collection/i.test(ebayVerified.htmlBody), 'eBay HTML must include Smoke-Free Collection when verified');
 });
 

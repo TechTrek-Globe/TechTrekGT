@@ -720,6 +720,7 @@ export function validateAspectSemantics(aspects = {}, item = {}, attrs = {}) {
  */
 export function validateSpecsAgainstCanonical(specsInput, canonical = {}) {
   const conflicts = [];
+  const duplicates = [];
   const entries = [];
 
   if (typeof specsInput === 'string') {
@@ -734,6 +735,27 @@ export function validateSpecsAgainstCanonical(specsInput, canonical = {}) {
     for (const [k, v] of Object.entries(specsInput)) {
       const val = normalizeStr(v);
       if (k && val) entries.push({ key: normalizeStr(k), value: val, raw: `${k}: ${val}` });
+    }
+  }
+
+  // AI-008 Issue 2: enforce strictly one value per canonical key
+  const seenCanonicalKeys = new Map();
+  for (const entry of entries) {
+    const canonKey = normalizeSpecKeyCanonical(entry.key) || entry.key.toLowerCase();
+    if (seenCanonicalKeys.has(canonKey)) {
+      const prev = seenCanonicalKeys.get(canonKey);
+      const dup = {
+        code: 'SPECS_DUPLICATE_KEY',
+        field: canonKey,
+        spec_key: entry.key,
+        previous_value: prev.value,
+        spec_value: entry.value,
+        message: `Duplicate canonical spec key "${entry.key}" ("${prev.value}" and "${entry.value}"). Only one value per key is allowed.`
+      };
+      duplicates.push(dup);
+      conflicts.push(dup);
+    } else {
+      seenCanonicalKeys.set(canonKey, entry);
     }
   }
 
@@ -822,7 +844,8 @@ export function validateSpecsAgainstCanonical(specsInput, canonical = {}) {
 
   return {
     ok: conflicts.length === 0,
-    conflicts
+    conflicts,
+    duplicates
   };
 }
 
@@ -1578,5 +1601,637 @@ export function buildAiApplyAuditSummary({
     model_output_hash: modelOutputHash || hashAiOutput({ scope, fieldsFilled, conflictsBlocked }),
     ...(coverage ? { coverage } : {}),
     applied_at: new Date().toISOString()
+  };
+}
+
+// =========================================================================
+// AI-008 Tranche 1 (Critical Issues 1-6) Shared Deterministic Guardrails
+// =========================================================================
+
+export const AUTH_IMMUTABLE_FIELDS = Object.freeze(['authenticator', 'auth_type']);
+
+const CERT_PLACEHOLDER_RE = /^(?:n\/?a|tbd|pending|unknown|none|null|placeholder|x{3,}|\[.*cert.*\]|-+)$/i;
+
+export function isPlaceholderCertValue(raw) {
+  const s = normalizeStr(raw).replace(/^#/, '').trim();
+  if (!s) return true;
+  return CERT_PLACEHOLDER_RE.test(s);
+}
+
+/**
+ * Returns true when an authentication tier represents hologram/sticker-only
+ * (must never be escalated to "COA", "Certificate of Authenticity", or "LOA").
+ */
+export function isHologramOnlyTier(authType = '') {
+  const clean = normalizeLower(authType);
+  if (!clean) return false;
+  if (/\b(?:coa|loa|certificate\s+of\s+authenticity|letter\s+of\s+authenticity|full\s+loa|basic\s+cert)\b/.test(clean)) {
+    return false;
+  }
+  return /\b(?:hologram(?:\s+only)?|sticker(?:\s+only)?|holo|team\s*\/?\s*league\s*holo)\b/.test(clean);
+}
+
+const CANONICAL_SPEC_ALIAS_MAP = Object.freeze({
+  'cert': 'Certification Number',
+  'cert #': 'Certification Number',
+  'cert number': 'Certification Number',
+  'certificate number': 'Certification Number',
+  'certification number': 'Certification Number',
+  'coa #': 'Certification Number',
+  'authentication number': 'Certification Number',
+  'authenticator': 'Autograph Authentication',
+  'authentication': 'Autograph Authentication',
+  'autograph authentication': 'Autograph Authentication',
+  'auth type': 'Auth Type',
+  'authentication tier': 'Auth Type',
+  'brand': 'Brand',
+  'team': 'Team',
+  'sports team': 'Team',
+  'band': 'Band',
+  'franchise': 'Franchise',
+  'player': 'Player/Athlete',
+  'athlete': 'Player/Athlete',
+  'player/athlete': 'Player/Athlete',
+  'player name': 'Player/Athlete',
+  'signer': 'Player/Athlete',
+  'sport': 'Sport',
+  'genre': 'Genre',
+  'condition': 'Condition',
+  'color': 'Color',
+  'colour': 'Color',
+  'colorway': 'Colorway',
+  'size': 'Size',
+  'apparel size': 'Size',
+  'dimensions': 'Dimensions',
+  'frame dimensions': 'Frame Dimensions',
+  'inscription': 'Inscription',
+  'autograph inscription': 'Inscription',
+  'ink color': 'Ink Color',
+  'pen color': 'Ink Color',
+  'signature location': 'Signature Location',
+  'signed surface': 'Signature Location',
+  'autograph location': 'Signature Location',
+  'jersey style': 'Jersey Style',
+  'jersey number': 'Jersey Number',
+  'media format': 'Media Format',
+  'album title': 'Album Title',
+  'framing': 'Display / Framing',
+  'framing status': 'Display / Framing',
+  'display / framing': 'Display / Framing',
+  'equipment model': 'Equipment Model',
+  'guitar type': 'Guitar Type',
+  'instrument finish': 'Material / Finish',
+  'photo finish': 'Photo Finish',
+  'material': 'Material / Finish',
+  'material / finish': 'Material / Finish',
+  'model': 'Model',
+  'upc': 'UPC',
+  'ean': 'EAN',
+  'card year': 'Card Year',
+  'card set': 'Card Set',
+  'card number': 'Card Number',
+  'card #': 'Card Number',
+  'parallel / serial': 'Parallel / Serial',
+  'parallel': 'Parallel / Serial',
+  'serial': 'Parallel / Serial',
+  'card grade': 'Card Grade',
+  'auto grade': 'Auto Grade',
+  'item type': 'Item Type',
+  'subtype': 'Item Subtype'
+});
+
+export const CANONICAL_SPEC_KEYS = Object.freeze(Array.from(new Set(Object.values(CANONICAL_SPEC_ALIAS_MAP))));
+
+export function normalizeSpecKeyCanonical(rawKey) {
+  const clean = normalizeLower(rawKey).replace(/:+$/, '').trim();
+  if (!clean) return '';
+  return CANONICAL_SPEC_ALIAS_MAP[clean] || '';
+}
+
+/**
+ * Enforces canonical keys and strictly one value per key for free-text/object specs.
+ * Duplicate canonical keys and non-canonical arbitrary keys are quarantined instead
+ * of silently overwritten or merged.
+ */
+export function canonicalizeSpecsSingleValue(specsInput, canonical = {}) {
+  const rawEntries = [];
+  if (typeof specsInput === 'string') {
+    for (const rawLine of specsInput.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      const idx = line.indexOf(':');
+      if (idx <= 0) continue;
+      rawEntries.push({ key: line.slice(0, idx).trim(), value: line.slice(idx + 1).trim() });
+    }
+  } else if (specsInput && typeof specsInput === 'object' && !Array.isArray(specsInput)) {
+    for (const [k, v] of Object.entries(specsInput)) {
+      const val = normalizeStr(v);
+      if (k && val) rawEntries.push({ key: normalizeStr(k), value: val });
+    }
+  }
+
+  const byCanon = new Map();
+  const duplicates = [];
+  const nonCanonicalKeys = [];
+  const quarantined = [];
+
+  for (const entry of rawEntries) {
+    if (!entry.value || /^(?:n\/a|none|null|undefined)$/i.test(entry.value)) continue;
+    const canonKey = normalizeSpecKeyCanonical(entry.key);
+    if (!canonKey) {
+      nonCanonicalKeys.push(entry);
+      quarantined.push({
+        field: `specs.${entry.key}`,
+        proposed_value: entry.value,
+        record_value: '',
+        reason_code: 'SPECS_NON_CANONICAL_KEY',
+        severity: 'warning',
+        message: `Non-canonical spec key "${entry.key}" quarantined for manual review.`,
+        requires_manual_review: true
+      });
+      continue;
+    }
+    if (byCanon.has(canonKey)) {
+      const prev = byCanon.get(canonKey);
+      const dup = {
+        code: 'SPECS_DUPLICATE_KEY',
+        field: canonKey,
+        spec_key: entry.key,
+        previous_value: prev,
+        spec_value: entry.value,
+        message: `Duplicate canonical spec key "${canonKey}" ("${prev}" vs "${entry.value}").`
+      };
+      duplicates.push(dup);
+      quarantined.push({
+        field: `specs.${canonKey}`,
+        proposed_value: entry.value,
+        record_value: prev,
+        reason_code: 'SPECS_DUPLICATE_KEY',
+        severity: 'warning',
+        message: dup.message,
+        requires_manual_review: true
+      });
+      continue;
+    }
+    byCanon.set(canonKey, entry.value);
+  }
+
+  const canonicalObj = Object.fromEntries(byCanon.entries());
+  const sanitized = sanitizeSpecsWithCanonical(canonicalObj, canonical);
+  const canonValidation = validateSpecsAgainstCanonical(canonicalObj, canonical);
+  const allConflicts = [...duplicates, ...canonValidation.conflicts];
+
+  return {
+    ok: allConflicts.length === 0,
+    specs: sanitized.specs,
+    entries: canonicalObj,
+    duplicates,
+    nonCanonicalKeys,
+    conflicts: allConflicts,
+    notices: sanitized.notices,
+    quarantined
+  };
+}
+
+/**
+ * Strips unverified cert-like tokens, carrier tracking IDs, and internal lot refs
+ * from free-text copy unless they exactly match an allowlisted verified cert.
+ */
+export function stripUnverifiedCertAndTrackingTokens(text, allowedCerts = []) {
+  if (!text || typeof text !== 'string') return '';
+  const allowSet = new Set(
+    (Array.isArray(allowedCerts) ? allowedCerts : [allowedCerts])
+      .map(c => normalizeStr(c).replace(/^#/, '').toUpperCase())
+      .filter(c => c && !isPlaceholderCertValue(c))
+  );
+
+  let out = text;
+  // 1. Strip UPS/USPS/FedEx-style tracking numbers
+  out = out.replace(/\b1Z[0-9A-Z]{16}\b/gi, '');
+  out = out.replace(/\b(?:9[0-9]{19,21}|[0-9]{20,22})\b/g, '');
+  // 2. Strip explicit "Cert #XYZ123" / "Certification Number: XYZ123" when unverified
+  out = out.replace(/\b(cert(?:ification|ificate)?\s*(?:#|no\.?|num(?:ber)?)?\s*[:#-]?\s*)([A-Z]{0,3}\d[A-Z0-9-]{4,14})\b/gi, (match, prefix, token) => {
+    const cleanTok = token.replace(/^#/, '').toUpperCase();
+    if (allowSet.has(cleanTok)) return match;
+    return '';
+  });
+  // 3. Strip standalone cert-like alphanumeric tokens (1-3 letters + 5-9 digits) if not allowlisted
+  out = out.replace(/\b([A-Z]{1,3}\d{5,9})\b/g, (match, token) => {
+    const cleanTok = token.toUpperCase();
+    if (allowSet.has(cleanTok)) return match;
+    return '';
+  });
+  // Clean leftover dangling separators and double spaces
+  return out
+    .replace(/\(\s*\)/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([.,;:!?])/g, '$1')
+    .trim();
+}
+
+/**
+ * Strips authentication/verification assertions when verification is not eligible.
+ */
+export function stripVerificationClaims(text) {
+  if (!text || typeof text !== 'string') return '';
+  return text
+    .replace(/\b(?:verify|verified|check)\s+(?:serial\s+number\s+\S+\s+)?(?:directly\s+)?in\s+the\s+[^.<]+?online\s+(?:certification\s+)?database\.?/gi, '')
+    .replace(/\bthis\s+item\s+has\s+been\s+professionally\s+authenticated\.?/gi, '')
+    .replace(/\b100%\s+guaranteed\s+authentic\b/gi, '')
+    .replace(/\b(?:verified\s+authentic|externally\s+verified|cert(?:ified)?\s+verified)\b/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * Determines whether verification claims are allowed: requires inspected auth photo
+ * AND non-placeholder cert matching the canonical record cert (if present).
+ */
+export function isCertVerificationEligible({ record = {}, coverage = null, extractedCert = '' } = {}) {
+  const authPhotoInspected = Boolean(coverage?.auth_photo_inspected === true);
+  if (!authPhotoInspected) return false;
+  const recCert = normalizeStr(record?.cert_number).replace(/^#/, '').toUpperCase();
+  const extCert = normalizeStr(extractedCert).replace(/^#/, '').toUpperCase();
+  if (!extCert || isPlaceholderCertValue(extCert)) return false;
+  if (recCert && !isPlaceholderCertValue(recCert)) {
+    return recCert === extCert;
+  }
+  return true;
+}
+
+/**
+ * Formats secondary/child certs strictly for `included_in_sale` without replacing primary cert.
+ * Never emits COA for hologram-only tiers.
+ */
+export function formatChildCertsForIncluded(childCerts = [], primaryCert = '') {
+  if (!Array.isArray(childCerts) || childCerts.length === 0) return '';
+  const primaryNorm = normalizeStr(primaryCert).replace(/^#/, '').toUpperCase();
+  const lines = [];
+  const seen = new Set();
+  for (const entry of childCerts) {
+    const isObj = entry && typeof entry === 'object';
+    const rawCert = isObj ? (entry.cert_number || entry.certNumber || entry.cert || '') : entry;
+    const cert = normalizeStr(rawCert).replace(/^#/, '');
+    if (!cert || isPlaceholderCertValue(cert)) continue;
+    const certUpper = cert.toUpperCase();
+    if (primaryNorm && certUpper === primaryNorm) continue;
+    if (seen.has(certUpper)) continue;
+    seen.add(certUpper);
+    const provider = isObj ? normalizeStr(entry.provider || entry.authenticator || '') : '';
+    const tier = isObj ? normalizeStr(entry.auth_type || entry.authType || '') : '';
+    const label = tier && isHologramOnlyTier(tier)
+      ? `${provider ? `${provider} ` : ''}hologram #${cert}`
+      : `${provider ? `${provider} ` : ''}#${cert}`;
+    lines.push(`Additional cert included: ${label}`);
+  }
+  return lines.join('; ');
+}
+
+/**
+ * Collects required verified title tokens from canonical record fields and oldTitle.
+ * Covers cert, tier, inscription, Custom Stitched, medium/subtype, team, color, and edition.
+ */
+export function collectVerifiedTitleTokens(record = {}, oldTitle = '') {
+  const safeRec = record && typeof record === 'object' ? record : {};
+  const oldStr = normalizeStr(oldTitle);
+  const tokens = [];
+  const pushToken = (key, label, value) => {
+    const clean = normalizeStr(value).replace(/^#/, '').trim();
+    if (!clean || isPlaceholderCertValue(clean) && key === 'cert_number') return;
+    if (key === 'auth_type' && isHologramOnlyTier(clean)) return;
+    if (tokens.some(t => t.key === key && t.value.toLowerCase() === clean.toLowerCase())) return;
+    tokens.push({ key, label, value: clean });
+  };
+
+  pushToken('cert_number', 'cert number', safeRec.cert_number);
+  pushToken('auth_type', 'authentication tier', safeRec.auth_type);
+  pushToken('inscription', 'inscription', safeRec.inscription);
+  if (safeRec.is_custom_jersey || /\bcustom\s+stitched\b/i.test(normalizeStr(safeRec.jersey_style)) || /\bcustom\s+stitched\b/i.test(oldStr)) {
+    pushToken('jersey_style', 'jersey style', 'Custom Stitched');
+  }
+  pushToken('item_subtype', 'medium/subtype', safeRec.item_subtype);
+  pushToken('media_format', 'medium', safeRec.media_format);
+  pushToken('team_or_band', 'team/band', safeRec.team_or_band);
+  pushToken('color', 'color', safeRec.color);
+  pushToken('parallel_serial', 'edition', safeRec.parallel_serial);
+
+  // Also preserve explicit edition markers present in verified oldTitle
+  const editionMatch = oldStr.match(/\b(?:LE\s*\/?\s*\d+|#\d+\/\d+|\/\d+|1\/1|SP|SSP|RC|Rookie|Limited\s+Edition)\b/i);
+  if (editionMatch && !safeRec.parallel_serial) {
+    pushToken('edition', 'edition', editionMatch[0]);
+  }
+  return tokens;
+}
+
+const INVENTED_SIZE_EXPLICIT_RE = /\b(XXXL|4XL|3XL|2XL|XXL|XL|XS|8["']?\s*x\s*10["']?|11["']?\s*x\s*14["']?|16["']?\s*x\s*20["']?|18["']?\s*x\s*24["']?|24["']?\s*x\s*36["']?)\b/gi;
+const INVENTED_SIZE_LABELED_RE = /\b(?:size|sz)\s*[:#-]?\s*(XS|S|M|L|XL|2XL|3XL|4XL|XXL|XXXL|\d{1,2})\b/gi;
+
+export function detectInventedSizeTokens(oldTitle = '', candidateTitle = '', record = {}) {
+  const safeRec = record && typeof record === 'object' ? record : {};
+  if (normalizeStr(safeRec.size) || normalizeStr(safeRec.dimensions)) return [];
+  const oldLower = normalizeLower(oldTitle);
+  const cand = normalizeStr(candidateTitle);
+  const invented = [];
+
+  for (const m of cand.matchAll(INVENTED_SIZE_EXPLICIT_RE)) {
+    const tok = m[1].trim();
+    const esc = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!new RegExp(`\\b${esc}\\b`, 'i').test(oldLower)) {
+      if (!invented.some(v => v.toLowerCase() === tok.toLowerCase())) invented.push(tok);
+    }
+  }
+  for (const m of cand.matchAll(INVENTED_SIZE_LABELED_RE)) {
+    const tok = m[1].trim();
+    const esc = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (!new RegExp(`\\b${esc}\\b`, 'i').test(oldLower)) {
+      if (!invented.some(v => v.toLowerCase() === tok.toLowerCase())) invented.push(tok);
+    }
+  }
+  return invented;
+}
+
+/**
+ * Hard server-side validator for Full Optimizer and title_suggestions candidates.
+ * Rejects missing verified tokens, invented sizes, and generic COA insertions.
+ */
+export function validateOptimizerTitle(oldTitle = '', candidateTitle = '', record = {}) {
+  const safeRec = record && typeof record === 'object' ? record : {};
+  const cand = normalizeStr(candidateTitle);
+  const candLower = cand.toLowerCase();
+  const requiredTokens = collectVerifiedTitleTokens(safeRec, oldTitle);
+  const missingTokens = [];
+
+  for (const tok of requiredTokens) {
+    const valNorm = tok.value.replace(/^#/, '').trim();
+    const esc = valNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (tok.key === 'cert_number') {
+      if (!new RegExp(esc, 'i').test(cand)) missingTokens.push(tok);
+    } else if (tok.key === 'auth_type') {
+      const words = valNorm.split(/\s+/).filter(w => w.length >= 2);
+      const present = new RegExp(`\\b${esc}\\b`, 'i').test(cand) ||
+        (words.length > 0 && words.every(w => new RegExp(`\\b${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'i').test(cand)));
+      if (!present) missingTokens.push(tok);
+    } else if (tok.key === 'parallel_serial' || tok.key === 'edition') {
+      const slashMatch = valNorm.match(/\/\s*\d+/);
+      const present = new RegExp(esc, 'i').test(cand) ||
+        (slashMatch && cand.includes(slashMatch[0].replace(/\s+/g, '')));
+      if (!present) missingTokens.push(tok);
+    } else if (tok.key === 'team_or_band') {
+      const words = valNorm.split(/\s+/).filter(Boolean);
+      const mascot = words.length > 1 ? words[words.length - 1] : '';
+      const mascotEsc = mascot ? mascot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
+      const present = new RegExp(`\\b${esc}\\b`, 'i').test(cand) ||
+        candLower.includes(valNorm.toLowerCase()) ||
+        (mascot.length >= 4 && new RegExp(`\\b${mascotEsc}\\b`, 'i').test(cand));
+      if (!present) missingTokens.push(tok);
+    } else if (!new RegExp(`\\b${esc}\\b`, 'i').test(cand) && !candLower.includes(valNorm.toLowerCase())) {
+      missingTokens.push(tok);
+    }
+  }
+
+  const inventedSizes = detectInventedSizeTokens(oldTitle, cand, safeRec);
+
+  const authType = normalizeStr(safeRec.auth_type);
+  const hasExplicitCoaTier = Boolean(authType && /\b(?:coa|loa|certificate\s+of\s+authenticity|letter\s+of\s+authenticity|basic\s+cert)\b/i.test(authType));
+  const candHasCoa = /\b(?:coa|loa|certificate\s+of\s+authenticity)\b/i.test(cand);
+  const oldHasCoa = /\b(?:coa|loa|certificate\s+of\s+authenticity)\b/i.test(normalizeStr(oldTitle));
+  const genericCoaInserted = candHasCoa && !hasExplicitCoaTier && (isHologramOnlyTier(authType) || !authType || !oldHasCoa);
+
+  if (missingTokens.length > 0) {
+    return {
+      ok: false,
+      code: 'TITLE_VERIFIED_TOKEN_MISSING',
+      error: `Proposed title dropped required verified token(s): ${missingTokens.map(t => `${t.label} "${t.value}"`).join(', ')}.`,
+      dropped_tokens: missingTokens.map(t => t.value),
+      missing_details: missingTokens,
+      invented_tokens: inventedSizes,
+      generic_coa_inserted: genericCoaInserted
+    };
+  }
+  if (inventedSizes.length > 0) {
+    return {
+      ok: false,
+      code: 'TITLE_INVENTED_SIZE',
+      error: `Proposed title invented size token(s) not on record: ${inventedSizes.join(', ')}.`,
+      dropped_tokens: [],
+      missing_details: [],
+      invented_tokens: inventedSizes,
+      generic_coa_inserted: genericCoaInserted
+    };
+  }
+  if (genericCoaInserted) {
+    return {
+      ok: false,
+      code: 'TITLE_GENERIC_COA_FORBIDDEN',
+      error: `Proposed title inserted generic COA/LOA claim without explicit COA/LOA tier evidence (auth_type: "${authType || 'empty'}").`,
+      dropped_tokens: [],
+      missing_details: [],
+      invented_tokens: [],
+      generic_coa_inserted: true
+    };
+  }
+
+  return {
+    ok: true,
+    code: null,
+    error: null,
+    dropped_tokens: [],
+    missing_details: [],
+    invented_tokens: [],
+    generic_coa_inserted: false
+  };
+}
+
+// Issue 5: Sealed / New overclaim gating
+export const SEALED_CLAIM_RE = /\b(?:factory\s*sealed|brand\s*new\s*sealed|mint\s*sealed|sealed\s*box|sealed\s*pack|unopened\s*sealed|shrink[- ]?wrapped|still\s*sealed|new\s*in\s*sealed|sealed)\b/i;
+const PACKAGING_ONLY_SEAL_CONTEXT_RE = /\b(?:poly[- ]?bagged\s+and\s+sealed\s+(?:in|inside)|heat[- ]?sealed\s+(?:in|inside)|sealed\s+(?:in|inside)\s+(?:a\s+)?(?:sturdy|rigid|weather|protective|poly|plastic|shipping|box|mailer|sleeve|carton|parcel))/gi;
+const SEALED_EVIDENCE_RE = /\b(?:factory[_\s-]*seal(?:ed)?|shrink[_\s-]*wrap(?:ped)?|unbroken[_\s-]*seal|tamper[_\s-]*seal|sealed[_\s-]*packaging|sealed[_\s-]*box|cellophane[_\s-]*wrap)\b/i;
+
+export function isCanonicalNewCondition(rawCondition = '') {
+  const clean = normalizeLower(rawCondition);
+  if (!clean) return false;
+  if (/like\s*new|used|pre[- ]?owned|open\s*box|refurbished|acceptable|good|very\s*good|excellent|for\s*parts/.test(clean)) {
+    return false;
+  }
+  return /^(?:new|new\s*\/?\s*unopened|brand\s*new|new_with_tags|new_other|new\s+in\s+box|nib|bnib)$/.test(clean) || /^new\b/.test(clean);
+}
+
+export function hasSealedPackagingEvidence({
+  item = {},
+  attrs = {},
+  photoEvidence = {},
+  inspectedPhotoTypes = [],
+  condition = ''
+} = {}) {
+  const resolvedCond = condition || item?.item_condition || item?.condition || attrs?.condition || '';
+  if (!isCanonicalNewCondition(resolvedCond)) return false;
+  if (item?.sealed_evidence_confirmed === true || attrs?.sealed_evidence_confirmed === true) {
+    return true;
+  }
+  const types = Array.isArray(inspectedPhotoTypes) ? inspectedPhotoTypes : [];
+  for (const t of types) {
+    if (SEALED_EVIDENCE_RE.test(normalizeStr(t))) return true;
+  }
+  const safeEv = photoEvidence && typeof photoEvidence === 'object' && !Array.isArray(photoEvidence)
+    ? photoEvidence
+    : {};
+  for (const [k, v] of Object.entries(safeEv)) {
+    const combined = `${k} ${typeof v === 'string' ? v : JSON.stringify(v || '')}`;
+    // Packaging-only bags/boxes/sleeves never count as factory sealed evidence
+    if (/poly[\s_-]*bag|shipping[\s_-]*box|mailer|sleeve/i.test(combined) && !SEALED_EVIDENCE_RE.test(combined)) {
+      continue;
+    }
+    if (SEALED_EVIDENCE_RE.test(combined)) return true;
+  }
+  return false;
+}
+
+export function containsUnsupportedSealedClaim(text = '', evidenceCtx = {}) {
+  const raw = normalizeStr(text);
+  if (!raw) return false;
+  if (hasSealedPackagingEvidence(evidenceCtx)) return false;
+  const withoutPackagingOnly = raw.replace(PACKAGING_ONLY_SEAL_CONTEXT_RE, '');
+  return SEALED_CLAIM_RE.test(withoutPackagingOnly);
+}
+
+export function stripSealedClaims(text = '') {
+  if (!text || typeof text !== 'string') return '';
+  return text
+    .replace(/\bBRAND\s+NEW\s+SEALED\b/gi, 'NEW IN BOX')
+    .replace(/\b(?:factory\s*sealed|brand\s*new\s*sealed|mint\s*sealed|unopened\s*sealed|still\s*sealed|new\s*in\s*sealed)\b/gi, '')
+    .replace(/\bshrink[- ]?wrapped\b/gi, '')
+    .replace(/\bsealed\s+(?:box|pack)\b/gi, '')
+    .replace(/\bpoly[- ]?bagged\s+and\s+sealed\s+inside\b/gi, 'poly-bagged and packed inside')
+    .replace(/\bpoly[- ]?bagged\s+jersey\s+sealed\s+inside\b/gi, 'poly-bagged jersey packed inside')
+    .replace(/\bsealed\b/gi, (m, offset, full) => {
+      const ctx = full.slice(Math.max(0, offset - 20), Math.min(full.length, offset + 25));
+      if (/inside\s+(?:a\s+)?(?:sturdy|rigid|weather|shipping|box)/i.test(ctx)) return 'packed';
+      return '';
+    })
+    .replace(/\s{2,}/g, ' ')
+    .replace(/\s+([.,;:!?])/g, '$1')
+    .trim();
+}
+
+// Issue 6: Store policy evidence, cert-with-placeholder push block, and live copy downgrade guard
+export function resolveStorePolicyEvidence(item = {}, attrs = {}, options = {}) {
+  const policies = options?.storePolicies && typeof options.storePolicies === 'object' ? options.storePolicies : {};
+  const smokeFreeVerified = Boolean(
+    policies.smokeFreeVerified === true ||
+    item?.smoke_free_verified === true ||
+    attrs?.smoke_free_verified === true
+  );
+  const climateControlledVerified = Boolean(
+    policies.climateControlledVerified === true ||
+    item?.climate_controlled_verified === true ||
+    attrs?.climate_controlled_verified === true
+  );
+  return { smokeFreeVerified, climateControlledVerified };
+}
+
+const TEMPLATE_PLACEHOLDER_PATTERNS = [
+  /\bcert(?:ification|ificate)?\s*(?:#|no\.?|num(?:ber)?)?\s*[:#-]?\s*(?:n\/a|tbd|pending|unknown|none|xxxx+|\[\s*cert[^\]]*\]|placeholder)\b/i,
+  /<li[^>]*>\s*(?:<strong>)?\s*Certification\s+Number\s*:?\s*(?:<\/strong>)?\s*(?:N\/A|TBD|Pending|Placeholder|\[[^\]]*\])?\s*<\/li>/i,
+  /\b(?:TODO|TBD|PLACEHOLDER|LOREM\s+IPSUM)\b/i,
+  /\[\s*CERT(?:_?NUMBER|#)?\s*\]/i
+];
+
+export function detectPlaceholderInCopyWhenCertExists(item = {}, attrs = {}, outboundText = '') {
+  const cert = normalizeStr(item?.cert_number || attrs?.cert_number || '').replace(/^#/, '').trim();
+  if (!cert || isPlaceholderCertValue(cert)) {
+    return { blocked: false, code: null, matches: [], message: null };
+  }
+  const text = String(outboundText || '');
+  if (!text.trim()) {
+    return { blocked: false, code: null, matches: [], message: null };
+  }
+  const matches = [];
+  for (const re of TEMPLATE_PLACEHOLDER_PATTERNS) {
+    const m = text.match(re);
+    if (m) matches.push(m[0]);
+  }
+  // Empty scaffold marker with no content between delimiters
+  if (/ADD\s+LISTING\s+INFO\s+HERE[\s=-]*END\s+LISTING\s+INFO\s+HERE/i.test(text.replace(/<!--|-->/g, ''))) {
+    matches.push('Empty listing scaffold');
+  }
+  if (matches.length > 0) {
+    return {
+      blocked: true,
+      code: 'CERT_PRESENT_PLACEHOLDER_COPY',
+      matches,
+      message: `Push blocked: item has canonical cert #${cert} but outbound description contains placeholder text (${matches.join(', ')}).`
+    };
+  }
+  return { blocked: false, code: null, matches: [], message: null };
+}
+
+function htmlToPlainLength(html = '') {
+  const plain = String(html || '')
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return plain;
+}
+
+export function evaluateDescriptionDowngrade(liveHtml = '', nextHtml = '', { item = {}, attrs = {} } = {}) {
+  const livePlain = htmlToPlainLength(liveHtml);
+  const nextPlain = htmlToPlainLength(nextHtml);
+  const liveLen = livePlain.length;
+  const nextLen = nextPlain.length;
+  const liveBullets = (String(liveHtml || '').match(/<li\b/gi) || []).length;
+  const nextBullets = (String(nextHtml || '').match(/<li\b/gi) || []).length;
+  const charLoss = Math.max(0, liveLen - nextLen);
+  const charLossPct = liveLen > 0 ? Math.round((charLoss / liveLen) * 100) : 0;
+
+  const droppedLiveTokens = [];
+  const checkTokens = [
+    item?.cert_number || attrs?.cert_number,
+    item?.authenticator || attrs?.authenticator,
+    item?.inscription || attrs?.inscription
+  ]
+    .map(v => normalizeStr(v).replace(/^#/, ''))
+    .filter(v => v && !isPlaceholderCertValue(v));
+
+  for (const tok of checkTokens) {
+    const esc = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(esc, 'i');
+    if (re.test(livePlain) && !re.test(nextPlain)) {
+      droppedLiveTokens.push(tok);
+    }
+  }
+
+  const significantCharLoss = liveLen >= 300 && charLoss >= 200 && charLossPct >= 35;
+  const lostBullets = liveBullets >= 4 && (liveBullets - nextBullets) >= 2 && nextLen < liveLen;
+  const downgradeDetected = significantCharLoss || droppedLiveTokens.length > 0 || lostBullets;
+
+  let message = null;
+  if (downgradeDetected) {
+    const reasons = [];
+    if (significantCharLoss) {
+      reasons.push(`plain-text length drops ${charLossPct}% (${liveLen} -> ${nextLen} chars)`);
+    }
+    if (droppedLiveTokens.length > 0) {
+      reasons.push(`drops live verified token(s): ${droppedLiveTokens.join(', ')}`);
+    }
+    if (lostBullets) {
+      reasons.push(`bullet rows drop from ${liveBullets} to ${nextBullets}`);
+    }
+    message = `Materially richer live copy detected: outbound description ${reasons.join('; ')}. Defaulted unchecked; review before pushing.`;
+  }
+
+  return {
+    downgrade_detected: downgradeDetected,
+    code: downgradeDetected ? 'DESCRIPTION_MATERIAL_DOWNGRADE' : null,
+    live_plain_len: liveLen,
+    next_plain_len: nextLen,
+    char_loss_pct: charLossPct,
+    live_bullet_count: liveBullets,
+    next_bullet_count: nextBullets,
+    dropped_live_tokens: droppedLiveTokens,
+    message
   };
 }

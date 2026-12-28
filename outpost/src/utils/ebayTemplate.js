@@ -361,7 +361,7 @@ function resolvePackagingSummary(categoryBucket, item = {}) {
     return 'Double-boxed with corner protection, internal cushioning, and full neck support';
   }
   if (categoryBucket === 'apparel') {
-    return 'Poly-bagged and sealed inside a sturdy weather-resistant shipping box';
+    return 'Poly-bagged and packed inside a sturdy weather-resistant shipping box';
   }
   if (categoryBucket === 'vintage_glass') {
     return 'Individually bubble-wrapped and double-boxed with protective cushioning fill';
@@ -624,10 +624,21 @@ export const generateEbayListingHtml = (item = {}) => {
     }).filter(Boolean);
   }
 
-  // Intelligently resolve authentication
+  // Intelligently resolve authentication (AI-008: evidence-typed, hologram-only never COA)
   let authentication = null;
   const rawAuth = (item.authenticator || parsedAttrs.authenticator || '').trim();
   const certNum = (item.certNumber || item.cert_number || parsedAttrs.cert_number || '').trim();
+  const certIsPlaceholder = !certNum || /^(?:n\/?a|tbd|pending|unknown|none|placeholder|x{3,}|\[.*cert.*\]|-+)$/i.test(certNum.replace(/^#/, ''));
+  const resolvedAuthType = (item.authType || item.auth_type || parsedAttrs.auth_type || '').trim();
+  const isHoloOnly = Boolean(
+    resolvedAuthType &&
+    !/\b(?:coa|loa|certificate\s+of\s+authenticity|letter\s+of\s+authenticity|full\s+loa|basic\s+cert)\b/i.test(resolvedAuthType) &&
+    /\b(?:hologram(?:\s+only)?|sticker(?:\s+only)?|holo|team\s*\/?\s*league\s*holo)\b/i.test(resolvedAuthType)
+  );
+  const hasExplicitCoaTier = Boolean(
+    resolvedAuthType &&
+    /\b(?:coa|loa|certificate\s+of\s+authenticity|letter\s+of\s+authenticity|basic\s+cert)\b/i.test(resolvedAuthType)
+  );
   const isCertified = Boolean(rawAuth && !['Raw', 'Uncertified', 'None', 'Other', 'N/A', ''].includes(rawAuth));
   const isAutographed = Boolean(
     (item.authentication && typeof item.authentication === 'object') ||
@@ -636,16 +647,31 @@ export const generateEbayListingHtml = (item = {}) => {
     inscription ||
     /\b(signed|autograph|autographed)\b/i.test(title)
   );
+  const hasVerifiedCert = Boolean(isCertified && !certIsPlaceholder);
+  const storePolicies = (item.storePolicies && typeof item.storePolicies === 'object') ? item.storePolicies : {};
+  const smokeFreeVerified = Boolean(
+    storePolicies.smokeFreeVerified === true ||
+    item.smoke_free_verified === true ||
+    parsedAttrs.smoke_free_verified === true
+  );
+  const climateControlledVerified = Boolean(
+    storePolicies.climateControlledVerified === true ||
+    item.climate_controlled_verified === true ||
+    parsedAttrs.climate_controlled_verified === true
+  );
 
   if (item.authentication && typeof item.authentication === 'object') {
     authentication = item.authentication;
   } else {
-    const authType = (item.authType || item.auth_type || parsedAttrs.auth_type || (athlete ? `Witnessed / Autograph (${athlete})` : 'Professional Certification')).trim();
-    if (isCertified || (isAutographed && certNum)) {
+    const authType = (resolvedAuthType || (athlete ? `Witnessed / Autograph (${athlete})` : 'Professional Certification')).trim();
+    if (isCertified || (isAutographed && !certIsPlaceholder)) {
       authentication = {
         provider: rawAuth || 'Certified Authentication',
-        certNumber: certNum || 'N/A',
+        certNumber: certIsPlaceholder ? 'N/A' : certNum,
         type: authType || 'Witnessed',
+        isHologramOnly: isHoloOnly,
+        hasVerifiedCert,
+        hasExplicitCoaTier,
         verificationUrl: item.certUrl || item.cert_url || parsedAttrs.cert_url || null
       };
     }
@@ -760,23 +786,29 @@ export const generateEbayListingHtml = (item = {}) => {
     .map(r => `<li><strong>${escapeHtml(r.label)}:</strong> ${escapeHtml(r.value)}</li>`)
     .join('\n      ');
 
-  // Block 3: Conditional Dark Authentication Card OR Key Features Card (for non-autographed goods)
+  // Block 3: Conditional Dark Authentication Card OR Key Features Card (AI-008 evidence-typed)
   let block3Html = '';
   if (authentication) {
-    const hasValidCertNum = Boolean(authentication.certNumber && authentication.certNumber !== 'N/A');
+    const hasValidCertNum = Boolean(authentication.certNumber && authentication.certNumber !== 'N/A' && !/^(?:tbd|pending|unknown|none|placeholder|x{3,})$/i.test(String(authentication.certNumber).trim()));
+    const holoOnly = Boolean(authentication.isHologramOnly);
+    const introText = holoOnly
+      ? `This item carries a ${escapeHtml(authentication.provider)} tamper-evident hologram sticker.`
+      : (hasValidCertNum
+        ? 'This item has been professionally authenticated.'
+        : `Authentication provider listed: ${escapeHtml(authentication.provider)}.`);
     const safeVerificationLine = hasValidCertNum
       ? `Verify serial number ${escapeHtml(authentication.certNumber)} directly in the ${escapeHtml(authentication.provider)} online certification database.`
-      : `Verify directly in the ${escapeHtml(authentication.provider)} online certification database.`;
+      : '';
     block3Html = `
   <!-- Block 3: Authentication Card -->
   <div style="background-color: #111111; border: 1px solid #333333; color: #e0e0e0; padding: 18px; margin-bottom: 15px; border-radius: 6px;">
     <h3 style="color: #f1c15b; margin-top: 0;">Authentication</h3>
-    <p style="color: #e0e0e0; margin-bottom: 10px;">This item has been professionally authenticated.</p>
+    <p style="color: #e0e0e0; margin-bottom: 10px;">${introText}</p>
     <ul style="margin: 0; padding-left: 20px; color: #e0e0e0;">
       <li>Authenticator: ${escapeHtml(authentication.provider)}</li>
       ${hasValidCertNum ? `<li>Certification Number: ${escapeHtml(authentication.certNumber)}</li>` : ''}
       <li>Details: ${escapeHtml(authentication.type)}</li>
-      <li>Verification: ${safeVerificationLine}</li>
+      ${safeVerificationLine ? `<li>Verification: ${safeVerificationLine}</li>` : ''}
     </ul>
   </div>`;
   } else if (features.length > 0) {
@@ -819,13 +851,32 @@ export const generateEbayListingHtml = (item = {}) => {
   </div>${block3Html}`;
   }
 
-  // Block 4: What's Included & Collector/Buyer Notes
+  // Block 4: What's Included & Collector/Buyer Notes (AI-008 evidence-typed)
+  const buildAuthIncludedBullet = () => {
+    if (!authentication) return '';
+    const hasRealCert = Boolean(authentication.certNumber && authentication.certNumber !== 'N/A' && !/^(?:tbd|pending|unknown|none|placeholder|x{3,})$/i.test(String(authentication.certNumber).trim()));
+    if (!hasRealCert && !authentication.hasExplicitCoaTier) return '';
+    const label = authentication.isHologramOnly
+      ? `${escapeHtml(authentication.provider)} Tamper-Proof Hologram`
+      : (authentication.hasExplicitCoaTier
+        ? `${escapeHtml(authentication.provider)} COA / Tamper-Proof Hologram`
+        : `${escapeHtml(authentication.provider)} Authentication`);
+    return `<li>${label}${hasRealCert ? ` (#${escapeHtml(authentication.certNumber)})` : ''}</li>`;
+  };
   const includedBullets = includedItems.length > 0
     ? includedItems.map(i => `<li>${escapeHtml(i)}</li>`)
     : [
         `<li>${escapeHtml(title)}</li>`,
-        authentication ? `<li>${escapeHtml(authentication.provider)} COA / Tamper-Proof Hologram${authentication.certNumber && authentication.certNumber !== 'N/A' ? ` (#${escapeHtml(authentication.certNumber)})` : ''}</li>` : ''
+        buildAuthIncludedBullet()
       ].filter(Boolean);
+
+  const storageNoteHtml = smokeFreeVerified && climateControlledVerified
+    ? '<li>Smoke-Free Collection: Stored in a clean, smoke-free, climate-controlled collection.</li>'
+    : (smokeFreeVerified
+      ? '<li>Smoke-Free Collection: Stored in a clean, smoke-free environment.</li>'
+      : (climateControlledVerified
+        ? '<li>Storage: Stored in a climate-controlled environment.</li>'
+        : '<li>Storage: Stored carefully prior to shipping.</li>'));
 
   const packagingMethod = resolvePackagingSummary(categoryBucket, { ...item, title });
   let conditionalDisclosure = '';
@@ -863,7 +914,7 @@ ${middleSectionHtml}
     <h3 style="color: #f1c15b; margin-top: 0;">${block4Heading}</h3>
     <ul style="margin: 0; padding-left: 20px; color: #e0e0e0; line-height: 1.7;">
       ${includedBullets.join('\n      ')}
-      <li>Smoke-Free Collection: Stored in a clean, smoke-free, climate-controlled collection.</li>
+      ${storageNoteHtml}
       <li>Packaging &amp; Shipping: ${escapeHtml(packagingMethod)}</li>
       ${conditionalDisclosure}
     </ul>

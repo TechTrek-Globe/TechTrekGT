@@ -75,6 +75,13 @@ export function WorkspaceAiPanel({
   const clampedFields = hasProposal && Array.isArray(pendingProposal.clamped_fields)
     ? pendingProposal.clamped_fields
     : [];
+  const quarantinedFields = hasProposal && Array.isArray(pendingProposal.quarantined_fields)
+    ? pendingProposal.quarantined_fields
+    : [];
+  const rejectedCandidates = hasProposal && pendingProposal.rejected_candidates && typeof pendingProposal.rejected_candidates === 'object'
+    ? pendingProposal.rejected_candidates
+    : {};
+  const rejectedCount = Object.values(rejectedCandidates).reduce((acc, arr) => acc + (Array.isArray(arr) ? arr.length : 0), 0);
 
   const orderedChannels = [
     activePlatform,
@@ -297,6 +304,29 @@ export function WorkspaceAiPanel({
           <div className="p-2 rounded-lg bg-sky-950/50 border border-sky-500/35 text-sky-200 text-[11px] flex items-start gap-2">
             <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-sky-400 mt-0.5" />
             <span>{`Canonical specs check: ${pendingProposal.specs_notices.join(' ')}`}</span>
+          </div>
+        )}
+
+        {/* AI-008 Quarantined Fields & Rejected Title Candidates */}
+        {(quarantinedFields.length > 0 || rejectedCount > 0) && (
+          <div
+            className="p-2 rounded-lg bg-rose-950/45 border border-rose-500/40 text-rose-200 text-[11px] space-y-1"
+            data-testid="workspace-ai-quarantine-notice"
+          >
+            <div className="font-bold flex items-center gap-1.5">
+              <AlertCircle className="w-3.5 h-3.5 shrink-0 text-rose-400" />
+              <span>{`Quarantined / rejected by guardrails (${quarantinedFields.length + rejectedCount}):`}</span>
+            </div>
+            {quarantinedFields.map((qf, idx) => (
+              <div key={`qf-${idx}`} className="text-rose-100/90">
+                <span className="font-semibold">{qf.field}</span> [{qf.reason_code}]: {qf.message}
+              </div>
+            ))}
+            {rejectedCount > 0 && (
+              <div className="text-rose-100/90">
+                Filtered {rejectedCount} title suggestion(s) failing verified token, size, or COA rules.
+              </div>
+            )}
           </div>
         )}
 

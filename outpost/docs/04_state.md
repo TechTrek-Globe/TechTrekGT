@@ -1398,3 +1398,16 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`2986.14 KiB / gzip: 639.95 KiB`, `3` Worker modules).
   - `npm run deploy`: PASS (`techtrek-outpost` Worker Version ID **`bbb03d4d-c35d-41e8-8849-df7da82516d2`**, superseding `7d04d2d1-f9e9-4f5d-89e7-4594e60cada1`, URL `https://techtrekgt.com/outpost/`).
 - **Live push status**: Zero live eBay pushes executed; MUSE must run authenticated `POST /v1/ebay/reconcile-inventory` and `POST /v1/sync/all` to verify live Coldplay outcome, `OP-260626-ZFEE` real conflict preservation, and Attention Critical count.
+
+## AI-008 Tranche 1 Implementation State [ACTION ID: AI-008-T1]
+
+- **Status**: Implemented Issues 1-6 per `docs/_plans/ai-008-tranche-1-critical.md` (plan left untouched per `.gitignore`). Zero D1 schema migrations (`43` tables), zero route changes (`150` routes), zero new dependencies, zero live eBay pushes executed.
+- **Not deployed yet**: Dry-run passed (`Total Upload: 3037.00 KiB / gzip: 652.09 KiB`); awaiting CI/review before deploy (active Worker remains `techtrek-outpost` `bbb03d4d-c35d-41e8-8849-df7da82516d2`).
+- **Store policy defaults**: `smoke_free_verified` and `climate_controlled_verified` default to `false` unless `storePolicies` toggle or explicit item flags are set to `true`.
+- **Local gates**:
+  - `npm run lint`: PASS (`280 files syntax-checked, 294 files em-dash scanned, 0 errors`).
+  - `npm test`: PASS (`1,454 / 1,454` passing across `291` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 26819.7983`, including `tests/ai-008-tranche-1-critical.test.js`).
+  - `npm run build`: PASS (SSR `5.20s`, client `5.39s`).
+  - `npx wrangler deploy --dry-run`: PASS (`3037.00 KiB / gzip: 652.09 KiB`, `3` Worker modules).
+- **Non-regression**: Resolved items R1-R6 and owner ops O1-O5 untouched; `tests/description-push-drift-fix.test.js` updated only to assert `default_selected: false` + `DESCRIPTION_MATERIAL_DOWNGRADE` on its 10,340 -> 6,138 plain-text drop fixture.
+- **SyncDiffModal UI guard wiring (`src/components/sync/SyncDiffModal.jsx`)**: Added `ackDescriptionDowngrade` state (reset on open and stale diff refresh, declared above early return), `blockedByGuard` / `requiresDowngradeAck` / `applyBlocked` guards disabling Push when `blocked_by_guard` or unacknowledged `DESCRIPTION_MATERIAL_DOWNGRADE` applies to selected `description`, `sync-diff-blocked-guard` banner, `sync-diff-downgrade-ack` confirmation card with `sync-diff-downgrade-ack-checkbox`, and `applyFn` wrapper sending `acknowledge_description_downgrade: true` on confirmed push.

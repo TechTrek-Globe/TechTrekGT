@@ -43,7 +43,18 @@ import {
   summarizePhotoCoverage,
   validateAspectSemantics,
   sanitizeSpecsWithCanonical,
+  canonicalizeSpecsSingleValue,
   analyzeTitleTokenChanges,
+  validateOptimizerTitle,
+  isNearMissOcr,
+  isCertVerificationEligible,
+  isHologramOnlyTier,
+  stripUnverifiedCertAndTrackingTokens,
+  stripVerificationClaims,
+  hasSealedPackagingEvidence,
+  containsUnsupportedSealedClaim,
+  stripSealedClaims,
+  resolveStorePolicyEvidence,
   hashAiOutput,
   evaluateExtractionConflicts,
   cleanDimensionValue,
@@ -725,7 +736,8 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     if (flags.isCustomJersey) {
       merged.description_html = scrubCustomJerseyClaims(merged.description_html);
     }
-    if (!/\bsmoke[\s-]?free\b/i.test(merged.description_html)) {
+    const policyEvHtml = resolveStorePolicyEvidence(itemData, itemData, itemData);
+    if (policyEvHtml.smokeFreeVerified && !/\bsmoke[\s-]?free\b/i.test(merged.description_html)) {
       merged.description_html += '\n<p><strong>Care &amp; Storage:</strong> Smoke-Free Collection.</p>';
     }
   }
@@ -735,7 +747,8 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     if (flags.isCustomJersey) {
       merged.description_plain_text = scrubCustomJerseyClaims(merged.description_plain_text);
     }
-    if (!/\bsmoke[\s-]?free\b/i.test(merged.description_plain_text)) {
+    const policyEvPlain = resolveStorePolicyEvidence(itemData, itemData, itemData);
+    if (policyEvPlain.smokeFreeVerified && !/\bsmoke[\s-]?free\b/i.test(merged.description_plain_text)) {
       const smokeNote = 'Smoke-Free Collection.';
       if (normPlatform === 'mercari') {
         const tagMatch = merged.description_plain_text.match(/\n\n(#\S+(?:\s+#\S+)*)$/);
@@ -754,6 +767,108 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     }
     if (normPlatform === 'mercari' && merged.description_plain_text.length > 1000) {
       merged.description_plain_text = baseline.description_plain_text;
+    }
+  }
+
+  // AI-008 Issues 1, 4, 5: quarantine unsupported sealed claims & immutable auth/tier substitutions
+  const quarantinedFields = [];
+  const sealedCtxPlat = {
+    item: itemData,
+    attrs: itemData,
+    photoEvidence: itemData.photo_evidence || itemData.photoEvidence || {},
+    inspectedPhotoTypes: itemData.inspected_photo_types || itemData.coverage?.inspected_photo_types || [],
+    condition: itemData.condition || itemData.item_condition || ''
+  };
+  for (const fieldName of ['title', 'description_html', 'description_plain_text', 'condition_description']) {
+    if (typeof merged[fieldName] === 'string' && containsUnsupportedSealedClaim(merged[fieldName], sealedCtxPlat)) {
+      quarantinedFields.push({
+        field: fieldName,
+        proposed_value: merged[fieldName],
+        record_value: '',
+        reason_code: 'SEALED_CLAIM_WITHOUT_EVIDENCE',
+        severity: 'warning',
+        message: `Removed unsupported sealed claim from ${fieldName} (requires New condition and unbroken packaging evidence).`,
+        requires_manual_review: true
+      });
+      merged[fieldName] = stripSealedClaims(merged[fieldName]);
+    }
+  }
+
+  const canonAuth = String(itemData.authenticator || '').trim();
+  const canonAuthType = String(itemData.authType || itemData.auth_type || '').trim();
+  if (canonAuth && aiJson && typeof aiJson === 'object') {
+    const proposedAuth = String(aiJson.authenticator || '').trim();
+    if (proposedAuth && proposedAuth.toLowerCase() !== canonAuth.toLowerCase()) {
+      ignoredOutOfScope.push('authenticator');
+      quarantinedFields.push({
+        field: 'authenticator',
+        proposed_value: proposedAuth,
+        record_value: canonAuth,
+        reason_code: 'AUTH_TIER_IMMUTABLE',
+        severity: 'warning',
+        message: `Authenticator is immutable in optimizer ("${canonAuth}" retained; AI proposed "${proposedAuth}").`,
+        requires_manual_review: true
+      });
+    }
+  }
+  if (canonAuthType && aiJson && typeof aiJson === 'object') {
+    const proposedAuthType = String(aiJson.auth_type || aiJson.authType || '').trim();
+    if (proposedAuthType && proposedAuthType.toLowerCase() !== canonAuthType.toLowerCase()) {
+      ignoredOutOfScope.push('auth_type');
+      quarantinedFields.push({
+        field: 'auth_type',
+        proposed_value: proposedAuthType,
+        record_value: canonAuthType,
+        reason_code: 'AUTH_TIER_IMMUTABLE',
+        severity: 'warning',
+        message: `Authentication tier is immutable in optimizer ("${canonAuthType}" retained; AI proposed "${proposedAuthType}").`,
+        requires_manual_review: true
+      });
+    }
+  }
+
+  // AI-008 Issue 1: Hard-reject Full Optimizer titles missing verified tokens, inventing sizes, or inserting generic COA
+  const optTitleRecord = {
+    cert_number: itemData.certNumber || itemData.cert_number || '',
+    authenticator: canonAuth,
+    auth_type: canonAuthType,
+    size: itemData.size || '',
+    dimensions: itemData.dimensions || '',
+    inscription: itemData.inscription || '',
+    is_custom_jersey: Boolean(flags.isCustomJersey || itemData.is_custom_jersey || itemData.isCustomJersey),
+    jersey_style: itemData.jerseyStyle || itemData.jersey_style || '',
+    item_subtype: itemData.itemSubtype || itemData.item_subtype || '',
+    media_format: itemData.mediaFormat || itemData.media_format || '',
+    team_or_band: itemData.teamOrBand || itemData.team_or_band || '',
+    color: itemData.color || '',
+    parallel_serial: itemData.parallelSerial || itemData.parallel_serial || ''
+  };
+  const optTitleCheck = validateOptimizerTitle(trimmedTitle, merged.title, optTitleRecord);
+  if (!optTitleCheck.ok) {
+    throw Object.assign(new Error(optTitleCheck.error), {
+      statusCode: 422,
+      payload: {
+        code: optTitleCheck.code,
+        dropped_tokens: optTitleCheck.dropped_tokens,
+        invented_tokens: optTitleCheck.invented_tokens,
+        token_validation: optTitleCheck,
+        baseline_title: baseline.title,
+        quarantined_proposals: { title: merged.title }
+      }
+    });
+  }
+
+  // AI-008 Issue 4: Strip hologram-only COA inflation in generated HTML/plain text
+  if (isHologramOnlyTier(canonAuthType)) {
+    if (typeof merged.description_html === 'string') {
+      merged.description_html = merged.description_html
+        .replace(/\bCOA\s*\/\s*Tamper-Proof\s+Hologram\b/gi, 'Tamper-Proof Hologram')
+        .replace(/\bCertificate\s+of\s+Authenticity\b/gi, 'Hologram Verification');
+    }
+    if (typeof merged.description_plain_text === 'string') {
+      merged.description_plain_text = merged.description_plain_text
+        .replace(/\bCOA\s*\/\s*Tamper-Proof\s+Hologram\b/gi, 'Tamper-Proof Hologram')
+        .replace(/\bCertificate\s+of\s+Authenticity\b/gi, 'Hologram Verification');
     }
   }
 
@@ -802,6 +917,7 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     validation,
     html: merged.description_html || '',
     ignored_out_of_scope_fields: ignoredOutOfScope,
+    quarantined_fields: quarantinedFields,
     clamped_fields: clampedFields,
     semantic_warnings: semanticWarnings,
     title_token_diff: titleTokenDiff,
@@ -1018,26 +1134,88 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
 
   const enforced = enforceAiScopeFields(scope, parsed, { itemData, platform: safePlatform });
   let specsNotices = [];
+  const scopeQuarantined = [];
   if (scope === AI_SCOPE_IDS.LISTING_COPY && enforced.proposed.specs) {
-    const canonCheck = sanitizeSpecsWithCanonical(enforced.proposed.specs, {
+    const canonSingle = canonicalizeSpecsSingleValue(enforced.proposed.specs, {
       cert_number: itemData.certNumber || itemData.cert_number || '',
       team_or_band: itemData.teamOrBand || itemData.team_or_band || '',
       athlete_person: itemData.athletePerson || itemData.athlete || itemData.athlete_person || '',
       brand: cleanBrandValue(itemData.brand || ''),
       item_condition: itemData.condition || itemData.item_condition || ''
     });
-    enforced.proposed.specs = canonCheck.specs;
-    specsNotices = canonCheck.notices;
+    enforced.proposed.specs = canonSingle.specs;
+    specsNotices = canonSingle.notices;
+    scopeQuarantined.push(...canonSingle.quarantined);
+  }
+
+  // AI-008 Issue 5: strip/quarantine unsupported sealed claims in scoped outputs
+  const sealedCtxScope = {
+    item: itemData,
+    attrs: itemData,
+    photoEvidence: itemData.photo_evidence || itemData.photoEvidence || {},
+    inspectedPhotoTypes: itemData.inspected_photo_types || itemData.coverage?.inspected_photo_types || [],
+    condition: itemData.condition || itemData.item_condition || ''
+  };
+  for (const fieldName of ['condition_subheader', 'description', 'features']) {
+    if (typeof enforced.proposed[fieldName] === 'string' && containsUnsupportedSealedClaim(enforced.proposed[fieldName], sealedCtxScope)) {
+      scopeQuarantined.push({
+        field: fieldName,
+        proposed_value: enforced.proposed[fieldName],
+        record_value: '',
+        reason_code: 'SEALED_CLAIM_WITHOUT_EVIDENCE',
+        severity: 'warning',
+        message: `Removed unsupported sealed claim from ${fieldName}.`,
+        requires_manual_review: true
+      });
+      enforced.proposed[fieldName] = stripSealedClaims(enforced.proposed[fieldName]);
+    }
   }
 
   let titleTokenDiffs = null;
+  let rejectedTitleCandidates = null;
   // Deterministic backfill for title_suggestions so every channel shows 2-3 valid <=80 char options
   if (scope === AI_SCOPE_IDS.TITLE_SUGGESTIONS) {
     const channelTitles = enforced.proposed.channel_titles || {};
     const ebayVars = buildEbayTitleVariations(itemData, itemData).map(v => v.title).filter(Boolean);
+    const flagsScope = detectItemVariantFlags(itemData, itemData);
+    const titleGuardRec = {
+      cert_number: itemData.certNumber || itemData.cert_number || '',
+      authenticator: itemData.authenticator || '',
+      auth_type: itemData.authType || itemData.auth_type || '',
+      size: itemData.size || '',
+      dimensions: itemData.dimensions || '',
+      inscription: itemData.inscription || '',
+      is_custom_jersey: Boolean(flagsScope.isCustomJersey || itemData.is_custom_jersey || itemData.isCustomJersey),
+      jersey_style: itemData.jerseyStyle || itemData.jersey_style || '',
+      item_subtype: itemData.itemSubtype || itemData.item_subtype || '',
+      media_format: itemData.mediaFormat || itemData.media_format || '',
+      team_or_band: itemData.teamOrBand || itemData.team_or_band || '',
+      color: itemData.color || '',
+      parallel_serial: itemData.parallelSerial || itemData.parallel_serial || ''
+    };
     titleTokenDiffs = {};
+    rejectedTitleCandidates = {};
     for (const ch of SUPPORTED_PLATFORMS) {
-      const existing = Array.isArray(channelTitles[ch]) ? [...channelTitles[ch]] : [];
+      const rawExisting = Array.isArray(channelTitles[ch]) ? [...channelTitles[ch]] : [];
+      const existing = [];
+      rejectedTitleCandidates[ch] = [];
+      for (const cand of rawExisting) {
+        const chk = validateOptimizerTitle(trimmedTitle, cand, titleGuardRec);
+        if (!chk.ok) {
+          rejectedTitleCandidates[ch].push({ title: cand, code: chk.code, error: chk.error });
+          scopeQuarantined.push({
+            field: `channel_titles.${ch}`,
+            proposed_value: cand,
+            record_value: trimmedTitle,
+            reason_code: chk.code,
+            severity: 'warning',
+            message: chk.error,
+            requires_manual_review: true
+          });
+        } else {
+          existing.push(cand);
+        }
+      }
       if (existing.length < 2) {
         const fallbacks = ch === 'ebay'
           ? ebayVars
@@ -1045,6 +1223,7 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
         for (const fb of fallbacks) {
           const clean = sanitizeNoEmDash(stripInternalTrackingNotes(String(fb || ''))).trim();
           if (!clean || computeUtf16Length(clean) > 80) continue;
+          if (!validateOptimizerTitle(trimmedTitle, clean, titleGuardRec).ok) continue;
           if (!existing.some(t => t.toLowerCase() === clean.toLowerCase())) {
             existing.push(clean);
           }
@@ -1055,22 +1234,14 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
       titleTokenDiffs[ch] = channelTitles[ch].map(cand => ({
         title: cand,
         ...analyzeTitleTokenChanges(trimmedTitle, cand, {
-          cert_number: itemData.certNumber || itemData.cert_number || '',
-          authenticator: itemData.authenticator || '',
-          auth_type: itemData.authType || itemData.auth_type || '',
-          size: itemData.size || '',
-          inscription: itemData.inscription || '',
+          ...titleGuardRec,
           framing_status: itemData.framingStatus || itemData.framing_status || '',
           album_title: itemData.albumTitle || itemData.album_title || '',
-          item_subtype: itemData.itemSubtype || itemData.item_subtype || '',
           category: itemData.productType || itemData.category || '',
           signature_location: itemData.signatureLocation || itemData.signature_location || '',
           signed_surface: itemData.signedSurface || itemData.signed_surface || '',
-          media_format: itemData.mediaFormat || itemData.media_format || '',
           specs: itemData.specs || null,
-          athlete_person: itemData.athletePerson || itemData.athlete || itemData.athlete_person || '',
-          team_or_band: itemData.teamOrBand || itemData.team_or_band || '',
-          jersey_style: itemData.jerseyStyle || itemData.jersey_style || ''
+          athlete_person: itemData.athletePerson || itemData.athlete || itemData.athlete_person || ''
         })
       }));
     }
@@ -1084,9 +1255,11 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
     allowed_fields: enforced.allowed_fields,
     proposed: enforced.proposed,
     ignored_out_of_scope_fields: enforced.ignored_out_of_scope_fields,
+    quarantined_fields: scopeQuarantined,
     clamped_fields: Array.isArray(enforced.clamped_fields) ? enforced.clamped_fields : [],
     specs_notices: specsNotices,
     ...(titleTokenDiffs ? { title_token_diffs: titleTokenDiffs } : {}),
+    ...(rejectedTitleCandidates ? { rejected_candidates: rejectedTitleCandidates } : {}),
     model_output_hash: hashAiOutput(parsed)
   };
 }
@@ -1337,7 +1510,7 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     '  "model": "string",',
     '  "equipment_model": "string (for sports gear, e.g. OMLB, Riddell Speed Mini Helmet)",',
     '  "condition": "exact value from Allowed condition",',
-    '  "condition_header": "string (short uppercase banner, e.g. AUTHENTIC HAND-SIGNED COLLECTIBLE or BRAND NEW SEALED)",',
+    '  "condition_header": "string (short uppercase banner, e.g. AUTHENTIC HAND-SIGNED COLLECTIBLE or NEW IN BOX; NEVER output SEALED unless unbroken factory seal/shrink-wrap is clearly visible)",',
     '  "condition_subheader": "string (concise visible condition observations)",',
     '  "condition_notes": "string (clear visible condition observations for buyers)",',
     '  "is_signed_detected": boolean,',
@@ -1451,7 +1624,6 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
   });
 
   const certFillBlocked = !coverage.auth_photo_inspected && Boolean(parsed.cert_number);
-  const effectiveCert = coverage.auth_photo_inspected ? parsed.cert_number : '';
   const fieldConfidence = (parsed.field_confidence && typeof parsed.field_confidence === 'object' && !Array.isArray(parsed.field_confidence))
     ? parsed.field_confidence
     : {};
@@ -1459,6 +1631,105 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     ? parsed.photo_evidence
     : {};
   const modelOutputHash = hashAiOutput(parsed);
+  const quarantinedFields = [];
+  const pushQ = (field, proposedValue, recordValue, reasonCode, message, evidence = null) => {
+    if (quarantinedFields.some(q => q.field === field && q.reason_code === reasonCode)) return;
+    quarantinedFields.push({
+      field,
+      proposed_value: proposedValue,
+      record_value: recordValue,
+      reason_code: reasonCode,
+      severity: 'warning',
+      message,
+      evidence,
+      requires_manual_review: true
+    });
+  };
+
+  // AI-008 Issue 3: Auth-photo + exact-match verification gating & OCR leakage stripping across ALL fields
+  const existingRec = (payload?.existingRecord && typeof payload.existingRecord === 'object')
+    ? payload.existingRecord
+    : {};
+  const existingCert = String(existingRec.cert_number || '').trim();
+  const existingAthlete = String(existingRec.athlete_person || existingRec.athlete || '').trim();
+  const proposedAthlete = String(parsed.athlete || parsed.athlete_person || '').trim();
+  const nameOcrCheck = (existingAthlete && proposedAthlete)
+    ? isNearMissOcr(existingAthlete, proposedAthlete, 'athlete_person')
+    : { nearMiss: false };
+  const certOcrCheck = (existingCert && parsed.cert_number)
+    ? isNearMissOcr(existingCert, String(parsed.cert_number), 'cert_number')
+    : { nearMiss: false };
+  const certMismatch = Boolean(
+    existingCert && parsed.cert_number &&
+    existingCert.replace(/^#/, '').toUpperCase() !== String(parsed.cert_number).replace(/^#/, '').toUpperCase()
+  );
+  const verificationEligible = isCertVerificationEligible({
+    record: existingRec,
+    coverage,
+    extractedCert: parsed.cert_number || ''
+  });
+  const certWithheld = Boolean(certFillBlocked || certMismatch || certOcrCheck.nearMiss || nameOcrCheck.nearMiss);
+  const effectiveCert = certWithheld ? '' : (parsed.cert_number || '');
+  const allowedCertTokens = verificationEligible && existingCert ? [existingCert] : (verificationEligible && effectiveCert ? [effectiveCert] : []);
+
+  if (certFillBlocked) {
+    pushQ('cert_number', String(parsed.cert_number), existingCert, 'AUTH_PHOTO_UNINSPECTED', 'Auth sticker/COA photo was not inspected; cert fields withheld.', photoEvidence?.cert_number || null);
+  }
+  if (certMismatch || certOcrCheck.nearMiss) {
+    pushQ('cert_number', String(parsed.cert_number), existingCert, 'CERT_OCR_MISMATCH', certOcrCheck.reason || `Cert mismatch ("${parsed.cert_number}" vs "${existingCert}").`, photoEvidence?.cert_number || null);
+  }
+  if (nameOcrCheck.nearMiss) {
+    pushQ('athlete_person', proposedAthlete, existingAthlete, 'NAME_OCR_MISMATCH', nameOcrCheck.reason || `Signer name OCR mismatch ("${proposedAthlete}" vs "${existingAthlete}").`, photoEvidence?.athlete || photoEvidence?.athlete_person || null);
+  }
+
+  // Strip unverified cert-like tokens, carrier tracking IDs, and unsupported verification claims from free-text fields
+  const cleanVisionText = (val) => {
+    const base = stripUnverifiedCertAndTrackingTokens(String(val || ''), allowedCertTokens);
+    return verificationEligible ? base : stripVerificationClaims(base);
+  };
+  let scrubbedTitle = cleanVisionText(rawTitle);
+  let scrubbedDescription = cleanVisionText(parsed.description || '');
+  let scrubbedCondHeader = cleanVisionText(parsed.condition_header || '');
+  let scrubbedCondSubheader = cleanVisionText(parsed.condition_subheader || '');
+  let scrubbedCondNotes = cleanVisionText(condClamp.value || '');
+  const scrubbedFeatures = Array.isArray(parsed.features)
+    ? parsed.features.map(f => cleanVisionText(f)).filter(Boolean)
+    : [];
+
+  // AI-008 Issue 5: Gate sealed claims on canonical New condition + unbroken packaging evidence
+  const sealedCtxVision = {
+    item: { ...existingRec, item_condition: parsed.condition || existingRec.item_condition || '' },
+    attrs: existingRec,
+    photoEvidence,
+    inspectedPhotoTypes: coverage.inspected_photo_types,
+    condition: parsed.condition || existingRec.item_condition || ''
+  };
+  const scrubSealedField = (fieldName, val) => {
+    if (val && containsUnsupportedSealedClaim(val, sealedCtxVision)) {
+      pushQ(fieldName, val, '', 'SEALED_CLAIM_WITHOUT_EVIDENCE', `Removed unsupported sealed claim from ${fieldName} (requires New condition and unbroken packaging evidence).`);
+      return stripSealedClaims(val);
+    }
+    return val;
+  };
+  scrubbedTitle = scrubSealedField('title', scrubbedTitle);
+  scrubbedDescription = scrubSealedField('description', scrubbedDescription);
+  scrubbedCondHeader = scrubSealedField('condition_header', scrubbedCondHeader);
+  scrubbedCondSubheader = scrubSealedField('condition_subheader', scrubbedCondSubheader);
+  scrubbedCondNotes = scrubSealedField('condition_notes', scrubbedCondNotes);
+
+  // AI-008 Issue 2: Enforce canonical single-value specs and scrub unverified cert tokens from spec values
+  const specsCleanInput = {};
+  for (const [k, v] of Object.entries(specsClamp.aspects || {})) {
+    specsCleanInput[k] = cleanVisionText(v);
+  }
+  const canonSpecsCheck = canonicalizeSpecsSingleValue(specsCleanInput, {
+    cert_number: existingCert || effectiveCert,
+    team_or_band: existingRec.team_or_band || parsed.team_or_band || '',
+    athlete_person: existingAthlete || proposedAthlete,
+    brand: cleanBrandValue(existingRec.brand || parsed.brand || ''),
+    item_condition: existingRec.item_condition || parsed.condition || ''
+  });
+  quarantinedFields.push(...canonSpecsCheck.quarantined);
 
   const cleanedMediaFormat = (parsed.media_format && isContainerClaim(parsed.media_format) && !hasContainerPhotoEvidence(parsed.media_format, photoEvidence, coverage.inspected_photo_types))
     ? ''
@@ -1467,10 +1738,10 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     ? hasContainerPhotoEvidence('case', photoEvidence, coverage.inspected_photo_types)
     : false;
   const sigContext = {
-    specs: specsClamp.aspects,
+    specs: canonSpecsCheck.entries,
     item_subtype: parsed.item_subtype,
     category: rawCategory,
-    title: rawTitle,
+    title: scrubbedTitle,
     media_format: cleanedMediaFormat
   };
   const derivedSigLoc = deriveSignatureLocationFromItemType(parsed.signature_location, sigContext);
@@ -1480,7 +1751,14 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     ...parsed,
     brand: cleanBrandValue(parsed.brand),
     cert_number: effectiveCert,
-    title: rawTitle,
+    cert_verification_url: certWithheld ? '' : parsed.cert_verification_url,
+    auth_type: certWithheld ? '' : parsed.auth_type,
+    authenticator: certWithheld ? '' : parsed.authenticator,
+    title: scrubbedTitle,
+    description: scrubbedDescription,
+    condition_header: scrubbedCondHeader,
+    condition_subheader: scrubbedCondSubheader,
+    features: scrubbedFeatures,
     category: rawCategory,
     product_type: rawCategory,
     dimensions: cleanDimensionValue(parsed.dimensions),
@@ -1489,13 +1767,16 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     case_included: cleanedCaseIncluded,
     signature_location: derivedSigLoc,
     signed_surface: derivedSignedSurface,
-    condition_notes: condClamp.value,
-    specs: Object.keys(specsClamp.aspects).length > 0 ? specsClamp.aspects : {}
+    condition_notes: scrubbedCondNotes,
+    specs: canonSpecsCheck.entries
   });
   extracted.coverage = coverage;
   extracted.field_confidence = fieldConfidence;
   extracted.photo_evidence = photoEvidence;
   extracted.cert_fill_blocked = certFillBlocked;
+  extracted.cert_withheld = certWithheld;
+  extracted.verification_eligible = verificationEligible;
+  extracted.quarantined_fields = quarantinedFields;
   extracted.model_output_hash = modelOutputHash;
   extracted.semantic_warnings = rawSpecsCheck.warnings;
 
@@ -1518,6 +1799,9 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     field_confidence: fieldConfidence,
     photo_evidence: photoEvidence,
     cert_fill_blocked: certFillBlocked,
+    cert_withheld: certWithheld,
+    verification_eligible: verificationEligible,
+    quarantined_fields: quarantinedFields,
     semantic_warnings: rawSpecsCheck.warnings,
     ...(conflictReport ? { conflicts: conflictReport.conflicts, blocked_fields: conflictReport.blockedFields } : {}),
     model_output_hash: modelOutputHash,
@@ -1589,6 +1873,9 @@ export async function onRequestPost(context) {
       return ok(result);
     } catch (e) {
       const status = e.statusCode || (e.isTimeout ? 504 : 500);
+      if (e.payload && typeof e.payload === 'object') {
+        return ok({ success: false, error: e.message, ...e.payload }, status);
+      }
       return err(e.message, status);
     }
   });

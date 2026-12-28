@@ -22,7 +22,11 @@ import {
   normalizeConditionLabel,
   getSmartListingWindow
 } from './itemTypeSchema.js';
-import { cleanDimensionValue, deriveSignatureLocationFromItemType } from '../../src/utils/aiGuardrails.js';
+import {
+  cleanDimensionValue,
+  deriveSignatureLocationFromItemType,
+  formatChildCertsForIncluded
+} from '../../src/utils/aiGuardrails.js';
 
 function cleanStr(val, maxLen = 400) {
   if (val === null || val === undefined) return '';
@@ -181,9 +185,11 @@ export function snapAuthType(raw) {
   const lower = s.toLowerCase();
   if (/witness|in\s+the\s+presence|\bitp\b/.test(lower)) return 'Witnessed';
   if (/full\s*loa|letter\s+of\s+authenticity|\bloa\b/.test(lower)) return 'Full LOA';
-  if (/basic|sticker\s+only|cert\s+card|coa/.test(lower)) return 'Basic Cert';
-  if (/slab|graded|encapsulated/.test(lower)) return 'Graded Slab';
+  if (/hologram\s+only/.test(lower)) return 'Hologram Only';
+  if (/sticker\s+only/.test(lower)) return 'Sticker Only';
   if (/team|league|holo/.test(lower)) return 'Team / League Holo';
+  if (/slab|graded|encapsulated/.test(lower)) return 'Graded Slab';
+  if (/basic|cert\s+card|coa/.test(lower)) return 'Basic Cert';
   if (/uncert|none|no\s+coa/.test(lower)) return 'Uncertified';
   return s;
 }
@@ -454,6 +460,14 @@ export function normalizeExtractedItemPayload(raw = {}, options = {}) {
 
   const keepMemFields = profile.isMemorabilia || hasAutographSignal;
 
+  const childCertsFormatted = formatChildCertsForIncluded(src.child_certs, certNumber);
+  const baseIncludedInSale = cleanStr(src.included_in_sale || '', 160);
+  const includedInSale = [baseIncludedInSale, childCertsFormatted]
+    .filter(Boolean)
+    .filter((part, idx, arr) => idx === 0 || !arr[0].toLowerCase().includes(part.toLowerCase()))
+    .join('; ')
+    .slice(0, 320);
+
   return {
     title,
     item_name: title,
@@ -505,7 +519,8 @@ export function normalizeExtractedItemPayload(raw = {}, options = {}) {
     condition_header: cleanStr(src.condition_header || '', 120),
     condition_subheader: cleanStr(src.condition_subheader || '', 240),
     condition_notes: cleanStr(src.condition_notes || src.condition_subheader || '', 400),
-    included_in_sale: cleanStr(src.included_in_sale || '', 160),
+    included_in_sale: includedInSale,
+    child_certs: Array.isArray(src.child_certs) ? src.child_certs : [],
     compatibility: isAutomotive ? cleanStr(src.compatibility || '', 400) : '',
     is_wearable: isWearable,
     is_custom_jersey: isCustomJersey,

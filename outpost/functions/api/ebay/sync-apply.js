@@ -559,7 +559,13 @@ export async function onRequestPost(context) {
         const kLow = String(aName || '').trim().toLowerCase();
         const recVal = (kLow === 'player' || kLow === 'player/athlete' || kLow === 'athlete' || kLow === 'signer')
           ? String(item?.athlete_person || attrsParsed.value?.athlete_person || '')
-          : ((kLow === 'color' || kLow === 'colour') ? String(attrsParsed.value?.color || item?.color || '') : '');
+          : ((kLow === 'color' || kLow === 'colour')
+            ? String(attrsParsed.value?.color || item?.color || '')
+            : ((kLow === 'brand')
+              ? String(attrsParsed.value?.brand || item?.brand || '')
+              : ((kLow === 'team' || kLow === 'band' || kLow === 'franchise')
+                ? String(attrsParsed.value?.team_or_band || item?.team_or_band || '')
+                : '')));
         const hits = detectAspectValueCorruption(aName, aVal, { recordValue: recVal });
         if (hits.length > 0) corruptHits.push(...hits);
       }

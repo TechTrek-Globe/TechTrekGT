@@ -1532,7 +1532,26 @@ export function prioritizeGalleryPhotos(rawItems = [], cap = PHOTO_INTERPRETATIO
 }
 
 /**
+ * Returns true only when at least one inspected photo type represents an
+ * authentication sticker, COA, cert card, or hologram (excluding negated tags).
+ */
+export function hasInspectedAuthPhotoType(photoTypes = []) {
+  const safeTypes = Array.isArray(photoTypes)
+    ? photoTypes.map(t => normalizeStr(t)).filter(Boolean)
+    : [];
+  return safeTypes.some(t => {
+    const low = t.toLowerCase();
+    if (/\b(?:no|un|non|missing|without)[_\s-]?(?:auth|coa|cert|sticker|hologram|holo)/i.test(low)) {
+      return false;
+    }
+    return /(auth|coa|cert|sticker|hologram|holo)/i.test(low);
+  });
+}
+
+/**
  * Builds normalized photo coverage summary reported by extractItemDetailsFromPhotos.
+ * Server-side gate: never allows auth_photo_inspected=true unless an inspected photo
+ * type actually confirms an authentication photo/COA/sticker/hologram.
  */
 export function summarizePhotoCoverage({
   totalAvailable = 0,
@@ -1544,16 +1563,20 @@ export function summarizePhotoCoverage({
   const safeTypes = Array.isArray(photoTypes)
     ? photoTypes.map(t => normalizeStr(t)).filter(Boolean)
     : [];
-  const detectedAuth = safeTypes.some(t => /(auth|coa|cert|sticker|hologram)/i.test(t));
-  const resolvedAuth = typeof authPhotoInspected === 'boolean' ? authPhotoInspected : detectedAuth;
+  const inspectedNum = Math.max(0, Number(inspectedCount) || 0);
+  const effectiveTypes = inspectedNum > 0 ? safeTypes.slice(0, inspectedNum) : safeTypes;
+  const detectedAuth = hasInspectedAuthPhotoType(effectiveTypes);
+  const resolvedAuth = detectedAuth && authPhotoInspected !== false;
+  const authPhotoClaimRejected = authPhotoInspected === true && !detectedAuth;
   return {
-    total_available: Math.max(inspectedCount, Number(totalAvailable) || 0),
-    inspected_count: Number(inspectedCount) || 0,
-    uninspected_count: Math.max(0, (Number(totalAvailable) || 0) - (Number(inspectedCount) || 0)),
+    total_available: Math.max(inspectedNum, Number(totalAvailable) || 0),
+    inspected_count: inspectedNum,
+    uninspected_count: Math.max(0, (Number(totalAvailable) || 0) - inspectedNum),
     cap,
-    inspected_photo_types: safeTypes,
+    inspected_photo_types: effectiveTypes,
     auth_photo_inspected: resolvedAuth,
-    summary_label: `${Number(inspectedCount) || 0} of ${Math.max(inspectedCount, Number(totalAvailable) || 0)} photos inspected`
+    auth_photo_claim_rejected: authPhotoClaimRejected,
+    summary_label: `${inspectedNum} of ${Math.max(inspectedNum, Number(totalAvailable) || 0)} photos inspected`
   };
 }
 
@@ -2115,12 +2138,23 @@ export function stripVerificationClaims(text) {
 }
 
 /**
- * Determines whether verification claims are allowed: requires inspected auth photo
- * AND non-placeholder cert matching the canonical record cert (if present).
+ * Determines whether verification claims are allowed: requires inspected auth photo,
+ * no cert/name mismatch withholding, AND non-placeholder cert matching the canonical
+ * record cert (if present).
  */
-export function isCertVerificationEligible({ record = {}, coverage = null, extractedCert = '' } = {}) {
+export function isCertVerificationEligible({
+  record = {},
+  coverage = null,
+  extractedCert = '',
+  certWithheld = false,
+  nameMismatch = false
+} = {}) {
+  if (certWithheld || nameMismatch) return false;
   const authPhotoInspected = Boolean(coverage?.auth_photo_inspected === true);
   if (!authPhotoInspected) return false;
+  if (Array.isArray(coverage?.inspected_photo_types) && coverage.inspected_photo_types.length > 0) {
+    if (!hasInspectedAuthPhotoType(coverage.inspected_photo_types)) return false;
+  }
   const recCert = normalizeStr(record?.cert_number).replace(/^#/, '').toUpperCase();
   const extCert = normalizeStr(extractedCert).replace(/^#/, '').toUpperCase();
   if (!extCert || isPlaceholderCertValue(extCert)) return false;
@@ -2229,11 +2263,13 @@ export function validateOptimizerTitle(oldTitle = '', candidateTitle = '', recor
   const safeRec = record && typeof record === 'object' ? record : {};
   const cand = normalizeStr(candidateTitle);
   const candLower = cand.toLowerCase();
+  const candNorm = normalizeTitleForTokenCompare(cand);
   const requiredTokens = collectVerifiedTitleTokens(safeRec, oldTitle);
   const missingTokens = [];
 
   for (const tok of requiredTokens) {
     const valNorm = tok.value.replace(/^#/, '').trim();
+    const valTokenNorm = normalizeTitleForTokenCompare(valNorm);
     const esc = valNorm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     if (tok.key === 'cert_number') {
       if (!new RegExp(esc, 'i').test(cand)) missingTokens.push(tok);
@@ -2253,9 +2289,14 @@ export function validateOptimizerTitle(oldTitle = '', candidateTitle = '', recor
       const mascotEsc = mascot ? mascot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') : '';
       const present = new RegExp(`\\b${esc}\\b`, 'i').test(cand) ||
         candLower.includes(valNorm.toLowerCase()) ||
+        (valTokenNorm && candNorm.includes(valTokenNorm)) ||
         (mascot.length >= 4 && new RegExp(`\\b${mascotEsc}\\b`, 'i').test(cand));
       if (!present) missingTokens.push(tok);
-    } else if (!new RegExp(`\\b${esc}\\b`, 'i').test(cand) && !candLower.includes(valNorm.toLowerCase())) {
+    } else if (
+      !new RegExp(`\\b${esc}\\b`, 'i').test(cand) &&
+      !candLower.includes(valNorm.toLowerCase()) &&
+      !(valTokenNorm && candNorm.includes(valTokenNorm))
+    ) {
       missingTokens.push(tok);
     }
   }
@@ -2401,8 +2442,9 @@ export function resolveStorePolicyEvidence(item = {}, attrs = {}, options = {}) 
 }
 
 const TEMPLATE_PLACEHOLDER_PATTERNS = [
-  /\bcert(?:ification|ificate)?\s*(?:#|no\.?|num(?:ber)?)?\s*[:#-]?\s*(?:n\/a|tbd|pending|unknown|none|xxxx+|\[\s*cert[^\]]*\]|placeholder)\b/i,
-  /<li[^>]*>\s*(?:<strong>)?\s*Certification\s+Number\s*:?\s*(?:<\/strong>)?\s*(?:N\/A|TBD|Pending|Placeholder|\[[^\]]*\])?\s*<\/li>/i,
+  /\bcert(?:ification|ificate)?\s*(?:#|no\.?|num(?:ber)?)?\s*[:#-]?\s*(?:n\/a|tbd|pending|unknown|none|not\s+recorded|not\s+on\s+file|not\s+provided|not\s+available|unrecorded|xxxx+|\[\s*cert[^\]]*\]|placeholder)\b/i,
+  /\bno\s+cert(?:ification|ificate)?\s*(?:#|no\.?|num(?:ber)?)?\s*(?:recorded|on\s+file|provided|available|listed)\b/i,
+  /<li[^>]*>\s*(?:<strong>)?\s*Cert(?:ification|ificate)?(?:\s+(?:Number|No\.?|#))?\s*:?\s*(?:<\/strong>)?\s*(?:N\/A|TBD|Pending|Unknown|None|Not\s+recorded|Not\s+on\s+file|Not\s+provided|Not\s+available|Unrecorded|Placeholder|\[[^\]]*\])?\s*<\/li>/i,
   /\b(?:TODO|TBD|PLACEHOLDER|LOREM\s+IPSUM)\b/i,
   /\[\s*CERT(?:_?NUMBER|#)?\s*\]/i
 ];
@@ -2416,10 +2458,11 @@ export function detectPlaceholderInCopyWhenCertExists(item = {}, attrs = {}, out
   if (!text.trim()) {
     return { blocked: false, code: null, matches: [], message: null };
   }
+  const plain = htmlToPlainLength(text);
   const matches = [];
   for (const re of TEMPLATE_PLACEHOLDER_PATTERNS) {
-    const m = text.match(re);
-    if (m) matches.push(m[0]);
+    const m = text.match(re) || (plain ? plain.match(re) : null);
+    if (m && !matches.includes(m[0])) matches.push(m[0]);
   }
   // Empty scaffold marker with no content between delimiters
   if (/ADD\s+LISTING\s+INFO\s+HERE[\s=-]*END\s+LISTING\s+INFO\s+HERE/i.test(text.replace(/<!--|-->/g, ''))) {

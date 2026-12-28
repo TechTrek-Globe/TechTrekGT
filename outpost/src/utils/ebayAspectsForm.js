@@ -547,7 +547,7 @@ const LEGIT_CAMEL_TOKENS = new Set([
   'ebay', 'iphone', 'ipad', 'macbook', 'playstation', 'youtube', 'proline',
   'devonta', 'laporta', 'mccaffrey', 'derozan', 'lebron', 'dimaggio', 'vandam',
   'powershot', 'aerofit', 'mcdonald', 'mcmahon', 'macjones', 'derwin', 'mcbride',
-  'delacruz', 'vanfleet', 'o\'neal', 'mclaurin', 'maclaurin'
+  'delacruz', 'vanfleet', 'o\'neal', 'mclaurin', 'maclaurin', 'bottlebuddies'
 ]);
 
 /**
@@ -575,6 +575,7 @@ export function detectAspectValueCorruption(name = '', rawValue = '', { def = nu
   for (const val of values) {
     if (allowedExactSet.has(val.toLowerCase())) continue;
     const valLower = val.toLowerCase();
+    if (recStr && valLower === recStr.toLowerCase()) continue;
     const valCollapsed = val.replace(/\s+/g, '').toLowerCase();
 
     // 1. Check hyphen-spacing corruption when canonical/record has " - " (e.g. Black - Raven)

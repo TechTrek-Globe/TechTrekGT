@@ -70,7 +70,8 @@ import {
   detectPlaceholderInCopyWhenCertExists,
   evaluateDescriptionDowngrade,
   checkCategoryFamilyMismatch,
-  isPullPendingReviewRequired
+  isPullPendingReviewRequired,
+  isPlaceholderGenreValue
 } from '../../src/utils/aiGuardrails.js';
 
 export const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'format', 'status', 'listing'];
@@ -1320,6 +1321,26 @@ export async function buildPushPreview({
       }
     }
   }
+  // AI-008 Issue 7/9: Flag placeholder Genre values (e.g. Genre: Other) in push preview
+  for (const [gKey, gRaw] of Object.entries(mergedAspects || {})) {
+    if (String(gKey || '').trim().toLowerCase() !== 'genre') continue;
+    const gVals = (Array.isArray(gRaw) ? gRaw : [gRaw])
+      .map(v => String(v == null ? '' : v).trim())
+      .filter(Boolean);
+    const placeholderGenres = gVals.filter(v => isPlaceholderGenreValue(v));
+    if (placeholderGenres.length > 0) {
+      const gw = {
+        code: 'PLACEHOLDER_GENRE_ASPECT',
+        severity: 'warning',
+        field: 'aspects',
+        aspect: gKey,
+        value: placeholderGenres.join(', '),
+        message: `Placeholder Genre aspect ("${placeholderGenres.join(', ')}") detected. Replace with a specific genre or clear it before pushing.`
+      };
+      warnings.push(gw);
+      aspectsRiskFlags.push(gw);
+    }
+  }
   aspectsChanged = snapshotValuesDiffer('aspects', mergedAspects, liveAspects);
 
   const requestedPrice = hasPrice
@@ -1659,9 +1680,11 @@ export async function buildPushPreview({
       ? String(item?.athlete_person || attrsParsed.value?.athlete_person || '')
       : ((kLow === 'color' || kLow === 'colour')
         ? String(attrsParsed.value?.color || item?.color || '')
-        : ((kLow === 'team' || kLow === 'band' || kLow === 'franchise')
-          ? String(attrsParsed.value?.team_or_band || item?.team_or_band || '')
-          : ''));
+        : ((kLow === 'brand')
+          ? String(attrsParsed.value?.brand || item?.brand || '')
+          : ((kLow === 'team' || kLow === 'band' || kLow === 'franchise')
+            ? String(attrsParsed.value?.team_or_band || item?.team_or_band || '')
+            : '')));
     const hits = detectAspectValueCorruption(aName, aVal, { recordValue: recVal });
     if (hits.length > 0) corruptAspects.push(...hits);
   }
@@ -1678,7 +1701,7 @@ export async function buildPushPreview({
   // Aspects
   const hasBlockingAspectWarning = aspectSemanticCheck.hasWarnings ||
     corruptAspects.length > 0 ||
-    warnings.some(w => w.code === 'BRAND_REQUIRED_BY_CATEGORY') ||
+    warnings.some(w => w.code === 'BRAND_REQUIRED_BY_CATEGORY' || w.code === 'PLACEHOLDER_GENRE_ASPECT') ||
     Boolean(blankOverwriteWarningsByField.aspects);
   if (blankOverwriteWarningsByField.aspects) {
     aspectsRiskFlags.push(blankOverwriteWarningsByField.aspects);
@@ -1864,6 +1887,7 @@ export async function buildPushPreview({
     w.severity === 'warning' ||
     w.severity === 'blocking' ||
     w.code === 'BRAND_REQUIRED_BY_CATEGORY' ||
+    w.code === 'PLACEHOLDER_GENRE_ASPECT' ||
     w.code === 'SEMANTIC_SPORT_POLLUTION' ||
     w.code === 'SEMANTIC_TEAM_POLLUTION' ||
     w.code === 'BLANK_OVERWRITE' ||

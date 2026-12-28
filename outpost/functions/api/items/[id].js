@@ -912,7 +912,7 @@ export async function onRequestPut(context) {
         if (body[field] === undefined && !(body.attributes && body.attributes[field] !== undefined)) continue;
         const curVal = String(item[field] ?? existingAttrsEarly[field] ?? '').trim();
         const nextVal = String(body[field] ?? body.attributes?.[field] ?? '').trim();
-        if (curVal && nextVal !== curVal) {
+        if (curVal && nextVal.toLowerCase() !== curVal.toLowerCase()) {
           inkLocked.push(field);
         }
       }

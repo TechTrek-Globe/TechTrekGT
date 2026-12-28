@@ -60,7 +60,8 @@ import {
   cleanDimensionValue,
   isContainerClaim,
   hasContainerPhotoEvidence,
-  deriveSignatureLocationFromItemType
+  deriveSignatureLocationFromItemType,
+  isInkBrandInferredWithoutEvidence
 } from '../../../src/utils/aiGuardrails.js';
 
 /**
@@ -1615,21 +1616,25 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
   const specsClamp = clampEbayAspects(rawSpecsCheck.sanitizedAspects, { arrayValues: false });
   for (const cf of specsClamp.clamped_fields) visionClampedFields.push(cf);
 
-  const coverage = summarizePhotoCoverage({
-    totalAvailable: totalAvailableImages,
-    inspectedCount: validImages.length,
-    cap: MAX_VISION_IMAGES,
-    photoTypes: Array.isArray(parsed.photo_types) ? parsed.photo_types : [],
-    authPhotoInspected: typeof parsed.auth_photo_inspected === 'boolean' ? parsed.auth_photo_inspected : undefined
-  });
-
-  const certFillBlocked = !coverage.auth_photo_inspected && Boolean(parsed.cert_number);
   const fieldConfidence = (parsed.field_confidence && typeof parsed.field_confidence === 'object' && !Array.isArray(parsed.field_confidence))
     ? parsed.field_confidence
     : {};
   const photoEvidence = (parsed.photo_evidence && typeof parsed.photo_evidence === 'object' && !Array.isArray(parsed.photo_evidence))
     ? parsed.photo_evidence
     : {};
+  const certEvidenceText = String(photoEvidence?.cert_number || '').trim();
+  const certEvidenceRefutesAuth = /\b(?:not\s+visible|not\s+shown|not\s+pictured|cannot\s+read|unreadable|no\s+auth|missing\s+sticker|front\s+only|partially\s+visible|cut\s+off|blurry)\b/i.test(certEvidenceText);
+  const coverage = summarizePhotoCoverage({
+    totalAvailable: totalAvailableImages,
+    inspectedCount: validImages.length,
+    cap: MAX_VISION_IMAGES,
+    photoTypes: Array.isArray(parsed.photo_types) ? parsed.photo_types : [],
+    authPhotoInspected: certEvidenceRefutesAuth
+      ? false
+      : (typeof parsed.auth_photo_inspected === 'boolean' ? parsed.auth_photo_inspected : undefined)
+  });
+
+  const certFillBlocked = !coverage.auth_photo_inspected && Boolean(parsed.cert_number);
   const modelOutputHash = hashAiOutput(parsed);
   const quarantinedFields = [];
   const pushQ = (field, proposedValue, recordValue, reasonCode, message, evidence = null) => {
@@ -1663,17 +1668,34 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
     existingCert && parsed.cert_number &&
     existingCert.replace(/^#/, '').toUpperCase() !== String(parsed.cert_number).replace(/^#/, '').toUpperCase()
   );
+  const certWithheld = Boolean(
+    certFillBlocked ||
+    certMismatch ||
+    certOcrCheck.nearMiss ||
+    nameOcrCheck.nearMiss ||
+    (coverage.auth_photo_claim_rejected && Boolean(parsed.cert_number))
+  );
   const verificationEligible = isCertVerificationEligible({
     record: existingRec,
     coverage,
-    extractedCert: parsed.cert_number || ''
+    extractedCert: parsed.cert_number || '',
+    certWithheld,
+    nameMismatch: nameOcrCheck.nearMiss
   });
-  const certWithheld = Boolean(certFillBlocked || certMismatch || certOcrCheck.nearMiss || nameOcrCheck.nearMiss);
   const effectiveCert = certWithheld ? '' : (parsed.cert_number || '');
   const allowedCertTokens = verificationEligible && existingCert ? [existingCert] : (verificationEligible && effectiveCert ? [effectiveCert] : []);
 
-  if (certFillBlocked) {
-    pushQ('cert_number', String(parsed.cert_number), existingCert, 'AUTH_PHOTO_UNINSPECTED', 'Auth sticker/COA photo was not inspected; cert fields withheld.', photoEvidence?.cert_number || null);
+  if (certFillBlocked || coverage.auth_photo_claim_rejected) {
+    pushQ(
+      'cert_number',
+      String(parsed.cert_number || ''),
+      existingCert,
+      'AUTH_PHOTO_UNINSPECTED',
+      coverage.auth_photo_claim_rejected
+        ? 'Auth photo inspection claim rejected by server gate (no auth/COA/sticker photo inspected); cert fields withheld.'
+        : 'Auth sticker/COA photo was not inspected; cert fields withheld.',
+      photoEvidence?.cert_number || null
+    );
   }
   if (certMismatch || certOcrCheck.nearMiss) {
     pushQ('cert_number', String(parsed.cert_number), existingCert, 'CERT_OCR_MISMATCH', certOcrCheck.reason || `Cert mismatch ("${parsed.cert_number}" vs "${existingCert}").`, photoEvidence?.cert_number || null);
@@ -1747,9 +1769,18 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
   const derivedSigLoc = deriveSignatureLocationFromItemType(parsed.signature_location, sigContext);
   const derivedSignedSurface = deriveSignatureLocationFromItemType(parsed.signed_surface || derivedSigLoc, sigContext);
 
+  // AI-008 Issue 15: Strip/quarantine ink_brand inferred without signature photo evidence
+  const sigPhotoInspected = coverage.inspected_photo_types.some(t => /(sig|signature|auto|autograph|inscription|close[-_ ]?up|ink|pen)/i.test(t));
+  let cleanedInkBrand = parsed.ink_brand || '';
+  if (cleanedInkBrand && isInkBrandInferredWithoutEvidence(cleanedInkBrand, photoEvidence, sigPhotoInspected)) {
+    pushQ('ink_brand', String(cleanedInkBrand), String(existingRec.ink_brand || ''), 'INK_BRAND_UNSUPPORTED', `Ink brand "${cleanedInkBrand}" lacked explicit signature photo evidence and was withheld.`, photoEvidence?.ink_brand || null);
+    cleanedInkBrand = '';
+  }
+
   const extracted = normalizeExtractedItemPayload({
     ...parsed,
     brand: cleanBrandValue(parsed.brand),
+    ink_brand: cleanedInkBrand,
     cert_number: effectiveCert,
     cert_verification_url: certWithheld ? '' : parsed.cert_verification_url,
     auth_type: certWithheld ? '' : parsed.auth_type,

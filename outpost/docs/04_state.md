@@ -1434,3 +1434,14 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Status**: Implemented Issues 14-21 per `docs/_plans/ai-008-tranche-3-medium.md` (plan file left untouched per `.gitignore`). Issue 22 (`Your cost` / COGS) closed as eBay API limitation. Zero D1 schema migrations (`43` tables), zero route changes (`150` routes), zero new npm dependencies, zero live eBay pushes executed.
 - **Boundaries preserved**: Tranche 1 (`AI-008-T1`), Tranche 2 (`AI-008-T2`), resolved items R1-R6, owner ops O1-O5, photos-only pull default (including BottleBuddies `OP-261023-JMXA` review gate).
 - **Tests & deploy**: `tests/ai-008-tranche-3-medium.test.js` (`8/8` passing); full suite `1,475 / 1,475` passing across `292` suites (`0` failures); deployed on `techtrek-outpost` Version ID **`dd3c76cf-2150-4620-8885-62587b3500bb`** (superseding `bbb03d4d-c35d-41e8-8849-df7da82516d2`).
+
+## AI-008 MUSE HOLD Remediation State [ACTION ID: AI-008-MH]
+
+- **Status**: Remediated High 1 (Issue 3), High 2 (Issue 6), Genre Other push preview flagging, Issue 7 BottleBuddies Brand false-positive, and Issues 9/15/19 guards. Documented Issue 18 (`comps/refresh` `dry_run` behavior) and Issue 21 (`listed_counts` labeling) without modifying out-of-scope files. Zero D1 schema migrations, zero route changes, zero new dependencies, zero live eBay pushes executed.
+- **Not deployed yet**: Dry-run passed (`Total Upload: 3079.19 KiB / gzip: 662.40 KiB`, `3` Worker modules); active Worker remains `techtrek-outpost` `dd3c76cf-2150-4620-8885-62587b3500bb`.
+- **Boundaries preserved**: `docs/_plans/`, R1-R6, O1-O5, Issue 22 COGS writes, `functions/api/comps/pricing.js`, and `functions/api/ebay/reconcile-inventory.js` untouched.
+- **Local gates** (run from `E:\TechTrekGT\outpost`):
+  - `npm run lint`: PASS (`283 files syntax-checked, 297 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1,482 / 1,482` passing across `293` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 23100.6524`, including `7` new tests in `tests/ai-008-muse-hold-remediation.test.js`).
+  - `npm run build`: PASS (SSR `5.42s`, client `5.46s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3079.19 KiB / gzip: 662.40 KiB`, `3` Worker modules).

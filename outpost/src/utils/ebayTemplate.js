@@ -41,7 +41,11 @@ export function stripInternalTrackingNotes(text) {
   // 3. Remove standalone 'Item #...' (when followed by numbers, e.g. Item #8183938)
   cleaned = cleaned.replace(/Item\s*#\s*\d+/gi, '');
 
-  // 4. Remove internal Amazon/Vine order IDs and ASIN markers
+  // 4. Remove internal Amazon/Vine order IDs, Pristine lot/invoice/bin/SKU refs, and ASIN markers
+  cleaned = cleaned.replace(/\bPristine\s+(?:Auction\s+)?Lot\s*#?\s*[A-Z0-9-]+/gi, '');
+  cleaned = cleaned.replace(/\bInv(?:oice)?\s*#?\s*[A-Z0-9-]+/gi, '');
+  cleaned = cleaned.replace(/\bBin\s*:?\s*[A-Z0-9-]+\b/gi, '');
+  cleaned = cleaned.replace(/\bSKU\s*:?\s*OP-[A-Z0-9-]+\b/gi, '');
   cleaned = cleaned.replace(/Order\s*ID\s*:?\s*[\d-]+/gi, '');
   cleaned = cleaned.replace(/\bASIN\s*:?\s*B0[A-Z0-9]{8}\b/gi, '');
   cleaned = cleaned.replace(/Imported\s+via\s+VineScout/gi, '');

@@ -1428,3 +1428,9 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `src/utils/aiGuardrails.js` & `functions/utils/itemTypeSchema.js`: Refined `isBat` detection so `"Baseball Bat"` is recognized as a bat rather than excluded by `"baseball"`, keeping `Barrel` strictly bat-only.
   - `src/utils/itemFormMapper.js`: Included `media_format` in Issue 8 prop/container checks and cleared `extracted.media_format = ''` on violation instead of writing partial fragment `"+ CD"`.
   - `src/utils/ebayAspectsForm.js`: Ordered `mangled_hyphen` check ahead of `collapsed_spaces` for exact diagnostics on `Black-Raven` vs `Black - Raven`.
+
+## AI-008 Tranche 3 Implementation State [ACTION ID: AI-008-T3]
+
+- **Status**: Implemented Issues 14-21 per `docs/_plans/ai-008-tranche-3-medium.md` (plan file left untouched per `.gitignore`). Issue 22 (`Your cost` / COGS) closed as eBay API limitation. Zero D1 schema migrations (`43` tables), zero route changes (`150` routes), zero new npm dependencies, zero live eBay pushes executed.
+- **Boundaries preserved**: Tranche 1 (`AI-008-T1`), Tranche 2 (`AI-008-T2`), resolved items R1-R6, owner ops O1-O5, photos-only pull default (including BottleBuddies `OP-261023-JMXA` review gate).
+- **Tests & deploy**: `tests/ai-008-tranche-3-medium.test.js` (`8/8` passing); full suite `1,475 / 1,475` passing across `292` suites (`0` failures); deployed on `techtrek-outpost` Version ID **`dd3c76cf-2150-4620-8885-62587b3500bb`** (superseding `bbb03d4d-c35d-41e8-8849-df7da82516d2`).

@@ -612,13 +612,20 @@ const VAGUE_DIMENSION_SET = new Set([
   'see photos'
 ]);
 
+const MEASURED_DIMENSION_RE = /^\s*\d+(?:\.\d+)?\s*(?:x|\u00d7|by)\s*\d+(?:\.\d+)?(?:\s*(?:x|\u00d7|by)\s*\d+(?:\.\d+)?)?\s*(?:in|inch|inches|"|cm|mm|ft)?\s*$/i;
+const VAGUE_DIMENSION_PHRASE_RE = /\b(custom|standard|regular|full\s*size|approx|approximately|varies|n\/a|unknown|tbd|see\s*photos?|not\s*measured|unmeasured|oversize|large\s*frame|medium\s*frame|small\s*frame)\b/i;
+
 /**
- * Returns true for vague/non-measurement dimension placeholders (e.g. Custom, N/A, Unknown).
+ * Returns true for vague/non-measurement dimension placeholders (e.g. Custom, Standard, Approx 8x10, N/A, Unknown).
+ * AI-008 Issue 14: requires measured numeric values or blank + unmeasured flag.
  */
 export function isVagueDimensionValue(raw) {
   const clean = normalizeLower(raw);
   if (!clean) return false;
-  return VAGUE_DIMENSION_SET.has(clean);
+  if (VAGUE_DIMENSION_SET.has(clean)) return true;
+  if (VAGUE_DIMENSION_PHRASE_RE.test(clean)) return true;
+  if (!MEASURED_DIMENSION_RE.test(clean)) return true;
+  return false;
 }
 
 /**
@@ -2550,4 +2557,156 @@ export function enforceWriteTimeAspectSemantics({ item = {}, attrs = {}, aspects
     blockingErrors,
     suggestedAspects: check.sanitizedAspects
   };
+}
+
+/**
+ * AI-008 Issue 15: Ink brand/color locking and no-inference guard.
+ */
+export const INK_LOCKED_FIELDS = Object.freeze(['ink_color', 'ink_brand']);
+
+export function isInkBrandInferredWithoutEvidence(proposedInkBrand, photoEvidence = {}, signaturePhotoInspected = false) {
+  const brand = normalizeStr(proposedInkBrand);
+  if (!brand) return false;
+  if (signaturePhotoInspected && photoEvidence && normalizeStr(photoEvidence.ink_brand)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * AI-008 Issue 16: Advisory category-family mismatch check (never auto-mutates eBay category_id).
+ */
+export const CATEGORY_FAMILY_RULES = Object.freeze([
+  { family: 'music_entertainment', re: /\b(music|cd|vinyl|lp|album|concert|guitar|pickguard|drum|poster|movie|film|tv|television|entertainment)\b/i },
+  { family: 'trading_cards', re: /\b(trading\s*cards?|sports\s*cards?|card\s*singles?|baseball\s*cards?|football\s*cards?|basketball\s*cards?)\b/i },
+  { family: 'apparel_jerseys', re: /\b(jersey|jerseys|apparel|shirt|hoodie|jacket)\b/i },
+  { family: 'sports_memorabilia', re: /\b(sports\s*mem|autographs?|helmet|bat|baseball|football|basketball|puck|glove|ball)\b/i }
+]);
+
+export function checkCategoryFamilyMismatch({ item = {}, attrs = {}, categoryId = '', categoryName = '' } = {}) {
+  const catText = normalizeStr(categoryName || attrs.category_name || item.category_name || '');
+  const domainInfo = classifyItemDomain(item, attrs);
+  const itemTypeText = normalizeStr(`${item.item_subtype || attrs.item_subtype || ''} ${item.item_type || attrs.item_type || ''} ${item.media_format || attrs.media_format || ''} ${item.category || ''}`);
+
+  let currentFamily = 'collectibles_general';
+  if (catText) {
+    for (const rule of CATEGORY_FAMILY_RULES) {
+      if (rule.re.test(catText)) {
+        currentFamily = rule.family;
+        break;
+      }
+    }
+  }
+
+  let expectedFamily = currentFamily;
+  if (domainInfo.domain === 'entertainment' || domainInfo.domain === 'music') {
+    expectedFamily = 'music_entertainment';
+  } else if (/\b(cd\s*insert|vinyl|album\s*cover|concert\s*poster|pickguard)\b/i.test(itemTypeText)) {
+    expectedFamily = 'music_entertainment';
+  } else if (/\b(helmet|mini\s*helmet|hat|cap|bat|baseball|football|jersey)\b/i.test(itemTypeText) && currentFamily === 'trading_cards') {
+    expectedFamily = 'sports_memorabilia';
+  }
+
+  const mismatch = Boolean(catText && currentFamily !== 'collectibles_general' && expectedFamily !== currentFamily);
+  return {
+    mismatch,
+    category_id: normalizeStr(categoryId || item.category_id || ''),
+    current_family: currentFamily,
+    expected_family: expectedFamily,
+    code: mismatch ? 'CATEGORY_FAMILY_MISMATCH' : null,
+    suggestion: mismatch
+      ? `Category "${catText}" (${currentFamily}) may not match item family "${expectedFamily}". Review category before pushing.`
+      : null
+  };
+}
+
+/**
+ * AI-008 Issue 17: Internal/Pristine lot reference denylist for buyer-facing generation.
+ */
+export const INTERNAL_FIELD_DENYLIST = Object.freeze([
+  'lot',
+  'lot_number',
+  'pristine_lot',
+  'pristine_item',
+  'item_number',
+  'invoice_id',
+  'order_id',
+  'asin',
+  'sku',
+  'storage_bin',
+  'bin',
+  'location',
+  'cost',
+  'cogs',
+  'landed_cost',
+  'internal_notes',
+  'warehouse_ref',
+  'acquisition_notes',
+  'supplier'
+]);
+
+export function stripInternalRefsForBuyer(text) {
+  if (!text || typeof text !== 'string') return '';
+  let out = text;
+  out = out.replace(/\bPristine\s+(?:Auction\s+)?Lot\s*#?\s*[A-Z0-9-]+/gi, '');
+  out = out.replace(/\bLot\s*#?\s*\d+(?:\s*[\u00b7\u2022,;&|/-]?\s*Item\s*#?\s*\d+)?/gi, '');
+  out = out.replace(/\bItem\s*#\s*\d+/gi, '');
+  out = out.replace(/\bInv(?:oice)?\s*#?\s*[A-Z0-9-]+/gi, '');
+  out = out.replace(/\bOrder\s*(?:ID|#)\s*:?\s*[\d-]+/gi, '');
+  out = out.replace(/\bASIN\s*:?\s*B0[A-Z0-9]{8}\b/gi, '');
+  out = out.replace(/\bBin\s*:?\s*[A-Z0-9-]+\b/gi, '');
+  out = out.replace(/\bSKU\s*:?\s*OP-[A-Z0-9-]+\b/gi, '');
+  out = out
+    .split('\n')
+    .map(line => line.replace(/^[\s|\u00b7\u2022,;:/-]+|[\s|\u00b7\u2022,;:/-]+$/g, '').trim())
+    .filter(Boolean)
+    .join('\n')
+    .trim();
+  return out;
+}
+
+/**
+ * AI-008 Issue 19: Title token normalization (& <-> and, filler vs verified tokens, COA derivation).
+ */
+export const TITLE_FILLER_TOKENS = Object.freeze(new Set([
+  'the', 'a', 'an', 'and', 'or', 'of', 'for', 'with', 'in', 'on', 'at', 'to', 'by', 'from',
+  'great', 'rare', 'nice', 'vintage', 'authentic', 'signed', 'auto', 'autographed'
+]));
+
+export function normalizeTitleToken(token) {
+  let clean = normalizeLower(token).replace(/&amp;/g, 'and').replace(/&/g, 'and');
+  clean = clean.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
+  return clean;
+}
+
+export function normalizeTitleForTokenCompare(title) {
+  return normalizeStr(title)
+    .replace(/&amp;/gi, ' and ')
+    .replace(/&/g, ' and ')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function shouldRequireCoaToken(record = {}) {
+  const authType = normalizeLower(record.auth_type || '');
+  if (!authType) return false;
+  if (isHologramOnlyTier(authType)) return false;
+  return /\b(coa|loa|certificate\s+of\s+authenticity|full\s+loa|basic\s+cert|witnessed)\b/i.test(authType);
+}
+
+/**
+ * AI-008 Issue 20: Pending review guard helper (including BottleBuddies OP-261023-JMXA).
+ */
+export const PULL_PENDING_REVIEW_SKUS = Object.freeze(new Set([
+  'OP-261023-JMXA'
+]));
+
+export function isPullPendingReviewRequired(item = {}, attrs = {}) {
+  const sku = normalizeStr(item.sku || attrs.sku || '').toUpperCase();
+  if (sku && PULL_PENDING_REVIEW_SKUS.has(sku)) return true;
+  if (item.pending_review === true || item.pending_review === 1) return true;
+  if (attrs.pending_review === true || attrs.pending_review === 1) return true;
+  if (item.pull_review_required === true || attrs.pull_review_required === true) return true;
+  return false;
 }

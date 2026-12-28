@@ -26,6 +26,8 @@ import {
   isPlaceholderCertValue,
   AUTH_IMMUTABLE_FIELDS,
   SIGNED_MEDIUM_LOCKED_FIELDS,
+  INK_LOCKED_FIELDS,
+  isVagueDimensionValue,
   enforceWriteTimeAspectSemantics
 } from '../../../src/utils/aiGuardrails.js';
 import { isBrandRequiredByCategory } from '../../utils/ebayAspects.js';
@@ -901,6 +903,31 @@ export async function onRequestPut(context) {
           non_blank_fields: nonBlankFields,
           error: `Fill Blank rejected: target field(s) already populated (${nonBlankFields.join(', ')}).`
         }, 409);
+      }
+    }
+    // AI-008 Issue 15: lock non-blank ink_color / ink_brand during AI-mode writes
+    if (aiApplyMode === 'fill_blank' || aiApplyMode === 'ai_optimize') {
+      const inkLocked = [];
+      for (const field of INK_LOCKED_FIELDS) {
+        if (body[field] === undefined && !(body.attributes && body.attributes[field] !== undefined)) continue;
+        const curVal = String(item[field] ?? existingAttrsEarly[field] ?? '').trim();
+        const nextVal = String(body[field] ?? body.attributes?.[field] ?? '').trim();
+        if (curVal && nextVal !== curVal) {
+          inkLocked.push(field);
+        }
+      }
+      if (inkLocked.length > 0) {
+        return ok({
+          success: false,
+          code: 'INK_FIELD_LOCKED',
+          locked_fields: inkLocked,
+          error: `Ink field(s) locked against AI overwrite (${inkLocked.join(', ')}).`
+        }, 409);
+      }
+      // AI-008 Issue 14: coerce vague/unmeasured dimensions to blank during AI-mode writes
+      if (body.dimensions !== undefined && isVagueDimensionValue(body.dimensions)) {
+        nextAttrs.dimensions = '';
+        nextAttrs.dimensions_unmeasured = true;
       }
     }
     if (body.cert_verified === true && isPlaceholderCertValue(updated.cert_number || '')) {

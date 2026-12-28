@@ -68,7 +68,9 @@ import {
   BLANK_OVERWRITE_GUARDED_FIELDS,
   containsUnsupportedSealedClaim,
   detectPlaceholderInCopyWhenCertExists,
-  evaluateDescriptionDowngrade
+  evaluateDescriptionDowngrade,
+  checkCategoryFamilyMismatch,
+  isPullPendingReviewRequired
 } from '../../src/utils/aiGuardrails.js';
 
 export const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'format', 'status', 'listing'];
@@ -914,17 +916,18 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     const isSharedDiff = !EBAY_AUTHORITATIVE_SET.has(field) && !isFieldEqual;
     const conflict = Boolean(isStatusSoldConflict || isCertConflict);
 
-    // Safe defaults on pull:
-    // - eBay-authoritative fields default selected when changed and not a sold/ended status conflict
-    // - Shared fields default UNSELECTED so cert/title/price/aspects always require explicit choice
-    // - Outpost-only fields are never included as changeable
+    // Safe defaults on pull (AI-008 Issue 20):
+    // - Preserve photos-only default (image_urls) when changed and not pending manual review
+    // - Shared/text/aspect fields default UNSELECTED so title/price/aspects require explicit choice
     // - Blank-overwrite fields never default selected
+    // - Pending-review items (e.g. BottleBuddies OP-261023-JMXA) never default selected
+    const pullPendingReview = isPullPendingReviewRequired(item, attrsParsed.value);
     let defaultSelected = false;
-    if (isBlankOverwrite) {
+    if (isBlankOverwrite || pullPendingReview) {
       defaultSelected = false;
     } else if (selectedSet) {
       defaultSelected = selectedSet.has(field) && !isFieldEqual && !isStatusSoldConflict && field !== 'quantity_sold';
-    } else if (!conflict && !isFieldEqual && EBAY_AUTHORITATIVE_SET.has(field) && field !== 'quantity_sold') {
+    } else if (!conflict && !isFieldEqual && field === 'image_urls') {
       defaultSelected = true;
     }
 

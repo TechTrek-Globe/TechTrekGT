@@ -28,7 +28,8 @@ import { canonicalizeJson } from '../../utils/syncModel.js';
 import {
   detectPlaceholderInCopyWhenCertExists,
   evaluateDescriptionDowngrade,
-  enforceWriteTimeAspectSemantics
+  enforceWriteTimeAspectSemantics,
+  isPullPendingReviewRequired
 } from '../../../src/utils/aiGuardrails.js';
 import { detectAspectValueCorruption } from '../../../src/utils/ebayAspectsForm.js';
 import { isBrandRequiredByCategory } from '../../utils/ebayAspects.js';
@@ -312,6 +313,15 @@ export async function onRequestPost(context) {
     }
 
     if (direction === 'pull') {
+      // AI-008 Issue 20: Pending review guard (including BottleBuddies OP-261023-JMXA)
+      if (isPullPendingReviewRequired(item, attrsParsed?.value || {}) && body.acknowledge_pending_review !== true) {
+        return ok({
+          success: false,
+          code: 'PULL_PENDING_REVIEW_REQUIRED',
+          sku: item.sku || null,
+          error: `Pull blocked: item ${item.sku || item.id} requires explicit manual review acknowledgement before pulling from eBay.`
+        }, 409);
+      }
       const ebayState = buildEbayComparableState(liveState.liveInventory, liveState.liveOffer);
       const { outpostHash, ebayHash } = await computeSideHashes(outpostState, ebayState);
 

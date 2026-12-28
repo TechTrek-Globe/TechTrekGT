@@ -2616,6 +2616,22 @@ export function isInkBrandInferredWithoutEvidence(proposedInkBrand, photoEvidenc
   return true;
 }
 
+export function isInkColorInferredWithoutEvidence(proposedInkColor, photoEvidence = {}, signaturePhotoInspected = false) {
+  const color = normalizeStr(proposedInkColor);
+  if (!color) return false;
+  if (signaturePhotoInspected && photoEvidence && normalizeStr(photoEvidence.ink_color)) {
+    return false;
+  }
+  return true;
+}
+
+export function isInkChangeCaseOnly(existingValue, proposedValue) {
+  const a = normalizeStr(existingValue);
+  const b = normalizeStr(proposedValue);
+  if (!a || !b) return false;
+  return a !== b && a.toLowerCase() === b.toLowerCase();
+}
+
 /**
  * AI-008 Issue 16: Advisory category-family mismatch check (never auto-mutates eBay category_id).
  */

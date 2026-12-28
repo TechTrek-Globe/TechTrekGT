@@ -61,7 +61,9 @@ import {
   isContainerClaim,
   hasContainerPhotoEvidence,
   deriveSignatureLocationFromItemType,
-  isInkBrandInferredWithoutEvidence
+  isInkBrandInferredWithoutEvidence,
+  isInkColorInferredWithoutEvidence,
+  isInkChangeCaseOnly
 } from '../../../src/utils/aiGuardrails.js';
 
 /**
@@ -1634,7 +1636,7 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
       : (typeof parsed.auth_photo_inspected === 'boolean' ? parsed.auth_photo_inspected : undefined)
   });
 
-  const certFillBlocked = !coverage.auth_photo_inspected && Boolean(parsed.cert_number);
+  const certFillBlocked = !coverage.auth_photo_inspected;
   const modelOutputHash = hashAiOutput(parsed);
   const quarantinedFields = [];
   const pushQ = (field, proposedValue, recordValue, reasonCode, message, evidence = null) => {
@@ -1769,18 +1771,30 @@ export async function extractItemDetailsFromPhotos(env, payload = {}) {
   const derivedSigLoc = deriveSignatureLocationFromItemType(parsed.signature_location, sigContext);
   const derivedSignedSurface = deriveSignatureLocationFromItemType(parsed.signed_surface || derivedSigLoc, sigContext);
 
-  // AI-008 Issue 15: Strip/quarantine ink_brand inferred without signature photo evidence
+  // AI-008 Issue 15: Strip/quarantine ink_brand and ink_color inferred without signature photo evidence
   const sigPhotoInspected = coverage.inspected_photo_types.some(t => /(sig|signature|auto|autograph|inscription|close[-_ ]?up|ink|pen)/i.test(t));
   let cleanedInkBrand = parsed.ink_brand || '';
   if (cleanedInkBrand && isInkBrandInferredWithoutEvidence(cleanedInkBrand, photoEvidence, sigPhotoInspected)) {
     pushQ('ink_brand', String(cleanedInkBrand), String(existingRec.ink_brand || ''), 'INK_BRAND_UNSUPPORTED', `Ink brand "${cleanedInkBrand}" lacked explicit signature photo evidence and was withheld.`, photoEvidence?.ink_brand || null);
     cleanedInkBrand = '';
   }
+  if (isInkChangeCaseOnly(existingRec.ink_brand, cleanedInkBrand)) {
+    cleanedInkBrand = existingRec.ink_brand;
+  }
+  let cleanedInkColor = parsed.ink_color || '';
+  if (cleanedInkColor && isInkColorInferredWithoutEvidence(cleanedInkColor, photoEvidence, sigPhotoInspected)) {
+    pushQ('ink_color', String(cleanedInkColor), String(existingRec.ink_color || ''), 'INK_COLOR_UNSUPPORTED', `Ink color "${cleanedInkColor}" lacked explicit signature photo evidence and was withheld.`, photoEvidence?.ink_color || null);
+    cleanedInkColor = '';
+  }
+  if (isInkChangeCaseOnly(existingRec.ink_color, cleanedInkColor)) {
+    cleanedInkColor = existingRec.ink_color;
+  }
 
   const extracted = normalizeExtractedItemPayload({
     ...parsed,
     brand: cleanBrandValue(parsed.brand),
     ink_brand: cleanedInkBrand,
+    ink_color: cleanedInkColor,
     cert_number: effectiveCert,
     cert_verification_url: certWithheld ? '' : parsed.cert_verification_url,
     auth_type: certWithheld ? '' : parsed.auth_type,

@@ -1446,3 +1446,9 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm test`: PASS (`1,482 / 1,482` passing across `293` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 23100.6524`, including `7` new tests in `tests/ai-008-muse-hold-remediation.test.js`).
   - `npm run build`: PASS (SSR `5.42s`, client `5.46s`).
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3079.19 KiB / gzip: 662.40 KiB`, `3` Worker modules).
+
+## AI-008 MUSE HOLD 2 Remediation State [ACTION ID: AI-008-MH2]
+
+- **Status**: Remediated High 1 2-photo `cert_withheld`/`cert_fill_blocked` residue (`certFillBlocked = !coverage.auth_photo_inspected`), Issue 15 inferred `ink_color`/`ink_brand` suppression and case-only no-op handling, and verified Issue 21 `listed_counts` breakdown (`OP-261107-S3G9`). Zero D1 schema migrations, zero route changes, zero new dependencies, zero live eBay pushes executed.
+- **Deployed**: `techtrek-outpost` Version ID **`5e907447-59b2-468a-a32b-6f62df4cdbe8`** (superseding `c9bea44c-776c-46c2-a172-d76f463317b7`, `Total Upload: 3080.38 KiB / gzip: 662.61 KiB`, `3` Worker modules).
+- **Boundaries preserved**: `docs/_plans/`, R1-R6, O1-O5, Issue 22 COGS writes, and live eBay pushes untouched.

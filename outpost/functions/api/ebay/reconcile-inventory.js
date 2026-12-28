@@ -102,7 +102,7 @@ export async function getListedCountsBreakdown(db, userId) {
     ORDER BY sku ASC
   `).bind(userId).all())?.results || [];
 
-  const listedRows = rows.filter(r => r.status === 'Listed' && !r.bundle_parent_id);
+  const listedRows = rows.filter(r => r.status === 'Listed');
   const withId = listedRows.filter(r => String(r.ebay_listing_id || '').trim() !== '');
   const withoutId = listedRows.filter(r => String(r.ebay_listing_id || '').trim() === '');
   const pushEligible = rows.filter(r => String(r.ebay_listing_id || '').trim() !== '');
@@ -113,7 +113,10 @@ export async function getListedCountsBreakdown(db, userId) {
     status: r.status,
     listing_status: r.listing_status || null,
     price: r.current_list_price != null ? Number(r.current_list_price) : 0,
-    reason: 'Listed without eBay listing ID'
+    bundle_parent_id: r.bundle_parent_id || null,
+    reason: r.bundle_parent_id
+      ? 'Listed bundle child without eBay listing ID'
+      : 'Listed without eBay listing ID'
   }));
   const zeroPriceListed = listedRows
     .filter(r => !(Number(r.current_list_price) > 0))
@@ -129,12 +132,14 @@ export async function getListedCountsBreakdown(db, userId) {
   for (const r of withoutId) {
     const price = Number(r.current_list_price || 0);
     const bits = ['no eBay listing ID/offer/SKU'];
+    if (r.bundle_parent_id) bits.push('bundle child');
     if (!(price > 0)) bits.push(`price $${price.toFixed(2)}`);
     dataWarnings.push({
       code: 'listed_without_ebay_id',
       item_id: r.id,
       sku: r.sku || null,
       title: r.item_name || null,
+      bundle_parent_id: r.bundle_parent_id || null,
       message: `${r.sku || r.id} (${r.item_name || 'Untitled'}): status ${r.status}${r.listing_status ? ` / ${r.listing_status}` : ''} (${bits.join(', ')})`
     });
   }
@@ -144,7 +149,7 @@ export async function getListedCountsBreakdown(db, userId) {
       item_id: r.id,
       sku: r.sku || null,
       title: r.item_name || null,
-      reason: 'Missing eBay listing ID'
+      reason: r.bundle_parent_id ? 'Bundle child missing eBay listing ID' : 'Missing eBay listing ID'
     }));
 
   return {

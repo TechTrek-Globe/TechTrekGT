@@ -17,6 +17,7 @@ import { extractItemDetailsFromPhotos } from '../functions/api/ai/generate-ebay-
 import { buildPushPreview } from '../functions/utils/syncPreview.js';
 import { onRequestPost as syncApplyPost } from '../functions/api/ebay/sync-apply.js';
 import { onRequestPut as updateItemPut } from '../functions/api/items/[id].js';
+import { getListedCountsBreakdown } from '../functions/api/ebay/reconcile-inventory.js';
 import { createToken } from '../functions/utils/auth.js';
 import { encryptToken } from '../functions/utils/tokenCrypto.js';
 
@@ -453,6 +454,109 @@ describe('AI-008 MUSE HOLD Remediation Regressions', () => {
       { team_or_band: 'Rock & Roll' }
     );
     assert.equal(ampCheck.ok, true);
+  });
+
+  it('Issue 15: PUT /api/items/:id dry_run treats case-only ink_color as no_changes while real color change diffs', async () => {
+    const item = {
+      id: 'item-12345678-1234-4123-8123-123456789088',
+      user_id: 'usr-1',
+      item_name: 'Signed Photo',
+      status: 'Available',
+      est_shipping_cost: 6.95,
+      quantity: 1,
+      prep_status: 'Ready',
+      item_type: 'autographed_photo_print',
+      addon_cost: 0,
+      attributes: JSON.stringify({ ink_color: 'Black' })
+    };
+    const cookie = await makeAuthCookie();
+
+    for (const payloadBody of [
+      { dry_run: true, ink_color: 'black' },
+      { dry_run: true, ink_color: 'BLACK' },
+      { dry_run: true, attributes: { ink_color: 'BLACK' } }
+    ]) {
+      const res = await updateItemPut({
+        request: new Request(`https://techtrekgt.com/outpost/api/items/${item.id}`, {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json', Cookie: cookie },
+          body: JSON.stringify(payloadBody)
+        }),
+        env: makeEnv(makeMockDb(item))
+      });
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.dry_run, true);
+      assert.equal(body.no_changes, true);
+      assert.equal(body.changed.includes('ink_color'), false);
+    }
+
+    const diffRes = await updateItemPut({
+      request: new Request(`https://techtrekgt.com/outpost/api/items/${item.id}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ dry_run: true, ink_color: 'Blue' })
+      }),
+      env: makeEnv(makeMockDb(item))
+    });
+    assert.equal(diffRes.status, 200);
+    const diffBody = await diffRes.json();
+    assert.equal(diffBody.dry_run, true);
+    assert.equal(diffBody.no_changes, false);
+    assert.equal(diffBody.changed.includes('ink_color'), true);
+  });
+
+  it('Issue 21: getListedCountsBreakdown includes Listed bundle child OP-261107-S3G9 without eBay ID', async () => {
+    const listedWithIds = Array.from({ length: 29 }, (_, idx) => ({
+      id: `item-listed-${idx + 1}`,
+      sku: `OP-TEST-${String(idx + 1).padStart(2, '0')}`,
+      item_name: `Listed Item ${idx + 1}`,
+      status: 'Listed',
+      listing_status: 'Active',
+      current_list_price: 50,
+      ebay_listing_id: `9990000000${String(idx + 1).padStart(2, '0')}`,
+      ebay_offer_id: `off-${idx + 1}`,
+      ebay_inventory_sku: `OP-TEST-${String(idx + 1).padStart(2, '0')}`,
+      bundle_parent_id: null
+    }));
+    const bundleChild = {
+      id: 'item-rosas-s3g9',
+      sku: 'OP-261107-S3G9',
+      item_name: 'Raul Rosas Jr. Signed Glove',
+      status: 'Listed',
+      listing_status: 'Active',
+      current_list_price: 0,
+      ebay_listing_id: null,
+      ebay_offer_id: null,
+      ebay_inventory_sku: null,
+      bundle_parent_id: 'item-listed-1'
+    };
+    const db = {
+      prepare() {
+        return {
+          bind() {
+            return {
+              async all() {
+                return { results: [...listedWithIds, bundleChild] };
+              }
+            };
+          }
+        };
+      }
+    };
+
+    const breakdown = await getListedCountsBreakdown(db, 'usr-1');
+    assert.equal(breakdown.listed_total, 30);
+    assert.equal(breakdown.listed_with_ebay_id, 29);
+    assert.equal(breakdown.listed_without_ebay_id, 1);
+    assert.equal(breakdown.push_sku_eligible, 29);
+    assert.equal(breakdown.excluded_items.length, 1);
+    assert.equal(breakdown.excluded_items[0].sku, 'OP-261107-S3G9');
+    assert.equal(breakdown.excluded_items[0].bundle_parent_id, 'item-listed-1');
+    assert.equal(breakdown.data_warnings.length, 1);
+    assert.match(breakdown.data_warnings[0].message, /OP-261107-S3G9/);
+    assert.equal(breakdown.push_sku_ineligible.length, 1);
+    assert.equal(breakdown.push_sku_ineligible[0].sku, 'OP-261107-S3G9');
   });
 
   it('Hygiene: zero em dashes or en dashes in this test file', () => {

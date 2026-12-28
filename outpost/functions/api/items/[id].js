@@ -28,7 +28,8 @@ import {
   SIGNED_MEDIUM_LOCKED_FIELDS,
   INK_LOCKED_FIELDS,
   isVagueDimensionValue,
-  enforceWriteTimeAspectSemantics
+  enforceWriteTimeAspectSemantics,
+  isInkChangeCaseOnly
 } from '../../../src/utils/aiGuardrails.js';
 import { isBrandRequiredByCategory } from '../../utils/ebayAspects.js';
 import { cleanBrandValue } from '../../../src/utils/ebayTemplate.js';
@@ -825,6 +826,12 @@ export async function onRequestPut(context) {
           nextAttrs[key] = val;
         }
       }
+    }
+
+    // AI-008 Issue 15: treat case-only ink_color changes as a no-op preserving stored casing
+    const existingInkColor = existingAttrsEarly.ink_color ?? item.ink_color ?? null;
+    if (isInkChangeCaseOnly(existingInkColor, nextAttrs.ink_color)) {
+      nextAttrs.ink_color = existingInkColor;
     }
 
     // Phase 2 attributes: apply sanitized values (empty input clears the key)

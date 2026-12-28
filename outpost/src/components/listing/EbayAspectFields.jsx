@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Loader2, ListChecks } from 'lucide-react';
-import { isMultiSelectAspect } from '../../utils/ebayAspectsForm';
+import { isMultiSelectAspect, detectAspectValueCorruption, splitMultiAspectValues } from '../../utils/ebayAspectsForm';
 
 /**
  * Structured eBay Item Specifics inputs driven by the Taxonomy aspects payload.
@@ -46,9 +46,14 @@ export function EbayAspectFields({
     const hasStrictChoices = isSelectionOnly && values.length > 0;
     const hasSuggestions = !isSelectionOnly && values.length > 0;
     const isMulti = isMultiSelectAspect(def);
+    const isPlayerAspect = /^(player|player\/athlete|athlete|signer)$/i.test(String(name || '').trim());
     const isMissing = def.required && missingRequired.includes(name);
     const inputId = `listing-aspect-${String(name).replace(/[^a-zA-Z0-9]+/g, '-').toLowerCase()}`;
     const datalistId = hasSuggestions ? `${inputId}-suggestions` : undefined;
+    const corruptHits = detectAspectValueCorruption(name, rawValue, { def });
+    const displayValue = Array.isArray(rawValue)
+      ? (isPlayerAspect ? rawValue.join(' | ') : rawValue.join(', '))
+      : String(rawValue == null ? '' : rawValue);
     return (
       <div key={name} className="space-y-1 min-w-0">
         <label htmlFor={inputId} className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block min-w-0 break-words">
@@ -82,10 +87,18 @@ export function EbayAspectFields({
               id={inputId}
               type="text"
               list={datalistId}
-              value={Array.isArray(rawValue) ? rawValue.join(', ') : String(rawValue == null ? '' : rawValue)}
-              onChange={e => onChangeAspect && onChangeAspect(name, e.target.value)}
-              placeholder={`Enter ${String(name).toLowerCase()}`}
-              className={`w-full max-w-full min-w-0 px-3 py-2 rounded-xl bg-slate-950 border text-xs font-semibold text-slate-200 focus:outline-none focus:border-amber-500 ${isMissing ? 'border-amber-500/50' : 'border-slate-800'}`}
+              value={displayValue}
+              onChange={e => {
+                if (!onChangeAspect) return;
+                const nextText = e.target.value;
+                if (isMulti || (isPlayerAspect && (nextText.includes('|') || nextText.includes(';')))) {
+                  onChangeAspect(name, splitMultiAspectValues(nextText, values));
+                } else {
+                  onChangeAspect(name, nextText);
+                }
+              }}
+              placeholder={isPlayerAspect ? 'Enter name (use | for multiple signers)' : `Enter ${String(name).toLowerCase()}`}
+              className={`w-full max-w-full min-w-0 px-3 py-2 rounded-xl bg-slate-950 border text-xs font-semibold text-slate-200 focus:outline-none focus:border-amber-500 ${corruptHits.length > 0 ? 'border-rose-500/70' : (isMissing ? 'border-amber-500/50' : 'border-slate-800')}`}
             />
             {hasSuggestions && (
               <datalist id={datalistId}>
@@ -95,6 +108,11 @@ export function EbayAspectFields({
               </datalist>
             )}
           </>
+        )}
+        {corruptHits.length > 0 && (
+          <div className="text-[10px] text-rose-300 font-semibold" data-testid={`aspect-corrupt-${inputId}`}>
+            {corruptHits.map(c => c.message).join(' ')}
+          </div>
         )}
       </div>
     );

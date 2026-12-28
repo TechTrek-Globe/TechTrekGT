@@ -74,7 +74,7 @@ function makeAcunaItem(attrOverrides = {}, itemOverrides = {}) {
     ebay_aspects: {
       Brand: ['Unbranded'],
       Type: ['Jersey'],
-      Sport: ['MLB'],
+      Sport: ['Baseball'],
       'Certification Number': ['AB71381'],
       MPN: ['OP-260727-ZD24'],
       'Player/Athlete': ['Ronald Acuna Jr.'],
@@ -109,7 +109,7 @@ function makeAcunaLiveInventory(aspectOverrides = null) {
     : {
         Brand: ['Unbranded'],
         Type: ['Jersey'],
-        Sport: ['MLB'],
+        Sport: ['Baseball'],
         'Certification Number': ['AB71381'],
         MPN: ['OP-260727-ZD24'],
         'Player/Athlete': ['Ronald Acuna Jr.'],
@@ -237,7 +237,7 @@ describe('OP-260727-ZD24 (Acuna) Brand placeholder contract regressions', () => 
       item,
       liveInventory: makeAcunaLiveInventory({
         Type: ['Jersey'],
-        Sport: ['MLB'],
+        Sport: ['Baseball'],
         'Certification Number': ['AB71381'],
         MPN: ['OP-260727-ZD24'],
         'Player/Athlete': ['Ronald Acuna Jr.'],

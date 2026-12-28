@@ -1,5 +1,6 @@
 import { normalizeAspectKeyAlias } from '../../functions/utils/syncSnapshot.js';
 import { cleanBrandValue } from './ebayTemplate.js';
+import { cleanGenreValue } from './aiGuardrails.js';
 
 /**
  * Pure helpers for the category-driven eBay Item Specifics (aspects) block in the
@@ -353,7 +354,17 @@ export function specsLinesToAspectValues(defs = [], specsText = '') {
     const val = line.slice(idx + 1).trim();
     if (!val) continue;
     if (isMultiSelectAspect(def)) {
-      values[def.name] = val.split(',').map(s => s.trim()).filter(Boolean);
+      const matchSingle = val.trim();
+      const allowedList = Array.isArray(def?.values) ? def.values : [];
+      const exactAllowed = allowedList.find(av => String(av || '').trim().toLowerCase() === matchSingle.toLowerCase());
+      if (exactAllowed) {
+        values[def.name] = [exactAllowed];
+      } else {
+        const delim = val.includes(';') ? ';' : (val.includes('|') ? '|' : (/,/.test(val) ? ',' : (/\s&\s/.test(val) ? ' & ' : null)));
+        values[def.name] = delim
+          ? val.split(delim).map(s => s.trim()).filter(Boolean)
+          : [matchSingle];
+      }
     } else {
       values[def.name] = val;
     }
@@ -394,12 +405,20 @@ export function mergeAspectPrefill(defs = [], options = {}) {
   const isTouched = typeof options.isTouched === 'function'
     ? options.isTouched
     : (name => Boolean(options.touched && typeof options.touched.has === 'function' && options.touched.has(name)));
+  const clearedSet = new Set();
+  if (options.clearedKeys && typeof options.clearedKeys[Symbol.iterator] === 'function') {
+    for (const ck of options.clearedKeys) {
+      const k = normalizeAspectKey(ck);
+      if (k) clearedSet.add(k);
+    }
+  }
   const fromSpecs = specsLinesToAspectValues(defs, options.specs || '');
   const itemState = options.itemState || {};
   const next = {};
   for (const def of (Array.isArray(defs) ? defs : [])) {
     const name = def?.name;
     if (!name) continue;
+    if (clearedSet.has(normalizeAspectKey(name))) continue;
     const current = existing[name];
     const hasExisting = Array.isArray(current)
       ? current.some(v => String(v || '').trim())
@@ -475,6 +494,8 @@ export function buildPushAspectsPatch(storedAspects = {}, formAspects = {}, touc
     let vals = normalizeVals(rawVal);
     if (name.toLowerCase() === 'brand') {
       vals = vals.filter(v => Boolean(cleanBrandValue(v)));
+    } else if (name.toLowerCase() === 'genre') {
+      vals = vals.filter(v => Boolean(cleanGenreValue(v)));
     }
     if (vals.length === 0) return;
     const alias = normalizeAspectKeyAlias(name) || name.toLowerCase();
@@ -520,6 +541,128 @@ export function buildPushAspectsPatch(storedAspects = {}, formAspects = {}, touc
   }
 
   return out;
+}
+
+const LEGIT_CAMEL_TOKENS = new Set([
+  'ebay', 'iphone', 'ipad', 'macbook', 'playstation', 'youtube', 'proline',
+  'devonta', 'laporta', 'mccaffrey', 'derozan', 'lebron', 'dimaggio', 'vandam',
+  'powershot', 'aerofit', 'mcdonald', 'mcmahon', 'macjones', 'derwin', 'mcbride',
+  'delacruz', 'vanfleet', 'o\'neal', 'mclaurin', 'maclaurin'
+]);
+
+/**
+ * AI-008 Issue 7: Detects combobox-corrupted aspect values (e.g. collapsed CamelCase
+ * spaces like MikeSingletary, MoisesBallesteros, TumblerHugger, or mangled hyphenated
+ * values like Black-Raven when canonical value is Black - Raven).
+ * Preserves legitimate multi-word and hyphenated values untouched.
+ */
+export function detectAspectValueCorruption(name = '', rawValue = '', { def = null, recordValue = '' } = {}) {
+  const aspectName = String(name || '').trim();
+  const values = (Array.isArray(rawValue) ? rawValue : [rawValue])
+    .map(v => String(v == null ? '' : v).trim())
+    .filter(Boolean);
+  const allowed = Array.isArray(def?.values) ? def.values.map(v => String(v || '').trim()).filter(Boolean) : [];
+  const allowedExactSet = new Set(allowed.map(v => v.toLowerCase()));
+  const allowedNoSpaceMap = new Map();
+  for (const av of allowed) {
+    const collapsed = av.replace(/\s+/g, '').toLowerCase();
+    if (collapsed && av.includes(' ')) allowedNoSpaceMap.set(collapsed, av);
+  }
+  const recStr = String(recordValue || '').trim();
+  const recCollapsed = recStr.replace(/\s+/g, '').toLowerCase();
+
+  const corrupt = [];
+  for (const val of values) {
+    if (allowedExactSet.has(val.toLowerCase())) continue;
+    const valLower = val.toLowerCase();
+    const valCollapsed = val.replace(/\s+/g, '').toLowerCase();
+
+    // 1. Check hyphen-spacing corruption when canonical/record has " - " (e.g. Black - Raven)
+    if (recStr && /\s-\s/.test(recStr) && val.replace(/\s*-\s*/g, '-').toLowerCase() === recStr.replace(/\s*-\s*/g, '-').toLowerCase() && val !== recStr) {
+      corrupt.push({
+        aspect: aspectName,
+        value: val,
+        reason: 'mangled_hyphen',
+        suggested_fix: recStr,
+        message: `Aspect "${aspectName}" value "${val}" altered hyphen spacing (expected "${recStr}").`
+      });
+      continue;
+    }
+
+    // 2. Exact match to a space-stripped canonical record or allowed value (e.g. MikeSingletary -> Mike Singletary)
+    if (recStr && recStr.includes(' ') && val !== recStr && valCollapsed === recCollapsed) {
+      corrupt.push({
+        aspect: aspectName,
+        value: val,
+        reason: 'collapsed_spaces',
+        suggested_fix: recStr,
+        message: `Aspect "${aspectName}" value "${val}" lost spaces (expected "${recStr}").`
+      });
+      continue;
+    }
+    if (allowedNoSpaceMap.has(valCollapsed)) {
+      const target = allowedNoSpaceMap.get(valCollapsed);
+      if (target !== val) {
+        corrupt.push({
+          aspect: aspectName,
+          value: val,
+          reason: 'collapsed_spaces',
+          suggested_fix: target,
+          message: `Aspect "${aspectName}" value "${val}" lost spaces (expected "${target}").`
+        });
+        continue;
+      }
+    }
+
+    // 3. Generic internal CamelCase word-join detection (MikeSingletary, MoisesBallesteros, TumblerHugger)
+    if (!val.includes(' ') && /[a-z]{2,}[A-Z][a-z]{2,}/.test(val) && !LEGIT_CAMEL_TOKENS.has(valLower)) {
+      const isPrefixMc = /^(Mc|Mac)[A-Z][a-z]+$/.test(val);
+      if (!isPrefixMc) {
+        const spaced = val.replace(/([a-z])([A-Z])/g, '$1 $2');
+        corrupt.push({
+          aspect: aspectName,
+          value: val,
+          reason: 'collapsed_camelcase',
+          suggested_fix: spaced,
+          message: `Aspect "${aspectName}" value "${val}" appears to have collapsed spaces (did you mean "${spaced}"?).`
+        });
+      }
+    }
+  }
+  return corrupt;
+}
+
+/**
+ * AI-008 Issue 7: Resolves the preferred canonical aspect name from loaded taxonomy defs
+ * so Bears helmets (or any category defining "Player" instead of "Player/Athlete") emit
+ * the exact taxonomy name without duplicate alias keys.
+ */
+export function resolveCanonicalAspectKey(field = '', defs = [], fallback = '') {
+  const entry = ASPECT_TO_ITEM_FIELD.find(e => e.field === field);
+  if (entry && Array.isArray(defs) && defs.length > 0) {
+    for (const alias of entry.aliases) {
+      const hit = defs.find(d => normalizeAspectKey(d?.name) === normalizeAspectKey(alias));
+      if (hit?.name) return hit.name;
+    }
+  }
+  return fallback || (entry ? entry.aliases[0] : field);
+}
+
+/**
+ * Splits multi-signer / multi-value text safely without breaking single allowed values
+ * or hyphenated/multi-word names.
+ */
+export function splitMultiAspectValues(rawValue = '', allowedValues = []) {
+  if (Array.isArray(rawValue)) {
+    return Array.from(new Set(rawValue.map(v => String(v == null ? '' : v).trim()).filter(Boolean)));
+  }
+  const text = String(rawValue == null ? '' : rawValue).trim();
+  if (!text) return [];
+  const allowedSet = new Set((Array.isArray(allowedValues) ? allowedValues : []).map(v => String(v || '').trim().toLowerCase()));
+  if (allowedSet.has(text.toLowerCase())) return [text];
+  const delim = text.includes(';') ? ';' : (text.includes('|') ? '|' : (/,/.test(text) ? ',' : (/\s&\s/.test(text) ? ' & ' : null)));
+  if (!delim) return [text];
+  return Array.from(new Set(text.split(delim).map(s => s.trim()).filter(Boolean)));
 }
 
 /**

@@ -3,7 +3,7 @@
  * No env, DB, or network access so the module is trivially unit testable.
  */
 import { cleanBrandValue } from '../../src/utils/ebayTemplate.js';
-import { resolveSemanticAspectTarget } from '../../src/utils/aiGuardrails.js';
+import { cleanGenreValue, resolveSemanticAspectTarget } from '../../src/utils/aiGuardrails.js';
 
 const MAX_ASPECT_NAME_LENGTH = 65;
 const MAX_ASPECT_VALUE_LENGTH = 65;
@@ -170,10 +170,16 @@ export function resolveOutpostComparableAspects(item = {}, attrs = {}) {
 
   const out = {};
   const coveredFields = new Set();
+  const clearedSet = new Set(
+    (Array.isArray(safeAttrs.ebay_aspects_cleared) ? safeAttrs.ebay_aspects_cleared : [])
+      .map(k => normalizeAspectKey(k))
+      .filter(Boolean)
+  );
   const effectiveBrand = resolveEffectiveItemBrand(item, safeAttrs);
   for (const [rawKey, rawVal] of Object.entries(explicit)) {
     const key = String(rawKey || '').trim();
     if (!key) continue;
+    if (clearedSet.has(normalizeAspectKey(key))) continue;
     const keyLower = key.toLowerCase();
     // AI-004 / SYNC-019: always omit placeholder Brand values from Outpost comparable aspects
     if (keyLower === 'brand') {
@@ -185,6 +191,16 @@ export function resolveOutpostComparableAspects(item = {}, attrs = {}) {
       if (!effectiveBrand && (safeAttrs.is_custom_jersey || safeAttrs.is_pickguard_guitar)) continue;
       out[key] = vals;
       coveredFields.add('brand');
+      continue;
+    }
+    // AI-008 Issue 9: never emit placeholder Genre values (Other, N/A, Unknown, etc.)
+    if (keyLower === 'genre') {
+      const vals = (Array.isArray(rawVal) ? rawVal : [rawVal])
+        .map(v => String(v == null ? '' : v).trim())
+        .filter(v => Boolean(cleanGenreValue(v)));
+      if (vals.length === 0) continue;
+      out[key] = vals;
+      coveredFields.add('sport_genre');
       continue;
     }
     out[key] = Array.isArray(rawVal) ? [...rawVal] : rawVal;
@@ -200,8 +216,10 @@ export function resolveOutpostComparableAspects(item = {}, attrs = {}) {
     if (entry.field === 'sport_genre' || entry.field === 'team_or_band') {
       const target = resolveSemanticAspectTarget(entry.field, item, safeAttrs);
       canonicalName = target.key;
+      if (canonicalName === 'Genre' && !cleanGenreValue(val)) continue;
     }
     if (!canonicalName) continue;
+    if (clearedSet.has(normalizeAspectKey(canonicalName))) continue;
     // Do not duplicate if canonical semantic key was already explicitly provided
     if (Object.keys(out).some(k => k.toLowerCase() === canonicalName.toLowerCase())) continue;
     out[canonicalName] = [val];
@@ -232,7 +250,7 @@ export function resolveAspectFieldForName(name) {
  * Accepts an object map ({ name: string | string[] }) or an array of { name, value }.
  * Drops empties, caps name and value lengths, caps values per name and total names.
  */
-export function normalizeExplicitAspects(raw) {
+export function normalizeExplicitAspects(raw, options = {}) {
   const out = {};
   if (!raw) return out;
   const entries = [];
@@ -249,15 +267,22 @@ export function normalizeExplicitAspects(raw) {
     return out;
   }
 
+  const stripPlaceholders = options?.stripPlaceholders !== false;
   for (const [rawName, rawValue] of entries) {
     const name = String(rawName == null ? '' : rawName).trim();
     if (!name || name.length > MAX_ASPECT_NAME_LENGTH) continue;
     if (Object.keys(out).length >= MAX_ASPECT_NAMES && !out[name]) continue;
-    const list = (Array.isArray(rawValue) ? rawValue : [rawValue])
+    const keyLower = name.toLowerCase();
+    let list = (Array.isArray(rawValue) ? rawValue : [rawValue])
       .map(v => String(v == null ? '' : v).trim())
       .filter(Boolean)
       .map(v => v.slice(0, MAX_ASPECT_VALUE_LENGTH))
       .slice(0, MAX_VALUES_PER_ASPECT);
+    if (stripPlaceholders && keyLower === 'brand' && !options?.brandRequired) {
+      list = list.filter(v => Boolean(cleanBrandValue(v)));
+    } else if (stripPlaceholders && keyLower === 'genre') {
+      list = list.filter(v => Boolean(cleanGenreValue(v)));
+    }
     if (list.length === 0) continue;
     if (!out[name]) out[name] = [];
     for (const value of list) {
@@ -268,6 +293,24 @@ export function normalizeExplicitAspects(raw) {
     }
   }
   return out;
+}
+
+/**
+ * AI-008 Issue 7: Resolves the preferred canonical aspect name from loaded taxonomy defs
+ * (e.g. Bears helmets defining "Player" instead of "Player/Athlete").
+ */
+export function resolveCanonicalAspectKey(field = '', defs = [], fallback = '') {
+  const entry = ASPECT_TO_ITEM_FIELD.find(e => e.field === field);
+  if (entry && Array.isArray(defs) && defs.length > 0) {
+    for (const def of defs) {
+      const name = typeof def === 'string' ? def : def?.name;
+      if (!name) continue;
+      if (entry.aliases.some(a => normalizeAspectKey(a) === normalizeAspectKey(name))) {
+        return name;
+      }
+    }
+  }
+  return fallback || CANONICAL_ASPECT_NAME_BY_FIELD[field] || field;
 }
 
 /**

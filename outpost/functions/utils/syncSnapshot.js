@@ -711,7 +711,9 @@ export function evaluateConditionDescriptionNonPersistence({
     return {
       isNonPersistent: true,
       reason: nonPersistentMeta.reason || 'verified_ebay_write_not_persisted',
-      source: nonPersistentMeta.source || 'snapshot'
+      source: nonPersistentMeta.source || 'snapshot',
+      non_persistence_reported_once: true,
+      requires_owner_decision: 'O5'
     };
   }
 
@@ -724,7 +726,9 @@ export function evaluateConditionDescriptionNonPersistence({
     return {
       isNonPersistent: true,
       reason: 'dismissed_until_outpost_change',
-      source: 'dismissed'
+      source: 'dismissed',
+      non_persistence_reported_once: true,
+      requires_owner_decision: 'O5'
     };
   }
 
@@ -735,7 +739,9 @@ export function evaluateConditionDescriptionNonPersistence({
       return {
         isNonPersistent: true,
         reason: 'verified_ebay_write_not_persisted',
-        source: 'sync_audit'
+        source: 'sync_audit',
+        non_persistence_reported_once: true,
+        requires_owner_decision: 'O5'
       };
     }
   }
@@ -745,7 +751,9 @@ export function evaluateConditionDescriptionNonPersistence({
     return {
       isNonPersistent: true,
       reason: condNorm ? 'unsupported_condition_enum' : 'missing_condition_enum',
-      source: 'condition_policy'
+      source: 'condition_policy',
+      non_persistence_reported_once: true,
+      requires_owner_decision: 'O5'
     };
   }
 

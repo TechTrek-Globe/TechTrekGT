@@ -1411,3 +1411,20 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`3037.00 KiB / gzip: 652.09 KiB`, `3` Worker modules).
 - **Non-regression**: Resolved items R1-R6 and owner ops O1-O5 untouched; `tests/description-push-drift-fix.test.js` updated only to assert `default_selected: false` + `DESCRIPTION_MATERIAL_DOWNGRADE` on its 10,340 -> 6,138 plain-text drop fixture.
 - **SyncDiffModal UI guard wiring (`src/components/sync/SyncDiffModal.jsx`)**: Added `ackDescriptionDowngrade` state (reset on open and stale diff refresh, declared above early return), `blockedByGuard` / `requiresDowngradeAck` / `applyBlocked` guards disabling Push when `blocked_by_guard` or unacknowledged `DESCRIPTION_MATERIAL_DOWNGRADE` applies to selected `description`, `sync-diff-blocked-guard` banner, `sync-diff-downgrade-ack` confirmation card with `sync-diff-downgrade-ack-checkbox`, and `applyFn` wrapper sending `acknowledge_description_downgrade: true` on confirmed push.
+
+## AI-008 Tranche 2 Implementation State [ACTION ID: AI-008-T2]
+
+- **Status**: Implemented Issues 7-13 per `docs/_plans/ai-008-tranche-2-high.md` (plan file left untouched per `.gitignore`). Zero D1 schema migrations (`43` tables), zero route changes (`150` routes), zero new npm dependencies, zero live eBay pushes executed.
+- **Not deployed yet**: Dry-run passed (`Total Upload: 3071.67 KiB / gzip: 660.36 KiB`); awaiting CI/review before deploy (active Worker remains `techtrek-outpost` `bbb03d4d-c35d-41e8-8849-df7da82516d2`).
+- **Local gates**:
+  - `npm run lint`: PASS (`281 files syntax-checked, 295 files em-dash scanned, 0 errors.`).
+  - `npm test` (from canonical `E:\TechTrekGT\outpost`): PASS (`1,467 / 1,467` passing across `292` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 26513.3334`, including `13/13` in `tests/ai-008-tranche-2-high.test.js`).
+  - `npm run build`: PASS (SSR `5.26s`, client `5.42s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3071.67 KiB / gzip: 660.36 KiB`, `3` Worker modules).
+- **Boundaries & test alignment**: Resolved items R1-R6 and owner ops O1-O5 untouched (**O5** decision metadata surfaced on non-persistent `condition_description` diffs without altering condition enums). Updated `tests/acuna-brand-placeholder-contract.test.js` fixture `Sport: ['MLB']` to `Sport: ['Baseball']` (3 occurrences) so the Brand placeholder test aligns with Issue 9's league-never-Sport enforcement (`MLB` is now in `CONTROLLED_LEAGUES`).
+- **Key fixes discovered during test verification**:
+  - `functions/api/ebay/revise-item.js`: Added `parseAttributesObject` import/call so `enforceWriteTimeAspectSemantics` receives parsed item attributes (preventing `ReferenceError: attrsParsed is not defined`).
+  - `functions/utils/syncPreview.js`: Gated `updateOffer` on `inventoryWriteOk` so failed Inventory writes (e.g. HTTP `429`) never proceed to mutate Offer while Inventory-OK / Offer-fail returns `status: 'partial'` (HTTP `207`) with `applied_fields`, `failed_fields`, and `retry_guidance`.
+  - `src/utils/aiGuardrails.js` & `functions/utils/itemTypeSchema.js`: Refined `isBat` detection so `"Baseball Bat"` is recognized as a bat rather than excluded by `"baseball"`, keeping `Barrel` strictly bat-only.
+  - `src/utils/itemFormMapper.js`: Included `media_format` in Issue 8 prop/container checks and cleared `extracted.media_format = ''` on violation instead of writing partial fragment `"+ CD"`.
+  - `src/utils/ebayAspectsForm.js`: Ordered `mangled_hyphen` check ahead of `collapsed_spaces` for exact diagnostics on `Black-Raven` vs `Black - Raven`.

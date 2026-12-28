@@ -57,6 +57,7 @@ export function SyncDiffModal({
   const [staleNotice, setStaleNotice] = useState('');
   const [dismissNotice, setDismissNotice] = useState('');
   const [ackDescriptionDowngrade, setAckDescriptionDowngrade] = useState(false);
+  const [partialResult, setPartialResult] = useState(null);
   const [selectedFields, setSelectedFields] = useState(() => {
     if (!initialPreview) return [];
     const validNames = new Set((initialPreview.changed_fields || []).map(f => f.field));
@@ -333,10 +334,27 @@ export function SyncDiffModal({
       });
 
       if (outcome.status === 'applied') {
-        onApplied?.(outcome.response);
+        const res = outcome.response || {};
+        if (res.partial || res.status === 'partial' || (Array.isArray(res.failed_fields) && res.failed_fields.length > 0)) {
+          setPartialResult(res);
+          onApplied?.(res);
+          return;
+        }
+        setPartialResult(null);
+        onApplied?.(res);
         onClose?.();
       }
     } catch (e) {
+      if (Array.isArray(e?.failed_fields) || Array.isArray(e?.retry_guidance)) {
+        setPartialResult({
+          status: 'failed',
+          applied_fields: e.applied_fields || [],
+          failed_fields: e.failed_fields || [],
+          unpersisted_fields: e.unpersisted_fields || [],
+          retry_guidance: e.retry_guidance || [],
+          message: e?.message || 'Push failed.'
+        });
+      }
       setError(e?.message || 'Operation failed.');
     } finally {
       setApplying(false);
@@ -439,6 +457,55 @@ export function SyncDiffModal({
                   {(preview.duplicate_conflicts || []).map((c, idx) => (
                     <p key={idx} className="text-[11px]">{c.message}</p>
                   ))}
+                </div>
+              )}
+
+              {/* Per-field partial apply / read-back summary (AI-008 Issue 12) */}
+              {partialResult && (
+                <div
+                  className="p-3 rounded-xl bg-amber-500/15 border border-amber-500/45 text-amber-100 space-y-2"
+                  data-testid="sync-diff-partial-result"
+                >
+                  <div className="font-bold flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-300" />
+                    <span>{partialResult.status === 'partial' ? 'Partial Push Applied' : 'Push Failed Per-Field Report'}</span>
+                  </div>
+                  {(partialResult.applied_fields || []).length > 0 && (
+                    <div className="text-[11px] text-emerald-200">
+                      Applied: {partialResult.applied_fields.join(', ')}
+                    </div>
+                  )}
+                  {(partialResult.unpersisted_fields || []).length > 0 && (
+                    <div className="text-[11px] text-amber-200">
+                      Unpersisted (read-back mismatch): {partialResult.unpersisted_fields.map(u => u.field).join(', ')}
+                    </div>
+                  )}
+                  {(partialResult.failed_fields || []).length > 0 && (
+                    <div className="text-[11px] text-rose-200">
+                      Failed: {partialResult.failed_fields.map(f => `${f.field} (${f.phase})`).join(', ')}
+                    </div>
+                  )}
+                  {(partialResult.retry_guidance || []).length > 0 && (
+                    <ul className="list-disc pl-4 space-y-0.5 text-[11px] text-amber-100">
+                      {partialResult.retry_guidance.map((g, idx) => (
+                        <li key={idx}>{g.message}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {(partialResult.failed_fields || []).some(f => f.retryable) && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const retryOnly = (partialResult.failed_fields || []).filter(f => f.retryable).map(f => f.field);
+                        setSelectedFields(retryOnly);
+                        setPartialResult(null);
+                        setError('');
+                      }}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+                    >
+                      Retry Failed Fields
+                    </button>
+                  )}
                 </div>
               )}
 

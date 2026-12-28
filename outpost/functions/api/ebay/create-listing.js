@@ -3,6 +3,8 @@ import { getEbayUserToken, createEbayListing } from './tokenHelper.js';
 import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
 import { generateUniqueSku } from '../utils/sku.js';
 import { generateAiListingDetails } from '../ai/generate-ebay-details.js';
+import { enforceWriteTimeAspectSemantics } from '../../../src/utils/aiGuardrails.js';
+import { isBrandRequiredByCategory } from '../../utils/ebayAspects.js';
 import { generateEbayListingHtml, sanitizeEbayDescription, cleanBrandValue } from '../../../src/utils/ebayTemplate.js';
 import { generateEbayCopy } from '../../../src/utils/listingCopyGenerator.js';
 import { resolveDefaultItemCondition, resolveDefaultConditionNotes } from '../../../src/utils/itemCategories.js';
@@ -502,9 +504,9 @@ export async function onRequestPost(context) {
 
     // 9a. Required category aspects gate: fail closed before any eBay call so the 1-Click
     // publish path cannot bypass required Item Specifics captured by the listing modal.
+    const guardAspectsAll = mergeAspectsWithDerived(specAspectMap, effectiveAspects);
     if (requiredAspectNames.length > 0) {
-      const guardAspects = mergeAspectsWithDerived(specAspectMap, effectiveAspects);
-      const missingAspects = findMissingRequiredAspects(requiredAspectNames, guardAspects);
+      const missingAspects = findMissingRequiredAspects(requiredAspectNames, guardAspectsAll);
       if (missingAspects.length > 0) {
         return err(
           `Missing required eBay item specifics: ${missingAspects.join(', ')}. Fill them in in the Multi-Channel Listing Creator before publishing.`,
@@ -513,6 +515,25 @@ export async function onRequestPost(context) {
         );
       }
     }
+    // AI-008 Issue 9: block semantic Sport/Team/League pollution before calling eBay
+    const publishSemCheck = enforceWriteTimeAspectSemantics({
+      item,
+      attrs,
+      aspects: guardAspectsAll,
+      brandRequired: isBrandRequiredByCategory(item, attrs)
+    });
+    if (!publishSemCheck.ok) {
+      return err(
+        `Cannot publish with polluted item specifics: ${publishSemCheck.blockingErrors.map(e => e.message).join(' ')}`,
+        409,
+        {
+          code: 'SEMANTIC_ASPECT_POLLUTION',
+          blocking_errors: publishSemCheck.blockingErrors,
+          suggested_aspects: publishSemCheck.suggestedAspects
+        }
+      );
+    }
+    listingPayload.aspects = publishSemCheck.cleanedAspects;
 
     const operationId = createOperationId('pub');
     // Audit INTENT before calling eBay Publish API

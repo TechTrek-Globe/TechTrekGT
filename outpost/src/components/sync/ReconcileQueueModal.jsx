@@ -47,6 +47,7 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied, initialRunI
   const [listedCounts, setListedCounts] = useState(null);
   const [staleInfo, setStaleInfo] = useState({ stale: false, lastAppliedAt: null, ageSeconds: null });
   const [groups, setGroups] = useState(EMPTY_GROUPS);
+  const [pushBreakdown, setPushBreakdown] = useState(null);
   const [loading, setLoading] = useState(false);
   const [running, setRunning] = useState(false);
   const [applyingBatch, setApplyingBatch] = useState(false);
@@ -76,6 +77,7 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied, initialRunI
         ageSeconds: res.run_age_seconds ?? null
       });
       setGroups({ ...EMPTY_GROUPS(), ...(res.groups || {}) });
+      setPushBreakdown(res.push_available_breakdown || null);
     } catch (e) {
       setError(e?.message || 'Failed to load reconcile run.');
     } finally {
@@ -127,6 +129,7 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied, initialRunI
       if (res.listed_counts) setListedCounts(res.listed_counts);
       setStaleInfo({ stale: false, lastAppliedAt: null, ageSeconds: 0 });
       setGroups({ ...EMPTY_GROUPS(), ...(res.groups || {}) });
+      setPushBreakdown(res.push_available_breakdown || null);
       setResultsBanner(res.message);
       if (scrollBodyRef.current) scrollBodyRef.current.scrollTop = 0;
     } catch (e) {
@@ -402,9 +405,29 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied, initialRunI
               if (items.length === 0) return null;
               return (
                 <div key={meta.key} className="space-y-1.5">
-                  <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${meta.color}`}>
-                    <span>{meta.label}</span>
-                    <span>({items.length})</span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold border ${meta.color}`}>
+                      <span>{meta.label}</span>
+                      <span>({items.length})</span>
+                    </div>
+                    {meta.key === 'push_available' && pushBreakdown && (
+                      <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold" data-testid="reconcile-push-breakdown">
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-200 border border-emerald-500/35">
+                          Safe additions: {pushBreakdown.safe_additions}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-200 border border-sky-500/35">
+                          Placeholder removals: {pushBreakdown.placeholder_removals}
+                        </span>
+                        <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-200 border border-amber-500/35">
+                          Warnings (blocked): {pushBreakdown.warnings}
+                        </span>
+                        {pushBreakdown.known_non_persistence_only > 0 && (
+                          <span className="px-2 py-0.5 rounded-full bg-slate-700/60 text-slate-200 border border-slate-500/40">
+                            Known non-persistence only: {pushBreakdown.known_non_persistence_only}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
                   <div className="space-y-1.5">
                     {items.map(row => {
@@ -441,6 +464,24 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied, initialRunI
                                 aria-label={`Select ${row.title_snapshot || row.item_id}`}
                               />
                             )}
+                            {meta.key === 'push_available' && row.apply_status !== 'applied' && (() => {
+                              const blockedForBulk = clsWarnings.length > 0;
+                              return (
+                                <input
+                                  type="checkbox"
+                                  disabled={blockedForBulk}
+                                  checked={false}
+                                  onChange={() => {}}
+                                  title={blockedForBulk
+                                    ? 'Blocked from bulk push: review warnings / polluted aspects individually'
+                                    : 'Use Push Diff to preview and apply changes'}
+                                  className="mt-0.5 rounded border-slate-500 bg-slate-900 text-purple-500 disabled:opacity-40 disabled:cursor-not-allowed"
+                                  aria-label={blockedForBulk
+                                    ? `Bulk push blocked for ${row.title_snapshot || row.item_id}`
+                                    : `Push candidate ${row.title_snapshot || row.item_id}`}
+                                />
+                              );
+                            })()}
                             <div className="min-w-0 space-y-1">
                               <div className="font-semibold text-white break-words">{row.title_snapshot || row.item_id}</div>
                               <div className="text-[11px] font-mono text-slate-300 break-all">

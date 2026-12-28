@@ -25,7 +25,8 @@ import {
 import {
   cleanDimensionValue,
   deriveSignatureLocationFromItemType,
-  formatChildCertsForIncluded
+  formatChildCertsForIncluded,
+  validateSignatureLocationForCategory
 } from '../../src/utils/aiGuardrails.js';
 
 function cleanStr(val, maxLen = 400) {
@@ -210,27 +211,36 @@ export function snapInkColor(raw) {
   return s;
 }
 
-export function snapSignatureLocation(raw) {
+export function snapSignatureLocation(raw, context = {}) {
   const s = cleanStr(raw, 60);
   if (!s) return '';
+  let resolved = '';
   const exact = snapExact(s, SIGNATURE_LOCATIONS);
-  if (exact) return exact;
-  const lower = s.toLowerCase();
-  if (/sweet\s*spot/.test(lower)) return 'Sweet Spot';
-  if (/side\s*panel|\bside\b/.test(lower)) return 'Side Panel';
-  if (/front\s*panel|\bfront\b|\bvisor\b|\bbill\b|\bbrim\b/.test(lower)) return 'Front Panel';
-  if (/crown|\btop\b/.test(lower)) return 'Crown';
-  if (/barrel/.test(lower)) return 'Barrel';
-  if (/back\s*number|jersey\s*number|\bnumber\b/.test(lower)) return 'Number';
-  if (/pick\s*guard/.test(lower)) return 'Pickguard';
-  if (/guitar\s*body|\bbody\b/.test(lower)) return 'Guitar Body';
-  if (/head\s*stock/.test(lower)) return 'Headstock';
-  if (/cd\s*insert|\binsert\b/.test(lower)) return 'CD Insert';
-  if (/booklet/.test(lower)) return 'Front Booklet';
-  if (/album\s*cover|jacket|sleeve|\bcover\b/.test(lower)) return 'Album Cover';
-  if (/on[- ]?card/.test(lower)) return 'On-Card';
-  if (/sticker/.test(lower)) return 'Sticker Auto';
-  return s;
+  if (exact) {
+    resolved = exact;
+  } else {
+    const lower = s.toLowerCase();
+    if (/sweet\s*spot/.test(lower)) resolved = 'Sweet Spot';
+    else if (/side\s*panel|\bside\b/.test(lower)) resolved = 'Side Panel';
+    else if (/front\s*panel|\bfront\b|\bvisor\b|\bbill\b|\bbrim\b/.test(lower)) resolved = 'Front Panel';
+    else if (/crown|\btop\b/.test(lower)) resolved = 'Crown';
+    else if (/barrel/.test(lower)) resolved = 'Barrel';
+    else if (/back\s*number|jersey\s*number|\bnumber\b/.test(lower)) resolved = 'Number';
+    else if (/pick\s*guard/.test(lower)) resolved = 'Pickguard';
+    else if (/guitar\s*body|\bbody\b/.test(lower)) resolved = 'Guitar Body';
+    else if (/head\s*stock/.test(lower)) resolved = 'Headstock';
+    else if (/cd\s*insert|\binsert\b/.test(lower)) resolved = 'CD Insert';
+    else if (/booklet/.test(lower)) resolved = 'Front Booklet';
+    else if (/album\s*cover|jacket|sleeve|\bcover\b/.test(lower)) resolved = 'Album Cover';
+    else if (/on[- ]?card/.test(lower)) resolved = 'On-Card';
+    else if (/sticker/.test(lower)) resolved = 'Sticker Auto';
+    else resolved = s;
+  }
+  if (context && (context.itemType || context.category || context.itemSubtype)) {
+    const check = validateSignatureLocationForCategory(resolved, context);
+    if (!check.ok) return '';
+  }
+  return resolved;
 }
 
 export function snapItemColor(raw) {
@@ -390,15 +400,21 @@ export function normalizeExtractedItemPayload(raw = {}, options = {}) {
     title,
     media_format: mediaFormat
   };
+  const sigCategoryCtx = {
+    itemType: resolvedType,
+    category: finalCategory,
+    itemSubtype: cleanStr(src.item_subtype || '', 80)
+  };
   const signatureLocation = deriveSignatureLocationFromItemType(
     snapSignatureLocation(
       src.signature_location || src.sig_location || src.autograph_location ||
-      pickSpec('Signature Location', 'Autograph Location', 'Signed Location', 'Signed Surface')
+      pickSpec('Signature Location', 'Autograph Location', 'Signed Location', 'Signed Surface'),
+      sigCategoryCtx
     ),
     sigContext
   );
   const signedSurface = deriveSignatureLocationFromItemType(
-    snapSignatureLocation(src.signed_surface || pickSpec('Signed Surface', 'Signature Location') || '') || signatureLocation,
+    snapSignatureLocation(src.signed_surface || pickSpec('Signed Surface', 'Signature Location') || '', sigCategoryCtx) || signatureLocation,
     sigContext
   );
   const jerseyStyle = snapJerseyStyle(src.jersey_style || pickSpec('Jersey Style') || '');

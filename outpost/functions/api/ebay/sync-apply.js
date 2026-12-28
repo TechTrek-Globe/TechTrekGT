@@ -27,8 +27,11 @@ import {
 import { canonicalizeJson } from '../../utils/syncModel.js';
 import {
   detectPlaceholderInCopyWhenCertExists,
-  evaluateDescriptionDowngrade
+  evaluateDescriptionDowngrade,
+  enforceWriteTimeAspectSemantics
 } from '../../../src/utils/aiGuardrails.js';
+import { detectAspectValueCorruption } from '../../../src/utils/ebayAspectsForm.js';
+import { isBrandRequiredByCategory } from '../../utils/ebayAspects.js';
 import { supersedeReconcileItemAfterApply } from './reconcile-inventory.js';
 import {
   parseAttributesObject,
@@ -535,6 +538,67 @@ export async function onRequestPost(context) {
       }
     }
 
+    // AI-008 Issues 7, 9, 13: server-side corrupt aspect, semantic pollution, and bulk push warning guards
+    const isBulkPush = body.bulk === true || String(idempotencyKey || '').startsWith('rec_bulk_');
+    if (selectedFields.includes('aspects')) {
+      const outboundAspects = (effectivePatch?.aspects && typeof effectivePatch.aspects === 'object' && !Array.isArray(effectivePatch.aspects))
+        ? effectivePatch.aspects
+        : (outpostState.aspects || {});
+      const corruptHits = [];
+      for (const [aName, aVal] of Object.entries(outboundAspects)) {
+        const kLow = String(aName || '').trim().toLowerCase();
+        const recVal = (kLow === 'player' || kLow === 'player/athlete' || kLow === 'athlete' || kLow === 'signer')
+          ? String(item?.athlete_person || attrsParsed.value?.athlete_person || '')
+          : ((kLow === 'color' || kLow === 'colour') ? String(attrsParsed.value?.color || item?.color || '') : '');
+        const hits = detectAspectValueCorruption(aName, aVal, { recordValue: recVal });
+        if (hits.length > 0) corruptHits.push(...hits);
+      }
+      if (corruptHits.length > 0 && (isBulkPush || body.acknowledge_corrupt_aspects !== true)) {
+        return ok({
+          success: false,
+          code: isBulkPush ? 'BULK_PUSH_BLOCKED_BY_WARNING' : 'ASPECT_VALUE_CORRUPT',
+          corrupt_aspects: corruptHits,
+          error: `Corrupt aspect value(s) blocked from push: ${corruptHits.map(c => `${c.aspect}="${c.value}" -> "${c.suggested_fix}"`).join('; ')}.`
+        }, 409);
+      }
+      const semCheck = enforceWriteTimeAspectSemantics({
+        item,
+        attrs: attrsParsed.value,
+        aspects: outboundAspects,
+        brandRequired: isBrandRequiredByCategory(item, attrsParsed.value)
+      });
+      if (!semCheck.ok) {
+        return ok({
+          success: false,
+          code: isBulkPush ? 'BULK_PUSH_BLOCKED_BY_WARNING' : 'SEMANTIC_ASPECT_POLLUTION',
+          blocking_errors: semCheck.blockingErrors,
+          suggested_aspects: semCheck.suggestedAspects,
+          error: `Polluted aspects blocked from push: ${semCheck.blockingErrors.map(e => e.message).join(' ')}`
+        }, 409);
+      }
+    }
+    if (isBulkPush) {
+      const bulkPreview = await buildPushPreview({
+        env,
+        userId: payload.userId,
+        actor,
+        item,
+        liveInventory: liveState.liveInventory,
+        liveOffer: liveState.liveOffer,
+        patch: effectivePatch,
+        selectedFields
+      });
+      const bulkWarnings = Array.isArray(bulkPreview?.classification?.warnings) ? bulkPreview.classification.warnings : [];
+      if (bulkWarnings.length > 0 || bulkPreview?.blocked_by_guard) {
+        return ok({
+          success: false,
+          code: 'BULK_PUSH_BLOCKED_BY_WARNING',
+          warnings: bulkWarnings,
+          error: 'Item has warning(s) requiring individual review and cannot be included in bulk push.'
+        }, 409);
+      }
+    }
+
     const pushResult = await executePushWrite({
       env,
       userId: payload.userId,
@@ -562,33 +626,56 @@ export async function onRequestPost(context) {
     if (!pushResult.ok) {
       return ok({
         success: false,
+        status: pushResult.status || 'failed',
         operation_id: pushResult.operation_id || null,
         code: pushResult.code,
         error: pushResult.error,
         ebay_http_status: pushResult.ebay_http_status || null,
-        ebay_errors: pushResult.ebay_errors || []
+        ebay_errors: pushResult.ebay_errors || [],
+        applied_fields: pushResult.applied_fields || [],
+        failed_fields: pushResult.failed_fields || [],
+        unpersisted_fields: pushResult.unpersisted_fields || [],
+        per_field_status: pushResult.per_field_status || {},
+        retry_guidance: pushResult.retry_guidance || []
       }, pushResult.httpStatus || 502);
     }
 
+    const finalPushStatus = pushResult.no_changes
+      ? 'no_changes'
+      : (pushResult.status === 'partial' || (pushResult.failed_fields || []).length > 0 || (pushResult.unpersisted_fields || []).length > 0
+        ? 'partial'
+        : 'applied');
+
     await supersedeReconcileItemAfterApply(env.DB, payload.userId, {
       itemId: item.id,
-      appliedFields: pushResult.no_changes ? selectedFields : pushResult.changed,
-      applyStatus: pushResult.no_changes ? 'no_changes' : 'applied',
+      appliedFields: pushResult.no_changes
+        ? selectedFields
+        : (Array.isArray(pushResult.applied_fields) && pushResult.applied_fields.length > 0 ? pushResult.applied_fields : pushResult.changed),
+      applyStatus: finalPushStatus,
       operationId: pushResult.operation_id
     }).catch(() => {});
 
     return ok({
       success: true,
+      status: finalPushStatus,
+      partial: finalPushStatus === 'partial',
       operation_id: pushResult.operation_id,
       no_changes: pushResult.no_changes,
       changed: pushResult.changed,
       changes: pushResult.changes,
+      applied_fields: pushResult.applied_fields || [],
+      failed_fields: pushResult.failed_fields || [],
+      unpersisted_fields: pushResult.unpersisted_fields || [],
+      per_field_status: pushResult.per_field_status || {},
+      retry_guidance: pushResult.retry_guidance || [],
       d1_updated: pushResult.d1_updated,
       warnings: pushResult.warnings,
       ebay_listing_id: ebayState.ebay_listing_id || item.ebay_listing_id,
       message: pushResult.no_changes
         ? 'No changes required: live eBay listing already matches.'
-        : `Push to eBay: Updated ${pushResult.changed.join(', ')} on listing ${ebayState.ebay_listing_id || item.ebay_listing_id}.`
-    });
+        : (finalPushStatus === 'partial'
+          ? `Partial Push to eBay on listing ${ebayState.ebay_listing_id || item.ebay_listing_id}: applied [${(pushResult.applied_fields || []).join(', ')}], failed/unpersisted [${[...(pushResult.failed_fields || []).map(f => f.field), ...(pushResult.unpersisted_fields || []).map(u => u.field)].join(', ')}].`
+          : `Push to eBay: Updated ${pushResult.changed.join(', ')} on listing ${ebayState.ebay_listing_id || item.ebay_listing_id}.`)
+    }, finalPushStatus === 'partial' ? 207 : 200);
   });
 }

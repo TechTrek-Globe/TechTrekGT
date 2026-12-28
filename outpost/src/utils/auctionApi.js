@@ -57,6 +57,10 @@ function attachApiError(error, data, status) {
   if (data && typeof data === 'object') {
     if (data.code) error.code = data.code;
     if (data.mismatch_component) error.mismatch_component = data.mismatch_component;
+    if (Array.isArray(data.applied_fields)) error.applied_fields = data.applied_fields;
+    if (Array.isArray(data.failed_fields)) error.failed_fields = data.failed_fields;
+    if (Array.isArray(data.unpersisted_fields)) error.unpersisted_fields = data.unpersisted_fields;
+    if (Array.isArray(data.retry_guidance)) error.retry_guidance = data.retry_guidance;
     if (data.details) error.details = data.details;
     if (data.operation_id) error.operation_id = data.operation_id;
     if (data.preview_token) error.preview_token = data.preview_token;

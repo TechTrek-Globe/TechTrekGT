@@ -54,6 +54,7 @@ import {
 } from '../api/ebay/tokenHelper.js';
 import { sanitizeEbayDescription, cleanBrandValue } from '../../src/utils/ebayTemplate.js';
 import { EBAY_FIELD_LIMITS } from '../../src/utils/ebayFieldLimits.js';
+import { detectAspectValueCorruption } from '../../src/utils/ebayAspectsForm.js';
 import {
   resolveOutpostComparableAspects,
   resolveEffectiveItemBrand,
@@ -1520,13 +1521,15 @@ export async function buildPushPreview({
         reason: condDescNonPersistent.reason,
         source: condDescNonPersistent.source,
         ebay_condition: liveCondUpper || null,
+        non_persistence_reported_once: true,
+        requires_owner_decision: 'O5',
         message: condDescNonPersistent.reason === 'missing_condition_enum'
-          ? 'Known non-persistence: category/item has no eBay condition enum, so condition_description is not persisted by eBay.'
+          ? 'Known non-persistence: category/item has no eBay condition enum, so condition_description is not persisted by eBay (O5 decision pending).'
           : (condDescNonPersistent.reason === 'unsupported_condition_enum'
-            ? `Known non-persistence: eBay condition ${liveCondUpper} does not persist condition_description.`
+            ? `Known non-persistence: eBay condition ${liveCondUpper} does not persist condition_description (O5 decision pending).`
             : (condDescNonPersistent.reason === 'dismissed_until_outpost_change'
-              ? 'Known non-persistence: condition_description dismissed until the Outpost value changes.'
-              : 'Known non-persistence: prior write verified EBAY_WRITE_NOT_PERSISTED for this condition_description value.'))
+              ? 'Known non-persistence: condition_description dismissed until the Outpost value changes (O5 decision pending).'
+              : 'Known non-persistence: prior write verified EBAY_WRITE_NOT_PERSISTED for this condition_description value (O5 decision pending).'))
       });
       if (isImplicitCompare && patch.condition_description === undefined) {
         conditionDescriptionChanged = false;
@@ -1634,7 +1637,9 @@ export async function buildPushPreview({
         max_length: CONDITION_DESCRIPTION_MAX_CHARS,
         known_non_persistence: condDescNonPersistent.isNonPersistent,
         non_persistence_reason: condDescNonPersistent.reason,
-        non_persistence_source: condDescNonPersistent.source
+        non_persistence_source: condDescNonPersistent.source,
+        non_persistence_reported_once: condDescNonPersistent.isNonPersistent,
+        requires_owner_decision: condDescNonPersistent.isNonPersistent ? 'O5' : null
       }
     });
     if ((isImplicitCompare || condDescNonPersistent.isNonPersistent) && !conditionDescriptionChanged) {
@@ -1643,8 +1648,33 @@ export async function buildPushPreview({
     fields.push(condDescField);
   }
 
+  // AI-008 Issue 7: Detect combobox-corrupted aspect values (e.g. MikeSingletary, MoisesBallesteros, TumblerHugger)
+  const corruptAspects = [];
+  for (const [aName, aVal] of Object.entries(mergedAspects || {})) {
+    const kLow = String(aName || '').trim().toLowerCase();
+    const recVal = (kLow === 'player' || kLow === 'player/athlete' || kLow === 'athlete' || kLow === 'signer')
+      ? String(item?.athlete_person || attrsParsed.value?.athlete_person || '')
+      : ((kLow === 'color' || kLow === 'colour')
+        ? String(attrsParsed.value?.color || item?.color || '')
+        : ((kLow === 'team' || kLow === 'band' || kLow === 'franchise')
+          ? String(attrsParsed.value?.team_or_band || item?.team_or_band || '')
+          : ''));
+    const hits = detectAspectValueCorruption(aName, aVal, { recordValue: recVal });
+    if (hits.length > 0) corruptAspects.push(...hits);
+  }
+  if (corruptAspects.length > 0) {
+    warnings.push({
+      code: 'ASPECT_VALUE_CORRUPT',
+      severity: 'warning',
+      field: 'aspects',
+      corrupt_aspects: corruptAspects,
+      message: `Corrupt aspect value(s) detected: ${corruptAspects.map(c => `${c.aspect}="${c.value}" -> "${c.suggested_fix}"`).join('; ')}. Repair before pushing aspects.`
+    });
+  }
+
   // Aspects
   const hasBlockingAspectWarning = aspectSemanticCheck.hasWarnings ||
+    corruptAspects.length > 0 ||
     warnings.some(w => w.code === 'BRAND_REQUIRED_BY_CATEGORY') ||
     Boolean(blankOverwriteWarningsByField.aspects);
   if (blankOverwriteWarningsByField.aspects) {
@@ -1663,6 +1693,7 @@ export async function buildPushPreview({
       ...aspectsDiff,
       placeholder_brand_removals: placeholderBrandRemovals,
       semantic_removals: semRemovalRes.semantic_removals,
+      corrupt_aspects: corruptAspects,
       semantic_warnings: aspectSemanticCheck.warnings.filter(w => w.severity === 'warning')
     }
   });
@@ -2231,16 +2262,98 @@ export async function executePushWrite({
     for (const key of OFFER_READ_ONLY_FIELDS) delete offerPayload[key];
   }
 
-  // 3. Execute external eBay writes
-  try {
-    if (needInventoryWrite) {
+  // 3. Execute external eBay writes in SEPARATE Inventory and Offer phases (AI-008 Issue 12)
+  let inventoryWriteOk = !needInventoryWrite;
+  let inventoryWriteErr = null;
+  let offerWriteOk = !offerPayload;
+  let offerWriteErr = null;
+
+  if (needInventoryWrite) {
+    try {
       await createOrReplaceInventoryItem(env, accessToken, ebayInventorySku, inventoryPayload);
+      inventoryWriteOk = true;
+    } catch (e) {
+      inventoryWriteOk = false;
+      inventoryWriteErr = e;
     }
-    if (offerPayload) {
+  }
+  if (offerPayload && inventoryWriteOk) {
+    try {
       await updateOffer(env, accessToken, ebayOfferId, offerPayload);
+      offerWriteOk = true;
+    } catch (e) {
+      offerWriteOk = false;
+      offerWriteErr = e;
     }
-  } catch (e) {
-    const ebayError = extractEbayError(e);
+  }
+
+  const invFieldsRequested = [];
+  if (titleChanged) invFieldsRequested.push('title');
+  if (conditionDescriptionChanged) invFieldsRequested.push('condition_description');
+  if (aspectsChanged) invFieldsRequested.push('aspects');
+  if (photosChanged) invFieldsRequested.push('image_urls');
+  if (qtyChanged) invFieldsRequested.push('quantity');
+  if (descriptionChanged && !inventoryDescriptionSkipped) invFieldsRequested.push('description');
+  const offerFieldsRequested = [];
+  if (descriptionChanged) offerFieldsRequested.push('description');
+  if (priceChanged) offerFieldsRequested.push('current_list_price');
+  if (qtyChanged) offerFieldsRequested.push('quantity');
+
+  const isRetryableStatus = (errObj) => {
+    const sc = Number(errObj?.statusCode || 0);
+    return Boolean(errObj?.isTimeout || sc === 429 || sc === 500 || sc === 502 || sc === 503 || sc === 504);
+  };
+
+  const failedFields = [];
+  const retryGuidance = [];
+  if (inventoryWriteErr) {
+    const sc = Number(inventoryWriteErr?.statusCode || 0) || null;
+    const retryable = isRetryableStatus(inventoryWriteErr);
+    for (const f of invFieldsRequested) {
+      failedFields.push({
+        field: f,
+        phase: 'inventory',
+        code: 'EBAY_API_ERROR',
+        http_status: sc,
+        error: String(inventoryWriteErr?.message || 'Inventory update failed'),
+        retryable
+      });
+      retryGuidance.push({
+        field: f,
+        action: sc === 429 ? 'wait_and_retry' : (retryable ? 'retry_inventory_field' : 'fix_and_retry'),
+        message: sc === 429
+          ? `Rate limited (HTTP 429) updating ${f} on Inventory API; wait 60s and retry failed field(s) only.`
+          : `Inventory write failed for ${f}: ${String(inventoryWriteErr?.message || 'error')}. ${retryable ? 'Retry failed field(s).' : 'Correct payload before retrying.'}`
+      });
+    }
+  }
+  if (offerWriteErr) {
+    const sc = Number(offerWriteErr?.statusCode || 0) || null;
+    const retryable = isRetryableStatus(offerWriteErr);
+    for (const f of offerFieldsRequested) {
+      if (failedFields.some(ff => ff.field === f)) continue;
+      failedFields.push({
+        field: f,
+        phase: 'offer',
+        code: 'EBAY_API_ERROR',
+        http_status: sc,
+        error: String(offerWriteErr?.message || 'Offer update failed'),
+        retryable
+      });
+      retryGuidance.push({
+        field: f,
+        action: sc === 429 ? 'wait_and_retry' : (retryable ? 'retry_offer_field' : 'fix_and_retry'),
+        message: inventoryWriteOk && needInventoryWrite
+          ? `Inventory updated; retry Offer update only for ${f}${sc === 429 ? ' after waiting 60s (HTTP 429)' : ''}.`
+          : `Offer write failed for ${f}: ${String(offerWriteErr?.message || 'error')}. ${retryable ? 'Retry failed field(s).' : 'Correct payload before retrying.'}`
+      });
+    }
+  }
+
+  const anyWriteSucceeded = (needInventoryWrite && inventoryWriteOk) || (Boolean(offerPayload) && offerWriteOk);
+  if (!anyWriteSucceeded && (inventoryWriteErr || offerWriteErr)) {
+    const primaryErr = inventoryWriteErr || offerWriteErr;
+    const ebayError = extractEbayError(primaryErr);
     await writeSyncAudit(env, {
       operation_id: operationId,
       phase: 'outcome',
@@ -2258,24 +2371,30 @@ export async function executePushWrite({
       payload_hash: payloadHash,
       changes,
       result: 'failed',
-      ebay_error: ebayError,
+      ebay_error: { ...ebayError, failed_fields: failedFields, retry_guidance: retryGuidance },
       reversible: false,
-      irreversible_reason: 'Operation failed on eBay; nothing committed',
+      irreversible_reason: 'All external eBay writes failed; nothing committed.',
       undo_of: undoOf
     }).catch(() => {});
 
-    const statusCode = Number(e?.statusCode || 0) || null;
+    const statusCode = Number(primaryErr?.statusCode || 0) || null;
     let httpStatus = 502;
-    if (e?.isTimeout || statusCode === 504) httpStatus = 504;
+    if (primaryErr?.isTimeout || statusCode === 504) httpStatus = 504;
     else if (statusCode === 400 || statusCode === 409 || statusCode === 422 || statusCode === 429) httpStatus = statusCode;
     return {
       ok: false,
+      status: 'failed',
       operation_id: operationId,
       httpStatus,
       code: 'EBAY_API_ERROR',
-      error: String(e?.message || 'eBay API request failed'),
+      error: String(primaryErr?.message || 'eBay API request failed'),
       ebay_http_status: statusCode,
-      ebay_errors: ebayError.errors
+      ebay_errors: ebayError.errors,
+      applied_fields: [],
+      failed_fields: failedFields,
+      unpersisted_fields: [],
+      per_field_status: Object.fromEntries(changes.map(c => [c.field, 'failed'])),
+      retry_guidance: retryGuidance
     };
   }
 
@@ -2333,49 +2452,72 @@ export async function executePushWrite({
     };
   }
 
+  // AI-008 Issue 12: Expanded post-write read-back covering ALL 7 pushable fields
   const readBackEbayState = buildEbayComparableState(readBackInventory, readBackOffer);
+  const failedFieldSet = new Set(failedFields.map(ff => ff.field));
   const unpersistedFields = [];
-  if (conditionDescriptionChanged && readBackInvOk && snapshotValuesDiffer('condition_description', nextConditionDescription, readBackEbayState.condition_description)) {
-    unpersistedFields.push({
-      field: 'condition_description',
-      proposed: nextConditionDescription,
-      read_back: readBackEbayState.condition_description
-    });
-    warnings.push({
-      code: 'EBAY_WRITE_NOT_PERSISTED',
-      field: 'condition_description',
-      severity: 'warning',
-      proposed: nextConditionDescription,
-      read_back: readBackEbayState.condition_description,
-      message: 'eBay did not persist condition_description after write (read-back value differs from proposed). Verify the category/condition supports conditionDescription.'
-    });
+  const checkReadBack = (fieldName, changedFlag, okRead, proposedVal, readVal, msg) => {
+    if (!changedFlag || failedFieldSet.has(fieldName) || !okRead) return;
+    if (snapshotValuesDiffer(fieldName, proposedVal, readVal)) {
+      unpersistedFields.push({
+        field: fieldName,
+        code: 'EBAY_WRITE_NOT_PERSISTED',
+        proposed: proposedVal,
+        read_back: readVal
+      });
+      warnings.push({
+        code: 'EBAY_WRITE_NOT_PERSISTED',
+        field: fieldName,
+        severity: 'warning',
+        proposed: proposedVal,
+        read_back: readVal,
+        message: msg
+      });
+      if (fieldName === 'condition_description') {
+        retryGuidance.push({
+          field: fieldName,
+          action: 'review_o5_policy',
+          message: 'eBay dropped condition_description; verify O5 policy decision before retrying.'
+        });
+      } else {
+        retryGuidance.push({
+          field: fieldName,
+          action: 'retry_unpersisted_field',
+          message: `Read-back mismatch for ${fieldName}; review value and retry ${fieldName} only.`
+        });
+      }
+    }
+  };
+  checkReadBack('title', titleChanged, readBackInvOk, String(patch.title || '').trim(), readBackEbayState.title, 'eBay did not persist title after write (read-back value differs from proposed).');
+  checkReadBack('condition_description', conditionDescriptionChanged, readBackInvOk, nextConditionDescription, readBackEbayState.condition_description, 'eBay did not persist condition_description after write (read-back value differs from proposed). Verify the category/condition supports conditionDescription.');
+  checkReadBack('description', descriptionChanged, readBackOfferOk || (!inventoryDescriptionSkipped && readBackInvOk), nextDescription, readBackEbayState.description, 'eBay did not persist description after write (read-back value differs from proposed).');
+  checkReadBack('aspects', aspectsChanged, readBackInvOk, mergedAspects, readBackEbayState.aspects, 'eBay did not persist aspects after write (read-back value differs from proposed).');
+  checkReadBack('current_list_price', priceChanged, readBackOfferOk, Number(patch.current_list_price), readBackEbayState.current_list_price, 'eBay did not persist current_list_price after write (read-back value differs from proposed).');
+  checkReadBack('quantity', qtyChanged, readBackOfferOk || readBackInvOk, Number(patch.quantity), readBackEbayState.quantity, 'eBay did not persist quantity after write (read-back value differs from proposed).');
+  checkReadBack('image_urls', photosChanged, readBackInvOk, patch.image_urls, readBackEbayState.image_urls, 'eBay did not persist image_urls after write (read-back value differs from proposed).');
+
+  const unpersistedFieldSet = new Set(unpersistedFields.map(u => u.field));
+  const perFieldStatus = {};
+  const appliedFields = [];
+  for (const ch of changes) {
+    if (failedFieldSet.has(ch.field)) {
+      perFieldStatus[ch.field] = 'failed';
+    } else if (unpersistedFieldSet.has(ch.field)) {
+      perFieldStatus[ch.field] = 'unpersisted';
+    } else {
+      perFieldStatus[ch.field] = 'applied';
+      appliedFields.push(ch.field);
+    }
   }
-  if (descriptionChanged && (readBackOfferOk || (!inventoryDescriptionSkipped && readBackInvOk)) && snapshotValuesDiffer('description', nextDescription, readBackEbayState.description)) {
-    unpersistedFields.push({
-      field: 'description',
-      proposed: nextDescription,
-      read_back: readBackEbayState.description
-    });
-    warnings.push({
-      code: 'EBAY_WRITE_NOT_PERSISTED',
-      field: 'description',
-      severity: 'warning',
-      message: 'eBay did not persist description after write (read-back value differs from proposed).'
-    });
-  }
-  if (aspectsChanged && readBackInvOk && snapshotValuesDiffer('aspects', mergedAspects, readBackEbayState.aspects)) {
-    unpersistedFields.push({
-      field: 'aspects',
-      proposed: mergedAspects,
-      read_back: readBackEbayState.aspects
-    });
-    warnings.push({
-      code: 'EBAY_WRITE_NOT_PERSISTED',
-      field: 'aspects',
-      severity: 'warning',
-      message: 'eBay did not persist aspects after write (read-back value differs from proposed).'
-    });
-  }
+  const appliedFieldSet = new Set(appliedFields);
+  const titleApplied = titleChanged && !failedFieldSet.has('title');
+  const priceApplied = priceChanged && !failedFieldSet.has('current_list_price');
+  const qtyApplied = qtyChanged && !failedFieldSet.has('quantity');
+  const descApplied = descriptionChanged && !failedFieldSet.has('description');
+  const condDescApplied = conditionDescriptionChanged && !failedFieldSet.has('condition_description');
+  const aspectsApplied = aspectsChanged && !failedFieldSet.has('aspects');
+  const photosApplied = photosChanged && !failedFieldSet.has('image_urls');
+  const outcomeResult = (failedFields.length > 0 || unpersistedFields.length > 0) ? 'partial' : 'applied';
 
   let snapshot = null;
   let snapshotError = null;
@@ -2397,21 +2539,21 @@ export async function executePushWrite({
     ).bind(listingStatusValue, item.id, userId)
   ];
 
-  if (titleChanged) {
+  if (titleApplied) {
     statements.push(
       env.DB.prepare(
         "UPDATE ebay_active_listings SET title = ?, synced_at = datetime('now') WHERE ebay_listing_id = ? AND user_id = ?"
       ).bind(String(patch.title).trim(), ebayListingId, userId)
     );
   }
-  if (priceChanged) {
+  if (priceApplied) {
     statements.push(
       env.DB.prepare(
         "UPDATE auction_items SET current_list_price = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?"
       ).bind(Number(patch.current_list_price), item.id, userId)
     );
   }
-  if (qtyChanged) {
+  if (qtyApplied) {
     statements.push(
       env.DB.prepare(
         "UPDATE auction_items SET quantity = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?"
@@ -2421,30 +2563,30 @@ export async function executePushWrite({
 
   const nextAttrs = { ...(attrsParsed.value || {}) };
   let attrsDirty = false;
-  const pushedUrls = photosChanged
+  const pushedUrls = photosApplied
     ? (Array.isArray(patch.image_urls) ? patch.image_urls.filter(Boolean) : [])
     : [];
 
-  if (aspectsChanged) {
+  if (aspectsApplied) {
     nextAttrs.ebay_aspects = mergedAspects;
     attrsDirty = true;
   }
-  if (titleChanged && (route !== '/api/ebay/revise-item' || Object.prototype.hasOwnProperty.call(nextAttrs, 'ebay_title'))) {
+  if (titleApplied && (route !== '/api/ebay/revise-item' || Object.prototype.hasOwnProperty.call(nextAttrs, 'ebay_title'))) {
     nextAttrs.ebay_title = String(patch.title).trim();
     attrsDirty = true;
   }
-  if (descriptionChanged) {
+  if (descApplied) {
     nextAttrs.ebay_description = nextDescription;
     attrsDirty = true;
   }
-  if (conditionDescriptionChanged) {
+  if (condDescApplied) {
     statements.push(
       env.DB.prepare(
         "UPDATE auction_items SET condition_notes = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?"
       ).bind(nextConditionDescription || null, item.id, userId)
     );
   }
-  if (photosChanged) {
+  if (photosApplied) {
     nextAttrs.image_urls = pushedUrls;
     if (pushedUrls[0]) nextAttrs.ebay_image_url = pushedUrls[0];
     attrsDirty = true;
@@ -2486,9 +2628,15 @@ export async function executePushWrite({
     idempotency_key: idempotencyKey,
     payload_hash: payloadHash,
     changes,
-    result: unpersistedFields.length > 0 ? 'partial' : 'applied',
-    ebay_error: unpersistedFields.length > 0
-      ? { code: 'EBAY_WRITE_NOT_PERSISTED', unpersisted_fields: unpersistedFields }
+    result: outcomeResult,
+    ebay_error: (failedFields.length > 0 || unpersistedFields.length > 0)
+      ? {
+          code: failedFields.length > 0 ? 'EBAY_PARTIAL_PUSH_APPLY' : 'EBAY_WRITE_NOT_PERSISTED',
+          applied_fields: appliedFields,
+          failed_fields: failedFields,
+          unpersisted_fields: unpersistedFields,
+          retry_guidance: retryGuidance
+        }
       : null,
     reversible: true,
     undo_of: undoOf,
@@ -2507,17 +2655,19 @@ export async function executePushWrite({
     const postItem = {
       ...item,
       listing_status: listingStatusValue || item.listing_status,
-      condition_notes: conditionDescriptionChanged ? (nextConditionDescription || null) : item.condition_notes,
-      current_list_price: priceChanged ? Number(patch.current_list_price) : item.current_list_price,
-      quantity: qtyChanged ? Number(patch.quantity) : item.quantity,
-      image_url: photosChanged ? (pushedUrls[0] || null) : item.image_url,
+      condition_notes: condDescApplied ? (nextConditionDescription || null) : item.condition_notes,
+      current_list_price: priceApplied ? Number(patch.current_list_price) : item.current_list_price,
+      quantity: qtyApplied ? Number(patch.quantity) : item.quantity,
+      image_url: photosApplied ? (pushedUrls[0] || null) : item.image_url,
       ebay_listing_id: ebayListingId || item.ebay_listing_id,
       ebay_offer_id: ebayOfferId || item.ebay_offer_id,
       ebay_inventory_sku: ebayInventorySku || item.ebay_inventory_sku,
       attributes: attrsParsed.ok && attrsDirty ? JSON.stringify(nextAttrs) : item.attributes
     };
     const postOutpostState = buildOutpostComparableState(postItem, postAttrs);
-    const baselineUpdates = changes.map(ch => {
+    const baselineUpdates = changes
+      .filter(ch => !failedFieldSet.has(ch.field))
+      .map(ch => {
       const fallbackVal = ch.field === 'aspects' ? mergedAspects : ch.after;
       let ebayVal = fallbackVal;
       if (['title', 'aspects', 'image_urls', 'condition_description'].includes(ch.field) && readBackInvOk) {
@@ -2610,10 +2760,16 @@ export async function executePushWrite({
 
   return {
     ok: true,
+    status: outcomeResult,
+    partial: outcomeResult === 'partial',
     operation_id: operationId,
     no_changes: false,
-    changed: changes.map(c => c.field),
+    changed: appliedFields.length > 0 ? appliedFields : changes.map(c => c.field),
     changes,
+    applied_fields: appliedFields,
+    failed_fields: failedFields,
+    per_field_status: perFieldStatus,
+    retry_guidance: retryGuidance,
     d1_updated: d1Updated,
     inventory: readBackInventory,
     offer: readBackOffer,
@@ -2622,7 +2778,7 @@ export async function executePushWrite({
     warnings,
     unpersisted_fields: unpersistedFields,
     description_matches: descriptionMatches,
-    merged_aspects: aspectsChanged ? mergedAspects : null,
+    merged_aspects: aspectsApplied ? mergedAspects : null,
     inventory_description_skipped: inventoryDescriptionSkipped,
     inventory_weight_dropped: inventoryWeightDropped
   };

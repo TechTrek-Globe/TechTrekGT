@@ -34,10 +34,12 @@ import {
 import {
   normalizeExplicitAspects,
   mergeAspectsWithDerived,
-  resolveAspectFieldForName
+  resolveAspectFieldForName,
+  resolveEffectiveItemBrand,
+  isBrandRequiredByCategory
 } from '../../utils/ebayAspects.js';
 import { cleanBrandValue } from '../../../src/utils/ebayTemplate.js';
-import { resolveSemanticAspectTarget } from '../../../src/utils/aiGuardrails.js';
+import { resolveSemanticAspectTarget, cleanGenreValue } from '../../../src/utils/aiGuardrails.js';
 
 // --- Token Crypto (AES-GCM, re-exported from canonical outpost/functions/utils/tokenCrypto.js) ---
 import {
@@ -1005,7 +1007,7 @@ async function ensureSkuNotOwnedByOtherListing(env, accessToken, sku, allowedLis
 }
 
 /** Builds the Sell Inventory product.aspects object from the shared item specifics list. */
-function buildInventoryAspects(listingData = {}, cleanSku = '') {
+export function buildInventoryAspects(listingData = {}, cleanSku = '') {
   const derived = {};
   for (const spec of buildEbayItemSpecificsList(listingData, cleanSku)) {
     const name = String(spec?.name || '').trim();
@@ -1017,17 +1019,26 @@ function buildInventoryAspects(listingData = {}, cleanSku = '') {
   // Phase 3c: explicit category-driven aspects always override heuristic-derived values.
   const explicit = normalizeExplicitAspects(listingData.aspects || listingData.ebay_aspects || {});
   const merged = mergeAspectsWithDerived(derived, explicit);
-  // SYNC-019 / AI-004: never re-emit placeholder Brand values from server-side aspects generation
-  const realItemBrand = cleanBrandValue(listingData.brand || '');
+  // SYNC-019 / AI-004 / AI-008 Issue 9: complete server-side Brand & placeholder Genre omission
+  const realItemBrand = resolveEffectiveItemBrand(listingData, listingData);
+  const brandReq = isBrandRequiredByCategory(listingData, listingData);
   for (const key of Object.keys(merged)) {
-    if (key.trim().toLowerCase() === 'brand') {
+    const kl = key.trim().toLowerCase();
+    if (kl === 'brand') {
       const vals = (Array.isArray(merged[key]) ? merged[key] : [merged[key]])
         .filter(v => Boolean(cleanBrandValue(v)));
-      if (vals.length === 0 && !realItemBrand) {
+      if (!realItemBrand && !brandReq) {
+        delete merged[key];
+      } else if (vals.length === 0 && !brandReq) {
         delete merged[key];
       } else if (vals.length > 0) {
         merged[key] = vals;
       }
+    } else if (kl === 'genre') {
+      const vals = (Array.isArray(merged[key]) ? merged[key] : [merged[key]])
+        .filter(v => Boolean(cleanGenreValue(v)));
+      if (vals.length === 0) delete merged[key];
+      else merged[key] = vals;
     }
   }
   return merged;
@@ -2352,9 +2363,9 @@ function resolveEbayObjectType(listingData = {}) {
   return '';
 }
 
-function buildEbayItemSpecificsList(listingData = {}, cleanSku = '') {
+export function buildEbayItemSpecificsList(listingData = {}, cleanSku = '') {
   const specificsList = [];
-  const brandVal = cleanBrandValue(listingData.brand);
+  const brandVal = resolveEffectiveItemBrand(listingData, listingData);
   if (brandVal) specificsList.push({ name: 'Brand', value: brandVal });
   if (cleanSku) specificsList.push({ name: 'MPN', value: cleanSku });
   if (listingData.productType) specificsList.push({ name: 'Type', value: listingData.productType });
@@ -2366,7 +2377,8 @@ function buildEbayItemSpecificsList(listingData = {}, cleanSku = '') {
       { category: listingData.productType, sport_genre: listingData.sport, item_name: listingData.title },
       { team_or_band: listingData.team }
     );
-    if (sportTarget.value) specificsList.push({ name: sportTarget.key, value: sportTarget.value });
+    const sportVal = sportTarget.key === 'Genre' ? cleanGenreValue(sportTarget.value) : sportTarget.value;
+    if (sportVal) specificsList.push({ name: sportTarget.key, value: sportVal });
   }
   if (listingData.athlete) specificsList.push({ name: 'Player/Athlete', value: listingData.athlete });
   if (listingData.team) {

@@ -29,6 +29,65 @@ import {
 } from '../../utils/ebayAspects.js';
 
 /**
+ * AI-008 Issue 13: Splits push_available rows into safe additions, placeholder removals,
+ * warnings, and known_non_persistence_only. Primary buckets are mutually exclusive and
+ * sum strictly to total.
+ */
+export function computePushAvailableBreakdown(pushRows = []) {
+  const rows = Array.isArray(pushRows) ? pushRows : [];
+  let safeAdditionsFlagged = 0;
+  let placeholderRemovalsFlagged = 0;
+  let warningsFlagged = 0;
+  let nonPersistentOnlyFlagged = 0;
+  const primary = {
+    safe_additions: 0,
+    placeholder_removals: 0,
+    warnings: 0,
+    known_non_persistence_only: 0
+  };
+  for (const row of rows) {
+    const fs = row?.field_summary || row?.diff?.field_summary || null;
+    const cls = fs?.classification || row?.diff?.classification || {};
+    const warnList = Array.isArray(cls.warnings) ? cls.warnings : [];
+    const phRemovals = Array.isArray(cls.placeholder_removals) ? cls.placeholder_removals : [];
+    const npList = Array.isArray(cls.known_non_persistence) ? cls.known_non_persistence : [];
+    const pushFields = Array.isArray(fs?.push_fields) ? fs.push_fields : [];
+    const hasPolluted = warnList.some(w =>
+      w?.code === 'SEMANTIC_SPORT_POLLUTION' ||
+      w?.code === 'SEMANTIC_TEAM_POLLUTION' ||
+      w?.code === 'SEMANTIC_LEAGUE_AS_SPORT'
+    );
+    const hasWarnings = warnList.length > 0 || hasPolluted;
+    const hasPlaceholder = phRemovals.length > 0;
+    const isNonPersistentOnly = npList.length > 0 && pushFields.every(f => f === 'condition_description') && !hasPlaceholder && !hasWarnings;
+
+    if (hasWarnings) warningsFlagged++;
+    if (hasPlaceholder) placeholderRemovalsFlagged++;
+    if (isNonPersistentOnly) nonPersistentOnlyFlagged++;
+    if (!hasWarnings && !isNonPersistentOnly) safeAdditionsFlagged++;
+
+    if (hasWarnings) primary.warnings++;
+    else if (isNonPersistentOnly) primary.known_non_persistence_only++;
+    else if (hasPlaceholder) primary.placeholder_removals++;
+    else primary.safe_additions++;
+  }
+  return {
+    total: rows.length,
+    safe_additions: primary.safe_additions,
+    placeholder_removals: primary.placeholder_removals,
+    warnings: primary.warnings,
+    known_non_persistence_only: primary.known_non_persistence_only,
+    flagged_counts: {
+      safe_additions: safeAdditionsFlagged,
+      placeholder_removals: placeholderRemovalsFlagged,
+      warnings: warningsFlagged,
+      known_non_persistence_only: nonPersistentOnlyFlagged
+    },
+    primary_buckets: primary
+  };
+}
+
+/**
  * Computes an exact, reconciled breakdown of Listed items, Reconcile-eligible items,
  * Push All SKUs eligible items, excluded items with reasons, and data warnings
  * (e.g. Raul Rosas Jr. glove Listed/Active at $0 without eBay IDs).
@@ -775,6 +834,8 @@ export async function executeReconcileInventory(env, userId, options = {}) {
       );
     }
 
+    const pushAvailableBreakdown = computePushAvailableBreakdown(groups.push_available);
+
     const runInsert = env.DB.prepare(`
       INSERT INTO sync_reconcile_runs (
         id, user_id, actor, status, total_items,
@@ -798,6 +859,7 @@ export async function executeReconcileInventory(env, userId, options = {}) {
         deep: deepCheck,
         fetch_stats: canonical?.stats || null,
         fetched_at: canonical?.fetchedAt || null,
+        push_available_breakdown: pushAvailableBreakdown,
         ...(ordersFetchError ? { orders_fetch_error: ordersFetchError } : {})
       })
     );
@@ -880,9 +942,10 @@ export async function executeReconcileInventory(env, userId, options = {}) {
           dismissed: 0
         },
         listed_counts: listedCounts,
+        push_available_breakdown: pushAvailableBreakdown,
         fetch_stats: canonical?.stats || null,
         groups,
-        message: `Reconcile complete (read-only): ${groups.no_changes.length} unchanged, ${groups.pull_available.length} pull available, ${groups.push_available.length} push available, ${groups.conflict.length} conflict(s), ${groups.baseline_missing.length} missing baseline, ${groups.error.length} error(s).`
+        message: `Reconcile complete (read-only): ${groups.no_changes.length} unchanged, ${groups.pull_available.length} pull available, ${groups.push_available.length} push available (safe: ${pushAvailableBreakdown.safe_additions}, placeholder removals: ${pushAvailableBreakdown.placeholder_removals}, warnings: ${pushAvailableBreakdown.warnings}), ${groups.conflict.length} conflict(s), ${groups.baseline_missing.length} missing baseline, ${groups.error.length} error(s).`
       }
     };
 }
@@ -1452,6 +1515,7 @@ export async function onRequestGetLatest(context) {
       last_applied_operation_id: lastApplied?.operation_id || null,
       last_applied_operation: lastApplied?.operation || null,
       listed_counts: listedCounts,
+      push_available_breakdown: computePushAvailableBreakdown(groups.push_available),
       counts: {
         total: normRun.total_items,
         baseline_missing: groups.baseline_missing.length,

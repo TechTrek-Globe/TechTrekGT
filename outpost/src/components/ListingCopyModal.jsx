@@ -314,6 +314,7 @@ export function ListingCopyModal({
   const [loadingCategorySuggest, setLoadingCategorySuggest] = useState(false);
   const aspectsReqIdRef = useRef(0);
   const aspectTouchedRef = useRef(new Set());
+  const aspectClearedRef = useRef(new Set());
 
   // Phase 4 Cross-Channel Sync State
   const [platformListings, setPlatformListings] = useState([]);
@@ -456,6 +457,11 @@ export function ListingCopyModal({
     }
     setAspectValues(hydratedAspectValues);
     aspectTouchedRef.current = new Set();
+    aspectClearedRef.current = new Set(
+      (Array.isArray(parsedAttrs.ebay_aspects_cleared) ? parsedAttrs.ebay_aspects_cleared : [])
+        .map(k => String(k || '').trim())
+        .filter(Boolean)
+    );
     const { isNewSession } = session;
     if (isNewSession) {
       setShowEditor(INITIAL_WORKSPACE_STATE.showEditor);
@@ -677,7 +683,8 @@ export function ListingCopyModal({
           existing: prev,
           specs: specs || '',
           itemState: aspectItemFieldState,
-          isTouched: name => aspectTouchedRef.current.has(name)
+          isTouched: name => aspectTouchedRef.current.has(name),
+          clearedKeys: aspectClearedRef.current
         }));
       })
       .catch(err => {
@@ -701,7 +708,8 @@ export function ListingCopyModal({
       existing: prev,
       specs: specs || '',
       itemState: aspectItemFieldState,
-      touched: aspectTouchedRef.current
+      touched: aspectTouchedRef.current,
+      clearedKeys: aspectClearedRef.current
     }));
   }, [isOpen, aspectDefs, aspectItemFieldState, specs]);
 
@@ -747,12 +755,14 @@ export function ListingCopyModal({
     if (!cleanName) return;
     const def = aspectDefs.find(d => d.name === cleanName) || null;
     const coerced = def ? coerceAspectValue(def, rawValue) : rawValue;
+    const empty = Array.isArray(coerced)
+      ? coerced.length === 0
+      : !String(coerced == null ? '' : coerced).trim();
     aspectTouchedRef.current.add(cleanName);
+    if (empty) aspectClearedRef.current.add(cleanName);
+    else aspectClearedRef.current.delete(cleanName);
     setAspectValues(prev => {
       const next = { ...(prev || {}) };
-      const empty = Array.isArray(coerced)
-        ? coerced.length === 0
-        : !String(coerced == null ? '' : coerced).trim();
       if (empty) delete next[cleanName];
       else next[cleanName] = coerced;
       return next;
@@ -922,6 +932,9 @@ export function ListingCopyModal({
           aspectDefs.filter(def => def.required).map(def => def.name)
         ));
       }
+      mergedAttributes.ebay_aspects_cleared = aspectClearedRef.current.size > 0
+        ? Array.from(aspectClearedRef.current)
+        : null;
 
       const settableAttributes = {};
       for (const [k, v] of Object.entries(mergedAttributes)) {

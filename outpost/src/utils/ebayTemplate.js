@@ -869,6 +869,10 @@ export const generateEbayListingHtml = (item = {}) => {
         `<li>${escapeHtml(title)}</li>`,
         buildAuthIncludedBullet()
       ].filter(Boolean);
+  const hasExplicitPropIncluded = includedItems.some(i => /\b(stand|easel|display\s*case|acrylic\s*case|jewel\s*case|frame|hanging\s*hardware)\b/i.test(String(i || '')));
+  if (!hasExplicitPropIncluded && !(framingStatus && framingStatus !== 'Unframed')) {
+    includedBullets.push('<li>Display props, stands, or frames shown in photos are not included unless explicitly listed under What Is Included.</li>');
+  }
 
   const storageNoteHtml = smokeFreeVerified && climateControlledVerified
     ? '<li>Smoke-Free Collection: Stored in a clean, smoke-free, climate-controlled collection.</li>'

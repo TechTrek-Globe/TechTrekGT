@@ -310,6 +310,35 @@ export const SIGNATURE_LOCATIONS = Object.freeze([
   'Sticker Auto'
 ]);
 
+export const SIGNATURE_LOCATIONS_BY_CATEGORY = Object.freeze({
+  baseball_bat: Object.freeze(['Barrel', 'Handle', 'Sweet Spot']),
+  ball: Object.freeze(['Sweet Spot', 'Side Panel', 'Panel', 'Logo Panel', 'Rawlings Panel']),
+  helmet: Object.freeze(['Side Panel', 'Top / Crown', 'Crown', 'Front', 'Back', 'Visor / Facemask']),
+  mini_helmet: Object.freeze(['Side Panel', 'Top / Crown', 'Crown', 'Front', 'Back', 'Visor / Facemask']),
+  hat_cap: Object.freeze(['Crown', 'Front Panel', 'Side Panel', 'Bill / Brim / Visor']),
+  music_media: Object.freeze(['CD Insert', 'CD Booklet', 'Front Booklet', 'Album Cover', 'Vinyl LP Jacket', 'LP Sleeve', 'Disc / CD', 'Concert Poster']),
+  guitar_instrument: Object.freeze(['Pickguard', 'Guitar Body', 'Headstock', 'Drumhead']),
+  trading_card: Object.freeze(['On-Card', 'Sticker Auto']),
+  jersey_apparel: Object.freeze(['Number', 'Front', 'Back', 'Sleeve']),
+  photo_print: Object.freeze(['Front', 'Border', 'Mat'])
+});
+
+export function getAllowedSignatureLocations({ itemType = '', category = '', itemSubtype = '' } = {}) {
+  const ctx = `${itemType} ${category} ${itemSubtype}`.toLowerCase();
+  const subLow = String(itemSubtype || '').trim().toLowerCase();
+  if (/\bmini\s*helmet\b/.test(ctx)) return SIGNATURE_LOCATIONS_BY_CATEGORY.mini_helmet;
+  if (/\bhelmet\b/.test(ctx)) return SIGNATURE_LOCATIONS_BY_CATEGORY.helmet;
+  if (/\bbaseball\s+bat\b|\bmini\s+bat\b|\bbat\b(?!\s*(?:man|ter))/.test(ctx) && !/\b(baseball|football|basketball|helmet|card|photo|jersey|cd|vinyl)\b/.test(subLow)) return SIGNATURE_LOCATIONS_BY_CATEGORY.baseball_bat;
+  if (/\b(baseball|football|basketball|soccer\s*ball|ball)\b/.test(ctx)) return SIGNATURE_LOCATIONS_BY_CATEGORY.ball;
+  if (/\b(hat|cap|beanie)\b/.test(ctx)) return SIGNATURE_LOCATIONS_BY_CATEGORY.hat_cap;
+  if (/\b(guitar|pickguard|drum|instrument)\b/.test(ctx)) return SIGNATURE_LOCATIONS_BY_CATEGORY.guitar_instrument;
+  if (/\b(cd|vinyl|album|lp|music|media|concert\s*poster)\b/.test(ctx)) return SIGNATURE_LOCATIONS_BY_CATEGORY.music_media;
+  if (/\bcard\b/.test(ctx)) return SIGNATURE_LOCATIONS_BY_CATEGORY.trading_card;
+  if (/\b(jersey|shirt|apparel|hoodie)\b/.test(ctx)) return SIGNATURE_LOCATIONS_BY_CATEGORY.jersey_apparel;
+  if (/\b(photo|print|8x10|11x14|16x20)\b/.test(ctx)) return SIGNATURE_LOCATIONS_BY_CATEGORY.photo_print;
+  return SIGNATURE_LOCATIONS.filter(loc => loc !== 'Barrel');
+}
+
 export const OPTION_LISTS_BY_KEY = Object.freeze({
   ITEM_CONDITIONS,
   AUTH_TYPES,
@@ -389,6 +418,7 @@ export const CLIENT_SETTABLE_ATTR_KEYS = Object.freeze([
   'ebay_aspects',
   'ebay_aspects_schema_v',
   'ebay_aspects_required',
+  'ebay_aspects_cleared',
   'shipping_policy',
   'return_policy',
   'channel_meta',

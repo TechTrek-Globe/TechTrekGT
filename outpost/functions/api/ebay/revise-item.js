@@ -20,10 +20,13 @@ import {
   normalizeRequestedAspects,
   normalizeAspectsMapForHash,
   normalizePatchForHash,
+  parseAttributesObject,
   buildPushPreview,
   executePushWrite
 } from '../../utils/syncPreview.js';
 import { EBAY_FIELD_LIMITS } from '../../../src/utils/ebayFieldLimits.js';
+import { enforceWriteTimeAspectSemantics } from '../../../src/utils/aiGuardrails.js';
+import { isBrandRequiredByCategory } from '../../utils/ebayAspects.js';
 
 /**
  * POST /api/ebay/revise-item
@@ -374,6 +377,26 @@ export async function onRequestPost(context) {
       });
     }
 
+    // AI-008 Issue 9: block polluted Sport/Team/League aspects before live revise write
+    if (changed.includes('aspects') && preview.aspects_merged && typeof preview.aspects_merged === 'object') {
+      const attrsParsed = parseAttributesObject(item.attributes);
+      const semCheck = enforceWriteTimeAspectSemantics({
+        item,
+        attrs: attrsParsed.value || {},
+        aspects: preview.aspects_merged,
+        brandRequired: isBrandRequiredByCategory(item, attrsParsed.value || {})
+      });
+      if (!semCheck.ok) {
+        return ok({
+          success: false,
+          code: 'SEMANTIC_ASPECT_POLLUTION',
+          blocking_errors: semCheck.blockingErrors,
+          suggested_aspects: semCheck.suggestedAspects,
+          error: `Polluted aspects blocked from revise: ${semCheck.blockingErrors.map(e => e.message).join(' ')}`
+        }, 409);
+      }
+    }
+
     // --- Live write via shared executePushWrite (verifies preview_token against live hashes!) ---
     const pushResult = await executePushWrite({
       env,
@@ -412,20 +435,39 @@ export async function onRequestPost(context) {
       }
       return ok({
         success: false,
+        status: pushResult.status || 'failed',
         operation_id: pushResult.operation_id || null,
         error: pushResult.error,
         code: pushResult.code,
         ebay_http_status: pushResult.ebay_http_status || null,
-        ebay_errors: pushResult.ebay_errors || []
+        ebay_errors: pushResult.ebay_errors || [],
+        applied_fields: pushResult.applied_fields || [],
+        failed_fields: pushResult.failed_fields || [],
+        unpersisted_fields: pushResult.unpersisted_fields || [],
+        per_field_status: pushResult.per_field_status || {},
+        retry_guidance: pushResult.retry_guidance || []
       }, pushResult.httpStatus || 502);
     }
 
+    const reviseStatus = pushResult.no_changes
+      ? 'no_changes'
+      : (pushResult.status === 'partial' || (pushResult.failed_fields || []).length > 0 || (pushResult.unpersisted_fields || []).length > 0
+        ? 'partial'
+        : 'applied');
+
     return ok({
       ...basePayload,
+      status: reviseStatus,
+      partial: reviseStatus === 'partial',
       operation_id: pushResult.operation_id,
       dry_run: false,
       no_changes: pushResult.no_changes,
       d1_updated: pushResult.d1_updated,
+      applied_fields: pushResult.applied_fields || [],
+      failed_fields: pushResult.failed_fields || [],
+      unpersisted_fields: pushResult.unpersisted_fields || [],
+      per_field_status: pushResult.per_field_status || {},
+      retry_guidance: pushResult.retry_guidance || [],
       warnings: pushResult.warnings,
       ebay: {
         inventory_item: pushResult.inventory,
@@ -435,7 +477,9 @@ export async function onRequestPost(context) {
       },
       message: pushResult.no_changes
         ? 'No changes required: live eBay state already matches the requested revision.'
-        : `Push to eBay: Revised ${changed.join(', ')} on eBay listing ${ebayListingId}`
-    });
+        : (reviseStatus === 'partial'
+          ? `Partial Push to eBay on listing ${ebayListingId}: applied [${(pushResult.applied_fields || []).join(', ')}], failed/unpersisted [${[...(pushResult.failed_fields || []).map(f => f.field), ...(pushResult.unpersisted_fields || []).map(u => u.field)].join(', ')}].`
+          : `Push to eBay: Revised ${changed.join(', ')} on eBay listing ${ebayListingId}`)
+    }, reviseStatus === 'partial' ? 207 : 200);
   });
 }

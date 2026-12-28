@@ -27,6 +27,8 @@ import {
 import { generateUniqueSku } from '../utils/sku.js';
 import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
 import { resolveActor, createOperationId, buildAuditStatement, extractIdempotencyKey } from '../../utils/syncAudit.js';
+import { enforceWriteTimeAspectSemantics } from '../../../src/utils/aiGuardrails.js';
+import { isBrandRequiredByCategory } from '../../utils/ebayAspects.js';
 
 // ============================================================
 // GET /api/items  - list all items for authenticated user
@@ -192,6 +194,8 @@ export const ALLOWED_ITEM_WRITE_KEYS = new Set([
   'image_url',
   'image_urls',
   'attributes',
+  'ebay_aspects_cleared',
+  'allow_nonstandard_aspects',
   'idempotency_key',
   ...CLIENT_SETTABLE_ATTR_KEYS
 ]);
@@ -326,6 +330,41 @@ export async function onRequestPost(context) {
       if (typeof nextAttrs.ebay_aspects !== 'object' || Array.isArray(nextAttrs.ebay_aspects)) {
         return err('ebay_aspects must be a JSON object or null', 400);
       }
+    }
+    if (body.ebay_aspects_cleared !== undefined) {
+      if (body.ebay_aspects_cleared === null) {
+        nextAttrs.ebay_aspects_cleared = null;
+      } else if (Array.isArray(body.ebay_aspects_cleared)) {
+        nextAttrs.ebay_aspects_cleared = Array.from(new Set(body.ebay_aspects_cleared.map(v => String(v ?? '').trim()).filter(Boolean)));
+      }
+    }
+    // AI-008 Issue 9: write-time semantic pollution & placeholder Genre/Brand guard on POST /api/items
+    if (nextAttrs.ebay_aspects && typeof nextAttrs.ebay_aspects === 'object' && !Array.isArray(nextAttrs.ebay_aspects)) {
+      const semCheck = enforceWriteTimeAspectSemantics({
+        item: {
+          item_name: body.item_name || '',
+          category: body.category || '',
+          item_type: body.item_type || nextAttrs.item_type || '',
+          sport_genre: body.sport_genre || '',
+          team_or_band: body.team_or_band || nextAttrs.team_or_band || '',
+          brand: body.brand || nextAttrs.brand || ''
+        },
+        attrs: nextAttrs,
+        aspects: nextAttrs.ebay_aspects,
+        brandRequired: isBrandRequiredByCategory({}, nextAttrs)
+      });
+      if (!semCheck.ok && body.allow_nonstandard_aspects !== true) {
+        return err(
+          `Aspect semantic validation failed: ${semCheck.blockingErrors.map(e => e.message).join(' ')}`,
+          400,
+          {
+            code: 'SEMANTIC_ASPECT_POLLUTION',
+            blocking_errors: semCheck.blockingErrors,
+            suggested_aspects: semCheck.suggestedAspects
+          }
+        );
+      }
+      nextAttrs.ebay_aspects = Object.keys(semCheck.cleanedAspects).length > 0 ? semCheck.cleanedAspects : null;
     }
     if (body.ebay_aspects_required !== undefined) {
       if (body.ebay_aspects_required === null) {

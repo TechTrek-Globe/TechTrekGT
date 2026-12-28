@@ -21,7 +21,14 @@ import { ALLOWED_ITEM_WRITE_KEYS } from './index.js';
 import { SYNC_OPERATIONS, createPreviewToken, verifyPreviewToken, sha256Hex } from '../../utils/syncModel.js';
 import { resolveActor, createOperationId, buildAuditStatement, writeSyncAuditSafe, diffSnapshotsForAudit, extractIdempotencyKey } from '../../utils/syncAudit.js';
 import { buildLocalDiff } from '../../utils/syncPreview.js';
-import { validateSpecsAgainstCanonical, isPlaceholderCertValue, AUTH_IMMUTABLE_FIELDS } from '../../../src/utils/aiGuardrails.js';
+import {
+  validateSpecsAgainstCanonical,
+  isPlaceholderCertValue,
+  AUTH_IMMUTABLE_FIELDS,
+  SIGNED_MEDIUM_LOCKED_FIELDS,
+  enforceWriteTimeAspectSemantics
+} from '../../../src/utils/aiGuardrails.js';
+import { isBrandRequiredByCategory } from '../../utils/ebayAspects.js';
 import { cleanBrandValue } from '../../../src/utils/ebayTemplate.js';
 
 export { CLIENT_SETTABLE_ATTR_KEYS };
@@ -855,6 +862,22 @@ export async function onRequestPut(context) {
           }, 409);
         }
       }
+      // AI-008 Issue 10: signed medium/location fields are locked against AI drift
+      for (const medKey of SIGNED_MEDIUM_LOCKED_FIELDS) {
+        const bodyHasKey = body[medKey] !== undefined || (body.attributes && typeof body.attributes === 'object' && body.attributes[medKey] !== undefined);
+        if (!bodyHasKey) continue;
+        const curMedVal = String(item[medKey] ?? existingAttrsEarly[medKey] ?? '').trim();
+        const rawNext = body[medKey] !== undefined ? body[medKey] : body.attributes[medKey];
+        const nextMedVal = String(rawNext ?? '').trim();
+        if (curMedVal && nextMedVal && nextMedVal.toLowerCase() !== curMedVal.toLowerCase()) {
+          return ok({
+            success: false,
+            code: 'SIGNED_MEDIUM_LOCKED',
+            field: medKey,
+            error: `AI cannot modify existing ${medKey} ("${curMedVal}"). Edit manually in Item Details if needed.`
+          }, 409);
+        }
+      }
     }
     if (aiApplyMode === 'fill_blank') {
       const nonBlankFields = [];
@@ -886,6 +909,36 @@ export async function onRequestPut(context) {
         code: 'CERT_VERIFIED_REQUIRES_CERT_NUMBER',
         error: 'Cannot mark cert_verified = true when cert_number is empty or a placeholder.'
       }, 400);
+    }
+
+    // AI-008 Issue 7 & 9: persist ebay_aspects_cleared tombstone and enforce write-time aspect semantics
+    if (body.ebay_aspects_cleared !== undefined) {
+      if (body.ebay_aspects_cleared === null) {
+        nextAttrs.ebay_aspects_cleared = null;
+      } else if (Array.isArray(body.ebay_aspects_cleared)) {
+        nextAttrs.ebay_aspects_cleared = Array.from(new Set(body.ebay_aspects_cleared.map(v => String(v ?? '').trim()).filter(Boolean)));
+      }
+    }
+    const aspectsUpdated = body.ebay_aspects !== undefined || (body.attributes && typeof body.attributes === 'object' && body.attributes.ebay_aspects !== undefined);
+    if (aspectsUpdated && nextAttrs.ebay_aspects && typeof nextAttrs.ebay_aspects === 'object' && !Array.isArray(nextAttrs.ebay_aspects)) {
+      const semCheck = enforceWriteTimeAspectSemantics({
+        item: updated,
+        attrs: nextAttrs,
+        aspects: nextAttrs.ebay_aspects,
+        brandRequired: isBrandRequiredByCategory(updated, nextAttrs)
+      });
+      if (!semCheck.ok && body.allow_nonstandard_aspects !== true) {
+        return err(
+          `Aspect semantic validation failed: ${semCheck.blockingErrors.map(e => e.message).join(' ')}`,
+          400,
+          {
+            code: 'SEMANTIC_ASPECT_POLLUTION',
+            blocking_errors: semCheck.blockingErrors,
+            suggested_aspects: semCheck.suggestedAspects
+          }
+        );
+      }
+      nextAttrs.ebay_aspects = Object.keys(semCheck.cleanedAspects).length > 0 ? semCheck.cleanedAspects : null;
     }
 
     // AI-004 / AI-008: block saving free-text specs that have duplicate keys or conflict with canonical fields

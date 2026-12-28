@@ -28,16 +28,12 @@ export const CONTROLLED_SPORTS = Object.freeze([
   'Tennis',
   'Boxing',
   'MMA',
-  'UFC',
+  'Mixed Martial Arts',
   'Wrestling',
   'Pro Wrestling',
-  'WWE',
   'Racing',
   'Auto Racing',
-  'NASCAR',
-  'Formula 1',
-  'F1',
-  'IndyCar',
+  'Motorsport',
   'Track & Field',
   'Track and Field',
   'Olympics',
@@ -58,7 +54,10 @@ export const CONTROLLED_SPORTS = Object.freeze([
   'Pickleball',
   'ESports',
   'Esports',
-  'Multi-Sport',
+  'Multi-Sport'
+]);
+
+export const CONTROLLED_LEAGUES = Object.freeze([
   'NFL',
   'NBA',
   'MLB',
@@ -71,10 +70,65 @@ export const CONTROLLED_SPORTS = Object.freeze([
   'LPGA',
   'ATP',
   'WTA',
-  'NWSL'
+  'NWSL',
+  'UFC',
+  'WWE',
+  'NASCAR',
+  'Formula 1',
+  'F1',
+  'IndyCar',
+  'Bellator',
+  'PFL'
 ]);
 
+export const LEAGUE_TO_SPORT_HINT = Object.freeze({
+  nfl: 'Football',
+  nba: 'Basketball',
+  mlb: 'Baseball',
+  nhl: 'Hockey',
+  mls: 'Soccer',
+  wnba: 'Basketball',
+  cfl: 'Football',
+  pga: 'Golf',
+  lpga: 'Golf',
+  atp: 'Tennis',
+  wta: 'Tennis',
+  nwsl: 'Soccer',
+  ufc: 'MMA',
+  bellator: 'MMA',
+  pfl: 'MMA',
+  wwe: 'Wrestling',
+  nascar: 'Auto Racing',
+  'formula 1': 'Auto Racing',
+  f1: 'Auto Racing',
+  indycar: 'Auto Racing'
+});
+
 const CONTROLLED_SPORT_SET = new Set(CONTROLLED_SPORTS.map(s => s.toLowerCase()));
+const CONTROLLED_LEAGUE_SET = new Set(CONTROLLED_LEAGUES.map(s => s.toLowerCase()));
+
+export const PLACEHOLDER_GENRE_SET = Object.freeze(new Set([
+  'other',
+  'n/a',
+  'na',
+  'not applicable',
+  'does not apply',
+  'unknown',
+  'none',
+  'various',
+  'general',
+  'misc',
+  'miscellaneous'
+]));
+
+export const DEFAULT_EXCLUDED_PROPS_NOTE = 'Display props, stands, or frames shown in photos are not included unless explicitly listed under What Is Included.';
+
+export const SIGNED_MEDIUM_LOCKED_FIELDS = Object.freeze([
+  'signature_location',
+  'signed_surface',
+  'media_format',
+  'item_subtype'
+]);
 
 export const ENTERTAINMENT_GENRE_TOKENS = Object.freeze([
   'music',
@@ -313,15 +367,49 @@ export function isNearMissOcr(recordVal, proposedVal, field = 'cert_number') {
 }
 
 /**
+ * Returns true if the string is a controlled league/promotion (NFL, NBA, MLB, UFC, WWE, etc.).
+ * Leagues must not be written into the Sport aspect.
+ */
+export function isControlledLeague(raw) {
+  const clean = normalizeLower(raw);
+  if (!clean) return false;
+  return CONTROLLED_LEAGUE_SET.has(clean);
+}
+
+/**
+ * Returns true when a Genre value is a placeholder (Other, N/A, Unknown, etc.).
+ */
+export function isPlaceholderGenreValue(raw) {
+  const clean = normalizeLower(raw);
+  if (!clean) return true;
+  return PLACEHOLDER_GENRE_SET.has(clean);
+}
+
+/**
+ * Cleans a Genre value, returning '' when empty or placeholder.
+ */
+export function cleanGenreValue(raw) {
+  const clean = normalizeStr(raw);
+  if (!clean || isPlaceholderGenreValue(clean)) return '';
+  return clean;
+}
+
+/**
  * Returns true if the string is in the controlled sports vocabulary.
+ * Standalone leagues (NFL, NBA, MLB, NHL, UFC, WWE, etc.) return false.
  */
 export function isControlledSport(raw) {
   const clean = normalizeLower(raw);
   if (!clean) return false;
   if (CONTROLLED_SPORT_SET.has(clean)) return true;
+  if (CONTROLLED_LEAGUE_SET.has(clean)) return false;
   // Support compound eBay sport strings like "Hockey-NHL", "Basketball-NBA", "Baseball-MLB"
   const parts = clean.split(/[-/|,]+/).map(p => p.trim()).filter(Boolean);
-  if (parts.length >= 2 && parts.every(p => CONTROLLED_SPORT_SET.has(p))) {
+  if (
+    parts.length >= 2 &&
+    parts.some(p => CONTROLLED_SPORT_SET.has(p)) &&
+    parts.every(p => CONTROLLED_SPORT_SET.has(p) || CONTROLLED_LEAGUE_SET.has(p))
+  ) {
     return true;
   }
   return false;
@@ -542,34 +630,176 @@ export function cleanDimensionValue(raw) {
   return clean;
 }
 
-const CONTAINER_CLAIM_RE = /\b(jewel\s*case|display\s*case|acrylic\s*case|original\s*box|retail\s*box|box|case)\b/i;
+const CONTAINER_CLAIM_RE = /\b(jewel\s*case|display\s*case|acrylic\s*case|uv\s*case|shadow\s*box|original\s*box|retail\s*box|presentation\s*box|bat\s*stand|ball\s*stand|helmet\s*stand|display\s*stand|easel|ready\s*to\s*hang|hanging\s*hardware|box|case)\b/i;
 const CONTAINER_EVIDENCE_RE = /\b(jewel[_\s-]*case|display[_\s-]*case|acrylic[_\s-]*case|case|box|packaging)\b/i;
 
+export const TYPED_ITEM_CLAIM_PATTERNS = Object.freeze([
+  { type: 'jewel_case', re: /\bjewel\s*case\b/i, evidenceRe: /\bjewel[_\s-]*case\b/i, code: 'CONTAINER_CLAIM_WITHOUT_EVIDENCE', label: 'Jewel Case' },
+  { type: 'display_case', re: /\b(display\s*case|acrylic\s*case|uv\s*case|shadow\s*box)\b/i, evidenceRe: /\b(display[_\s-]*case|acrylic[_\s-]*case|uv[_\s-]*case|shadow[_\s-]*box)\b/i, code: 'CONTAINER_CLAIM_WITHOUT_EVIDENCE', label: 'Display Case' },
+  { type: 'stand', re: /\b(bat\s*stand|ball\s*stand|helmet\s*stand|display\s*stand|easel)\b/i, evidenceRe: /\b(bat[_\s-]*stand|ball[_\s-]*stand|helmet[_\s-]*stand|display[_\s-]*stand|stand|easel)\b/i, code: 'CONTAINER_CLAIM_WITHOUT_EVIDENCE', label: 'Display Stand' },
+  { type: 'box', re: /\b(original\s*box|retail\s*box|presentation\s*box|box\s+included)\b/i, evidenceRe: /\b(original[_\s-]*box|retail[_\s-]*box|presentation[_\s-]*box|box)\b/i, code: 'CONTAINER_CLAIM_WITHOUT_EVIDENCE', label: 'Box' },
+  { type: 'ready_to_hang', re: /\b(ready\s*to\s*hang|wall[- ]?mount(?:ed|ing)?\s*(?:hardware|ready)|hanging\s*hardware\s*included)\b/i, evidenceRe: /\b(hanging[_\s-]*hardware|sawtooth|d[- ]?ring|wall[_\s-]*mount|wire[_\s-]*hanger|ready[_\s-]*to[_\s-]*hang|frame[_\s-]*back)\b/i, code: 'READY_TO_HANG_UNVERIFIED', label: 'Ready to hang' },
+  { type: 'pair_or_set', re: /\b(matching\s*pair|pair|set\s*of\s*[2-9]\d*|lot\s*of\s*[2-9]\d*)\b/i, evidenceRe: /\b(pair|matching[_\s-]*pair|item[_\s-]*count|quantity[_\s-]*[2-9]|both|two|set[_\s-]*of[_\s-]*[2-9])\b/i, code: 'PAIR_OR_QTY_UNVERIFIED', label: 'Pair / Multi-unit' }
+]);
+
+const BAT_ITEM_RE = /\bbat\b/i;
+const BAT_STAND_RE = /\bbat\s*stand\b/i;
+
 /**
- * Returns true when text claims a physical container (Jewel Case, Box, Case).
+ * Returns true when text claims a physical container/prop/framing inclusion (Jewel Case, Box, Case, Stand, Ready to hang).
  */
 export function isContainerClaim(raw) {
   return CONTAINER_CLAIM_RE.test(normalizeStr(raw));
 }
 
 /**
- * Returns true only when photo evidence or inspected photo types explicitly confirm a container.
+ * Returns true only when photo evidence or inspected photo types explicitly confirm a container/prop claim.
  */
 export function hasContainerPhotoEvidence(claimText = '', photoEvidence = {}, inspectedPhotoTypes = []) {
   const claim = normalizeLower(claimText);
   if (!claim) return false;
   const typesList = Array.isArray(inspectedPhotoTypes) ? inspectedPhotoTypes : [];
-  for (const t of typesList) {
-    if (CONTAINER_EVIDENCE_RE.test(normalizeStr(t))) return true;
-  }
   const safeEv = photoEvidence && typeof photoEvidence === 'object' && !Array.isArray(photoEvidence)
     ? photoEvidence
     : {};
-  for (const [k, v] of Object.entries(safeEv)) {
-    const combined = `${k} ${typeof v === 'string' ? v : JSON.stringify(v || '')}`;
-    if (CONTAINER_EVIDENCE_RE.test(combined)) return true;
+  const evText = Object.entries(safeEv)
+    .map(([k, v]) => `${k} ${typeof v === 'string' ? v : JSON.stringify(v || '')}`)
+    .join(' ');
+  const combinedEvidence = `${typesList.map(t => normalizeStr(t)).join(' ')} ${evText}`.trim();
+  if (!combinedEvidence) return false;
+
+  // Typed claim check: require specific matching evidence for typed claims (stand, jewel_case, ready_to_hang, pair_or_set)
+  for (const spec of TYPED_ITEM_CLAIM_PATTERNS) {
+    if (spec.re.test(claim)) {
+      return spec.evidenceRe.test(combinedEvidence);
+    }
   }
-  return false;
+  return CONTAINER_EVIDENCE_RE.test(combinedEvidence);
+}
+
+/**
+ * Checks text/fields for unsupported container, framing, stand mismatch, ready-to-hang, and pair/set claims.
+ * Bat stands are always rejected for non-bat items.
+ */
+export function detectUnsupportedContainerOrPropClaims(text = '', { item = {}, attrs = {}, photoEvidence = {}, inspectedPhotoTypes = [] } = {}) {
+  const raw = normalizeStr(text);
+  if (!raw) return { ok: true, violations: [], cleanedText: raw };
+  const itemText = [
+    item?.item_type, attrs?.item_type,
+    item?.item_subtype, attrs?.item_subtype,
+    item?.category, attrs?.product_type,
+    item?.item_name, item?.title
+  ].map(v => normalizeStr(v)).filter(Boolean).join(' ');
+  const subtypeLower = normalizeLower(item?.item_subtype || attrs?.item_subtype || '');
+  const isBat = (/\bbaseball\s+bat\b|\bmini\s+bat\b|\bbat\b(?!\s*(?:man|ter))/i.test(itemText)) &&
+    !/\b(baseball|football|basketball|helmet|card|photo|jersey|cd|vinyl)\b/i.test(subtypeLower);
+  const includedText = normalizeStr(item?.included_in_sale || attrs?.included_in_sale || '');
+  const violations = [];
+  let cleaned = raw;
+
+  if (BAT_STAND_RE.test(raw) && !isBat) {
+    violations.push({
+      code: 'PROP_STAND_TYPE_MISMATCH',
+      claim_type: 'stand',
+      match: 'bat stand',
+      message: 'Bat stand cannot be claimed for a non-bat item.'
+    });
+    cleaned = cleaned.replace(/\b(?:includes?\s+|with\s+)?(?:a\s+)?bat\s*stand\b/gi, '').replace(/\s{2,}/g, ' ').trim();
+  }
+
+  for (const spec of TYPED_ITEM_CLAIM_PATTERNS) {
+    const m = raw.match(spec.re);
+    if (!m) continue;
+    if (spec.type === 'stand' && BAT_STAND_RE.test(m[0]) && !isBat) continue;
+    // Allow Pair only when item_subtype itself is explicitly paired (e.g. Drum Stick Pair) and photo-evidenced
+    const hasFlag = (spec.type === 'jewel_case' || spec.type === 'display_case' || spec.type === 'box')
+      ? Boolean(item?.case_included || attrs?.case_included)
+      : (spec.type === 'stand'
+        ? Boolean(item?.stand_included || attrs?.stand_included)
+        : (spec.type === 'ready_to_hang'
+          ? Boolean(item?.hardware_included || attrs?.hardware_included)
+          : false));
+    const explicitlyIncluded = hasFlag && spec.re.test(includedText);
+    const hasPhoto = hasContainerPhotoEvidence(m[0], photoEvidence, inspectedPhotoTypes);
+    if (explicitlyIncluded || hasPhoto) continue;
+    // For ready_to_hang, also allow explicit hanger-ready frame flag in framing_status
+    if (spec.type === 'ready_to_hang' && /\bhanger[- ]?ready|ready\s*to\s*hang\b/i.test(normalizeStr(item?.framing_status || attrs?.framing_status))) {
+      continue;
+    }
+    violations.push({
+      code: spec.code,
+      claim_type: spec.type,
+      match: m[0],
+      message: `${spec.label} claim ("${m[0]}") lacks matching photo or explicit included evidence.`
+    });
+    cleaned = cleaned.replace(new RegExp(`\\b(?:includes?\\s+|with\\s+|comes?\\s+with\\s+)?(?:a\\s+|an\\s+)?${spec.re.source}\\b`, 'gi'), '')
+      .replace(/\s{2,}/g, ' ')
+      .replace(/^[,;.\s-]+|[,;.\s-]+$/g, '')
+      .trim();
+  }
+
+  return { ok: violations.length === 0, violations, cleanedText: cleaned };
+}
+
+/**
+ * Derives evidenced quantity (defaults to 1 unless photo evidence confirms count >= 2).
+ */
+export function deriveEvidencedQuantity({ proposedQty = 1, photoEvidence = {}, inspectedPhotoTypes = [], itemType = '', title = '' } = {}) {
+  const num = Number(proposedQty);
+  const wantQty = Number.isFinite(num) && num >= 1 ? Math.floor(num) : 1;
+  if (wantQty <= 1) return { quantity: 1, verified: true, warning: null };
+  const safeEv = photoEvidence && typeof photoEvidence === 'object' && !Array.isArray(photoEvidence) ? photoEvidence : {};
+  const evCount = Number(safeEv.item_count ?? safeEv.quantity ?? safeEv.count ?? 0);
+  const hasPhotoCount = (Number.isFinite(evCount) && evCount >= wantQty) ||
+    hasContainerPhotoEvidence('pair', safeEv, inspectedPhotoTypes);
+  const isIntrinsicPair = /\bdrum\s*stick\s*pair\b/i.test(`${itemType} ${title}`);
+  if (hasPhotoCount || (isIntrinsicPair && wantQty === 2 && hasContainerPhotoEvidence('pair', safeEv, inspectedPhotoTypes))) {
+    return { quantity: wantQty, verified: true, warning: null };
+  }
+  return {
+    quantity: 1,
+    verified: false,
+    warning: {
+      code: 'PAIR_OR_QTY_UNVERIFIED',
+      proposed_qty: wantQty,
+      message: `Quantity ${wantQty} lacks photo count evidence; defaulted to 1.`
+    }
+  };
+}
+
+/**
+ * Validates that a signature location belongs to the item's category vocabulary.
+ * Strictly blocks bat-only "Barrel" from leaking onto balls, helmets, hats, media, or cards.
+ */
+export function validateSignatureLocationForCategory(sigLoc = '', { itemType = '', category = '', itemSubtype = '' } = {}) {
+  const loc = normalizeStr(sigLoc);
+  if (!loc) return { ok: true, code: null, message: null };
+  const ctx = `${itemType} ${category} ${itemSubtype}`.toLowerCase();
+  const subLow = normalizeLower(itemSubtype);
+  const isBat = (/\bbaseball\s+bat\b|\bmini\s+bat\b|\bbat\b(?!\s*(?:man|ter))/.test(ctx)) &&
+    !/\b(baseball|football|basketball|helmet|mini\s*helmet|hat|cap|cd|vinyl|card|jersey|photo)\b/.test(subLow);
+  if (/\bbarrel\b/i.test(loc) && !isBat) {
+    return {
+      ok: false,
+      code: 'SIGNATURE_LOCATION_CATEGORY_MISMATCH',
+      message: `Signature location "${loc}" is bat-only and cannot be used for "${category || itemSubtype || itemType || 'non-bat item'}".`
+    };
+  }
+  if (/\bon[- ]?card|sticker\s*auto\b/i.test(loc) && !/\bcard\b/.test(ctx)) {
+    return {
+      ok: false,
+      code: 'SIGNATURE_LOCATION_CATEGORY_MISMATCH',
+      message: `Signature location "${loc}" is trading-card-only and does not match "${category || itemSubtype || itemType}".`
+    };
+  }
+  if (/\b(pickguard|guitar\s*body|headstock)\b/i.test(loc) && !/\b(guitar|pickguard|instrument|bass)\b/.test(ctx)) {
+    return {
+      ok: false,
+      code: 'SIGNATURE_LOCATION_CATEGORY_MISMATCH',
+      message: `Signature location "${loc}" is guitar/instrument-only and does not match "${category || itemSubtype || itemType}".`
+    };
+  }
+  return { ok: true, code: null, message: null };
 }
 
 /**
@@ -651,30 +881,64 @@ export function validateAspectSemantics(aspects = {}, item = {}, attrs = {}) {
       continue;
     }
 
-    // 2. Semantic Sport check
+    // 2. Semantic Sport check (leagues like NFL/NBA/UFC rejected as Sport; MMA accepted as Sport)
     if (keyLower === 'sport') {
-      const badSports = values.filter(v => !isControlledSport(v) || isEntertainmentGenre(v));
-      if (badSports.length > 0) {
+      const leagueSports = values.filter(v => isControlledLeague(v) && !CONTROLLED_SPORT_SET.has(normalizeLower(v)));
+      const nonLeagueBadSports = values.filter(v => !leagueSports.includes(v) && (!isControlledSport(v) || isEntertainmentGenre(v)));
+      if (leagueSports.length > 0) {
+        pollutedKeys.push(key);
+        const hint = LEAGUE_TO_SPORT_HINT[normalizeLower(leagueSports[0])] || '';
+        warnings.push({
+          code: 'SEMANTIC_LEAGUE_AS_SPORT',
+          severity: 'warning',
+          field: 'aspects',
+          aspect: key,
+          value: leagueSports.join(', '),
+          suggested_aspect: 'League',
+          suggested_sport: hint || null,
+          message: `League/promotion "${leagueSports.join(', ')}" cannot be assigned to Sport aspect. Use League instead${hint ? ` (Sport: ${hint})` : ''}.`
+        });
+      }
+      if (nonLeagueBadSports.length > 0) {
         pollutedKeys.push(key);
         warnings.push({
           code: 'SEMANTIC_SPORT_POLLUTION',
           severity: 'warning',
           field: 'aspects',
           aspect: key,
-          value: badSports.join(', '),
+          value: nonLeagueBadSports.join(', '),
           suggested_aspect: 'Genre',
-          message: `Non-sport value "${badSports.join(', ')}" assigned to Sport aspect. Entertainment items must use Genre instead of Sport.`
+          message: `Non-sport value "${nonLeagueBadSports.join(', ')}" assigned to Sport aspect. Entertainment items must use Genre instead of Sport.`
         });
-        // Route into Genre in sanitized output without duplicating existing Genre
         if (!Object.keys(sanitizedAspects).some(k => k.toLowerCase() === 'genre')) {
-          sanitizedAspects.Genre = Array.isArray(rawVal) ? badSports : badSports[0];
+          sanitizedAspects.Genre = Array.isArray(rawVal) ? nonLeagueBadSports : nonLeagueBadSports[0];
         }
+      }
+      if (leagueSports.length > 0 || nonLeagueBadSports.length > 0) {
         const validSports = values.filter(v => isControlledSport(v) && !isEntertainmentGenre(v));
         if (validSports.length > 0) {
           sanitizedAspects[key] = Array.isArray(rawVal) ? validSports : validSports[0];
         }
         continue;
       }
+    }
+
+    // 2b. Placeholder Genre check (never retain Other, N/A, Unknown, etc.)
+    if (keyLower === 'genre') {
+      const cleanedGenres = values.filter(v => !isPlaceholderGenreValue(v));
+      if (cleanedGenres.length === 0) {
+        warnings.push({
+          code: 'PLACEHOLDER_GENRE_OMITTED',
+          severity: 'info',
+          field: 'aspects',
+          aspect: key,
+          value: values.join(', '),
+          message: `Placeholder Genre "${values.join(', ')}" omitted.`
+        });
+        continue;
+      }
+      sanitizedAspects[key] = Array.isArray(rawVal) ? cleanedGenres : cleanedGenres[0];
+      continue;
     }
 
     // 3. Semantic Team check on entertainment/music items
@@ -2233,5 +2497,57 @@ export function evaluateDescriptionDowngrade(liveHtml = '', nextHtml = '', { ite
     next_bullet_count: nextBullets,
     dropped_live_tokens: droppedLiveTokens,
     message
+  };
+}
+
+/**
+ * AI-008 Issue 9: Shared write-time semantic aspect guard for POST/PUT /api/items,
+ * create-listing, revise-item, and sync-apply.
+ * Strips placeholder Brand (unless category-required) and placeholder Genre silently;
+ * reports blocking semantic errors for Sport/Team/League pollution.
+ */
+export function enforceWriteTimeAspectSemantics({ item = {}, attrs = {}, aspects = {}, brandRequired = false } = {}) {
+  const safeAspects = aspects && typeof aspects === 'object' && !Array.isArray(aspects) ? aspects : {};
+  const check = validateAspectSemantics(safeAspects, item, attrs);
+  const cleanedAspects = {};
+  const omittedPlaceholders = [];
+  for (const [k, v] of Object.entries(safeAspects)) {
+    const kl = normalizeLower(k);
+    const list = (Array.isArray(v) ? v : [v]).map(x => normalizeStr(x)).filter(Boolean);
+    if (list.length === 0) continue;
+    if (kl === 'brand') {
+      const realVals = list.filter(x => Boolean(cleanBrandValue(x)));
+      if (realVals.length === 0) {
+        omittedPlaceholders.push(k);
+        if (!brandRequired) continue;
+      } else {
+        cleanedAspects[k] = Array.isArray(v) ? realVals : realVals[0];
+      }
+      continue;
+    }
+    if (kl === 'genre') {
+      const realGenres = list.filter(x => !isPlaceholderGenreValue(x));
+      if (realGenres.length === 0) {
+        omittedPlaceholders.push(k);
+        continue;
+      }
+      cleanedAspects[k] = Array.isArray(v) ? realGenres : realGenres[0];
+      continue;
+    }
+    cleanedAspects[k] = Array.isArray(v) ? list : list[0];
+  }
+  const blockingErrors = (check.warnings || []).filter(w =>
+    w.code === 'SEMANTIC_SPORT_POLLUTION' ||
+    w.code === 'SEMANTIC_TEAM_POLLUTION' ||
+    w.code === 'SEMANTIC_LEAGUE_AS_SPORT'
+  );
+  return {
+    ok: blockingErrors.length === 0,
+    code: blockingErrors.length > 0 ? 'SEMANTIC_ASPECT_POLLUTION' : null,
+    cleanedAspects,
+    omittedPlaceholders,
+    warnings: check.warnings || [],
+    blockingErrors,
+    suggestedAspects: check.sanitizedAspects
   };
 }

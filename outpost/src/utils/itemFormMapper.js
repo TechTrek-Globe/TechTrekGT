@@ -37,7 +37,10 @@ import {
   stripSealedClaims,
   stripUnverifiedCertAndTrackingTokens,
   stripVerificationClaims,
-  AUTH_IMMUTABLE_FIELDS
+  AUTH_IMMUTABLE_FIELDS,
+  SIGNED_MEDIUM_LOCKED_FIELDS,
+  validateSignatureLocationForCategory,
+  detectUnsupportedContainerOrPropClaims
 } from './aiGuardrails.js';
 import { mergeAspectsIntoSpecs as defaultMergeAspectsIntoSpecs } from './ebayEnrichment.js';
 
@@ -625,6 +628,38 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
     }
   }
 
+  // Issue 8: Quarantine unsupported container/prop/framing/pair claims (bat stand on ball, Jewel Case, ready to hang, Pair)
+  const propCtx = {
+    item: form,
+    attrs: form,
+    photoEvidence,
+    inspectedPhotoTypes
+  };
+  for (const propField of ['title', 'description', 'condition_notes', 'condition_subheader', 'included_in_sale', 'media_format']) {
+    const val = String(extracted[propField] || '');
+    if (!val) continue;
+    const propCheck = detectUnsupportedContainerOrPropClaims(val, propCtx);
+    if (!propCheck.ok) {
+      for (const v of propCheck.violations) {
+        addQuarantine(propField, val, String(form[propField] || ''), v.code, v.message);
+      }
+      extracted[propField] = propField === 'media_format' ? '' : propCheck.cleanedText;
+    }
+  }
+
+  // Issue 10: Preserve raw signature location to check category mismatch before normalization strips it
+  const rawProposedSigLoc = String(rawExtracted?.signature_location || rawExtracted?.signed_surface || '').trim();
+  const sigCatCheck = validateSignatureLocationForCategory(rawProposedSigLoc, {
+    itemType: form.item_type || extracted.item_type || '',
+    category: form.category || extracted.category || '',
+    itemSubtype: form.item_subtype || extracted.item_subtype || ''
+  });
+  if (!sigCatCheck.ok) {
+    addQuarantine('signature_location', rawProposedSigLoc, String(form.signature_location || ''), sigCatCheck.code, sigCatCheck.message);
+    extracted.signature_location = '';
+    extracted.signed_surface = '';
+  }
+
   const sigCtx = {
     specs: extracted.specs || form.specs,
     item_subtype: extracted.item_subtype || form.item_subtype,
@@ -667,6 +702,7 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
 
   const patch = {};
   const immutableAuthSet = new Set(AUTH_IMMUTABLE_FIELDS);
+  const lockedMediumSet = new Set(SIGNED_MEDIUM_LOCKED_FIELDS);
   const certConflictOrBlocked = blockedFieldSet.has('cert_number') ||
     !certEligible ||
     Boolean(nameOcrCheck.nearMiss) ||
@@ -725,6 +761,29 @@ export function applyExtractionToForm(form = {}, rawExtracted = null, opts = {})
       };
       if (!conflictsBlocked.some(c => c.field === formKey)) {
         conflictsBlocked.push(authConflict);
+      }
+      return;
+    }
+    // Issue 10: signed medium/location fields are record/photo locked against AI drift
+    if (lockedMediumSet.has(formKey)) {
+      addQuarantine(
+        formKey,
+        cleanNext,
+        cur,
+        'SIGNED_MEDIUM_LOCKED',
+        `${formKey} is locked to record/photo evidence ("${cur}" retained; proposed "${cleanNext}" quarantined).`
+      );
+      const medConflict = evaluation.conflicts.find(c => c.field === formKey) || {
+        field: formKey,
+        status: 'blocked_immutable',
+        record_value: cur,
+        ai_value: cleanNext,
+        can_override: false,
+        can_fill_blank: false,
+        reason: `${formKey} is locked to record/photo evidence.`
+      };
+      if (!conflictsBlocked.some(c => c.field === formKey)) {
+        conflictsBlocked.push(medConflict);
       }
       return;
     }

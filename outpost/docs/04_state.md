@@ -1438,7 +1438,7 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 ## AI-008 MUSE HOLD Remediation State [ACTION ID: AI-008-MH]
 
 - **Status**: Remediated High 1 (Issue 3), High 2 (Issue 6), Genre Other push preview flagging, Issue 7 BottleBuddies Brand false-positive, and Issues 9/15/19 guards. Documented Issue 18 (`comps/refresh` `dry_run` behavior) and Issue 21 (`listed_counts` labeling) without modifying out-of-scope files. Zero D1 schema migrations, zero route changes, zero new dependencies, zero live eBay pushes executed.
-- **Not deployed yet**: Dry-run passed (`Total Upload: 3079.19 KiB / gzip: 662.40 KiB`, `3` Worker modules); active Worker remains `techtrek-outpost` `dd3c76cf-2150-4620-8885-62587b3500bb`.
+- **Deployed**: `techtrek-outpost` Version ID **`c9bea44c-776c-46c2-a172-d76f463317b7`** (superseding `dd3c76cf-2150-4620-8885-62587b3500bb`, URL `https://techtrekgt.com/outpost/`).
 - **Boundaries preserved**: `docs/_plans/`, R1-R6, O1-O5, Issue 22 COGS writes, `functions/api/comps/pricing.js`, and `functions/api/ebay/reconcile-inventory.js` untouched.
 - **Local gates** (run from `E:\TechTrekGT\outpost`):
   - `npm run lint`: PASS (`283 files syntax-checked, 297 files em-dash scanned, 0 errors.`).

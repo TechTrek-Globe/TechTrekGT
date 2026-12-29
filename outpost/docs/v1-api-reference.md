@@ -4,7 +4,7 @@ Generated directly from `ROUTES` / `ROUTE_MANIFEST` in `outpost/src/worker.js` a
 
 - **Canonical Prefix**: `/outpost/api/v1/*` (emits `X-Outpost-Api-Version: 1`)
 - **Legacy Alias Prefix**: `/outpost/api/*` (emits `X-Outpost-Api-Version: 1` and `X-Outpost-Api-Alias: legacy`)
-- **Total Routes**: 150
+- **Total Routes**: 154
 - **Muse Auth Header**: `X-Muse-Api-Key: <key>` (owner-scoped across all `session` and `bearer_or_secret` routes; `session_admin` routes are cookie-only)
 - **Strict Validation**: Write endpoints (`POST /v1/items`, `PUT /v1/items/:id`, `POST /v1/items/:id/duplicate`, `POST /v1/sales`, `PUT /v1/sales/:id`, `POST /v1/items/:id/ebay/relist`) return HTTP `400` naming any unknown or disallowed field.
 - **End-Listing Note**: No standalone `end-listing` route exists in the Outpost route table; listings are ended in eBay Seller Hub or transitioned via Sale/Relist flows.
@@ -30,6 +30,8 @@ Generated directly from `ROUTES` / `ROUTE_MANIFEST` in `outpost/src/worker.js` a
 | eBay | `GET` | `/outpost/api/v1/ebay/reconcile-runs/latest` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `None` | Read-only | Read latest persisted Reconcile review queue |
 | eBay | `GET` | `/outpost/api/v1/ebay/taxonomy/aspects` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `?category_id=...` | Read-only | Fetch required and recommended eBay aspects for category |
 | eBay | `GET` | `/outpost/api/v1/ebay/taxonomy/suggest` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `?q=...` | Read-only | Suggest eBay leaf categories for query |
+| Webhooks | `POST` | `/outpost/api/v1/webhooks/subscriptions/apply` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ preview_token, confirmed: true, idempotency_key }` | sync_audit (webhook_subscription_updated) | Apply confirmed eBay notification subscription change with idempotency_key |
+| Webhooks | `POST` | `/outpost/api/v1/webhooks/subscriptions/preview` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ action, topic_key, subscription_id? }` | Read-only | Preview eBay notification subscription change and issue 5-min preview_token |
 | eBay Operations | `PUT` | `/outpost/api/v1/ebay/operations/offers/:id` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ status?, offer_price?, notes? }` | sync_audit (offer_updated) | Update local buyer Best Offer status or price |
 | Imports | `GET` | `/outpost/api/v1/import/batches/:id/file` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `None` | Read-only | Download archived import batch file |
 | Channels | `GET` | `/outpost/api/v1/items/:id/channels/facebook` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `None` | Read-only | Read Facebook Marketplace channel state and 0%/5% economics |
@@ -109,7 +111,9 @@ Generated directly from `ROUTES` / `ROUTE_MANIFEST` in `outpost/src/worker.js` a
 | Export & Sync | `PUT` | `/outpost/api/v1/sync/settings` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ ebay_auto_sync?, ebay_sync_interval_m?, vscout_auto_sync?, vscout_sync_interval_m?, track_shipping_package?, track_storage_location? }` | D1 write | Update sync automation intervals and toggles |
 | Export & Sync | `GET` | `/outpost/api/v1/sync/vinescout-catalog` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `None` | Read-only | Pull VineScout catalog feed |
 | Export & Sync | `POST` | `/outpost/api/v1/sync/vinescout-catalog` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ items }` | D1 batch | Push VineScout catalog sync updates |
-| Webhooks | `GET` | `/outpost/api/v1/webhooks/status` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `None` | Read-only | Read webhook configuration booleans, 7-day counts, and recent deliveries |
+| Webhooks | `PUT` | `/outpost/api/v1/webhooks/pause` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ paused: boolean, reason? }` | sync_audit (webhook_pause_updated) | Pause or resume automatic webhook store updates (KV-backed) |
+| Webhooks | `GET` | `/outpost/api/v1/webhooks/status` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `None` | Read-only | Read webhook configuration booleans, pause state, freshness, 7-day counts, and recent deliveries |
+| Webhooks | `GET` | `/outpost/api/v1/webhooks/subscriptions` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `None` | Read-only | List allowlisted eBay notification topics (gated on commerce.notification.subscription) |
 | Attention | `POST` | `/outpost/api/v1/attention/:id/dismiss` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ reason }` | sync_audit (attention_dismissed) | Dismiss attention item with required reason |
 | Attention | `POST` | `/outpost/api/v1/attention/:id/reopen` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{}` | sync_audit (attention_reopened) | Reopen snoozed or dismissed attention item |
 | Attention | `POST` | `/outpost/api/v1/attention/:id/snooze` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ days: 7\|30, reason? }` | sync_audit (attention_snoozed) | Snooze attention item for 7 or 30 days |

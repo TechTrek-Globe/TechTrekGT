@@ -33,6 +33,10 @@ import {
   WEBHOOK_DELETION_FLOOD_THRESHOLD_60M
 } from './constants.js';
 import {
+  WEBHOOK_DELIVERY_ERROR_THRESHOLD,
+  isWebhooksPaused
+} from './webhookControl.js';
+import {
   FACEBOOK_CHANNEL,
   FB_LIVE_STATUS_SET,
   FB_RENEW_STALE_DAYS,
@@ -100,7 +104,9 @@ export const ATTENTION_RULES = Object.freeze({
   FB_LISTING_PRICE_BELOW_FLOOR: 'fb_listing_price_below_floor',
   FB_LISTING_STALE_NEEDS_RENEW: 'fb_listing_stale_needs_renew',
   // Tranche 1 / #9 (Webhook anomaly alerting - D1-only, +0 subrequests)
-  WEBHOOK_ACCOUNT_DELETION_FLOOD: 'webhook_account_deletion_flood'
+  WEBHOOK_ACCOUNT_DELETION_FLOOD: 'webhook_account_deletion_flood',
+  // Phase 2.5 (Automatic update delivery error alerting - D1-only, +0 subrequests)
+  WEBHOOK_DELIVERY_ERRORS: 'webhook_delivery_errors'
 });
 
 export const RULE_LABELS = Object.freeze({
@@ -154,7 +160,8 @@ export const RULE_LABELS = Object.freeze({
   [ATTENTION_RULES.CROSS_LIST_DOUBLE_SELL_EBAY_ACTIVE]: 'Double-Sell Risk: Sold on Facebook, Active on eBay',
   [ATTENTION_RULES.FB_LISTING_PRICE_BELOW_FLOOR]: 'Facebook Listing Price Below Floor',
   [ATTENTION_RULES.FB_LISTING_STALE_NEEDS_RENEW]: 'Facebook Listing Due for Renew (>14d)',
-  [ATTENTION_RULES.WEBHOOK_ACCOUNT_DELETION_FLOOD]: 'eBay Account Deletion Webhook Flood'
+  [ATTENTION_RULES.WEBHOOK_ACCOUNT_DELETION_FLOOD]: 'eBay Account Deletion Webhook Flood',
+  [ATTENTION_RULES.WEBHOOK_DELIVERY_ERRORS]: 'Automatic Update Delivery Errors'
 });
 
 const GROUPED_MEMBER_RULES = new Set([
@@ -214,7 +221,8 @@ const D1_ONLY_RULES = new Set([
   ATTENTION_RULES.CROSS_LIST_DOUBLE_SELL_FB_ACTIVE,
   ATTENTION_RULES.CROSS_LIST_DOUBLE_SELL_EBAY_ACTIVE,
   ATTENTION_RULES.FB_LISTING_PRICE_BELOW_FLOOR,
-  ATTENTION_RULES.FB_LISTING_STALE_NEEDS_RENEW
+  ATTENTION_RULES.FB_LISTING_STALE_NEEDS_RENEW,
+  ATTENTION_RULES.WEBHOOK_DELIVERY_ERRORS
 ]);
 
 const POST_PULL_EBAY_RULES = new Set([
@@ -456,6 +464,7 @@ export function evaluateAttentionRules({
   channelListings = [],
   channelListingsTableAvailable = false,
   webhookFloodStats = null,
+  webhookDeliveryHealth = null,
   mode = 'full',
   nowMs = Date.now()
 }) {
@@ -662,6 +671,27 @@ export function evaluateAttentionRules({
             threshold_60m: WEBHOOK_DELETION_FLOOD_THRESHOLD_60M,
             source: 'webhooks',
             clears_when: `MARKETPLACE_ACCOUNT_DELETION delivery rate drops below ${WEBHOOK_DELETION_FLOOD_THRESHOLD_15M} per 15m and ${WEBHOOK_DELETION_FLOOD_THRESHOLD_60M} per 60m.`
+          }
+        });
+      }
+    }
+
+    // Automatic update delivery errors (>= 3 in last 60m while NOT paused, D1-only, +0 subrequests)
+    evaluatedRules.add(ATTENTION_RULES.WEBHOOK_DELIVERY_ERRORS);
+    if (webhookDeliveryHealth && !webhookDeliveryHealth.paused) {
+      const errCount60 = Number(webhookDeliveryHealth.errors_60m || 0);
+      if (errCount60 >= WEBHOOK_DELIVERY_ERROR_THRESHOLD) {
+        pushFinding({
+          rule: ATTENTION_RULES.WEBHOOK_DELIVERY_ERRORS,
+          severity: 'warning',
+          fingerprint: `pipeline:${ATTENTION_RULES.WEBHOOK_DELIVERY_ERRORS}`,
+          item_id: null,
+          title: `Automatic store updates had ${errCount60} error(s) in the last hour`,
+          evidence: {
+            errors_60m: errCount60,
+            threshold_60m: WEBHOOK_DELIVERY_ERROR_THRESHOLD,
+            source: 'webhooks',
+            clears_when: `Error count in the last 60 minutes drops below ${WEBHOOK_DELIVERY_ERROR_THRESHOLD} or automatic updates are paused.`
           }
         });
       }
@@ -2785,6 +2815,32 @@ export async function runAttentionDetection(env, userId, options = {}) {
     }
   }
 
+  // Load automatic update delivery errors in last 60m (D1-only, +0 subrequests)
+  let webhookErrors60m = 0;
+  try {
+    const whErrRow = await db.prepare(`
+      SELECT COUNT(*) AS errors_60m
+      FROM webhook_events
+      WHERE provider = 'ebay'
+        AND received_at >= datetime('now', '-60 minutes')
+        AND (verification_status LIKE 'rejected%' OR processing_outcome = 'failed')
+    `).first();
+    webhookErrors60m = Number(whErrRow?.errors_60m || 0);
+  } catch (whErr) {
+    if (/no such table/i.test(String(whErr?.message || ''))) {
+      try {
+        const legacyErrRow = await db.prepare(`
+          SELECT COUNT(*) AS errors_60m
+          FROM ebay_webhook_events
+          WHERE processed = 2
+            AND received_at >= datetime('now', '-60 minutes')
+        `).first();
+        webhookErrors60m = Number(legacyErrRow?.errors_60m || 0);
+      } catch (_) {}
+    }
+  }
+  const webhooksPaused = await isWebhooksPaused(env, userId);
+
   // 4. Evaluate rules
   const { findings, evaluatedRules } = evaluateAttentionRules({
     items,
@@ -2812,6 +2868,7 @@ export async function runAttentionDetection(env, userId, options = {}) {
     channelListings,
     channelListingsTableAvailable,
     webhookFloodStats,
+    webhookDeliveryHealth: { errors_60m: webhookErrors60m, paused: webhooksPaused },
     mode,
     nowMs
   });

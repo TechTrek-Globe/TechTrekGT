@@ -2548,3 +2548,25 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
   - Added structured JSON logs (`scope: 'ebay_traffic'`, `correlation_id`, `outcome`, `reason`) across cache-fresh skips, quota-exhausted skips, permission-missing degraded responses, stale-cache fallbacks, and upstream outcomes without logging tokens, cookies, secrets, or raw eBay payloads.
   - Added plain-English degraded fields (`correlation_id`, `capability_flags`, `stale`, `degraded`, `degraded_reason`, `degraded_message`, `reporting_delay_note`, `quota_summary`).
 - **Tests & deploy**: Added `tests/phase23-traffic-performance.test.js` (`5/5` passing). Full suite `1,542 / 1,542` passing across `308` suites; lint PASS (`295` syntax-checked, `302` em-dash scanned, `0` errors); deployed `techtrek-outpost` Version ID **`c40e0073-827a-49c2-8b26-c76823c38193`** (superseding `b8e78969-8b53-41ea-8942-cdb12eb890f2`).
+
+## Phase 2.5: Automatic Store Updates Pause Switch, Freshness, and Subscription Management
+
+- **Zero new tabs / zero D1 migrations / zero Production Marketplace Insights calls**: Upgraded existing `src/components/WebhookStatusCard.jsx` inside **Settings > Integrations & API** (`TABS` remains at `5`, net tab change: `0`). Decisions captured in `docs/adr/0002-webhook-pause-persistence-and-subscription-guardrails.md`.
+- **Encapsulated KV Pause & Token Control (`functions/utils/webhookControl.js`)**:
+  - Stores per-user pause state in existing `RATE_LIMIT_KV` (`outpost_webhook_control:v1:${userId}`), failing open to unpaused with a structured warning on transient KV read errors.
+  - Keeps `pull_ebay_listings_cache` and `ebay_auto_sync` separate from the webhook pause switch.
+  - Provides allowlisted topic catalog (`MARKETPLACE_ACCOUNT_DELETION` read-only, `ITEM_SOLD`, `ORDER_PAYMENT_STATUS`), 5-minute user-bound HMAC-SHA256 preview tokens, and 10-minute KV idempotency helpers.
+- **Paused-Mode Receiver & Observability (`functions/api/ebay/webhook.js`)**:
+  - Keeps `GET /api/ebay/webhook` strictly free of per-user pause state; never pauses signature/replay checks or `MARKETPLACE_ACCOUNT_DELETION` compliance cleanup.
+  - When the owning item's user is paused, verified non-duplicate `ITEM_SOLD` and `ORDER_PAYMENT_STATUS` events return HTTP `200`, record `webhook_events.processing_outcome = 'skipped_paused'` and legacy `ebay_webhook_events.processed = 1`, skip all `auction_items`, `auction_sales`, and `auction_market_alerts` mutations, and emit structured `webhook_skipped_paused` logs with `correlation_id`.
+- **Status API, Verified Flood Filter & Attention Rule (`functions/api/ebay/webhook-status.js`, `functions/utils/attentionEngine.js`)**:
+  - Fixed `webhook_events` flood-count SQL to include `AND verification_status = 'verified'`.
+  - Added `pause_state`, `capabilities.webhooks` (token-exact `hasCommerceNotificationSubscriptionScope`), and `freshness` (`stale_threshold_minutes = (2 * intervalM) + 15`, `errors_60m`, `skipped_paused_7d`, plain `summary_text`) with `0` outbound eBay calls.
+  - Added D1-only (`+0` subrequests) Attention warning rule `WEBHOOK_DELIVERY_ERRORS` (`51 -> 52` rules), firing when not paused and `errors_60m >= 3`.
+- **Gated Subscription Routes (`functions/api/ebay/webhook-subscriptions.js`, `src/worker.js`, `functions/utils/v1RouteCatalog.js`)**:
+  - Added `4` session routes (`150 -> 154` total): `PUT /api/webhooks/pause`, `GET /api/webhooks/subscriptions`, `POST /api/webhooks/subscriptions/preview`, and `POST /api/webhooks/subscriptions/apply`.
+  - Enforces token-exact `commerce.notification.subscription` gating (`0` outbound calls and `"Available after updating eBay permissions"` when ungranted), blocks `MARKETPLACE_ACCOUNT_DELETION` disable, enforces `confirmed: true` + `preview_token` + `idempotency_key` + kill switch (`EBAY_WEBHOOK_SUBSCRIPTIONS_ENABLED !== 'false'`), and uses `AbortSignal.timeout(15000)`.
+- **Plain-English UI (`src/components/WebhookStatusCard.jsx`, `src/components/DelistPendingAlert.jsx`)**:
+  - Redesigned `WebhookStatusCard.jsx` as `Automatic Store Updates` with one-line what/happens/`$0.00` explainer, `"Pause automatic updates"` switch, plain last-run status and resume catch-up banner, 4 plain health tiles, on-demand `"Check update topics"`, preview-before-apply confirmation panel, plain recent updates list, and `"Update address"` copy row.
+  - Removed raw `ITEM_SOLD` copy from `DelistPendingAlert.jsx`.
+- **Tests & deploy**: Added `tests/phase25-webhooks-subscriptions.test.js` (`10/10` passing). Full suite `1,556 / 1,556` passing across `309` suites; lint PASS (`298` syntax-checked, `305` em-dash scanned, `0` errors); deployed `techtrek-outpost` Version ID **`d3efdffe-5a67-41cb-b613-a382d238160e`** (superseding `c40e0073-827a-49c2-8b26-c76823c38193`).

@@ -55,7 +55,9 @@ export const SYNC_OPERATIONS = Object.freeze({
   ITEM_DELETE: 'item_delete',
   ITEM_DUPLICATE: 'item_duplicate',
   RELIST_ON_EBAY: 'relist_on_ebay',
-  SYNC_ALL: 'sync_all'
+  SYNC_ALL: 'sync_all',
+  WEBHOOK_PAUSE_UPDATED: 'webhook_pause_updated',
+  WEBHOOK_SUBSCRIPTION_UPDATED: 'webhook_subscription_updated'
 });
 
 export const OPERATION_LABELS = Object.freeze({
@@ -102,7 +104,9 @@ export const OPERATION_LABELS = Object.freeze({
   [SYNC_OPERATIONS.ITEM_DELETE]: 'Item deleted',
   [SYNC_OPERATIONS.ITEM_DUPLICATE]: 'Item duplicated',
   [SYNC_OPERATIONS.RELIST_ON_EBAY]: 'Relist on eBay',
-  [SYNC_OPERATIONS.SYNC_ALL]: 'Sync all pipelines'
+  [SYNC_OPERATIONS.SYNC_ALL]: 'Sync all pipelines',
+  [SYNC_OPERATIONS.WEBHOOK_PAUSE_UPDATED]: 'Automatic store updates pause changed',
+  [SYNC_OPERATIONS.WEBHOOK_SUBSCRIPTION_UPDATED]: 'Update topic changed'
 });
 
 export const DIRECTION_LABELS = Object.freeze({

@@ -118,6 +118,12 @@ import { onRequestPost as ebayPushSkuHandler } from '../functions/api/ebay/push-
 import { onRequestGet as ebayAnalyticsHandler, onRequestPost as ebayAnalyticsIngestHandler } from '../functions/api/ebay/analytics.js';
 import { onRequestGet as ebayWebhookGetHandler, onRequestPost as ebayWebhookPostHandler, timingSafeEqualString } from '../functions/api/ebay/webhook.js';
 import { onRequestGet as webhookStatusGetHandler } from '../functions/api/ebay/webhook-status.js';
+import {
+  onRequestPutPause as webhookPausePutHandler,
+  onRequestGetSubscriptions as webhookSubscriptionsGetHandler,
+  onRequestPostPreview as webhookSubscriptionsPreviewHandler,
+  onRequestPostApply as webhookSubscriptionsApplyHandler
+} from '../functions/api/ebay/webhook-subscriptions.js';
 import { onRequestGet as versionGetHandler } from '../functions/api/version.js';
 import { onRequestGet as vinescoutSalesExportHandler } from '../functions/api/export/vinescout-sales.js';
 import { onRequestGet as vinescoutInventoryExportHandler } from '../functions/api/export/vinescout-inventory.js';
@@ -455,9 +461,13 @@ export const ROUTES = [
   { method: 'POST',   pattern: '/api/ebay/operations/offers',                   handler: ebayOpsOffersCreateHandler,  auth: 'session' },
   { method: 'PUT',    pattern: '/api/ebay/operations/offers/:id',               handler: ebayOpsOffersUpdateHandler,  auth: 'session' },
 
-  // API Versioning & Webhooks Hardening (2 routes, Rec #7)
-  { method: 'GET',    pattern: '/api/version',                                  handler: versionGetHandler,           auth: 'public' },
-  { method: 'GET',    pattern: '/api/webhooks/status',                          handler: webhookStatusGetHandler,     auth: 'session' }
+  // API Versioning & Webhooks Hardening (6 routes, Rec #7 + Phase 2.5)
+  { method: 'GET',    pattern: '/api/version',                                  handler: versionGetHandler,                  auth: 'public' },
+  { method: 'GET',    pattern: '/api/webhooks/status',                          handler: webhookStatusGetHandler,            auth: 'session' },
+  { method: 'PUT',    pattern: '/api/webhooks/pause',                           handler: webhookPausePutHandler,             auth: 'session' },
+  { method: 'GET',    pattern: '/api/webhooks/subscriptions',                   handler: webhookSubscriptionsGetHandler,     auth: 'session' },
+  { method: 'POST',   pattern: '/api/webhooks/subscriptions/preview',           handler: webhookSubscriptionsPreviewHandler, auth: 'session' },
+  { method: 'POST',   pattern: '/api/webhooks/subscriptions/apply',             handler: webhookSubscriptionsApplyHandler,   auth: 'session' }
 ];
 
 export function compileRoute(entry) {

@@ -308,7 +308,7 @@ describe('Recommendation #6: Facebook Marketplace Channel Support', () => {
     assert.equal(staleRenew.length, 1);
     assert.equal(staleRenew[0].evidence.count, 1);
 
-    assert.equal(Object.keys(ATTENTION_RULES).length, 51);
+    assert.equal(Object.keys(ATTENTION_RULES).length, 52);
   });
 
   it('safely handles missing channel_listings table without crashing attentionEngine', async () => {

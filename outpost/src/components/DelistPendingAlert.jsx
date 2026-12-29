@@ -78,7 +78,7 @@ export function DelistPendingAlert({ items, onResolved, onDismiss }) {
       )}
 
       <p className="text-xs text-amber-200/70">
-        eBay sent an <strong>ITEM_SOLD</strong> webhook for the items below.
+        eBay reported a sale for the items below.
         De-list them from any other platforms (COMC, MySlabs, etc.) to prevent double-selling,
         then click "Mark as Sold."
       </p>

@@ -1628,3 +1628,25 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3130.57 KiB / gzip: 673.93 KiB`, `3` modules).
   - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`c40e0073-827a-49c2-8b26-c76823c38193`**, superseding `b8e78969-8b53-41ea-8942-cdb12eb890f2`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.
+
+## Phase 2.5 State: Automatic Store Updates Pause Switch, Freshness & Subscription Management
+
+- **Zero D1 schema migrations / zero new tabs / zero live eBay mutations**: `outpost-db` remains at `43` tables, `SettingsView.jsx` `TABS` remains at `5` (net tab count change: `0`), and `wrangler.jsonc` / `functions/utils/ebayInsightsGuard.js` remain untouched (Production Marketplace Insights hard-blocked at `0` outbound fetch calls).
+- **Route & rule counts updated**:
+  - `src/worker.js` & `functions/utils/v1RouteCatalog.js`: `150 -> 154` routes (`docs/v1-api-reference.md` regenerated via `npm run docs:api`). Added `PUT /api/webhooks/pause`, `GET /api/webhooks/subscriptions`, `POST /api/webhooks/subscriptions/preview`, `POST /api/webhooks/subscriptions/apply` (all `auth: 'session'`).
+  - `functions/utils/attentionEngine.js`: `51 -> 52` rules. Added D1-only warning rule `WEBHOOK_DELIVERY_ERRORS` (`+0` subrequests, fires when not paused and `errors_60m >= 3`).
+  - `functions/utils/syncModel.js`: added `WEBHOOK_PAUSE_UPDATED` and `WEBHOOK_SUBSCRIPTION_UPDATED` audit operation labels.
+- **Pause persistence & subscription guardrails (`functions/utils/webhookControl.js`, `functions/api/ebay/webhook.js`, `functions/api/ebay/webhook-subscriptions.js`)**:
+  - Pause state stored in existing `RATE_LIMIT_KV` (`outpost_webhook_control:v1:${userId}`), fail-open on transient KV read error with structured warning log.
+  - `webhook.js` preserves public `GET`, signature/replay checks, and `MARKETPLACE_ACCOUNT_DELETION` compliance when paused; skips `ITEM_SOLD` and `ORDER_PAYMENT_STATUS` mutations with HTTP `200`, `processing_outcome = 'skipped_paused'`, and structured `webhook_skipped_paused` log (`correlation_id`).
+  - `webhook-status.js` filters flood counts by `AND verification_status = 'verified'`, adds `pause_state`, `capabilities.webhooks`, and `freshness` (`stale_threshold_minutes = (2 * intervalM) + 15`).
+  - `webhook-subscriptions.js` enforces token-exact `commerce.notification.subscription` gating (`0` outbound calls when ungranted), blocks `MARKETPLACE_ACCOUNT_DELETION` disable, enforces `confirmed: true` + 5-min signed user-bound `preview_token` + 10-min KV `idempotency_key` + `EBAY_WEBHOOK_SUBSCRIPTIONS_ENABLED !== 'false'` kill switch, and `AbortSignal.timeout(15000)`.
+- **ADR & plan retirement**: Created `docs/adr/0002-webhook-pause-persistence-and-subscription-guardrails.md`; deleted `docs/_plans/phase25-webhooks-subscriptions-and-off-switch.md`.
+- **Local gates & deploy**:
+  - `npm run docs:api`: PASS (`Generated docs/v1-api-reference.md (154 routes).`).
+  - `npm run lint`: PASS (`298 files syntax-checked, 305 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1,556 / 1,556` passing across `309` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 26539.1887`, including `10/10` in `tests/phase25-webhooks-subscriptions.test.js`).
+  - `npm run build`: PASS (`built in 6.06s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3172.66 KiB / gzip: 682.64 KiB`).
+  - `npx wrangler deploy`: PASS (`techtrek-outpost` Version ID **`d3efdffe-5a67-41cb-b613-a382d238160e`**, superseding `c40e0073-827a-49c2-8b26-c76823c38193`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `GET https://techtrekgt.com/outpost/api/v1/webhooks/status` -> `401`.

@@ -1035,9 +1035,36 @@ export const executeRelistEbayItem = (itemId, previewToken, idempotencyKey, opti
     })
   });
 
-// --- Webhooks Status (Read-Only, Rec #7) ---
+// --- Webhooks Status & Controls (Rec #7 + Phase 2.5) ---
 export const getWebhookStatus = () =>
   apiFetch('/api/v1/webhooks/status');
+
+export const setWebhooksPaused = (paused, reason = '') =>
+  apiFetch('/api/v1/webhooks/pause', {
+    method: 'PUT',
+    headers: JSON_HEADERS,
+    body: JSON.stringify({
+      paused: Boolean(paused),
+      ...(reason ? { reason } : {})
+    })
+  });
+
+export const getWebhookSubscriptions = () =>
+  apiFetch('/api/v1/webhooks/subscriptions');
+
+export const previewWebhookSubscription = (payload) =>
+  apiFetch('/api/v1/webhooks/subscriptions/preview', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload || {})
+  });
+
+export const applyWebhookSubscription = (payload) =>
+  apiFetch('/api/v1/webhooks/subscriptions/apply', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload || {})
+  });
 
 
 

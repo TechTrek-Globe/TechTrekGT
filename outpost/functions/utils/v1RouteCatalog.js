@@ -184,5 +184,9 @@ export const V1_ROUTE_CATALOG = Object.freeze({
 
   // Versioning & Webhooks Status
   'GET /api/version': { group: 'Platform', summary: 'Public API version discovery (X-Outpost-Api-Version: 1)', payload: 'None', audit: 'Read-only' },
-  'GET /api/webhooks/status': { group: 'Webhooks', summary: 'Read webhook configuration booleans, 7-day counts, and recent deliveries', payload: 'None', audit: 'Read-only' }
+  'GET /api/webhooks/status': { group: 'Webhooks', summary: 'Read webhook configuration booleans, pause state, freshness, 7-day counts, and recent deliveries', payload: 'None', audit: 'Read-only' },
+  'PUT /api/webhooks/pause': { group: 'Webhooks', summary: 'Pause or resume automatic webhook store updates (KV-backed)', payload: '{ paused: boolean, reason? }', audit: 'sync_audit (webhook_pause_updated)' },
+  'GET /api/webhooks/subscriptions': { group: 'Webhooks', summary: 'List allowlisted eBay notification topics (gated on commerce.notification.subscription)', payload: 'None', audit: 'Read-only' },
+  'POST /api/webhooks/subscriptions/preview': { group: 'Webhooks', summary: 'Preview eBay notification subscription change and issue 5-min preview_token', payload: '{ action, topic_key, subscription_id? }', audit: 'Read-only' },
+  'POST /api/webhooks/subscriptions/apply': { group: 'Webhooks', summary: 'Apply confirmed eBay notification subscription change with idempotency_key', payload: '{ preview_token, confirmed: true, idempotency_key }', audit: 'sync_audit (webhook_subscription_updated)' }
 });

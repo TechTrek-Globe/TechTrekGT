@@ -29,6 +29,16 @@ import {
   WEBHOOK_DELETION_FLOOD_WINDOW_MINUTES,
   WEBHOOK_DELETION_FLOOD_THRESHOLD_15M
 } from '../../utils/constants.js';
+import { isWebhooksPaused } from '../../utils/webhookControl.js';
+
+function logWebhookEvent(level, payload) {
+  const line = JSON.stringify(payload);
+  if (level === 'warn') {
+    console.warn(line);
+  } else {
+    console.log(line);
+  }
+}
 
 export const WEBHOOK_MAX_AGE_MS = 15 * 60 * 1000;
 export const WEBHOOK_MAX_FUTURE_SKEW_MS = 5 * 60 * 1000;
@@ -343,6 +353,7 @@ export async function dispatchWebhookEvent(eventType, payload, eventId, env, opt
   const now = new Date().toISOString();
   const safePayload = (payload && typeof payload === 'object') ? payload : {};
   const deliveryId = options?.deliveryId || null;
+  const correlationId = options?.correlationId || crypto.randomUUID();
 
   try {
     if (!env || !env.DB) {
@@ -381,6 +392,24 @@ export async function dispatchWebhookEvent(eventType, payload, eventId, env, opt
       const targetItem = await env.DB.prepare(
         "SELECT id, user_id, sku, item_name, status, ebay_listing_id, ebay_offer_id, ebay_inventory_sku FROM auction_items WHERE ebay_listing_id = ? AND status IN ('Listed', 'Available') LIMIT 1"
       ).bind(String(ebayItemId)).first().catch(() => null);
+
+      if (targetItem?.user_id && await isWebhooksPaused(env, targetItem.user_id)) {
+        await env.DB.prepare(
+          'UPDATE ebay_webhook_events SET processed = 1, processed_at = ?, error_message = ? WHERE id = ?'
+        ).bind(now, 'Skipped while automatic updates paused', eventId).run();
+        await updateWebhookOutcome(env, deliveryId, 'skipped_paused', null);
+        logWebhookEvent('info', {
+          event: 'webhook_skipped_paused',
+          correlation_id: correlationId,
+          outcome: 'skipped_paused',
+          topic_key: eventType,
+          user_id: targetItem.user_id,
+          delivery_id: deliveryId,
+          paused: true,
+          http_status: 200
+        });
+        return;
+      }
 
       await env.DB.prepare(`
         UPDATE auction_items SET
@@ -427,6 +456,25 @@ export async function dispatchWebhookEvent(eventType, payload, eventId, env, opt
           "SELECT * FROM auction_items WHERE ebay_listing_id = ? AND status IN ('delist_pending', 'Listed', 'Available') LIMIT 2"
         ).bind(String(ebayItemId)).all();
         const matchedItems = matchedItemsRes?.results || [];
+
+        const ownerUserId = matchedItems[0]?.user_id || null;
+        if (ownerUserId && await isWebhooksPaused(env, ownerUserId)) {
+          await env.DB.prepare(
+            'UPDATE ebay_webhook_events SET processed = 1, processed_at = ?, error_message = ? WHERE id = ?'
+          ).bind(now, 'Skipped while automatic updates paused', eventId).run();
+          await updateWebhookOutcome(env, deliveryId, 'skipped_paused', null);
+          logWebhookEvent('info', {
+            event: 'webhook_skipped_paused',
+            correlation_id: correlationId,
+            outcome: 'skipped_paused',
+            topic_key: eventType,
+            user_id: ownerUserId,
+            delivery_id: deliveryId,
+            paused: true,
+            http_status: 200
+          });
+          return;
+        }
 
         const rawAmount = safePayload.Price ?? safePayload.price ?? safePayload.notification?.data?.amount;
         const parsedAmount = rawAmount !== undefined && rawAmount !== null && rawAmount !== '' ? parseFloat(rawAmount) : NaN;
@@ -612,6 +660,8 @@ export async function onRequestGet(context) {
 export async function onRequestPost(context) {
   const { request, env, ctx } = context;
   const apiVersionLabel = context?.isVersionedPath ? 'v1' : 'legacy';
+  const correlationId = request?.correlationId || request?.headers?.get?.('x-correlation-id') || crypto.randomUUID();
+  const startedMs = Date.now();
 
   // 1. Read raw body BEFORE any parsing (signature covers raw payload bytes)
   let rawBody;
@@ -643,6 +693,16 @@ export async function onRequestPost(context) {
       payloadSha256,
       errorMessage: 'Missing webhook signature header'
     });
+    logWebhookEvent('warn', {
+      event: 'webhook_received',
+      correlation_id: correlationId,
+      outcome: 'rejected_signature',
+      topic_key: 'UNKNOWN',
+      api_version: apiVersionLabel,
+      signature_scheme: 'none',
+      http_status: 401,
+      duration_ms: Date.now() - startedMs
+    });
     return err('Unauthorized: missing webhook signature header', 401);
   }
 
@@ -673,6 +733,16 @@ export async function onRequestPost(context) {
       payloadSha256,
       errorMessage: verificationError
     });
+    logWebhookEvent('warn', {
+      event: 'webhook_received',
+      correlation_id: correlationId,
+      outcome: 'rejected_signature',
+      topic_key: 'UNKNOWN',
+      api_version: apiVersionLabel,
+      signature_scheme: signatureScheme,
+      http_status: 401,
+      duration_ms: Date.now() - startedMs
+    });
     return err('Unauthorized: invalid webhook signature', 401);
   }
 
@@ -689,6 +759,16 @@ export async function onRequestPost(context) {
       payloadSha256,
       errorMessage: 'Invalid JSON payload'
     });
+    logWebhookEvent('warn', {
+      event: 'webhook_received',
+      correlation_id: correlationId,
+      outcome: 'rejected_payload',
+      topic_key: 'UNKNOWN',
+      api_version: apiVersionLabel,
+      signature_scheme: signatureScheme,
+      http_status: 400,
+      duration_ms: Date.now() - startedMs
+    });
     return err('Bad Request: invalid JSON payload', 400);
   }
 
@@ -700,6 +780,16 @@ export async function onRequestPost(context) {
       httpStatus: 400,
       payloadSha256,
       errorMessage: 'Invalid JSON payload structure'
+    });
+    logWebhookEvent('warn', {
+      event: 'webhook_received',
+      correlation_id: correlationId,
+      outcome: 'rejected_payload',
+      topic_key: 'UNKNOWN',
+      api_version: apiVersionLabel,
+      signature_scheme: signatureScheme,
+      http_status: 400,
+      duration_ms: Date.now() - startedMs
     });
     return err('Bad Request: invalid JSON payload structure', 400);
   }
@@ -727,6 +817,16 @@ export async function onRequestPost(context) {
       httpStatus: 400,
       payloadSha256,
       errorMessage: 'Unrecognized webhook payload shape'
+    });
+    logWebhookEvent('warn', {
+      event: 'webhook_received',
+      correlation_id: correlationId,
+      outcome: 'rejected_payload',
+      topic_key: 'UNKNOWN',
+      api_version: apiVersionLabel,
+      signature_scheme: signatureScheme,
+      http_status: 400,
+      duration_ms: Date.now() - startedMs
     });
     return err('Bad Request: unrecognized webhook payload shape', 400);
   }
@@ -768,6 +868,16 @@ export async function onRequestPost(context) {
       payloadSha256,
       eventTimestamp: replayCheck.timestamp,
       errorMessage: replayCheck.reason
+    });
+    logWebhookEvent('warn', {
+      event: 'webhook_received',
+      correlation_id: correlationId,
+      outcome: 'rejected_replay',
+      topic_key: eventType,
+      api_version: apiVersionLabel,
+      signature_scheme: signatureScheme,
+      http_status: 401,
+      duration_ms: Date.now() - startedMs
     });
     return err(`Unauthorized: ${replayCheck.reason}`, 401, { code: 'WEBHOOK_REPLAY_REJECTED' });
   }
@@ -884,6 +994,16 @@ export async function onRequestPost(context) {
   }
 
   if (isAccountDeletionTest) {
+    logWebhookEvent('info', {
+      event: 'webhook_received',
+      correlation_id: correlationId,
+      outcome: isDuplicate ? 'duplicate' : 'test_ok',
+      topic_key: eventType,
+      api_version: apiVersionLabel,
+      signature_scheme: signatureScheme,
+      http_status: 200,
+      duration_ms: Date.now() - startedMs
+    });
     return ok({
       success: true,
       testNotification: true,
@@ -895,8 +1015,29 @@ export async function onRequestPost(context) {
   }
 
   if (isDuplicate) {
+    logWebhookEvent('info', {
+      event: 'webhook_received',
+      correlation_id: correlationId,
+      outcome: 'duplicate',
+      topic_key: eventType,
+      api_version: apiVersionLabel,
+      signature_scheme: signatureScheme,
+      http_status: 200,
+      duration_ms: Date.now() - startedMs
+    });
     return ok({ success: true, duplicate: true, eventId, deliveryId, eventType });
   }
+
+  logWebhookEvent('info', {
+    event: 'webhook_received',
+    correlation_id: correlationId,
+    outcome: 'verified',
+    topic_key: eventType,
+    api_version: apiVersionLabel,
+    signature_scheme: signatureScheme,
+    http_status: 200,
+    duration_ms: Date.now() - startedMs
+  });
 
   // 8. Dispatch event processing asynchronously (non-blocking for SLA)
   const dispatchPromise = dispatchWebhookEvent(
@@ -904,7 +1045,7 @@ export async function onRequestPost(context) {
     payload.notification?.data || payload,
     eventId,
     env,
-    { deliveryId }
+    { deliveryId, correlationId }
   );
   if (ctx?.waitUntil) {
     ctx.waitUntil(dispatchPromise);

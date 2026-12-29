@@ -4,7 +4,7 @@
  *
  * Pure ESM: no env bindings, no network calls, no Workers globals. Imported by both
  * Worker handlers (tokenHelper.js, category-conditions.js, create-listing.js) and React
- * components (ListingCopyModal.jsx, ListingDetailsForm.jsx).
+ * components (EditTabListing.jsx, EditTabReadiness.jsx).
  */
 
 export const INVENTORY_CONDITION_BY_ID = Object.freeze({

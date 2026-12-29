@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { getItem, updateItem, saveComp, getComps, fetchLiveComps, getActiveEbayListings, fetchEbayItemAnalytics, fetchEbayItemDetail, getItemCompSnapshots, getItemPlatformListings } from '../utils/auctionApi';
+import { getItem, updateItem, saveComp, getComps, fetchLiveComps, getActiveEbayListings, fetchEbayItemAnalytics, fetchEbayItemDetail, getItemCompSnapshots, getItemPlatformListings, fetchEbayCategoryConditions, fetchEbayTaxonomyAspects, getEbayOAuthStatus } from '../utils/auctionApi';
+import { normalizeAspectDefs, mergeAspectPrefill, dedupeAspectMapKeys } from '../utils/ebayAspectsForm';
+import { resolveCategoryPathForId } from '../utils/ebayEnrichment';
 import { CLIENT_SETTABLE_ATTR_SET } from '../../functions/utils/itemTypeSchema';
 import { sanitizeListingHtml } from '../utils/listingCopyGenerator';
 import { computeFeeBreakdown } from '../utils/feeEngine';
@@ -237,6 +239,120 @@ export function EditItemModal({
       });
   }, [isOpen, item?.id]);
 
+  // Lifted category metadata, taxonomy aspects, and capability flags (Phase 2.7)
+  const [categoryConditions, setCategoryConditions] = useState(null);
+  const [aspectDefs, setAspectDefs] = useState([]);
+  const [aspectsLoading, setAspectsLoading] = useState(false);
+  const [aspectsError, setAspectsError] = useState('');
+  const [oauthCapabilities, setOauthCapabilities] = useState(null);
+  const modalCondReqIdRef = useRef(0);
+  const modalAspectsReqIdRef = useRef(0);
+  const modalOauthReqIdRef = useRef(0);
+  const modalCategoryId = String(form?.category_id || '').trim();
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const reqId = ++modalOauthReqIdRef.current;
+    getEbayOAuthStatus()
+      .then(res => {
+        if (reqId !== modalOauthReqIdRef.current) return;
+        setOauthCapabilities(res?.capability_flags || null);
+      })
+      .catch(() => {
+        if (reqId !== modalOauthReqIdRef.current) return;
+        setOauthCapabilities(null);
+      });
+    return undefined;
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen || isSold || !/^\d{1,14}$/.test(modalCategoryId)) {
+      setCategoryConditions(null);
+      return undefined;
+    }
+    const reqId = ++modalCondReqIdRef.current;
+    const timer = setTimeout(() => {
+      fetchEbayCategoryConditions(modalCategoryId)
+        .then(res => {
+          if (reqId !== modalCondReqIdRef.current) return;
+          setCategoryConditions(res && typeof res === 'object' ? res : null);
+          const currentPath = String(formRef.current?.category_path || '').trim();
+          const resolvedPath = resolveCategoryPathForId(modalCategoryId, { conditions: res });
+          if (resolvedPath && (!currentPath || (!currentPath.includes(' > ') && resolvedPath.includes(' > ')))) {
+            handleApplyFieldsWithBaseline({ category_path: resolvedPath }, { hydrateBaseline: true });
+          }
+        })
+        .catch(() => {
+          if (reqId !== modalCondReqIdRef.current) return;
+          setCategoryConditions(null);
+        });
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [isOpen, isSold, modalCategoryId, item?.id, handleApplyFieldsWithBaseline]);
+
+  useEffect(() => {
+    if (!isOpen || isSold || !/^\d{1,14}$/.test(modalCategoryId)) {
+      setAspectDefs([]);
+      setAspectsLoading(false);
+      setAspectsError('');
+      return undefined;
+    }
+    const reqId = ++modalAspectsReqIdRef.current;
+    let cancelled = false;
+    setAspectsLoading(true);
+    setAspectsError('');
+    fetchEbayTaxonomyAspects(modalCategoryId)
+      .then(res => {
+        if (cancelled || reqId !== modalAspectsReqIdRef.current) return;
+        const defs = normalizeAspectDefs(res?.required, res?.recommended);
+        setAspectDefs(defs);
+        const requiredNames = defs.filter(d => d.required).map(d => d.name);
+        const cur = formRef.current || {};
+        const clearedKeys = new Set(
+          Array.isArray(cur.ebay_aspects_cleared)
+            ? cur.ebay_aspects_cleared.map(k => String(k || '').trim()).filter(Boolean)
+            : []
+        );
+        const merged = mergeAspectPrefill(defs, {
+          existing: dedupeAspectMapKeys(cur.ebay_aspects),
+          specs: cur.specs || '',
+          itemState: {
+            athlete: cur.athlete_person || '',
+            team_or_band: cur.team_or_band || '',
+            sport_genre: cur.sport_genre || '',
+            authenticator: cur.authenticator || '',
+            cert_number: cur.cert_number || '',
+            inscription: cur.inscription || '',
+            size: cur.size || '',
+            brand: cur.brand || '',
+            color: cur.color || '',
+            jersey_number: cur.jersey_number || '',
+            card_set: cur.card_set || '',
+            card_year: cur.card_year || '',
+            card_number: cur.card_number || '',
+            parallel_serial: cur.parallel_serial || '',
+            specs: cur.specs || '',
+            isCustomJersey: Boolean(cur.is_custom_jersey),
+            isPickguardSignedGuitar: Boolean(cur.is_pickguard_guitar)
+          },
+          clearedKeys
+        });
+        handleApplyFieldsWithBaseline({
+          ebay_aspects: merged,
+          ebay_aspects_required: requiredNames
+        }, { hydrateBaseline: true });
+      })
+      .catch(err => {
+        if (cancelled || reqId !== modalAspectsReqIdRef.current) return;
+        setAspectDefs([]);
+        setAspectsError(err?.message || 'Failed to load item specifics for this category.');
+      })
+      .finally(() => {
+        if (!cancelled && reqId === modalAspectsReqIdRef.current) setAspectsLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [isOpen, isSold, modalCategoryId, item?.id, handleApplyFieldsWithBaseline]);
+
   // Guided fix scroll + focus handler
   const handleStartGuidedFix = useCallback((deduction) => {
     const rawTarget = resolveGuidedFixTarget(deduction);
@@ -250,6 +366,21 @@ export function EditItemModal({
     if (sanitized.tab) selectTab(sanitized.tab);
   }, [trackShippingPackage, trackStorageLocation, selectTab]);
 
+  const handleJumpToChecklistField = useCallback((entry) => {
+    if (!entry) return;
+    const targetTab = entry.tab || 'listing';
+    setActiveFixGuide({
+      code: entry.id || 'category_checklist',
+      tab: targetTab,
+      anchorId: entry.anchorId || 'fix-anchor-ebay-specifics',
+      focusInputId: entry.focusInputId || '',
+      title: entry.label || 'Update item detail',
+      instructions: entry.detail || 'Update this field and click Save to Outpost when ready.',
+      actionType: 'focus_input'
+    });
+    selectTab(targetTab);
+  }, [selectTab]);
+
   const handleDismissFixGuide = useCallback(() => {
     setActiveFixGuide(null);
   }, []);
@@ -262,9 +393,29 @@ export function EditItemModal({
   useEffect(() => {
     if (!isOpen || !activeFixGuide?.anchorId) return;
     const anchorId = activeFixGuide.anchorId;
+    const focusInputId = activeFixGuide.focusInputId || '';
     const scrollToAnchor = () => {
       const container = typeof document !== 'undefined' ? document.getElementById('edit-item-form') : null;
       if (!container) return false;
+      if (focusInputId && /^[a-z0-9-]+$/i.test(focusInputId)) {
+        const directInput = container.querySelector(`#${focusInputId}`);
+        if (directInput) {
+          let ancestor = directInput.parentElement;
+          while (ancestor && ancestor !== container) {
+            if (ancestor.tagName === 'DETAILS' && !ancestor.open) {
+              ancestor.open = true;
+            }
+            ancestor = ancestor.parentElement;
+          }
+          if (typeof directInput.scrollIntoView === 'function') {
+            directInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+          if (typeof directInput.focus === 'function') {
+            try { directInput.focus({ preventScroll: true }); } catch (_) {}
+          }
+          return true;
+        }
+      }
       const el = container.querySelector(`[data-fix-anchor="${anchorId}"]`);
       if (!el) return false;
       if (typeof el.scrollIntoView === 'function') {
@@ -282,7 +433,7 @@ export function EditItemModal({
       if (rafId != null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
       clearTimeout(timerId);
     };
-  }, [isOpen, activeTab, activeFixGuide?.anchorId]);
+  }, [isOpen, activeTab, activeFixGuide?.anchorId, activeFixGuide?.focusInputId]);
 
   // Completed sale & reconciled fee ledger state
   const [saleData, setSaleData] = useState(null);
@@ -1271,12 +1422,19 @@ export function EditItemModal({
 
           {activeTab === 'readiness' && (
             <EditTabReadiness
+              item={item}
+              form={form}
+              aspectDefs={aspectDefs}
+              aspectsLoading={aspectsLoading}
+              categoryConditions={categoryConditions}
+              capabilityFlags={oauthCapabilities}
               completeness={snapshotData?.completeness || null}
               descriptionSync={snapshotData?.description_sync || null}
               loading={snapshotLoading}
               error={snapshotError}
               highlightDeductionCodes={highlightDeductionCodes}
               onFixDeduction={handleStartGuidedFix}
+              onJumpToField={handleJumpToChecklistField}
               onSwitchTab={selectTab}
               onRefreshCompleteness={loadSnapshotData}
             />
@@ -1289,6 +1447,11 @@ export function EditItemModal({
               form={form}
               updateField={updateField}
               onApplyFields={handleApplyFieldsWithBaseline}
+              categoryConditionsProp={categoryConditions}
+              aspectDefsProp={aspectDefs}
+              aspectsLoadingProp={aspectsLoading}
+              aspectsErrorProp={aspectsError}
+              capabilityFlags={oauthCapabilities}
               liveFees={liveFees}
               livePricing={livePricing}
               compsDraft={compsDraft}

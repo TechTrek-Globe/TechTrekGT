@@ -84,6 +84,7 @@ import { WorkspaceAiPanel } from '../listing/WorkspaceAiPanel';
 import { EbayTitleBuilder } from '../listing/EbayTitleBuilder';
 import { EbayCategoryPicker } from '../listing/EbayCategoryPicker';
 import { EbayAspectFields } from '../listing/EbayAspectFields';
+import { evaluateCategoryChecklist } from '../../utils/categoryChecklist';
 import { ListingPreviewPane } from '../listing/ListingPreviewPane';
 import { FacebookListingPanel } from '../listing/FacebookListingPanel';
 import { PlatformQuickCopyPanels } from '../listing/PlatformQuickCopyPanels';
@@ -170,7 +171,12 @@ export function EditTabListing({
   isAutomotive = false,
   snapshotData = null,
   photoSyncStatus = null,
-  onManagePhotos
+  onManagePhotos,
+  categoryConditionsProp = undefined,
+  aspectDefsProp = undefined,
+  aspectsLoadingProp = undefined,
+  aspectsErrorProp = undefined,
+  capabilityFlags = null
 }) {
   // All hooks must stay above every early return (React Error #310 guard)
   const [platform, setPlatform] = useState('ebay');
@@ -283,8 +289,9 @@ export function EditTabListing({
     descriptorTouchedRef.current = new Set();
   }, [item?.id]);
 
-  // Category condition policy fetch
+  // Category condition policy fetch (skipped when EditItemModal provides shared state)
   useEffect(() => {
+    if (categoryConditionsProp !== undefined) return undefined;
     if (isSold || !/^\d{1,14}$/.test(ebayCategoryId)) {
       setCategoryConditions(null);
       setLoadingCategoryConditions(false);
@@ -315,7 +322,7 @@ export function EditTabListing({
         });
     }, 300);
     return () => clearTimeout(timer);
-  }, [ebayCategoryId, item?.id, isSold]);
+  }, [ebayCategoryId, item?.id, isSold, categoryConditionsProp]);
 
   const aspectItemFieldState = useMemo(() => ({
     athlete: form?.athlete_person || '',
@@ -342,8 +349,9 @@ export function EditTabListing({
     form?.parallel_serial, form?.specs, form?.is_custom_jersey, form?.is_pickguard_guitar
   ]);
 
-  // Taxonomy aspects fetch
+  // Taxonomy aspects fetch (skipped when EditItemModal provides shared state)
   useEffect(() => {
+    if (aspectDefsProp !== undefined) return undefined;
     if (isSold || !/^\d{1,14}$/.test(ebayCategoryId)) {
       setAspectDefs([]);
       setAspectsLoading(false);
@@ -383,12 +391,28 @@ export function EditTabListing({
         if (!cancelled && reqId === aspectsReqIdRef.current) setAspectsLoading(false);
       });
     return () => { cancelled = true; };
-  }, [ebayCategoryId, item?.id, isSold]);
+  }, [ebayCategoryId, item?.id, isSold, aspectDefsProp]);
 
-  const policyOptions = useMemo(() => buildConditionPolicyOptions(categoryConditions), [categoryConditions]);
+  const effectiveCategoryConditions = categoryConditionsProp !== undefined ? categoryConditionsProp : categoryConditions;
+  const effectiveAspectDefs = aspectDefsProp !== undefined ? aspectDefsProp : aspectDefs;
+  const effectiveAspectsLoading = aspectsLoadingProp !== undefined ? aspectsLoadingProp : aspectsLoading;
+  const effectiveAspectsError = aspectsErrorProp !== undefined ? aspectsErrorProp : aspectsError;
+
+  const categoryChecklist = useMemo(
+    () => evaluateCategoryChecklist({
+      item,
+      form,
+      aspectDefs: effectiveAspectDefs,
+      categoryConditions: effectiveCategoryConditions,
+      capabilityFlags
+    }),
+    [item, form, effectiveAspectDefs, effectiveCategoryConditions, capabilityFlags]
+  );
+
+  const policyOptions = useMemo(() => buildConditionPolicyOptions(effectiveCategoryConditions), [effectiveCategoryConditions]);
   const matchedPolicyOption = useMemo(
-    () => (policyOptions.length > 0 ? matchConditionOption(categoryConditions, form?.item_condition || '') : null),
-    [policyOptions, categoryConditions, form?.item_condition]
+    () => (policyOptions.length > 0 ? matchConditionOption(effectiveCategoryConditions, form?.item_condition || '') : null),
+    [policyOptions, effectiveCategoryConditions, form?.item_condition]
   );
   const conditionDescriptorDefs = useMemo(
     () => (matchedPolicyOption && Array.isArray(matchedPolicyOption.condition_descriptors)
@@ -960,7 +984,7 @@ export function EditTabListing({
   const handleChangeAspect = (name, rawValue) => {
     const rawClean = cleanAspectKeyDisplay(name);
     if (!rawClean) return;
-    const def = aspectDefs.find(d => d.name === rawClean || cleanAspectKeyDisplay(d.name).toLowerCase() === rawClean.toLowerCase()) || null;
+    const def = effectiveAspectDefs.find(d => d.name === rawClean || cleanAspectKeyDisplay(d.name).toLowerCase() === rawClean.toLowerCase()) || null;
     const cleanName = def?.name || rawClean;
     const coerced = def ? coerceAspectValue(def, rawValue) : rawValue;
     const empty = Array.isArray(coerced)
@@ -977,8 +1001,8 @@ export function EditTabListing({
     }
     if (!empty) nextAspects[cleanName] = coerced;
     const normalized = normalizeAspectsForPayload(
-      aspectDefs.length > 0 ? sanitizeAspectValues(aspectDefs, nextAspects) : nextAspects,
-      aspectDefs.filter(d => d.required).map(d => d.name)
+      effectiveAspectDefs.length > 0 ? sanitizeAspectValues(effectiveAspectDefs, nextAspects) : nextAspects,
+      effectiveAspectDefs.filter(d => d.required).map(d => d.name)
     );
     if (onApplyFields) {
       onApplyFields({
@@ -1096,7 +1120,7 @@ export function EditTabListing({
   };
 
   // Single Push / Publish handler (ALWAYS previews via SyncDiffModal on live items)
-  const missingAspectNames = findMissingRequiredAspects(aspectDefs, aspectValues);
+  const missingAspectNames = findMissingRequiredAspects(effectiveAspectDefs, aspectValues);
   const hasPolicyOptions = policyOptions.length > 0;
   const currentInventoryCondition = matchedPolicyOption
     ? matchedPolicyOption.inventory_condition
@@ -1104,9 +1128,9 @@ export function EditTabListing({
   const currentConditionId = matchedPolicyOption && /^\d+$/.test(String(matchedPolicyOption.condition_id || ''))
     ? String(matchedPolicyOption.condition_id)
     : null;
-  const isConditionAllowed = !hasPolicyOptions || categoryConditions?.fallback === true || Boolean(matchedPolicyOption);
+  const isConditionAllowed = !hasPolicyOptions || effectiveCategoryConditions?.fallback === true || Boolean(matchedPolicyOption);
   const allowedPolicyLabels = policyOptions.map(o => o.label);
-  const suggestedPolicyLabel = hasPolicyOptions ? pickAllowedConditionLabel(categoryConditions, form?.item_condition || '') : '';
+  const suggestedPolicyLabel = hasPolicyOptions ? pickAllowedConditionLabel(effectiveCategoryConditions, form?.item_condition || '') : '';
   const requiredDescriptorIds = conditionDescriptorDefs
     .filter(d => d.required === true)
     .map(d => String(d.condition_descriptor_id || '').trim())
@@ -1120,7 +1144,7 @@ export function EditTabListing({
       } catch (_) {}
     }
     const storedAspects = resolveOutpostComparableAspects(targetItem, targetAttrs);
-    const formAspects = aspectDefs.length > 0 ? sanitizeAspectValues(aspectDefs, aspectValues) : {};
+    const formAspects = effectiveAspectDefs.length > 0 ? sanitizeAspectValues(effectiveAspectDefs, aspectValues) : {};
     const combined = buildPushAspectsPatch(storedAspects, formAspects, aspectTouchedRef.current);
     return Object.keys(combined).length > 0 ? combined : undefined;
   };
@@ -1139,11 +1163,11 @@ export function EditTabListing({
         condition_id: currentConditionId,
         condition_enum: currentInventoryCondition,
         condition_description: String(form?.condition_subheader || form?.condition_notes || form?.condition_header || '').trim() || undefined,
-        condition_policy_allowed: hasPolicyOptions ? categoryConditions.allowed_inventory_conditions : undefined,
+        condition_policy_allowed: hasPolicyOptions ? effectiveCategoryConditions.allowed_inventory_conditions : undefined,
         condition_descriptors: conditionDescriptorDefs.length > 0 ? form?.condition_descriptors : undefined,
         condition_descriptor_required_ids: requiredDescriptorIds,
-        aspects: aspectDefs.length > 0 ? sanitizeAspectValues(aspectDefs, aspectValues) : undefined,
-        required_aspects: aspectDefs.filter(d => d.required).map(d => d.name),
+        aspects: effectiveAspectDefs.length > 0 ? sanitizeAspectValues(effectiveAspectDefs, aspectValues) : undefined,
+        required_aspects: effectiveAspectDefs.filter(d => d.required).map(d => d.name),
         use_ai: Boolean(form?.ai_middle_section),
         shipping_cost: Number(form?.buyer_shipping_cost || 0),
         free_shipping: Number(form?.buyer_shipping_cost || 0) === 0,
@@ -1213,7 +1237,7 @@ export function EditTabListing({
       });
       return;
     }
-    if (aspectDefs.length > 0 && missingAspectNames.length > 0) {
+    if (effectiveAspectDefs.length > 0 && missingAspectNames.length > 0) {
       setPublishResult({
         success: false,
         error: `Missing required eBay item specifics: ${missingAspectNames.join(', ')}.`
@@ -1729,6 +1753,74 @@ export function EditTabListing({
                 suggestions={categorySuggestions}
                 loadingSuggest={loadingCategorySuggest}
               />
+              <div
+                data-testid="listing-category-checklist-bar"
+                className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 space-y-2 text-[11px]"
+              >
+                {categoryChecklist.conditionPolicy.status === 'standard_allowed' && (
+                  <div
+                    data-testid="listing-policy-not-required-note"
+                    className="flex flex-wrap items-center gap-1.5 text-emerald-200"
+                  >
+                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                    <span className="font-semibold">{categoryChecklist.conditionPolicy.label}:</span>
+                    <span className="text-slate-300">{categoryChecklist.conditionPolicy.note}</span>
+                  </div>
+                )}
+                {categoryChecklist.items.filter(entry => entry.status !== 'complete').length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">
+                      Checklist:
+                    </span>
+                    {categoryChecklist.items.filter(entry => entry.status !== 'complete').map(entry => (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        onClick={() => {
+                          if (typeof document === 'undefined' || !entry.focusInputId) return;
+                          const target = document.getElementById(entry.focusInputId);
+                          if (!target) return;
+                          let ancestor = target.parentElement;
+                          while (ancestor) {
+                            if (ancestor.tagName === 'DETAILS' && !ancestor.open) {
+                              ancestor.open = true;
+                            }
+                            ancestor = ancestor.parentElement;
+                          }
+                          if (typeof target.scrollIntoView === 'function') {
+                            target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                          }
+                          if (typeof target.focus === 'function') {
+                            try { target.focus({ preventScroll: true }); } catch (_) {}
+                          }
+                        }}
+                        className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold border cursor-pointer transition-colors ${
+                          entry.priority === 'required' || entry.status === 'needs_review'
+                            ? 'bg-amber-500/15 text-amber-200 border-amber-500/35 hover:bg-amber-500/25'
+                            : 'bg-cyan-500/10 text-cyan-200 border-cyan-500/30 hover:bg-cyan-500/20'
+                        }`}
+                      >
+                        {entry.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {capabilityFlags !== null && (
+                  <div
+                    data-testid="listing-capability-status-line"
+                    className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-slate-400"
+                  >
+                    {categoryChecklist.capabilityRows.map(row => (
+                      <span key={row.key}>
+                        <strong className="text-slate-300">{row.label}:</strong>{' '}
+                        <span className={row.ready ? 'text-emerald-300' : 'text-slate-400'}>
+                          {row.statusText}
+                        </span>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
               {conditionDescriptorDefs.length > 0 && (
                 <div data-fix-anchor="fix-anchor-condition" className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 space-y-2">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
@@ -1792,12 +1884,12 @@ export function EditTabListing({
               )}
               {ebayCategoryId && (
                 <EbayAspectFields
-                  aspectDefs={aspectDefs}
+                  aspectDefs={effectiveAspectDefs}
                   aspectValues={aspectValues}
                   onChangeAspect={handleChangeAspect}
                   missingRequired={missingAspectNames}
-                  loadingAspects={aspectsLoading}
-                  error={aspectsError}
+                  loadingAspects={effectiveAspectsLoading}
+                  error={effectiveAspectsError}
                   categoryId={ebayCategoryId}
                 />
               )}

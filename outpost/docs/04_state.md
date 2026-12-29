@@ -1590,3 +1590,19 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run build` & `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3121.95 KiB / gzip: 672.56 KiB`, `env.EBAY_RECONSENT_READY ("true")`).
   - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`44e103f2-a40b-4808-867d-32bb4c6f9046`**, superseding `77b38d9c-1640-4ea1-9b49-7a9e01e562bc`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.
+
+## Phase 2.7 State: Category 27261 (Bats) Taxonomy & Metadata Edit-Time Checklist
+
+- **Zero D1 schema migrations / zero new routes / zero new tabs / zero live data edits**: `outpost-db` remains at `43` tables, `src/worker.js` remains at `150` routes, and `ITEM_MODAL_TABS` remains at `6` entries (net tab count change: `0`). Production Marketplace Insights remains hard-blocked at 0 outbound fetch calls; `wrangler.jsonc` untouched.
+- **Lifted modal state (`src/components/EditItemModal.jsx`)**: Holds `categoryConditions`, `aspectDefs`, `aspectsLoading`, `aspectsError`, `oauthCapabilities`, and monotonic request guards (`modalCondReqIdRef`, `modalAspectsReqIdRef`, `modalOauthReqIdRef`) declared above `if (!isOpen || !item) return null;`. Hydrates `category_path`, `ebay_aspects`, and `ebay_aspects_required` strictly via `handleApplyFieldsWithBaseline(..., { hydrateBaseline: true })` so clean opens stay `isDirty === false`. Adds `handleJumpToChecklistField` and enhances `activeFixGuide` scroll/focus to open parent `<details>` elements and focus exact `EbayAspectFields` input IDs.
+- **Checklist helper & UI surfaces (`src/utils/categoryChecklist.js`, `EditTabReadiness.jsx`, `EditTabListing.jsx`)**:
+  - `evaluateCategoryChecklist()` evaluates Category `27261` Bats checks (and degrades sensibly for other categories such as `27269`), prioritizes verified record tokens over unverified/AI output, dedupes `ebay_aspects` (`Brand` without `Brand:`), surfaces plain-English `policy_not_required` confirmation, and outputs read-only capability status rows (`Catalog & SKU matching`, `Extra listing checks`).
+  - `EditTabListing.jsx` uses `effectiveCategoryConditions` / `effectiveAspectDefs` so shared lifted state avoids duplicate fetches while keeping standalone SSR usage intact, and renders an aligned `listing-category-checklist-bar` without duplicating aspect editors or condition-descriptor UI.
+- **Cleanup**: Updated `functions/utils/ebayConditionPolicy.js:7` docblock to remove `ListingDetailsForm.jsx` (`Select-String` count: `0`).
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`294 files syntax-checked, 302 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1,537 / 1,537` passing across `307` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 27985.3468`, including `7/7` in `tests/phase27-category-27261-checklist.test.js`).
+  - `npm run build`: PASS (SSR `5.79s`, client `7.23s`; deploy build SSR `5.58s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3121.95 KiB / gzip: 672.56 KiB`, `3` modules).
+  - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`b8e78969-8b53-41ea-8942-cdb12eb890f2`**, superseding `44e103f2-a40b-4808-867d-32bb4c6f9046`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.

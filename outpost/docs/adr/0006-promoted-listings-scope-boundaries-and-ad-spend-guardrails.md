@@ -1,7 +1,7 @@
 # ADR-0006: Promoted Listings Scope Boundaries, Ad-Spend Guardrails, and Migration 0034 Preservation
 
 - **Date**: 2026-12-29
-- **Status**: Accepted (Tranche 2.4A implemented; zero D1 migrations; ad-rate updates behind `EBAY_PROMOTIONS_ACTIONS_ENABLED="false"`; live write adapter deferred to Tranche 2.4B post-probe)
+- **Status**: Accepted (Tranche 2.4A + 2.4B implemented; zero D1 migrations; live REST v1 adapter wired with `live_adapter_ready: true`; `EBAY_PROMOTIONS_ACTIONS_ENABLED` remains `"false"` until canary approval)
 - **App**: TechTrekGT - Outpost Tracker (`e:/TechTrekGT/outpost`)
 
 ## Context
@@ -48,3 +48,19 @@ Under TechTrekGT's Production 18-scope contract (`docs/adr/0001-ebay-oauth-recon
 - `EBAY_PROMOTIONS_ACTIONS_ENABLED` remains `"false"` in `wrangler.jsonc`; `POST /api/ebay/operations/promotions/apply` fails closed with `503`.
 - `outpost-db` remains at `43` tables with Migration `0034` still reserved for deferred `ebay_offers` rebuild.
 - `docs/_plans/phase24-promoted-listings.md` is retired (deleted) once recorded in `docs/03_features.md`, `docs/04_state.md`, and this ADR.
+
+## Tranche 2.4B Update: Dec 29 Production Probe & REST v1 Live Adapter Contract
+
+- **Read-only Production Probe Findings (2026-12-29)**:
+  - Owner token (`ebay_oauth_tokens` metadata) carries `18` scopes with `sell.marketing` present, `sell.marketing.readonly` absent, and zero `marketplace.insights` scopes.
+  - `GET /sell/marketing/v1/ad_campaign?limit=25` -> HTTP `200`, `total=1`: campaign `166661597016`, `campaignStatus: "RUNNING"`, `marketplaceId: "EBAY_US"`, `fundingStrategy: { fundingModel: "COST_PER_SALE", adRateStrategy: "FIXED", bidPercentage: "9.0" }`.
+  - `GET /sell/marketing/v1/ad_campaign/166661597016/ad?limit=5` -> HTTP `200`, `total=22`, `next` pagination present. Sampled ad objects are `listingId`-keyed (`inventoryReferenceId: null`, `inventoryReferenceType: null`) with string `bidPercentage: "2.0"` (distinct from campaign default `"9.0"`) and no `adStatus` key.
+- **Implemented REST v1 Adapter Contract (`functions/utils/promotionControl.js`, `functions/api/ebay/operations.js`, `functions/api/ebay/tokenHelper.js`)**:
+  - Added `formatEbayBidPercentage` (`.toFixed(1)` string), `parseEbayBidPercentage`, `normalizeMarketingAd` (tolerates absent `adStatus` and null inventory references), `isPromotionsLiveAdapterReady(env)` (default `true`; override via `EBAY_PROMOTIONS_LIVE_ADAPTER_READY="false"`), `fetchActiveCostPerSaleCampaigns`, `fetchAllCampaignAds`, and `executeEbayPromotionWriteAdapter`.
+  - Same-origin `next` pagination with cycle guard (`seenUrls`) and `AbortSignal.timeout(15000)` prevents silent truncation past 200 ads in both `fetchAllCampaignAds` and `discoverPromotedRateViaMarketing`.
+  - Strict campaign-vs-ad rate separation: `discoverPromotedRateViaMarketing` caches `fullAdsLoaded` and `campaignDefaultRate` separately and never returns the campaign default (`"9.0"`) or a sibling listing's ad rate as a listing's `rate`.
+  - `onRequestPromotionsApply` dispatches `set_rate` / `enroll` (existing ad: `POST .../ad/{adId}/update_bid` with `{ bidPercentage }`; new ad: `POST .../ad` with `{ listingId, bidPercentage }`) and `remove` (`DELETE .../ad/{adId}`, idempotent no-op if unenrolled) behind `EBAY_PROMOTIONS_ACTIONS_ENABLED="false"`, `sell.marketing`, `confirmed: true`, `idempotency_key`, 5-min HMAC `preview_token`, 10-min KV replay, Sold/state-drift `409`, `sync_audit` intent/outcome rows, and zero `auction_sales.promoted_listing_fee` mutation.
+- **Deploy & Preservation**:
+  - Deployed `techtrek-outpost` Version ID **`be1b95b0-f01b-4c52-819b-e4514e9147cb`** (superseding `c71161b4-5acf-4dda-adc2-43e126b11fc5`).
+  - `wrangler.jsonc` keeps `EBAY_PROMOTIONS_ACTIONS_ENABLED="false"` pending explicit single-listing canary approval.
+  - Migration `0034` remains reserved for the deferred `ebay_offers` rebuild (`outpost-db` stays at `43` tables).

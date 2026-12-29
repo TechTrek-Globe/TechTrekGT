@@ -1790,3 +1790,16 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Attention card buyer handle removal**: Removed `'buyer_handle'` from Attention evidence chip rendering in `src/utils/attentionHelpers.js` (`EVIDENCE_SKIP_KEYS`, `EVIDENCE_HUMAN_ORDER`, `EVIDENCE_LABEL_OVERRIDES`); regression assertion added in `tests/attention-fee-fix-and-deeplink.test.js`.
 - **Stage explicitly**: `docs/03_features.md`, `docs/04_state.md`, `tests/attention-fee-fix-and-deeplink.test.js`, `tests/migration-0033-sold-reconciliation.test.js` (alongside `src/utils/attentionHelpers.js`).
 - **Rollback note**: Run `npx wrangler rollback b6dc5319-412f-45bc-8727-38b8803ca220` (or `ed7dceaa-d84a-4cbe-b8c7-9ffeb67d2a0a`) from `e:/TechTrekGT/outpost` (zero D1 schema changes to revert).
+
+## Phase 2.4B State: eBay Marketing REST v1 Live Adapter Contract
+
+- **Probe basis (2026-12-29)**: `sell.marketing` present, `sell.marketing.readonly` absent, zero `marketplace.insights` scopes. Campaign `166661597016` (`RUNNING`, `EBAY_US`, `COST_PER_SALE`, `FIXED`, `bidPercentage: "9.0"`); `22` `listingId`-keyed ads with string `bidPercentage` (`"2.0"`), `next` pagination, and no `adStatus`.
+- **Zero D1 migration / kill switch preserved**: `outpost-db` stays at `43` tables, Migration `0034` stays reserved for deferred `ebay_offers` rebuild, and `wrangler.jsonc` keeps `EBAY_PROMOTIONS_ACTIONS_ENABLED="false"` (`live_adapter_ready: true` by default; fail-closed override via `EBAY_PROMOTIONS_LIVE_ADAPTER_READY="false"`).
+- **Adapter & pagination state**: `functions/utils/promotionControl.js` exports `formatEbayBidPercentage`, `parseEbayBidPercentage`, `normalizeMarketingAd`, `isPromotionsLiveAdapterReady`, `fetchActiveCostPerSaleCampaigns`, `fetchAllCampaignAds`, and `executeEbayPromotionWriteAdapter`. `functions/api/ebay/tokenHelper.js` (`discoverPromotedRateViaMarketing`) follows same-origin `next` pagination, tracks `fullAdsLoaded`, and separates `campaignDefaultRate` from per-ad rates. `functions/api/ebay/operations.js` (`onRequestPromotionsApply`) dispatches `set_rate`/`enroll`/`remove` through `executeEbayPromotionWriteAdapter` with `AbortSignal.timeout(15000)`, preserving 5-min HMAC `preview_token`, 10-min KV idempotency, `confirmed: true`, Sold/state-drift `409`, `sync_audit` intent/outcome rows, and zero `auction_sales.promoted_listing_fee` edits.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`311 files syntax-checked, 317 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1,630 / 1,630` passing across `318` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 25548.4023`, including `15/15` in `tests/phase24-promoted-listings.test.js`).
+  - `npm run build`: PASS (SSR `5.10s`, client `6.01s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3396.27 KiB / gzip: 722.13 KiB`, `3` modules, `env.EBAY_PROMOTIONS_ACTIONS_ENABLED ("false")`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`be1b95b0-f01b-4c52-819b-e4514e9147cb`**, superseding `c71161b4-5acf-4dda-adc2-43e126b11fc5`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.

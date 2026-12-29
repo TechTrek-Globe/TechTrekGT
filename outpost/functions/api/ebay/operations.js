@@ -35,7 +35,7 @@ import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
 import { round2 } from '../../utils/auction.js';
 import { getStoredEbayScopes, hasSellOfferScope, hasSellFulfillmentWriteScope, hasSellMarketingWriteScope } from '../../utils/ebayScopes.js';
 import { getEbayUserToken } from '../../utils/ebayAuth.js';
-import { fetchEbayOrderShippingFulfillments, discoverPromotedRateViaMarketing } from './tokenHelper.js';
+import { fetchEbayOrderShippingFulfillments, discoverPromotedRateViaMarketing, getEbayApiBase } from './tokenHelper.js';
 import {
   MAX_PROMOTIONS_BATCH_ITEMS,
   PROMOTIONS_PERMISSION_REQUIRED_MSG,
@@ -43,6 +43,7 @@ import {
   PROMOTIONS_ADAPTER_PENDING_MSG,
   LOCKED_PROMOTION_STATUSES,
   isPromotionsActionsEnabled,
+  isPromotionsLiveAdapterReady,
   evaluatePromotionCapabilities,
   buildPromotionDegradedMessages,
   validatePromotionActionAndRate,
@@ -53,6 +54,7 @@ import {
   verifyPromotionPreviewToken,
   readPromotionIdempotency,
   writePromotionIdempotency,
+  executeEbayPromotionWriteAdapter,
   logPromotionEvent
 } from '../../utils/promotionControl.js';
 import {
@@ -2848,8 +2850,9 @@ export async function onRequestPromotionsApply(context) {
       notes: `Promoted Listings intent (${claims.action} to ${claims.proposed_rate_pct}%, items=${items.length}, correlation_id=${correlationId})`
     });
 
-    // 9. Tranche 2.4A fail-closed guard while live write adapter is pending (Tranche 2.4B)
-    if (typeof context?.applyAdapter !== 'function') {
+    // 9. Fail-closed guard when live adapter is explicitly disabled
+    const hasCustomAdapter = typeof context?.applyAdapter === 'function';
+    if (!hasCustomAdapter && !isPromotionsLiveAdapterReady(env)) {
       await writeSyncAuditSafe(env, {
         operation_id: opId,
         phase: 'outcome',
@@ -2877,19 +2880,70 @@ export async function onRequestPromotionsApply(context) {
       return err(PROMOTIONS_ADAPTER_PENDING_MSG, 503, { code: 'PROMOTIONS_ADAPTER_NOT_ENABLED' });
     }
 
-    // 10. Adapter execution (test / future Tranche 2.4B)
+    // 10. Tranche 2.4B eBay Marketing REST v1 adapter execution (with optional test override)
     let adapterRes;
     try {
-      adapterRes = await context.applyAdapter({
-        env,
-        userId: auth.userId,
-        items,
-        claims,
-        correlationId,
-        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
-          ? AbortSignal.timeout(15000)
-          : undefined
-      });
+      if (hasCustomAdapter) {
+        adapterRes = await context.applyAdapter({
+          env,
+          userId: auth.userId,
+          items,
+          claims,
+          correlationId,
+          signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(15000)
+            : undefined
+        });
+      } else {
+        let accessToken;
+        try {
+          accessToken = typeof context?.getAccessToken === 'function'
+            ? await context.getAccessToken(env, auth.userId)
+            : await getEbayUserToken(env, auth.userId);
+        } catch (tokErr) {
+          const tokStatus = tokErr?.statusCode === 503 ? 503 : 401;
+          await writeSyncAuditSafe(env, {
+            operation_id: opId,
+            phase: 'outcome',
+            user_id: auth.userId,
+            item_id: items.length === 1 ? items[0].id : null,
+            actor,
+            operation: auditOp,
+            direction: 'outpost_to_ebay',
+            route: '/api/ebay/operations/promotions/apply',
+            preview_token: body.preview_token,
+            idempotency_key: idempotencyKey,
+            changes: [],
+            result: 'failed',
+            reversible: false,
+            notes: tokStatus === 503 ? 'eBay token service unavailable.' : 'eBay reconnect required before updating ad rates.'
+          });
+          logPromotionEvent('warn', {
+            correlation_id: correlationId,
+            action: claims.action,
+            outcome: 'error',
+            below_floor: Boolean(claims.below_floor),
+            item_count: items.length,
+            ebay_http_status: tokStatus,
+            duration_ms: Date.now() - startedMs
+          });
+          return err(
+            tokStatus === 503
+              ? tokErr.message
+              : 'Reconnect your eBay account in Settings before updating ad rates.',
+            tokStatus
+          );
+        }
+
+        adapterRes = await executeEbayPromotionWriteAdapter({
+          mktBase: getEbayApiBase(env),
+          accessToken,
+          items,
+          claims,
+          fetchFn: context?.fetchFn || fetch,
+          timeoutMs: 15000
+        });
+      }
     } catch (e) {
       const isTimeout = Boolean(e?.isTimeout || e?.name === 'TimeoutError' || e?.name === 'AbortError');
       await writeSyncAuditSafe(env, {

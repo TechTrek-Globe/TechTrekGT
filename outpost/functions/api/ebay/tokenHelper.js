@@ -42,6 +42,11 @@ import { cleanBrandValue } from '../../../src/utils/ebayTemplate.js';
 import { resolveSemanticAspectTarget, cleanGenreValue } from '../../../src/utils/aiGuardrails.js';
 import { probeSandboxMarketplaceInsights } from '../../utils/ebayInsightsGuard.js';
 import { getStoredEbayScopes, hasSellMarketingWriteScope } from '../../utils/ebayScopes.js';
+import {
+  fetchAllCampaignAds,
+  normalizeMarketingAd,
+  parseEbayBidPercentage
+} from '../../utils/promotionControl.js';
 
 // --- Token Crypto (AES-GCM, re-exported from canonical outpost/functions/utils/tokenCrypto.js) ---
 import {
@@ -1686,27 +1691,34 @@ async function resolveFulfillmentPolicyShipping(env, accessToken, fulfillmentPol
  * Marketing API. Campaign and per-campaign ad lookups are memoized in the shared
  * campaignCache map for the duration of a sync run (HIGH-8).
  *
- * @returns {Promise<{ rate: number|null, source: string|null }>}
+ * Tranche 2.4B contract (Dec 29 2026 probe):
+ * - Follows `next` pagination on campaigns and campaign ads (no truncation past 200).
+ * - Parses string bidPercentage values (e.g. "2.0", "9.0") and tolerates absent adStatus.
+ * - Strictly separates per-ad override rates from campaign fundingStrategy.bidPercentage
+ *   (never returns a campaign default or sibling ad rate as a listing's ad rate).
+ *
+ * @returns {Promise<{ rate: number|null, source: string|null, campaignDefaultRate: number|null }>}
  */
 export async function discoverPromotedRateViaMarketing(env, accessToken, listingId, campaignCache = null, options = {}) {
   const cleanId = String(listingId || '').trim();
-  if (!cleanId) return { rate: null, source: null };
+  if (!cleanId) return { rate: null, source: null, campaignDefaultRate: null };
 
   // Token-exact sell.marketing guard when scopes or userId are provided.
   // Preserves compatibility for unit tests calling without options.
   if (options?.scopes !== undefined) {
     if (!hasSellMarketingWriteScope(options.scopes)) {
-      return { rate: null, source: null };
+      return { rate: null, source: null, campaignDefaultRate: null };
     }
   } else if (options?.userId && env?.DB) {
     const storedScopes = await getStoredEbayScopes(env, options.userId);
     if (!hasSellMarketingWriteScope(storedScopes)) {
-      return { rate: null, source: null };
+      return { rate: null, source: null, campaignDefaultRate: null };
     }
   }
 
   let autoPromotedRate = null;
   let promotedRateSource = null;
+  let firstCampaignDefaultRate = null;
 
   try {
     const mktBase = getEbayApiBase(env);
@@ -1718,19 +1730,45 @@ export async function discoverPromotedRateViaMarketing(env, accessToken, listing
       campaigns = campPromise instanceof Promise ? await campPromise : campPromise;
     } else {
       const fetchCamp = (async () => {
-        const campRes = await fetchWithTimeout(`${mktBase}/sell/marketing/v1/ad_campaign?limit=50`, {
-          headers: {
-            Authorization: `Bearer ${accessToken}`,
-            Accept: 'application/json',
-            'Content-Type': 'application/json'
-          }
-        }, 15000);
+        const baseOrigin = new URL(mktBase).origin;
+        const seenUrls = new Set();
+        const collected = [];
+        let nextUrl = `${mktBase}/sell/marketing/v1/ad_campaign?limit=50`;
+        let pages = 0;
 
-        if (campRes.ok) {
-          const campData = await campRes.json();
-          return campData.campaigns || [];
+        while (nextUrl && pages < 10) {
+          if (seenUrls.has(nextUrl)) break;
+          seenUrls.add(nextUrl);
+
+          const campRes = await fetchWithTimeout(nextUrl, {
+            headers: {
+              Authorization: `Bearer ${accessToken}`,
+              Accept: 'application/json',
+              'Content-Type': 'application/json'
+            }
+          }, 15000);
+          pages += 1;
+
+          if (!campRes.ok) break;
+          const campData = await campRes.json().catch(() => ({}));
+          if (Array.isArray(campData?.campaigns)) {
+            collected.push(...campData.campaigns);
+          }
+
+          if (campData?.next && typeof campData.next === 'string') {
+            try {
+              const resolved = new URL(campData.next, mktBase);
+              nextUrl = resolved.origin === baseOrigin && !seenUrls.has(resolved.toString())
+                ? resolved.toString()
+                : null;
+            } catch (_) {
+              nextUrl = null;
+            }
+          } else {
+            nextUrl = null;
+          }
         }
-        return [];
+        return collected;
       })();
 
       campaignCache.set('__campaigns__', fetchCamp);
@@ -1742,31 +1780,42 @@ export async function discoverPromotedRateViaMarketing(env, accessToken, listing
       for (const camp of campaigns) {
         if (!camp.campaignId) continue;
 
-        // Check in-memory campaignCache first for this campaignId (HIGH-8)
+        const campDefault = parseEbayBidPercentage(camp.fundingStrategy?.bidPercentage);
+        if (firstCampaignDefaultRate === null && campDefault !== null) {
+          firstCampaignDefaultRate = campDefault;
+        }
+
+        // Check in-memory campaignCache strictly for THIS listing ID (never sibling fallback)
         if (campaignCache.has(camp.campaignId)) {
           let cachedVal = campaignCache.get(camp.campaignId);
           if (cachedVal instanceof Promise) {
             cachedVal = await cachedVal;
           }
-          const cachedRate = (typeof cachedVal === 'object' && cachedVal.adsByListing && cachedVal.adsByListing[cleanId])
+          const cachedAdRate = (cachedVal && typeof cachedVal === 'object' && cachedVal.adsByListing)
             ? cachedVal.adsByListing[cleanId]
-            : (typeof cachedVal === 'object' ? cachedVal.promotedRate : cachedVal);
-          if (cachedRate != null && cachedRate > 0) {
-            autoPromotedRate = cachedRate;
-            promotedRateSource = (typeof cachedVal === 'object' && cachedVal.promotedRateSource) || 'ad_level';
+            : null;
+          if (cachedAdRate != null && cachedAdRate > 0) {
+            autoPromotedRate = cachedAdRate;
+            promotedRateSource = 'ad_level';
             break;
+          }
+          if (cachedVal && typeof cachedVal === 'object' && cachedVal.fullAdsLoaded) {
+            continue;
           }
         }
 
         // In-flight deduplication / discovery promise for this campaign
         const discoverAdPromise = (async () => {
-          let foundRate = null;
-          let foundSource = null;
-          const adsByListing = {};
+          const priorCache = campaignCache.get(camp.campaignId);
+          const adsByListing = (priorCache && typeof priorCache === 'object' && priorCache.adsByListing && !(priorCache instanceof Promise))
+            ? { ...priorCache.adsByListing }
+            : {};
+          let matchedAdRate = null;
+          let fullAdsLoaded = false;
 
-          // 1. Query campaign ads specifically for this listing ID (using singular listing_id query parameter)
+          // 1. Targeted query for this listing ID (singular listing_id query parameter)
           try {
-            const adRes = await fetchWithTimeout(`${mktBase}/sell/marketing/v1/ad_campaign/${camp.campaignId}/ad?listing_id=${cleanId}`, {
+            const adRes = await fetchWithTimeout(`${mktBase}/sell/marketing/v1/ad_campaign/${encodeURIComponent(camp.campaignId)}/ad?listing_id=${encodeURIComponent(cleanId)}`, {
               headers: {
                 Authorization: `Bearer ${accessToken}`,
                 Accept: 'application/json',
@@ -1774,99 +1823,65 @@ export async function discoverPromotedRateViaMarketing(env, accessToken, listing
               }
             }, 15000);
             if (adRes.ok) {
-              const adData = await adRes.json();
-              const ads = adData.ads || [];
-              for (const a of ads) {
-                if (a.listingId && a.bidPercentage) {
-                  const r = parseFloat(a.bidPercentage);
-                  if (r > 0) adsByListing[String(a.listingId).trim()] = r;
+              const adData = await adRes.json().catch(() => ({}));
+              const ads = Array.isArray(adData?.ads) ? adData.ads : [];
+              for (const rawAd of ads) {
+                const normalized = normalizeMarketingAd(rawAd);
+                if (!normalized || !normalized.listingId) continue;
+                if (normalized.bidPercentage != null && normalized.bidPercentage > 0) {
+                  adsByListing[normalized.listingId] = normalized.bidPercentage;
                 }
-              }
-              const matchedAd = ads.find(a => String(a.listingId) === cleanId || String(a.listingId).includes(cleanId));
-              if (matchedAd?.bidPercentage) {
-                const r = parseFloat(matchedAd.bidPercentage);
-                if (r > 0) {
-                  foundRate = r;
-                  foundSource = 'ad_level';
+                if (normalized.listingId === cleanId && normalized.bidPercentage != null && normalized.bidPercentage > 0) {
+                  matchedAdRate = normalized.bidPercentage;
                 }
               }
             }
           } catch (_) {}
 
-          // 2. Also check campaign ads collection up to limit 200
-          if (foundRate == null) {
+          // 2. Paginated full campaign ad fetch via `next` (no silent truncation past 200 ads)
+          if (matchedAdRate == null) {
             try {
-              const checkAds = await fetchWithTimeout(`${mktBase}/sell/marketing/v1/ad_campaign/${camp.campaignId}/ad?limit=200`, {
-                headers: {
-                  Authorization: `Bearer ${accessToken}`,
-                  Accept: 'application/json',
-                  'Content-Type': 'application/json'
-                }
-              }, 15000);
-              if (checkAds.ok) {
-                const checkData = await checkAds.json();
-                const ads = checkData.ads || [];
-                for (const a of ads) {
-                  if (a.listingId && a.bidPercentage) {
-                    const rate = parseFloat(a.bidPercentage);
-                    if (rate > 0) adsByListing[String(a.listingId).trim()] = rate;
+              const fullRes = await fetchAllCampaignAds({
+                mktBase,
+                accessToken,
+                campaignId: camp.campaignId,
+                fetchFn: (url, opts) => fetchWithTimeout(url, opts, 15000),
+                limit: 200,
+                timeoutMs: 15000
+              });
+              if (fullRes.ok) {
+                fullAdsLoaded = !fullRes.truncated;
+                for (const [lid, entry] of Object.entries(fullRes.adsByListing || {})) {
+                  if (entry?.bidPercentage != null && entry.bidPercentage > 0) {
+                    adsByListing[lid] = entry.bidPercentage;
                   }
                 }
-                const specificAd = ads.find(a => String(a.listingId) === cleanId || String(a.listingId).includes(cleanId));
-                if (specificAd?.bidPercentage) {
-                  const r = parseFloat(specificAd.bidPercentage);
-                  if (r > 0) {
-                    foundRate = r;
-                    foundSource = 'ad_level';
-                  }
+                if (adsByListing[cleanId] != null && adsByListing[cleanId] > 0) {
+                  matchedAdRate = adsByListing[cleanId];
                 }
               }
             } catch (_) {}
           }
 
-          // 3. Fallback to campaign funding strategy bidPercentage (e.g. campaign-level 7.0%)
-          if (foundRate == null && camp.fundingStrategy?.bidPercentage) {
-            const r = parseFloat(camp.fundingStrategy.bidPercentage);
-            if (r > 0) {
-              foundRate = r;
-              foundSource = 'campaign_default';
-            }
-          }
-
           return {
-            promotedRate: foundRate,
-            promotedRateSource: foundSource,
-            adsByListing
+            adsByListing,
+            campaignDefaultRate: campDefault,
+            fullAdsLoaded
           };
         })();
-
 
         campaignCache.set(camp.campaignId, discoverAdPromise);
         const result = await discoverAdPromise;
         campaignCache.set(camp.campaignId, result);
 
-        const chosenRate = (result.adsByListing && result.adsByListing[cleanId])
+        const chosenRate = result.adsByListing && result.adsByListing[cleanId]
           ? result.adsByListing[cleanId]
-          : result.promotedRate;
+          : null;
 
         if (chosenRate != null && chosenRate > 0) {
           autoPromotedRate = chosenRate;
-          promotedRateSource = result.promotedRateSource || 'ad_level';
+          promotedRateSource = 'ad_level';
           break;
-        }
-      }
-
-      // If still null and there's exactly 1 campaign with a valid fundingStrategy rate, use it
-      if (autoPromotedRate == null && campaigns.length > 0) {
-        const candidate = campaigns.find(c => c.fundingStrategy?.bidPercentage && parseFloat(c.fundingStrategy.bidPercentage) > 0);
-        if (candidate) {
-          autoPromotedRate = parseFloat(candidate.fundingStrategy.bidPercentage);
-          promotedRateSource = 'campaign_default';
-          if (candidate.campaignId) {
-            const existing = campaignCache.get(candidate.campaignId) || {};
-            const adsByListing = (typeof existing === 'object' && existing.adsByListing) ? { ...existing.adsByListing } : {};
-            campaignCache.set(candidate.campaignId, { promotedRate: autoPromotedRate, promotedRateSource: 'campaign_default', adsByListing });
-          }
         }
       }
     }
@@ -1874,7 +1889,11 @@ export async function discoverPromotedRateViaMarketing(env, accessToken, listing
     console.warn('[tokenHelper] Marketing API query exception:', mktErr);
   }
 
-  return { rate: autoPromotedRate, source: promotedRateSource };
+  return {
+    rate: autoPromotedRate,
+    source: promotedRateSource,
+    campaignDefaultRate: firstCampaignDefaultRate
+  };
 }
 
 /**

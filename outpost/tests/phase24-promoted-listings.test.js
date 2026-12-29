@@ -13,6 +13,12 @@ import {
   PROMOTIONS_PREVIEW_TOKEN_TTL_MS,
   MAX_PROMOTIONS_BATCH_ITEMS,
   evaluatePromotionCapabilities,
+  isPromotionsLiveAdapterReady,
+  formatEbayBidPercentage,
+  parseEbayBidPercentage,
+  normalizeMarketingAd,
+  fetchAllCampaignAds,
+  executeEbayPromotionWriteAdapter,
   validatePromotionActionAndRate,
   buildPromotionItemPreview,
   createPromotionPreviewToken,
@@ -162,7 +168,14 @@ describe('Phase 2.4 Tranche 2.4A: Promoted Listings Guardrails & Plain-English U
     assert.equal(withWrite.promotions_read, true);
     assert.equal(withWrite.promotions_write, true);
     assert.equal(withWrite.actions_enabled, false);
-    assert.equal(withWrite.live_adapter_ready, false);
+    assert.equal(withWrite.live_adapter_ready, true);
+
+    const adapterOff = evaluatePromotionCapabilities(EBAY_SCOPE_SELL_MARKETING, {
+      EBAY_PROMOTIONS_ACTIONS_ENABLED: 'false',
+      EBAY_PROMOTIONS_LIVE_ADAPTER_READY: 'false'
+    });
+    assert.equal(adapterOff.live_adapter_ready, false);
+    assert.equal(isPromotionsLiveAdapterReady({ EBAY_PROMOTIONS_LIVE_ADAPTER_READY: 'false' }), false);
 
     const withReadonly = evaluatePromotionCapabilities(EBAY_SCOPE_SELL_MARKETING_READONLY, { EBAY_PROMOTIONS_ACTIONS_ENABLED: 'true' });
     assert.equal(withReadonly.promotions_read, false);
@@ -390,14 +403,14 @@ describe('Phase 2.4 Tranche 2.4A: Promoted Listings Guardrails & Plain-English U
     });
     assert.equal(noKeyRes.status, 400);
 
-    // Fail-closed without adapter -> 503 + intent/outcome audit rows
+    // Fail-closed when live adapter flag is explicitly false -> 503 + intent/outcome audit rows
     const failClosedRes = await onRequestPromotionsApply({
       request: new Request('https://techtrekgt.com/outpost/api/ebay/operations/promotions/apply', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Cookie: cookie },
         body: JSON.stringify({ preview_token: previewData.preview_token, confirmed: true, idempotency_key: 'k-fc', item_ids: ['it-1'] })
       }),
-      env
+      env: { ...env, EBAY_PROMOTIONS_LIVE_ADAPTER_READY: 'false' }
     });
     assert.equal(failClosedRes.status, 503);
     assert.equal(db.auditRows.length, 2);
@@ -595,5 +608,326 @@ describe('Phase 2.4 Tranche 2.4A: Promoted Listings Guardrails & Plain-English U
     } finally {
       globalThis.fetch = origFetch;
     }
+  });
+
+  it('11. follows `next` pagination past 200 ads, breaks cycles, and rejects cross-origin `next` URLs', async () => {
+    const requestedUrls = [];
+    const page1Ads = Array.from({ length: 200 }, (_, i) => ({
+      adId: `ad-${i + 1}`,
+      listingId: `10000000${String(i + 1).padStart(4, '0')}`,
+      bidPercentage: '2.0',
+      inventoryReferenceId: null,
+      inventoryReferenceType: null
+    }));
+    const page2Ads = [
+      {
+        adId: 'ad-201',
+        listingId: '999999999201',
+        bidPercentage: '4.5',
+        inventoryReferenceId: null,
+        inventoryReferenceType: null
+      }
+    ];
+
+    const res = await fetchAllCampaignAds({
+      mktBase: 'https://api.ebay.com',
+      accessToken: 'tok',
+      campaignId: '166661597016',
+      fetchFn: async (url, opts) => {
+        requestedUrls.push(String(url));
+        assert.ok(opts?.signal);
+        if (String(url).includes('offset=200')) {
+          return new Response(JSON.stringify({ ads: page2Ads, total: 201 }), { status: 200 });
+        }
+        return new Response(JSON.stringify({
+          ads: page1Ads,
+          total: 201,
+          next: 'https://api.ebay.com/sell/marketing/v1/ad_campaign/166661597016/ad?limit=200&offset=200'
+        }), { status: 200 });
+      }
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.pages_fetched, 2);
+    assert.equal(res.ads.length, 201);
+    assert.equal(res.truncated, false);
+    assert.equal(res.adsByListing['999999999201'].bidPercentage, 4.5);
+    assert.equal(requestedUrls.length, 2);
+
+    // Cycle guard
+    let cycleCalls = 0;
+    const cycleRes = await fetchAllCampaignAds({
+      mktBase: 'https://api.ebay.com',
+      accessToken: 'tok',
+      campaignId: '166661597016',
+      fetchFn: async () => {
+        cycleCalls += 1;
+        return new Response(JSON.stringify({
+          ads: [{ adId: 'ad-1', listingId: '111', bidPercentage: '2.0' }],
+          next: 'https://api.ebay.com/sell/marketing/v1/ad_campaign/166661597016/ad?limit=200'
+        }), { status: 200 });
+      }
+    });
+    assert.equal(cycleRes.ok, true);
+    assert.equal(cycleCalls, 1);
+
+    // Cross-origin next URL rejected
+    const crossCalls = [];
+    const crossRes = await fetchAllCampaignAds({
+      mktBase: 'https://api.ebay.com',
+      accessToken: 'tok',
+      campaignId: '166661597016',
+      fetchFn: async (url) => {
+        crossCalls.push(String(url));
+        return new Response(JSON.stringify({
+          ads: [{ adId: 'ad-1', listingId: '111', bidPercentage: '2.0' }],
+          next: 'https://evil.example/steal-token'
+        }), { status: 200 });
+      }
+    });
+    assert.equal(crossCalls.length, 1);
+    assert.equal(crossRes.truncated, true);
+  });
+
+  it('12. formats/parses bidPercentage strings (.toFixed(1)) and tolerates missing adStatus', () => {
+    assert.equal(formatEbayBidPercentage(2), '2.0');
+    assert.equal(formatEbayBidPercentage(9.54), '9.5');
+    assert.equal(formatEbayBidPercentage('7'), '7.0');
+    assert.equal(formatEbayBidPercentage(-1), null);
+    assert.equal(formatEbayBidPercentage('bad'), null);
+
+    assert.equal(parseEbayBidPercentage('2.0'), 2);
+    assert.equal(parseEbayBidPercentage('9.0'), 9);
+    assert.equal(parseEbayBidPercentage('0.0'), null);
+    assert.equal(parseEbayBidPercentage(''), null);
+
+    const probeAd = {
+      adId: 'ad-probe-1',
+      listingId: '336816297681',
+      bidPercentage: '2.0',
+      inventoryReferenceId: null,
+      inventoryReferenceType: null
+    };
+    const normalized = normalizeMarketingAd(probeAd);
+    assert.deepEqual(normalized, {
+      adId: 'ad-probe-1',
+      listingId: '336816297681',
+      bidPercentage: 2,
+      bidPercentageRaw: '2.0'
+    });
+  });
+
+  it('13. separates campaign default rate ("9.0") from per-ad overrides ("2.0") in discoverPromotedRateViaMarketing', async () => {
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url) => {
+      const u = String(url);
+      if (u.includes('/ad_campaign?limit=50')) {
+        return new Response(JSON.stringify({
+          campaigns: [{
+            campaignId: '166661597016',
+            campaignStatus: 'RUNNING',
+            marketplaceId: 'EBAY_US',
+            fundingStrategy: {
+              fundingModel: 'COST_PER_SALE',
+              adRateStrategy: 'FIXED',
+              bidPercentage: '9.0'
+            }
+          }]
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (u.includes('listing_id=111')) {
+        return new Response(JSON.stringify({
+          ads: [{
+            adId: 'ad-111',
+            listingId: '111',
+            bidPercentage: '2.0',
+            inventoryReferenceId: null,
+            inventoryReferenceType: null
+          }]
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (u.includes('listing_id=222')) {
+        return new Response(JSON.stringify({ ads: [] }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (u.includes('/ad?limit=200&offset=200')) {
+        return new Response(JSON.stringify({
+          ads: [{
+            adId: 'ad-333',
+            listingId: '333',
+            bidPercentage: '6.5',
+            inventoryReferenceId: null,
+            inventoryReferenceType: null
+          }],
+          total: 201
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (u.includes('/ad?limit=200')) {
+        return new Response(JSON.stringify({
+          ads: [{
+            adId: 'ad-111',
+            listingId: '111',
+            bidPercentage: '2.0',
+            inventoryReferenceId: null,
+            inventoryReferenceType: null
+          }],
+          total: 201,
+          next: 'https://api.ebay.com/sell/marketing/v1/ad_campaign/166661597016/ad?limit=200&offset=200'
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    try {
+      const cache = new Map();
+      const enrolled = await discoverPromotedRateViaMarketing({}, 'tok', '111', cache, { scopes: EBAY_SCOPE_SELL_MARKETING });
+      assert.equal(enrolled.rate, 2);
+      assert.equal(enrolled.source, 'ad_level');
+      assert.equal(enrolled.campaignDefaultRate, 9);
+
+      const unenrolled = await discoverPromotedRateViaMarketing({}, 'tok', '222', cache, { scopes: EBAY_SCOPE_SELL_MARKETING });
+      assert.equal(unenrolled.rate, null);
+      assert.equal(unenrolled.source, null);
+      assert.equal(unenrolled.campaignDefaultRate, 9);
+
+      const page2Item = await discoverPromotedRateViaMarketing({}, 'tok', '333', cache, { scopes: EBAY_SCOPE_SELL_MARKETING });
+      assert.equal(page2Item.rate, 6.5);
+      assert.equal(page2Item.source, 'ad_level');
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('14. dispatches REST v1 live adapter for set_rate, enroll, and remove with string bidPercentage, audit rows, and zero sales edits', async () => {
+    const items = [
+      { id: 'it-upd', user_id: 'user-1', status: 'Listed', ebay_listing_id: '111', current_list_price: 50, true_total_cost: 10, est_shipping_cost: 7, ebay_promoted_rate: 2 },
+      { id: 'it-new', user_id: 'user-1', status: 'Listed', ebay_listing_id: '222', current_list_price: 50, true_total_cost: 10, est_shipping_cost: 7, ebay_promoted_rate: 0 }
+    ];
+    const kv = createMockKv();
+    const db = createMockDb({
+      scopes: EBAY_SCOPE_SELL_MARKETING,
+      items,
+      sales: [{ id: 'sale-1', promoted_listing_fee: 1.25 }]
+    });
+    const env = makeEnv({ db, kv, enabled: 'true' });
+    const cookie = await createSignedAuthCookie('user-1');
+
+    const recordedRequests = [];
+    const mockFetch = async (url, opts = {}) => {
+      const u = String(url);
+      const method = opts.method || 'GET';
+      const parsedBody = opts.body ? JSON.parse(opts.body) : null;
+      recordedRequests.push({ url: u, method, body: parsedBody, hasSignal: Boolean(opts.signal) });
+
+      if (method === 'GET' && u.includes('/ad_campaign?limit=25')) {
+        return new Response(JSON.stringify({
+          campaigns: [{
+            campaignId: '166661597016',
+            campaignStatus: 'RUNNING',
+            marketplaceId: 'EBAY_US',
+            fundingStrategy: { fundingModel: 'COST_PER_SALE', adRateStrategy: 'FIXED', bidPercentage: '9.0' }
+          }]
+        }), { status: 200 });
+      }
+      if (method === 'GET' && u.includes('/ad?limit=200')) {
+        return new Response(JSON.stringify({
+          ads: [{
+            adId: 'ad-111',
+            listingId: '111',
+            bidPercentage: '2.0',
+            inventoryReferenceId: null,
+            inventoryReferenceType: null
+          }],
+          total: 1
+        }), { status: 200 });
+      }
+      if (method === 'POST' && u.endsWith('/ad/ad-111/update_bid')) {
+        return new Response(null, { status: 204 });
+      }
+      if (method === 'POST' && u.endsWith('/ad_campaign/166661597016/ad')) {
+        return new Response(JSON.stringify({ adId: 'ad-222' }), { status: 201 });
+      }
+      if (method === 'DELETE' && u.endsWith('/ad/ad-111')) {
+        return new Response(null, { status: 204 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const previewRes = await onRequestPromotionsPreview({
+      request: new Request('https://techtrekgt.com/outpost/api/ebay/operations/promotions/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ item_ids: ['it-upd', 'it-new'], action: 'set_rate', proposed_rate_pct: 5 })
+      }),
+      env
+    });
+    const previewData = await previewRes.json();
+    assert.equal(previewRes.status, 200);
+
+    const applyRes = await onRequestPromotionsApply({
+      request: new Request('https://techtrekgt.com/outpost/api/ebay/operations/promotions/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({
+          preview_token: previewData.preview_token,
+          confirmed: true,
+          idempotency_key: 'live-24b-set-rate',
+          item_ids: ['it-upd', 'it-new']
+        })
+      }),
+      env,
+      fetchFn: mockFetch,
+      getAccessToken: async () => 'mock-access-token'
+    });
+    assert.equal(applyRes.status, 200);
+    assert.equal(db.salesMap.get('sale-1').promoted_listing_fee, 1.25);
+
+    const updReq = recordedRequests.find(r => r.url.endsWith('/ad/ad-111/update_bid'));
+    assert.ok(updReq);
+    assert.equal(updReq.method, 'POST');
+    assert.equal(updReq.body.bidPercentage, '5.0');
+    assert.equal(typeof updReq.body.bidPercentage, 'string');
+    assert.equal(updReq.hasSignal, true);
+
+    const createReq = recordedRequests.find(r => r.url.endsWith('/ad_campaign/166661597016/ad') && r.method === 'POST');
+    assert.ok(createReq);
+    assert.deepEqual(createReq.body, { listingId: '222', bidPercentage: '5.0' });
+    assert.equal(createReq.hasSignal, true);
+
+    // remove action: existing ad -> DELETE, unenrolled ad -> already_removed no-op
+    const removeRes = await executeEbayPromotionWriteAdapter({
+      mktBase: 'https://api.ebay.com',
+      accessToken: 'mock-access-token',
+      items,
+      claims: { action: 'remove', campaign_id: '166661597016', proposed_rate_pct: 0 },
+      fetchFn: mockFetch
+    });
+    assert.equal(removeRes.ok, true);
+    assert.equal(removeRes.results[0].operation, 'deleted');
+    assert.equal(removeRes.results[1].operation, 'already_removed');
+    assert.ok(recordedRequests.some(r => r.method === 'DELETE' && r.url.endsWith('/ad/ad-111')));
+
+    // Kill switch off -> 503 with 0 outbound calls
+    const beforeLen = recordedRequests.length;
+    const ksRes = await onRequestPromotionsApply({
+      request: new Request('https://techtrekgt.com/outpost/api/ebay/operations/promotions/apply', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({
+          preview_token: previewData.preview_token,
+          confirmed: true,
+          idempotency_key: 'live-24b-ks',
+          item_ids: ['it-upd', 'it-new']
+        })
+      }),
+      env: { ...env, EBAY_PROMOTIONS_ACTIONS_ENABLED: 'false' },
+      fetchFn: mockFetch,
+      getAccessToken: async () => 'mock-access-token'
+    });
+    assert.equal(ksRes.status, 503);
+    assert.equal(recordedRequests.length, beforeLen);
+  });
+
+  it('15. keeps wrangler.jsonc EBAY_PROMOTIONS_ACTIONS_ENABLED set to "false"', () => {
+    const wranglerText = fs.readFileSync(path.join(ROOT, 'wrangler.jsonc'), 'utf8');
+    assert.match(wranglerText, /"EBAY_PROMOTIONS_ACTIONS_ENABLED"\s*:\s*"false"/);
   });
 });

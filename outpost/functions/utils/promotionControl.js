@@ -1,12 +1,18 @@
 /**
- * functions/utils/promotionControl.js - Phase 2.4 Tranche 2.4A Promoted Listings
+ * functions/utils/promotionControl.js - Phase 2.4 Tranche 2.4A/2.4B Promoted Listings
  * capability gating, rate validation, profit-vs-floor waterfall preview, 5-min HMAC
- * preview tokens, 10-min KV idempotency, kill switch, and redacted structured JSON logging.
+ * preview tokens, 10-min KV idempotency, kill switch, redacted structured JSON logging,
+ * and eBay Marketing REST v1 read/pagination/write adapter helpers.
  *
  * Mirrors functions/utils/shippingControl.js and functions/utils/offerControl.js
  * (pure ESM, zero Node-only imports, zero Trading XML, zero Marketplace Insights URLs/scopes,
  * zero secrets/PII logged). Checks token-exact sell.marketing only (zero sell.marketing.readonly
  * assumptions).
+ *
+ * Dec 29 2026 Production probe contract:
+ * - Campaign 166661597016: RUNNING, EBAY_US, COST_PER_SALE, FIXED, string bidPercentage "9.0"
+ * - Ads: listingId-keyed (inventoryReferenceId/Type null), string bidPercentage "2.0",
+ *   paginated via `next`, adStatus absent on returned ad objects.
  */
 
 import { computeFeeBreakdown } from '../../src/utils/feeEngine.js';
@@ -65,9 +71,457 @@ export function isPromotionsActionsEnabled(env) {
 }
 
 /**
+ * Live adapter availability helper. Defaults to true now that Tranche 2.4B wires the
+ * eBay Marketing REST v1 adapter; set EBAY_PROMOTIONS_LIVE_ADAPTER_READY="false" to
+ * fail closed independently of the main EBAY_PROMOTIONS_ACTIONS_ENABLED kill switch.
+ */
+export function isPromotionsLiveAdapterReady(env) {
+  return String(env?.EBAY_PROMOTIONS_LIVE_ADAPTER_READY || '').trim().toLowerCase() !== 'false';
+}
+
+/**
+ * Formats a finite non-negative ad rate as an eBay Marketing REST v1 bidPercentage string
+ * using .toFixed(1) (e.g. 2 -> "2.0", 9.5 -> "9.5"). Returns null if invalid or negative.
+ */
+export function formatEbayBidPercentage(rate) {
+  if (rate === undefined || rate === null || rate === '') return null;
+  const num = Number(rate);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return round1(num).toFixed(1);
+}
+
+/**
+ * Parses an eBay Marketing REST v1 string or numeric bidPercentage into a positive finite
+ * number rounded to 1 decimal place. Returns null if missing, invalid, or <= 0.
+ */
+export function parseEbayBidPercentage(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const num = Number(raw);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return round1(num);
+}
+
+/**
+ * Normalizes a single eBay Marketing REST v1 ad object into a stable listingId-keyed shape.
+ * Explicitly tolerates absent adStatus and null inventoryReferenceId/inventoryReferenceType.
+ */
+export function normalizeMarketingAd(ad) {
+  if (!ad || typeof ad !== 'object') return null;
+  const listingId = ad.listingId != null ? String(ad.listingId).trim() : '';
+  const adId = ad.adId != null ? String(ad.adId).trim() : null;
+  const bidPercentage = parseEbayBidPercentage(ad.bidPercentage);
+  const bidPercentageRaw = ad.bidPercentage != null ? String(ad.bidPercentage) : null;
+  return {
+    adId: adId || null,
+    listingId: listingId || null,
+    bidPercentage,
+    bidPercentageRaw
+  };
+}
+
+function resolveSameOriginNextUrl(nextRaw, baseOrigin, mktBase) {
+  if (!nextRaw || typeof nextRaw !== 'string') return null;
+  try {
+    const resolved = new URL(nextRaw, mktBase);
+    if (resolved.origin !== baseOrigin) return null;
+    return resolved.toString();
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Fetches all pages of campaigns from /sell/marketing/v1/ad_campaign following same-origin
+ * `next` pagination links with a cycle guard and AbortSignal.timeout(timeoutMs).
+ */
+export async function fetchActiveCostPerSaleCampaigns({
+  mktBase,
+  accessToken,
+  fetchFn = fetch,
+  limit = 25,
+  maxPages = 10,
+  timeoutMs = 15000
+} = {}) {
+  if (!mktBase || !accessToken) {
+    return { ok: false, http_status: 400, campaigns: [], activeCampaigns: [], pages_fetched: 0, total: 0, truncated: false };
+  }
+  const baseOrigin = new URL(mktBase).origin;
+  const seenUrls = new Set();
+  const campaigns = [];
+  let nextUrl = `${mktBase}/sell/marketing/v1/ad_campaign?limit=${limit}`;
+  let pagesFetched = 0;
+  let lastStatus = 200;
+  let total = null;
+  let truncated = false;
+
+  while (nextUrl && pagesFetched < maxPages) {
+    if (seenUrls.has(nextUrl)) {
+      truncated = true;
+      break;
+    }
+    seenUrls.add(nextUrl);
+
+    const res = await fetchFn(nextUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/json'
+      },
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    lastStatus = res.status;
+    pagesFetched += 1;
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        http_status: res.status,
+        campaigns,
+        activeCampaigns: [],
+        pages_fetched: pagesFetched,
+        total,
+        truncated: false
+      };
+    }
+
+    const data = await res.json().catch(() => ({}));
+    if (typeof data?.total === 'number') total = data.total;
+    if (Array.isArray(data?.campaigns)) {
+      campaigns.push(...data.campaigns);
+    }
+
+    if (data?.next) {
+      const safeNext = resolveSameOriginNextUrl(data.next, baseOrigin, mktBase);
+      if (!safeNext || seenUrls.has(safeNext)) {
+        truncated = Boolean(data.next && !safeNext);
+        nextUrl = null;
+      } else {
+        nextUrl = safeNext;
+      }
+    } else {
+      nextUrl = null;
+    }
+  }
+
+  if (nextUrl && pagesFetched >= maxPages) {
+    truncated = true;
+  }
+
+  const activeCampaigns = campaigns.filter(
+    c => c?.campaignId &&
+      c?.campaignStatus === 'RUNNING' &&
+      c?.fundingStrategy?.fundingModel === 'COST_PER_SALE'
+  );
+
+  return {
+    ok: true,
+    http_status: lastStatus,
+    campaigns,
+    activeCampaigns,
+    pages_fetched: pagesFetched,
+    total: total ?? campaigns.length,
+    truncated
+  };
+}
+
+/**
+ * Fetches all pages of ads for a campaign via /sell/marketing/v1/ad_campaign/{id}/ad,
+ * following same-origin `next` pagination links with a cycle guard and AbortSignal.timeout.
+ * Tolerates missing adStatus and null inventoryReferenceId/inventoryReferenceType.
+ */
+export async function fetchAllCampaignAds({
+  mktBase,
+  accessToken,
+  campaignId,
+  fetchFn = fetch,
+  limit = 200,
+  maxPages = 25,
+  timeoutMs = 15000
+} = {}) {
+  const cleanCampaignId = String(campaignId || '').trim();
+  if (!mktBase || !accessToken || !cleanCampaignId) {
+    return { ok: false, http_status: 400, ads: [], adsByListing: {}, pages_fetched: 0, total: 0, truncated: false };
+  }
+  const baseOrigin = new URL(mktBase).origin;
+  const seenUrls = new Set();
+  const ads = [];
+  const adsByListing = {};
+  let nextUrl = `${mktBase}/sell/marketing/v1/ad_campaign/${encodeURIComponent(cleanCampaignId)}/ad?limit=${limit}`;
+  let pagesFetched = 0;
+  let lastStatus = 200;
+  let total = null;
+  let truncated = false;
+
+  while (nextUrl && pagesFetched < maxPages) {
+    if (seenUrls.has(nextUrl)) {
+      truncated = true;
+      break;
+    }
+    seenUrls.add(nextUrl);
+
+    const res = await fetchFn(nextUrl, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        Accept: 'application/json'
+      },
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    lastStatus = res.status;
+    pagesFetched += 1;
+
+    if (!res.ok) {
+      return {
+        ok: false,
+        http_status: res.status,
+        ads,
+        adsByListing,
+        pages_fetched: pagesFetched,
+        total,
+        truncated: false
+      };
+    }
+
+    const data = await res.json().catch(() => ({}));
+    if (typeof data?.total === 'number') total = data.total;
+    const pageAds = Array.isArray(data?.ads) ? data.ads : [];
+    for (const rawAd of pageAds) {
+      const normalized = normalizeMarketingAd(rawAd);
+      if (!normalized || !normalized.listingId) continue;
+      ads.push(normalized);
+      adsByListing[normalized.listingId] = {
+        adId: normalized.adId,
+        listingId: normalized.listingId,
+        bidPercentage: normalized.bidPercentage
+      };
+    }
+
+    if (data?.next) {
+      const safeNext = resolveSameOriginNextUrl(data.next, baseOrigin, mktBase);
+      if (!safeNext || seenUrls.has(safeNext)) {
+        truncated = Boolean(data.next && !safeNext);
+        nextUrl = null;
+      } else {
+        nextUrl = safeNext;
+      }
+    } else {
+      nextUrl = null;
+    }
+  }
+
+  if (nextUrl && pagesFetched >= maxPages) {
+    truncated = true;
+  }
+
+  return {
+    ok: true,
+    http_status: lastStatus,
+    ads,
+    adsByListing,
+    pages_fetched: pagesFetched,
+    total: total ?? ads.length,
+    truncated
+  };
+}
+
+/**
+ * Executes eBay Marketing REST v1 mutations (set_rate, enroll, remove) against
+ * listingId-keyed ads in an active COST_PER_SALE campaign.
+ * - remove (or set_rate with 0): DELETE .../ad/{adId} (idempotent no-op if not enrolled)
+ * - enroll / set_rate > 0 with existing ad: POST .../ad/{adId}/update_bid { bidPercentage }
+ * - enroll / set_rate > 0 without existing ad: POST .../ad { listingId, bidPercentage }
+ * bidPercentage is always serialized as a string via .toFixed(1).
+ */
+export async function executeEbayPromotionWriteAdapter({
+  mktBase,
+  accessToken,
+  items = [],
+  claims = {},
+  fetchFn = fetch,
+  timeoutMs = 15000
+} = {}) {
+  let campaignId = claims?.campaign_id ? String(claims.campaign_id).trim() : '';
+  if (!campaignId) {
+    const campRes = await fetchActiveCostPerSaleCampaigns({
+      mktBase,
+      accessToken,
+      fetchFn,
+      timeoutMs
+    });
+    if (!campRes.ok) {
+      return { ok: false, http_status: campRes.http_status || 502, campaign_id: null, results: [] };
+    }
+    const firstActive = campRes.activeCampaigns[0];
+    if (!firstActive?.campaignId) {
+      return {
+        ok: false,
+        http_status: 404,
+        code: 'NO_ACTIVE_CAMPAIGN',
+        campaign_id: null,
+        results: []
+      };
+    }
+    campaignId = String(firstActive.campaignId).trim();
+  }
+
+  const adsRes = await fetchAllCampaignAds({
+    mktBase,
+    accessToken,
+    campaignId,
+    fetchFn,
+    timeoutMs
+  });
+  if (!adsRes.ok) {
+    return {
+      ok: false,
+      http_status: adsRes.http_status || 502,
+      campaign_id: campaignId,
+      results: []
+    };
+  }
+
+  const action = String(claims?.action || 'set_rate').trim().toLowerCase();
+  const isRemove = action === 'remove' || (action === 'set_rate' && Number(claims?.proposed_rate_pct) === 0);
+  const bidStr = isRemove ? null : formatEbayBidPercentage(claims?.proposed_rate_pct);
+  if (!isRemove && bidStr === null) {
+    return {
+      ok: false,
+      http_status: 400,
+      code: 'INVALID_AD_RATE',
+      campaign_id: campaignId,
+      results: []
+    };
+  }
+
+  const encodedCamp = encodeURIComponent(campaignId);
+  const results = [];
+  let lastStatus = 200;
+
+  for (const item of items) {
+    const listingId = String(item?.ebay_listing_id || '').trim();
+    if (!listingId) {
+      return {
+        ok: false,
+        http_status: 400,
+        code: 'LISTING_NOT_LINKED',
+        campaign_id: campaignId,
+        results
+      };
+    }
+    const existingAd = adsRes.adsByListing[listingId] || null;
+
+    if (isRemove) {
+      if (!existingAd?.adId) {
+        results.push({
+          item_id: item?.id || null,
+          listingId,
+          operation: 'already_removed',
+          http_status: 204
+        });
+        continue;
+      }
+      const delUrl = `${mktBase}/sell/marketing/v1/ad_campaign/${encodedCamp}/ad/${encodeURIComponent(existingAd.adId)}`;
+      const res = await fetchFn(delUrl, {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          Accept: 'application/json'
+        },
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      lastStatus = res.status;
+      if (!res.ok && res.status !== 204) {
+        return {
+          ok: false,
+          http_status: res.status,
+          campaign_id: campaignId,
+          results
+        };
+      }
+      results.push({
+        item_id: item?.id || null,
+        listingId,
+        adId: existingAd.adId,
+        operation: 'deleted',
+        http_status: res.status
+      });
+      continue;
+    }
+
+    if (existingAd?.adId) {
+      const updateUrl = `${mktBase}/sell/marketing/v1/ad_campaign/${encodedCamp}/ad/${encodeURIComponent(existingAd.adId)}/update_bid`;
+      const res = await fetchFn(updateUrl, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json'
+        },
+        body: JSON.stringify({ bidPercentage: bidStr }),
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      lastStatus = res.status;
+      if (!res.ok) {
+        return {
+          ok: false,
+          http_status: res.status,
+          campaign_id: campaignId,
+          results
+        };
+      }
+      results.push({
+        item_id: item?.id || null,
+        listingId,
+        adId: existingAd.adId,
+        bidPercentage: bidStr,
+        operation: 'updated',
+        http_status: res.status
+      });
+      continue;
+    }
+
+    const createUrl = `${mktBase}/sell/marketing/v1/ad_campaign/${encodedCamp}/ad`;
+    const res = await fetchFn(createUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json'
+      },
+      body: JSON.stringify({ listingId, bidPercentage: bidStr }),
+      signal: AbortSignal.timeout(timeoutMs)
+    });
+    lastStatus = res.status;
+    if (!res.ok) {
+      return {
+        ok: false,
+        http_status: res.status,
+        campaign_id: campaignId,
+        results
+      };
+    }
+    results.push({
+      item_id: item?.id || null,
+      listingId,
+      bidPercentage: bidStr,
+      operation: 'created',
+      http_status: res.status
+    });
+  }
+
+  return {
+    ok: true,
+    http_status: lastStatus || 200,
+    campaign_id: campaignId,
+    results
+  };
+}
+
+/**
  * Token-exact capability evaluation for Promoted Listings.
  * Requires full sell.marketing (zero sell.marketing.readonly assumptions).
- * live_adapter_ready remains false until Tranche 2.4B verifies live write payloads.
+ * live_adapter_ready reflects Tranche 2.4B adapter wiring; EBAY_PROMOTIONS_ACTIONS_ENABLED
+ * remains "false" in wrangler.jsonc until canary approval.
  */
 export function evaluatePromotionCapabilities(scopes, env) {
   const hasWrite = hasSellMarketingWriteScope(scopes);
@@ -75,7 +529,7 @@ export function evaluatePromotionCapabilities(scopes, env) {
     promotions_read: hasWrite,
     promotions_write: hasWrite,
     actions_enabled: isPromotionsActionsEnabled(env),
-    live_adapter_ready: false
+    live_adapter_ready: isPromotionsLiveAdapterReady(env)
   };
 }
 

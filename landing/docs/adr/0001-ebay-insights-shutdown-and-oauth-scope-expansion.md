@@ -1,7 +1,7 @@
 # ADR-0001: Retire Gateway Marketplace Insights & HTML Scraping and Expand Production eBay OAuth Scopes
 
 - **Date**: 2026-12-29
-- **Status**: Accepted (Tranche 1 and Tranche 2 implemented and deployed 2026-12-29; `techtrek-landing` @ `da949c8a-d876-4b95-9d62-f54be609771a`)
+- **Status**: Accepted (Tranche 1 and Tranche 2 implemented and deployed 2026-12-29; `techtrek-landing` @ `02036480-e8d3-4490-b2f5-3cd08b934d27`)
 - **App**: TechTrekGT Landing Hub (`e:/TechTrekGT/landing`, Worker `techtrek-landing`)
 - **Related Plan**: Retired and deleted after capture in this ADR and [03_features.md](file:///e:/TechTrekGT/landing/docs/03_features.md) (`docs/_plans/landing-ebay-insights-block-and-oauth-scopes.md`)
 - **Related Outpost ADR**: [0001-ebay-oauth-reconsent-and-marketplace-insights-guardrail.md](file:///e:/techtrekgt/outpost/docs/adr/0001-ebay-oauth-reconsent-and-marketplace-insights-guardrail.md)
@@ -28,7 +28,7 @@
 1. **Expand `EBAY_ACG_SCOPES` to exact 18 portal-verified Production URIs** in `src/gateway/ebayOAuth.js`:
    - `https://api.ebay.com/oauth/api_scope`
    - `https://api.ebay.com/oauth/api_scope/sell.finances`
-   - `https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly`
+   - `https://api.ebay.com/oauth/api_scope/sell.fulfillment`
    - `https://api.ebay.com/oauth/api_scope/sell.inventory`
    - `https://api.ebay.com/oauth/api_scope/sell.account.readonly`
    - `https://api.ebay.com/oauth/api_scope/commerce.identity.readonly`
@@ -46,9 +46,10 @@
    - `https://api.ebay.com/oauth/api_scope/sell.inventory.mapping`
 2. **Dispute URI fix**: Portal verification confirmed `sell.payment.dispute` (not `sell.dispute`) is the valid Production dispute scope URI.
 3. **`sell.marketing` decision**: Replaced `sell.marketing.readonly` with its superset `sell.marketing` to avoid requesting both readonly and write variants together (matching Phase 2B `sell.inventory` precedent).
-4. **Excluded variants**: `sell.dispute`, `sell.marketing.readonly`, `buy.marketplace.insights`, `sell.marketplace.insights.readonly`, and `sell.marketplace.insights` are strictly excluded from `EBAY_ACG_SCOPES` and enforced by unit tests and static scans.
-5. **Plan retirement**: `docs/_plans/landing-ebay-insights-block-and-oauth-scopes.md` deleted after recording these decisions in ADR-0001 and `docs/03_features.md`.
-6. **Follow-ups**: Update `outpost/tests/ebay-phase2b-scope-guard.test.js` (previously asserted `scopes.length === 8`) in Outpost, then flip `EBAY_RECONSENT_READY=true` in Outpost after read-only live checks pass.
+4. **Fulfillment write swap (2026-12-29, Version `02036480-e8d3-4490-b2f5-3cd08b934d27`)**: Replaced `sell.fulfillment.readonly` with `sell.fulfillment` so Phase 2 tracking upload (`createShippingFulfillment`) has fulfillment write permission without a second re-consent. Still 18 unique URIs; do not request both variants together.
+5. **Excluded variants**: `sell.fulfillment.readonly`, `sell.dispute`, `sell.marketing.readonly`, `buy.marketplace.insights`, `sell.marketplace.insights.readonly`, and `sell.marketplace.insights` are strictly excluded from `EBAY_ACG_SCOPES` and enforced by unit tests and static scans.
+6. **Plan retirement**: `docs/_plans/landing-ebay-insights-block-and-oauth-scopes.md` deleted after recording these decisions in ADR-0001 and `docs/03_features.md`.
+7. **Follow-ups**: Update `outpost/tests/ebay-phase2b-scope-guard.test.js` (previously asserted `scopes.length === 8`) in Outpost, then flip `EBAY_RECONSENT_READY=true` in Outpost after read-only live checks pass.
 
 ## Rejected Alternatives
 
@@ -63,4 +64,4 @@
 - Zero D1 schema changes; existing `outpost-db.ebay_oauth_tokens` rows remain untouched.
 - `landing/package.json` now runs `node --test tests/*.test.js` for automated verification.
 - Cross-project test `outpost/tests/ebay-phase2b-scope-guard.test.js` must be updated in an Outpost follow-up turn to expect the 18 verified scopes (including `sell.payment.dispute` and `sell.marketing`) instead of 8.
-- Deployed Worker `techtrek-landing` Version ID: `da949c8a-d876-4b95-9d62-f54be609771a` (no `EBAY_SCOPES` secret override exists).
+- Deployed Worker `techtrek-landing` Version ID: `02036480-e8d3-4490-b2f5-3cd08b934d27` (no `EBAY_SCOPES` secret override exists).

@@ -72,11 +72,12 @@ Static frontend assets (HTML, CSS, images, SVGs, web manifest) are managed by Cl
 
 ## 9. Tranche 2: eBay OAuth 18-Scope Expansion (2026-12-29)
 
-- Deployed `techtrek-landing` Version ID: `da949c8a-d876-4b95-9d62-f54be609771a`.
+- Deployed `techtrek-landing` Version ID: `02036480-e8d3-4490-b2f5-3cd08b934d27` (prior Tranche 2 deploy `da949c8a-d876-4b95-9d62-f54be609771a`; `.assetsignore` deploy `66a2ec79-2dd3-46dc-a003-35edb3d29f2c`).
+- Fulfillment write swap: replaced `sell.fulfillment.readonly` with `sell.fulfillment` so Phase 2 tracking upload (`createShippingFulfillment`) works without a second re-consent.
 - `src/gateway/ebayOAuth.js` `EBAY_ACG_SCOPES` now requests exactly 18 unique portal-verified Production URIs (no `EBAY_SCOPES` secret override):
   - `https://api.ebay.com/oauth/api_scope`
   - `https://api.ebay.com/oauth/api_scope/sell.finances`
-  - `https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly`
+  - `https://api.ebay.com/oauth/api_scope/sell.fulfillment`
   - `https://api.ebay.com/oauth/api_scope/sell.inventory`
   - `https://api.ebay.com/oauth/api_scope/sell.account.readonly`
   - `https://api.ebay.com/oauth/api_scope/commerce.identity.readonly`
@@ -92,7 +93,7 @@ Static frontend assets (HTML, CSS, images, SVGs, web manifest) are managed by Cl
   - `https://api.ebay.com/oauth/api_scope/sell.payment.dispute`
   - `https://api.ebay.com/oauth/api_scope/commerce.catalog.readonly`
   - `https://api.ebay.com/oauth/api_scope/sell.inventory.mapping`
-- Excluded variants: `sell.dispute`, `sell.marketing.readonly`, `buy.marketplace.insights`, `sell.marketplace.insights.readonly`, and `sell.marketplace.insights`.
-- `tests/ebay-insights-shutdown.test.js` updated to assert exact 18 unique URIs (both runtime redirect `Location` and static literal check) while preserving all Tranche 1 checks.
+- Excluded variants: `sell.fulfillment.readonly`, `sell.dispute`, `sell.marketing.readonly`, `buy.marketplace.insights`, `sell.marketplace.insights.readonly`, and `sell.marketplace.insights`.
+- `tests/ebay-insights-shutdown.test.js` updated to assert exact 18 unique URIs including `sell.fulfillment`, `sell.marketing`, and `sell.payment.dispute` while excluding `sell.fulfillment.readonly`, `sell.dispute`, `sell.marketing.readonly`, and Marketplace Insights variants.
 - Plan file `docs/_plans/landing-ebay-insights-block-and-oauth-scopes.md` deleted after migrating decisions to [ADR-0001](file:///e:/TechTrekGT/landing/docs/adr/0001-ebay-insights-shutdown-and-oauth-scope-expansion.md) and [03_features.md](file:///e:/TechTrekGT/landing/docs/03_features.md).
-- Outpost follow-up: `outpost/tests/ebay-phase2b-scope-guard.test.js` must be updated from 8 scopes to these 18 verified scopes before flipping `EBAY_RECONSENT_READY=true` in Outpost.
+- Outpost follow-up: `outpost/tests/ebay-phase2b-scope-guard.test.js` must be updated from 8 scopes to these 18 verified scopes (including `sell.fulfillment`) before flipping `EBAY_RECONSENT_READY=true` in Outpost.

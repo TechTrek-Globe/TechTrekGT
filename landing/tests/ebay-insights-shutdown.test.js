@@ -29,7 +29,7 @@ const USER_ID = 'usr-landing-t1';
 const EXPECTED_EBAY_ACG_SCOPES = [
   'https://api.ebay.com/oauth/api_scope',
   'https://api.ebay.com/oauth/api_scope/sell.finances',
-  'https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly',
+  'https://api.ebay.com/oauth/api_scope/sell.fulfillment',
   'https://api.ebay.com/oauth/api_scope/sell.inventory',
   'https://api.ebay.com/oauth/api_scope/sell.account.readonly',
   'https://api.ebay.com/oauth/api_scope/commerce.identity.readonly',
@@ -254,8 +254,10 @@ describe('Tranche 1: OAuth start/callback hardening', () => {
     assert.equal(scopes.length, 18);
     assert.equal(new Set(scopes).size, 18);
     assert.deepEqual(scopes, EXPECTED_EBAY_ACG_SCOPES);
+    assert.equal(scopes.includes('https://api.ebay.com/oauth/api_scope/sell.fulfillment'), true);
     assert.equal(scopes.includes('https://api.ebay.com/oauth/api_scope/sell.payment.dispute'), true);
     assert.equal(scopes.includes('https://api.ebay.com/oauth/api_scope/sell.marketing'), true);
+    assert.equal(scopes.some(s => s.endsWith('/sell.fulfillment.readonly')), false);
     assert.equal(scopes.some(s => s.endsWith('/sell.dispute')), false);
     assert.equal(scopes.some(s => s.endsWith('/sell.marketing.readonly')), false);
     assert.equal(scopes.some(s => s.includes('buy.marketplace.insights')), false);
@@ -407,8 +409,10 @@ describe('Tranche 1: static guard scans', () => {
     assert.equal(scopes.length, 18);
     assert.equal(new Set(scopes).size, 18);
     assert.deepEqual(scopes, EXPECTED_EBAY_ACG_SCOPES);
+    assert.equal(scopes.includes('https://api.ebay.com/oauth/api_scope/sell.fulfillment'), true);
     assert.equal(scopes.includes('https://api.ebay.com/oauth/api_scope/sell.payment.dispute'), true);
     assert.equal(scopes.includes('https://api.ebay.com/oauth/api_scope/sell.marketing'), true);
+    assert.equal(scopes.some(s => s.endsWith('/sell.fulfillment.readonly')), false);
     assert.equal(scopes.some(s => s.endsWith('/sell.dispute')), false);
     assert.equal(scopes.some(s => s.endsWith('/sell.marketing.readonly')), false);
     assert.equal(scopes.some(s => s.includes('buy.marketplace.insights')), false);

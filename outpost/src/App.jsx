@@ -52,8 +52,9 @@ const AdminView = lazyWithRetry(() => import('./components/AdminView').then(m =>
 
 const VIEWS = ['dashboard', 'attention', 'inventory', 'sales', 'settings', 'admin', 'reset-password', 'verify-email'];
 
-function getViewFromPathname(pathname) {
-  const path = (pathname || '').toLowerCase().replace(/\/$/, '');
+export function getViewFromPathname(pathname) {
+  const cleanPath = String(pathname || '').split('?')[0].split('#')[0];
+  const path = cleanPath.toLowerCase().replace(/\/$/, '');
   for (const v of VIEWS) {
     if (path === `/outpost/${v}` || path === `/auction/${v}`) return v;
   }
@@ -284,10 +285,11 @@ export default function App() {
 
   const navigateTo = (path) => {
     if (typeof window !== 'undefined') {
-      if (window.location.pathname !== path) {
+      const currentFull = `${window.location.pathname}${window.location.search}`;
+      if (currentFull !== path) {
         window.history.pushState({}, '', path);
       }
-      setPathname(path);
+      setPathname(String(path || '').split('?')[0].split('#')[0]);
     }
   };
 

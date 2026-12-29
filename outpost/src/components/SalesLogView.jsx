@@ -36,6 +36,11 @@ function readSalesTabFromUrl() {
   return OPS_TABS.some(x => x.id === t) ? t : 'ledger';
 }
 
+function readSalesSaleIdFromUrl() {
+  if (typeof window === 'undefined') return '';
+  return String(new URLSearchParams(window.location.search).get('sale_id') || '').trim();
+}
+
 export function SalesLogView() {
   const {
     items, categoryOptions, platformOptions, updateItemLocal,
@@ -107,6 +112,7 @@ export function SalesLogView() {
   const [reconciledOnly, setReconciledOnly] = useState(false);
   const [showMetrics, setShowMetrics] = useState(false); // Collapsed by default for maximum table space
   const [activeTab, setActiveTab] = useState(() => readSalesTabFromUrl());
+  const [highlightSaleId, setHighlightSaleId] = useState(() => readSalesSaleIdFromUrl());
   const [opsSummary, setOpsSummary] = useState(null);
   const [opsPulling, setOpsPulling] = useState(false);
   const [opsBanner, setOpsBanner] = useState(null);
@@ -129,13 +135,17 @@ export function SalesLogView() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    const onPop = () => setActiveTab(readSalesTabFromUrl());
+    const onPop = () => {
+      setActiveTab(readSalesTabFromUrl());
+      setHighlightSaleId(readSalesSaleIdFromUrl());
+    };
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
   const switchSalesTab = (tabId) => {
     setActiveTab(tabId);
+    setHighlightSaleId('');
     if (typeof window !== 'undefined') {
       const target = tabId === 'ledger' ? '/outpost/sales' : `/outpost/sales?tab=${tabId}`;
       if (`${window.location.pathname}${window.location.search}` !== target) {
@@ -592,6 +602,7 @@ export function SalesLogView() {
           {activeTab === 'fees' && (
             <FeesPayoutsTab
               refreshTick={opsRefreshTick}
+              highlightSaleId={highlightSaleId}
               onMutated={() => { loadOpsSummary(); fetchSales(pagination.page); }}
             />
           )}

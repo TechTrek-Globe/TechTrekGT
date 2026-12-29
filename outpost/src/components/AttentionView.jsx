@@ -14,16 +14,20 @@ import {
   refreshBatchComps,
   verifyPhotosBatch,
   previewMigrateEbayListing,
-  executeMigrateEbayListing
+  executeMigrateEbayListing,
+  previewFeeReconciliation,
+  applyFeeReconciliation,
+  updateSale
 } from '../utils/auctionApi';
 import { formatEasternDateTime } from '../utils/dateFormat';
 import { fmtCurrency } from '../utils/formulaPreview';
 import { resolveSingleSuggestedPrice } from '../utils/listingPrice';
-import { formatEvidenceEntries, getEbayItemUrl, resolveAttentionOpenTarget, runCompRefreshFlow } from '../utils/attentionHelpers';
+import { formatEvidenceEntries, getEbayItemUrl, resolveAttentionOpenTarget, runCompRefreshFlow, buildFeesDeepLink } from '../utils/attentionHelpers';
 import { useInventory } from '../context/InventoryContext';
 import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
 import { ReviewPriceChangeModal } from './comps/ReviewPriceChangeModal';
 import { FixUnmatchedOrderModal } from './attention/FixUnmatchedOrderModal';
+import { FeeDiscrepancyFixPanel } from './attention/FeeDiscrepancyFixPanel';
 import { ListedCountsBadge } from './ui/ListedCountsBadge';
 
 const STATUS_OPTIONS = [
@@ -165,6 +169,126 @@ export function AttentionView({ onNavigate }) {
   // Direct "Record / Link Sale" fix modal state for unmatched_ebay_order
   const [fixOrderTarget, setFixOrderTarget] = useState(null);
   const fixOrderTriggerRef = useRef(null);
+
+  // Inline "Fix now" state for sale_fee_discrepancy cards keyed by attention item id
+  const [feeFixMap, setFeeFixMap] = useState({});
+  const feeFixApplyingRef = useRef(new Set());
+
+  const handleOpenFeeFix = async (attItem) => {
+    const saleId = attItem?.evidence?.sale_id;
+    if (!attItem?.id || !saleId) return;
+    setFeeFixMap(prev => ({
+      ...prev,
+      [attItem.id]: { loading: true, preview: null, error: '', applying: false, savingLabel: false }
+    }));
+    try {
+      const res = await previewFeeReconciliation({ sale_ids: [saleId], refresh_finances: true });
+      setFeeFixMap(prev => ({
+        ...prev,
+        [attItem.id]: { loading: false, preview: res, error: '', applying: false, savingLabel: false }
+      }));
+    } catch (e) {
+      setFeeFixMap(prev => ({
+        ...prev,
+        [attItem.id]: { loading: false, preview: null, error: e?.message || 'Could not check eBay Finances right now.', applying: false, savingLabel: false }
+      }));
+    }
+  };
+
+  const handleCloseFeeFix = (attItemId) => {
+    setFeeFixMap(prev => {
+      const next = { ...prev };
+      delete next[attItemId];
+      return next;
+    });
+  };
+
+  const handleApplyFeeFix = async (attItem, preview, candidate) => {
+    if (!attItem?.id || !preview?.preview_token || !candidate?.sale_id) return;
+    if (feeFixApplyingRef.current.has(attItem.id)) return;
+    feeFixApplyingRef.current.add(attItem.id);
+    setFeeFixMap(prev => ({
+      ...prev,
+      [attItem.id]: { ...(prev[attItem.id] || {}), applying: true, error: '' }
+    }));
+    try {
+      const idemKey = (typeof crypto !== 'undefined' && crypto.randomUUID)
+        ? `feefix_${crypto.randomUUID()}`
+        : `feefix_${Date.now()}_${candidate.sale_id}`;
+      await applyFeeReconciliation({
+        preview_token: preview.preview_token,
+        selected_sale_ids: [candidate.sale_id],
+        idempotency_key: idemKey
+      });
+      setBanner({
+        type: 'success',
+        message: 'Applied verified eBay amounts to your local sale record. Zero eBay writes.'
+      });
+      handleCloseFeeFix(attItem.id);
+      await loadQueue();
+    } catch (e) {
+      setFeeFixMap(prev => ({
+        ...prev,
+        [attItem.id]: { ...(prev[attItem.id] || {}), applying: false, error: e?.message || 'Failed to apply eBay amounts.' }
+      }));
+    } finally {
+      feeFixApplyingRef.current.delete(attItem.id);
+    }
+  };
+
+  const handleSaveManualLabelFix = async (attItem, cost, reason) => {
+    const saleId = attItem?.evidence?.sale_id;
+    if (!attItem?.id || !saleId) return;
+    setFeeFixMap(prev => ({
+      ...prev,
+      [attItem.id]: { ...(prev[attItem.id] || {}), savingLabel: true, error: '' }
+    }));
+    try {
+      await updateSale(saleId, {
+        actual_shipping_cost: cost,
+        label_resolution: 'manual_cost',
+        label_resolution_reason: reason
+      });
+      setBanner({
+        type: 'success',
+        message: `Saved shipping label cost (${fmtCurrency(cost)}) with audit reason.`
+      });
+      handleCloseFeeFix(attItem.id);
+      await loadQueue();
+    } catch (e) {
+      setFeeFixMap(prev => ({
+        ...prev,
+        [attItem.id]: { ...(prev[attItem.id] || {}), savingLabel: false, error: e?.message || 'Failed to save label cost.' }
+      }));
+    }
+  };
+
+  const handleSaveNoLabelFix = async (attItem, reason) => {
+    const saleId = attItem?.evidence?.sale_id;
+    if (!attItem?.id || !saleId) return;
+    setFeeFixMap(prev => ({
+      ...prev,
+      [attItem.id]: { ...(prev[attItem.id] || {}), savingLabel: true, error: '' }
+    }));
+    try {
+      await updateSale(saleId, {
+        actual_shipping_cost: 0,
+        label_resolution: 'no_label_bought',
+        label_resolution_reason: reason
+      });
+      setBanner({
+        type: 'success',
+        message: 'Recorded no shipping label bought with audit reason.'
+      });
+      handleCloseFeeFix(attItem.id);
+      await loadQueue();
+    } catch (e) {
+      setFeeFixMap(prev => ({
+        ...prev,
+        [attItem.id]: { ...(prev[attItem.id] || {}), savingLabel: false, error: e?.message || 'Failed to record no label bought.' }
+      }));
+    }
+  };
 
   let inventoryCtx = null;
   try { inventoryCtx = useInventory(); } catch (_) {}
@@ -831,12 +955,21 @@ export function AttentionView({ onNavigate }) {
                         <Wrench className="w-3 h-3" /> Fix: Record / Link Sale
                       </button>
                     )}
+                    {item.rule === 'sale_fee_discrepancy' && item.status === 'open' && ev.sale_id && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenFeeFix(item)}
+                        className="px-2.5 py-1 rounded-md text-[11px] leading-tight font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer shadow-sm"
+                      >
+                        <Wrench className="w-3 h-3" /> Fix now
+                      </button>
+                    )}
                     {ev.tab && ['shipping', 'returns', 'fees', 'offers'].includes(ev.tab) && (
                       <button
                         type="button"
-                        onClick={() => onNavigate?.(`sales?tab=${ev.tab}`)}
+                        onClick={() => onNavigate?.(ev.tab === 'fees' ? buildFeesDeepLink(ev.sale_id) : `sales?tab=${ev.tab}`)}
                         className={`px-2 py-1 rounded-md text-[11px] leading-tight font-semibold flex items-center gap-1 cursor-pointer border ${
-                          item.rule === 'unmatched_ebay_order'
+                          item.rule === 'unmatched_ebay_order' || item.rule === 'sale_fee_discrepancy'
                             ? 'bg-slate-800 hover:bg-slate-700 text-slate-200 border-slate-700'
                             : 'bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border-amber-500/35'
                         }`}
@@ -924,6 +1057,16 @@ export function AttentionView({ onNavigate }) {
                 )}
 
                 {/* Compact Inline Evidence Chips */}
+                {item.rule === 'sale_fee_discrepancy' && feeFixMap[item.id] && (
+                  <FeeDiscrepancyFixPanel
+                    item={item}
+                    state={feeFixMap[item.id]}
+                    onApplyEbay={handleApplyFeeFix}
+                    onSaveManualLabel={handleSaveManualLabelFix}
+                    onSaveNoLabel={handleSaveNoLabelFix}
+                    onClose={() => handleCloseFeeFix(item.id)}
+                  />
+                )}
                 {evidenceEntries.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
                     {evidenceEntries.map(entry => (

@@ -159,6 +159,10 @@ const FINANCIAL_GUIDED_FIX_RULES = new Set([
   'price_zero_or_missing'
 ]);
 
+const SALE_VIEW_RULES = new Set([
+  'sale_fee_discrepancy'
+]);
+
 const LISTING_DIRECT_RULES = new Set([
   'listed_without_ebay_id',
   'sold_outpost_active_ebay',
@@ -232,11 +236,29 @@ export function resolveAttentionOpenTarget(rule, rowOrItem = {}) {
     };
   }
 
+  if (SALE_VIEW_RULES.has(key)) {
+    return {
+      tab: 'listing',
+      highlightDeductionCodes: [],
+      initialFixGuide: null
+    };
+  }
+
   return {
     tab: 'pricing',
     highlightDeductionCodes: [],
     initialFixGuide: null
   };
+}
+
+/**
+ * Builds the deep link URL path for Sales Log > Fees & Payouts with optional sale_id focus.
+ * @param {string|null|undefined} saleId
+ * @returns {string}
+ */
+export function buildFeesDeepLink(saleId) {
+  const clean = String(saleId || '').trim();
+  return clean ? `sales?tab=fees&sale_id=${encodeURIComponent(clean)}` : 'sales?tab=fees';
 }
 
 /**

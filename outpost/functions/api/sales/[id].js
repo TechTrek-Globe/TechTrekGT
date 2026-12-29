@@ -3,6 +3,9 @@ import { validateNonNegativeMoney, validatePercentage, validateSignedMoney } fro
 import { normalizeSaleInput, upsertSale } from '../../utils/sales.js';
 import { SYNC_OPERATIONS, createPreviewToken, verifyPreviewToken, sha256Hex } from '../../utils/syncModel.js';
 import { resolveActor, createOperationId, writeSyncAuditSafe, diffSnapshotsForAudit, extractIdempotencyKey } from '../../utils/syncAudit.js';
+import { runAttentionDetection } from '../../utils/attentionEngine.js';
+
+const VALID_LABEL_RESOLUTIONS = new Set(['manual_cost', 'no_label_bought']);
 
 const ALLOWED_SALE_PUT_KEYS = new Set([
   'sale_date',
@@ -28,6 +31,8 @@ const ALLOWED_SALE_PUT_KEYS = new Set([
   'fee_reconciled',
   'listing_price_at_sale',
   'sale_price_source',
+  'label_resolution',
+  'label_resolution_reason',
   'idempotency_key'
 ]);
 
@@ -109,6 +114,21 @@ export async function onRequestPut(context) {
     const keyCheck = assertAllowedKeys(body, ALLOWED_SALE_PUT_KEYS, 'PUT /api/sales/:id');
     if (!keyCheck.ok) return keyCheck.response;
 
+    const labelResolution = body.label_resolution != null ? String(body.label_resolution).trim().toLowerCase() : '';
+    const labelResolutionReason = body.label_resolution_reason != null ? String(body.label_resolution_reason).trim() : '';
+    if (labelResolution) {
+      if (!VALID_LABEL_RESOLUTIONS.has(labelResolution)) {
+        return err("Invalid label_resolution. Must be 'manual_cost' or 'no_label_bought'.", 400);
+      }
+      if (labelResolutionReason.length < 3) {
+        return err('Please enter a short reason (at least 3 characters) for this shipping label update.', 400);
+      }
+      if (labelResolutionReason.length > 500) {
+        return err('Reason must be 500 characters or fewer.', 400);
+      }
+    }
+    const isLabelResolutionEdit = Boolean(labelResolution);
+
     const sale_date = body.sale_date ?? existing.sale_date;
     const platform = body.platform ?? existing.platform;
     const buyer_handle = body.buyer_handle !== undefined
@@ -157,7 +177,10 @@ export async function onRequestPut(context) {
       body.platform_fees_amt !== undefined ||
       body.platform_fee_pct !== undefined ||
       body.platform_flat_fee !== undefined;
-    const preserveReconciledFees = isAlreadyReconciled && !explicitlyClearedReconciled && !explicitlyOverrodeFees;
+    const preserveReconciledFees =
+      (isAlreadyReconciled || (isLabelResolutionEdit && Number(existing.platform_fees_amt || 0) > 0)) &&
+      !explicitlyClearedReconciled &&
+      !explicitlyOverrodeFees;
 
     try {
       if (body.gross_sale_price !== undefined) {
@@ -166,8 +189,12 @@ export async function onRequestPut(context) {
       if (body.buyer_shipping_paid !== undefined) {
         buyer_shipping_paid = validateNonNegativeMoney(body.buyer_shipping_paid, 'buyer_shipping_paid') ?? 0;
       }
-      if (body.actual_shipping_cost !== undefined) {
+      if (labelResolution === 'no_label_bought') {
+        actual_shipping_cost = 0;
+      } else if (body.actual_shipping_cost !== undefined) {
         actual_shipping_cost = validateNonNegativeMoney(body.actual_shipping_cost, 'actual_shipping_cost') ?? 0;
+      } else if (labelResolution === 'manual_cost') {
+        return err('Enter a non-negative shipping label cost.', 400);
       }
       if (body.platform_fee_pct !== undefined) {
         // T-10 item 7: reject out-of-range percentages at the API boundary.
@@ -307,6 +334,27 @@ export async function onRequestPut(context) {
       'promoted_listing_fee', 'true_total_cost', 'net_proceeds',
       'net_profit', 'roi_pct', 'days_to_sell'
     ]);
+    if (labelResolution === 'no_label_bought') {
+      saleChanges.push({
+        field: 'no_label_bought',
+        before: { actual_shipping_cost: existing.actual_shipping_cost ?? 0 },
+        after: {
+          sale_id: id,
+          no_label_bought: true,
+          reason: labelResolutionReason
+        }
+      });
+    } else if (labelResolution === 'manual_cost') {
+      saleChanges.push({
+        field: 'manual_label_cost',
+        before: { actual_shipping_cost: existing.actual_shipping_cost ?? 0 },
+        after: {
+          sale_id: id,
+          actual_shipping_cost: record.actual_shipping_cost,
+          reason: labelResolutionReason
+        }
+      });
+    }
     await writeSyncAuditSafe(env, {
       operation_id: saleEditOpId,
       phase: 'single',
@@ -320,14 +368,32 @@ export async function onRequestPut(context) {
       changes: saleChanges,
       result: saleChanges.length > 0 ? 'applied' : 'no_changes',
       reversible: false,
+      notes: labelResolution === 'no_label_bought'
+        ? `Owner confirmed no shipping label bought: ${labelResolutionReason}`
+        : (labelResolution === 'manual_cost'
+          ? `Owner entered shipping label cost ($${Number(record.actual_shipping_cost || 0).toFixed(2)}): ${labelResolutionReason}`
+          : undefined),
       irreversible_reason: 'Sale ledger edits are audited; edit directly to make corrections.'
     });
+
+    if (isLabelResolutionEdit) {
+      await runAttentionDetection(env, payload.userId, {
+        mode: 'd1_only',
+        trigger: 'post_label_resolution',
+        actor: resolveActor(request)
+      }).catch(() => {});
+    }
 
     return ok({
       success: true,
       operation_id: saleEditOpId,
       sale: savedSale,
-      message: 'Sale updated successfully'
+      ...(labelResolution ? { label_resolution: labelResolution } : {}),
+      message: labelResolution === 'no_label_bought'
+        ? 'Recorded no shipping label bought (audited).'
+        : (labelResolution === 'manual_cost'
+          ? 'Shipping label cost saved (audited).'
+          : 'Sale updated successfully')
     });
   });
 }

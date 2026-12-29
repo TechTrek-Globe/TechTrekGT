@@ -5,7 +5,7 @@ import { fmtCurrency } from '../../utils/formulaPreview';
 import { formatEasternDateTime } from '../../utils/dateFormat';
 import { FeeReconcilePreviewModal } from './FeeReconcilePreviewModal';
 
-export function FeesPayoutsTab({ refreshTick = 0, onMutated }) {
+export function FeesPayoutsTab({ refreshTick = 0, highlightSaleId = '', onMutated }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -13,6 +13,7 @@ export function FeesPayoutsTab({ refreshTick = 0, onMutated }) {
   const [error, setError] = useState('');
   const [banner, setBanner] = useState('');
   const reqIdRef = useRef(0);
+  const scrolledSaleIdRef = useRef('');
 
   const loadPayouts = useCallback(async () => {
     const reqId = ++reqIdRef.current;
@@ -31,6 +32,17 @@ export function FeesPayoutsTab({ refreshTick = 0, onMutated }) {
   useEffect(() => {
     loadPayouts();
   }, [loadPayouts, refreshTick]);
+
+  useEffect(() => {
+    const target = String(highlightSaleId || '').trim();
+    if (!target || loading || !data || typeof document === 'undefined') return;
+    if (scrolledSaleIdRef.current === target) return;
+    const el = document.getElementById(`fee-variance-row-${target}`);
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      scrolledSaleIdRef.current = target;
+    }
+  }, [highlightSaleId, loading, data]);
 
   const handleOpenPreview = async (saleIds = undefined) => {
     setPreviewLoading(true);
@@ -59,6 +71,8 @@ export function FeesPayoutsTab({ refreshTick = 0, onMutated }) {
   const variances = data?.fee_variances || [];
   const summary = data?.summary || {};
   const driftedOnly = variances.filter(v => v.issue_type === 'fee_drift');
+  const missingLabelCount = variances.filter(v => v.issue_type === 'missing_shipping_label').length;
+  const targetSaleId = String(highlightSaleId || '').trim();
 
   return (
     <div className="space-y-4 pb-8">
@@ -146,7 +160,7 @@ export function FeesPayoutsTab({ refreshTick = 0, onMutated }) {
               Fee & Label Variance ({variances.length})
             </h3>
             <p className="text-[11px] text-slate-400">
-              {driftedOnly.length} sale(s) differ from staged eBay Finances charges; {summary.unreconciled_count || 0} missing Finances order match.
+              {driftedOnly.length} sale(s) differ from staged eBay Finances charges; {missingLabelCount} missing label cost (7+ days); {summary.unreconciled_count || 0} missing Finances order match.
             </p>
           </div>
           {driftedOnly.length > 0 && (
@@ -169,35 +183,65 @@ export function FeesPayoutsTab({ refreshTick = 0, onMutated }) {
           </div>
         ) : (
           <div className="space-y-2">
-            {variances.map(v => (
-              <div key={v.id} className="p-3 rounded-xl border border-slate-800 bg-slate-950/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div className="min-w-0 space-y-0.5">
-                  <div className="text-xs font-bold text-white break-words">{v.item_name || v.sku || v.id}</div>
-                  <div className="text-[11px] font-mono text-slate-400 break-all">
-                    {v.sale_date} | Order: {v.ebay_order_id || 'missing'}
+            {variances.map(v => {
+              const isHighlighted = Boolean(targetSaleId && String(v.id) === targetSaleId);
+              return (
+                <div
+                  key={v.id}
+                  id={`fee-variance-row-${v.id}`}
+                  data-sale-id={v.id}
+                  data-highlighted={isHighlighted ? 'true' : 'false'}
+                  className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2 transition-all ${
+                    isHighlighted
+                      ? 'border-amber-400/80 ring-2 ring-amber-400/50 bg-amber-500/10'
+                      : 'border-slate-800 bg-slate-950/60'
+                  }`}
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs font-bold text-white break-words">{v.item_name || v.sku || v.id}</span>
+                      {isHighlighted && (
+                        <span className="px-1.5 py-0 rounded bg-amber-500/25 border border-amber-400/50 text-[10px] font-bold text-amber-100">
+                          Focused
+                        </span>
+                      )}
+                      {v.issue_type === 'missing_shipping_label' && (
+                        <span className="px-1.5 py-0 rounded bg-amber-500/15 border border-amber-500/35 text-[10px] font-semibold text-amber-200">
+                          Missing label (7+ days)
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[11px] font-mono text-slate-400 break-all">
+                      {v.sale_date} | Order: {v.ebay_order_id || 'missing'}
+                    </div>
+                    <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-300 font-mono">
+                      <span>Fees: {fmtCurrency(v.platform_fees_amt)}{v.proposed_platform_fees != null ? ` -> ${fmtCurrency(v.proposed_platform_fees)}` : ''}</span>
+                      <span>Label: {fmtCurrency(v.actual_shipping_cost)}{v.proposed_shipping_cost != null ? ` -> ${fmtCurrency(v.proposed_shipping_cost)}` : ''}</span>
+                    </div>
+                    {v.auto_check_reason && (
+                      <p className="text-[11px] text-slate-400 leading-snug">
+                        Automatic check could not finish this one because {v.auto_check_reason}.
+                      </p>
+                    )}
                   </div>
-                  <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-300 font-mono">
-                    <span>Fees: {fmtCurrency(v.platform_fees_amt)}{v.proposed_platform_fees != null ? ` -> ${fmtCurrency(v.proposed_platform_fees)}` : ''}</span>
-                    <span>Label: {fmtCurrency(v.actual_shipping_cost)}{v.proposed_shipping_cost != null ? ` -> ${fmtCurrency(v.proposed_shipping_cost)}` : ''}</span>
+                  <div className="flex items-center gap-2 flex-shrink-0">
+                    {v.issue_type === 'fee_drift' || v.ebay_order_id ? (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenPreview([v.id])}
+                        className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/40 cursor-pointer"
+                      >
+                        Preview Fix
+                      </button>
+                    ) : (
+                      <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 border border-slate-700">
+                        Needs Order ID
+                      </span>
+                    )}
                   </div>
                 </div>
-                <div className="flex items-center gap-2 flex-shrink-0">
-                  {v.issue_type === 'fee_drift' ? (
-                    <button
-                      type="button"
-                      onClick={() => handleOpenPreview([v.id])}
-                      className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/40 cursor-pointer"
-                    >
-                      Preview Fix
-                    </button>
-                  ) : (
-                    <span className="px-2 py-0.5 rounded-full text-[11px] font-semibold bg-slate-800 text-slate-300 border border-slate-700">
-                      Needs Order ID
-                    </span>
-                  )}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

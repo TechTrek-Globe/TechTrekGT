@@ -29,6 +29,7 @@
  */
 
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
+import { runAttentionDetection } from '../../utils/attentionEngine.js';
 import { resolveActor, createOperationId, buildAuditStatement, writeSyncAuditSafe } from '../../utils/syncAudit.js';
 import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
 import { round2 } from '../../utils/auction.js';
@@ -326,6 +327,13 @@ export async function onRequestFeeReconcileApply({ request, env }) {
     if (!result.ok) {
       return err(result.error, result.status, result.code ? { code: result.code } : undefined);
     }
+    if ((result.body?.applied_count || 0) > 0) {
+      await runAttentionDetection(env, auth.userId, {
+        mode: 'd1_only',
+        trigger: 'post_fee_apply',
+        actor
+      }).catch(() => {});
+    }
     return ok(result.body, result.status);
   });
 }
@@ -360,6 +368,13 @@ export async function onRequestReturnReconcileApply({ request, env }) {
     });
     if (!result.ok) {
       return err(result.error, result.status, result.code ? { code: result.code } : undefined);
+    }
+    if ((result.body?.applied_count || 0) > 0) {
+      await runAttentionDetection(env, auth.userId, {
+        mode: 'd1_only',
+        trigger: 'post_fee_apply',
+        actor
+      }).catch(() => {});
     }
     return ok(result.body, result.status);
   });

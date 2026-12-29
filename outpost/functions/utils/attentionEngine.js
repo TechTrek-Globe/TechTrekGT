@@ -37,6 +37,11 @@ import {
   isWebhooksPaused
 } from './webhookControl.js';
 import {
+  classifySaleFeeDiscrepancy,
+  loadSaleAuditDiscrepancyContext,
+  formatAutoCheckExplanation
+} from './feeDiscrepancy.js';
+import {
   FACEBOOK_CHANNEL,
   FB_LIVE_STATUS_SET,
   FB_RENEW_STALE_DAYS,
@@ -459,6 +464,7 @@ export function evaluateAttentionRules({
   opsCases = [],
   opsOffers = [],
   opsRecons = [],
+  saleAuditCtx = null,
   opsTablesAvailable = false,
   opsRefreshError = null,
   compSnapshots = [],
@@ -1943,9 +1949,19 @@ export function evaluateAttentionRules({
       if (!String(s.platform || '').toLowerCase().includes('ebay')) continue;
       const linkedItem = s.item_id ? itemsById.get(s.item_id) || null : null;
       const itemSku = linkedItem?.sku || null;
-      const itemName = linkedItem?.item_name || null;
+      const itemName = linkedItem?.item_name || s.item_name || null;
       const prefix = formatItemTitlePrefix(itemSku, itemName, 44);
       const grossSalePrice = s.gross_sale_price != null ? Number(s.gross_sale_price) : null;
+      const rec = reconBySaleId.get(s.id) || null;
+      const disc = classifySaleFeeDiscrepancy(s, rec, {
+        nowMs,
+        noLabelSaleIds: saleAuditCtx?.noLabelSaleIds,
+        manualLabelSaleIds: saleAuditCtx?.manualLabelSaleIds,
+        autoCheckReasons: saleAuditCtx?.autoCheckReasons
+      });
+      if (!disc) continue;
+
+      const autoExplain = formatAutoCheckExplanation(disc.auto_check_reason);
       const sharedSaleEvidence = {
         sku: itemSku,
         item_name: itemName,
@@ -1957,69 +1973,56 @@ export function evaluateAttentionRules({
         ebay_order_id: s.ebay_order_id || null,
         sale_id: s.id,
         image_url: linkedItem ? getItemImageUrl(linkedItem) : null,
+        issue_type: disc.issue_type,
+        auto_check_reason: disc.auto_check_reason || null,
+        summary: autoExplain,
         tab: 'fees'
       };
-      const rec = reconBySaleId.get(s.id);
-      if (rec) {
-        const fvfPlusReg = Math.round((Number(rec.final_value_fee || 0) + Number(rec.regulatory_fee || 0)) * 100) / 100;
-        const platAmt = Math.round(Number(s.platform_fees_amt || 0) * 100) / 100;
-        const shipLabel = Math.round(Number(rec.shipping_label_cost || 0) * 100) / 100;
-        const shipRec = Math.round(Number(s.actual_shipping_cost || 0) * 100) / 100;
-        const feeDiff = Math.abs(fvfPlusReg - platAmt);
-        const shipDiff = shipLabel > 0 ? Math.abs(shipLabel - shipRec) : 0;
-        const saleAgeDays = s.sale_date ? daysSince(s.sale_date, nowMs) : 0;
-        const labelMissingOver7d = shipLabel <= 0 && shipRec <= 0 && s.sale_date && saleAgeDays >= 7;
-        if (feeDiff >= 1.00 || shipDiff >= 0.50) {
-          const orderPart = s.ebay_order_id ? `order ${s.ebay_order_id}` : 'eBay sale';
-          const diffParts = [];
-          if (feeDiff >= 1.00) diffParts.push(`fees off by $${feeDiff.toFixed(2)}`);
-          if (shipDiff >= 0.50) diffParts.push(`label off by $${shipDiff.toFixed(2)}`);
-          pushFinding({
-            rule: ATTENTION_RULES.SALE_FEE_DISCREPANCY,
-            severity: 'warning',
-            fingerprint: `sale:${ATTENTION_RULES.SALE_FEE_DISCREPANCY}:${s.id}`,
-            item_id: s.item_id || null,
-            title: `${prefix}Sale fee or label difference on ${orderPart}: ${diffParts.join(', ')}`,
-            evidence: {
-              ...sharedSaleEvidence,
-              recorded_platform_fees: platAmt,
-              ebay_final_value_fee: fvfPlusReg,
-              recorded_shipping_cost: shipRec,
-              ebay_shipping_label_cost: shipLabel,
-              clears_when: 'Preview and apply fee reconciliation in Sales > Fees & Payouts.'
-            }
-          });
-        } else if (labelMissingOver7d) {
-          pushFinding({
-            rule: ATTENTION_RULES.SALE_FEE_DISCREPANCY,
-            severity: 'warning',
-            fingerprint: `sale:${ATTENTION_RULES.SALE_FEE_DISCREPANCY}:${s.id}`,
-            item_id: s.item_id || null,
-            title: `${prefix}eBay sale from ${s.sale_date} is still missing shipping label cost (7+ days)`,
-            evidence: {
-              ...sharedSaleEvidence,
-              recorded_shipping_cost: shipRec,
-              ebay_shipping_label_cost: shipLabel,
-              clears_when: 'Sync All or apply fee reconciliation once the shipping label posts.'
-            }
-          });
-        }
-      } else if (!s.fee_reconciled_at && s.sale_date && daysSince(s.sale_date, nowMs) >= 7) {
-        const hasLinkedOrder = Boolean(String(s.ebay_order_id || '').trim());
-        const hasRecordedFees = Number(s.platform_fees_amt || 0) > 0;
-        if (hasLinkedOrder && hasRecordedFees) {
-          // Linked order already has recorded platform fees and no mismatch row in ebay_fee_reconciliations.
-          continue;
-        }
+
+      const safeDateLabel = s.sale_date || 'date unknown';
+      if (disc.issue_type === 'fee_drift') {
+        const diffParts = [];
+        if (disc.feeDiff >= 1.00) diffParts.push(`fees off by $${disc.feeDiff.toFixed(2)}`);
+        if (disc.shipDiff >= 0.50) diffParts.push(`label off by $${disc.shipDiff.toFixed(2)}`);
         pushFinding({
           rule: ATTENTION_RULES.SALE_FEE_DISCREPANCY,
           severity: 'warning',
           fingerprint: `sale:${ATTENTION_RULES.SALE_FEE_DISCREPANCY}:${s.id}`,
           item_id: s.item_id || null,
-          title: `${prefix}eBay sale from ${s.sale_date} is still missing final fee data (7+ days)`,
+          title: `${prefix}Sale fee or label difference on ${safeDateLabel}: ${diffParts.join(', ')}`,
           evidence: {
             ...sharedSaleEvidence,
-            clears_when: 'Link eBay order ID and pull Finances fee data.'
+            recorded_platform_fees: disc.platAmt,
+            ebay_final_value_fee: disc.fvfPlusReg,
+            recorded_shipping_cost: disc.shipRec,
+            ebay_shipping_label_cost: disc.shipLabel,
+            clears_when: 'Click Fix now or preview and apply in Sales Log > Fees & Payouts.'
+          }
+        });
+      } else if (disc.issue_type === 'missing_shipping_label') {
+        pushFinding({
+          rule: ATTENTION_RULES.SALE_FEE_DISCREPANCY,
+          severity: 'warning',
+          fingerprint: `sale:${ATTENTION_RULES.SALE_FEE_DISCREPANCY}:${s.id}`,
+          item_id: s.item_id || null,
+          title: `${prefix}eBay sale from ${safeDateLabel} is still missing shipping label cost (7+ days)`,
+          evidence: {
+            ...sharedSaleEvidence,
+            recorded_shipping_cost: disc.shipRec,
+            ebay_shipping_label_cost: disc.shipLabel,
+            clears_when: 'Click Fix now to pull eBay amounts, enter the label cost, or confirm no label was bought.'
+          }
+        });
+      } else if (disc.issue_type === 'missing_finances_data') {
+        pushFinding({
+          rule: ATTENTION_RULES.SALE_FEE_DISCREPANCY,
+          severity: 'warning',
+          fingerprint: `sale:${ATTENTION_RULES.SALE_FEE_DISCREPANCY}:${s.id}`,
+          item_id: s.item_id || null,
+          title: `${prefix}eBay sale from ${safeDateLabel} is still missing final fee data (7+ days)`,
+          evidence: {
+            ...sharedSaleEvidence,
+            clears_when: 'Link eBay order ID and click Fix now to pull eBay Finances fee data.'
           }
         });
       }
@@ -2729,7 +2732,7 @@ export async function runAttentionDetection(env, userId, options = {}) {
       db.prepare('SELECT ebay_order_id, tracking_number FROM ebay_order_fulfillments WHERE user_id = ?').bind(userId),
       db.prepare('SELECT * FROM ebay_post_order_cases WHERE user_id = ?').bind(userId),
       db.prepare('SELECT * FROM ebay_offers WHERE user_id = ?').bind(userId),
-      db.prepare('SELECT sale_id, final_value_fee, regulatory_fee, shipping_label_cost FROM ebay_fee_reconciliations WHERE user_id = ?').bind(userId),
+      db.prepare('SELECT sale_id, final_value_fee, regulatory_fee, shipping_label_cost, promoted_listing_fee, payment_processing_fee, total_ebay_fees, finances_api_raw FROM ebay_fee_reconciliations WHERE user_id = ?').bind(userId),
       db.prepare('SELECT synced_at FROM ebay_funds_snapshots WHERE user_id = ?').bind(userId)
     ]);
     opsOrders = oRes?.results || [];
@@ -2778,7 +2781,7 @@ export async function runAttentionDetection(env, userId, options = {}) {
             db.prepare('SELECT ebay_order_id, tracking_number FROM ebay_order_fulfillments WHERE user_id = ?').bind(userId),
             db.prepare('SELECT * FROM ebay_post_order_cases WHERE user_id = ?').bind(userId),
             db.prepare('SELECT * FROM ebay_offers WHERE user_id = ?').bind(userId),
-            db.prepare('SELECT sale_id, final_value_fee, regulatory_fee, shipping_label_cost FROM ebay_fee_reconciliations WHERE user_id = ?').bind(userId)
+            db.prepare('SELECT sale_id, final_value_fee, regulatory_fee, shipping_label_cost, promoted_listing_fee, payment_processing_fee, total_ebay_fees, finances_api_raw FROM ebay_fee_reconciliations WHERE user_id = ?').bind(userId)
           ]);
           opsOrders = o2?.results || [];
           opsFulfillments = f2?.results || [];
@@ -2913,6 +2916,8 @@ export async function runAttentionDetection(env, userId, options = {}) {
   }
   const webhooksPaused = await isWebhooksPaused(env, userId);
 
+  const saleAuditCtx = await loadSaleAuditDiscrepancyContext(db, userId);
+
   // 4. Evaluate rules
   const { findings, evaluatedRules } = evaluateAttentionRules({
     items,
@@ -2929,6 +2934,7 @@ export async function runAttentionDetection(env, userId, options = {}) {
     opsCases,
     opsOffers,
     opsRecons,
+    saleAuditCtx,
     opsTablesAvailable,
     opsRefreshError,
     compSnapshots,

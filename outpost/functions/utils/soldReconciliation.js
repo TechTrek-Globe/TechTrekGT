@@ -21,6 +21,7 @@ import {
 } from '../api/ebay/tokenHelper.js';
 import { SYNC_OPERATIONS } from './syncModel.js';
 import { createOperationId, writeSyncAuditSafe } from './syncAudit.js';
+import { sanitizeAutoCheckReason } from './feeDiscrepancy.js';
 
 const PENDING_LABEL_WINDOW_DAYS = 30;
 const MONEY_EPSILON = 0.005;
@@ -109,7 +110,8 @@ export async function reconcileSoldEbaySales(env, userId, options = {}) {
     updated: 0,
     pending_label: 0,
     errors: 0,
-    subrequest_count: 0
+    subrequest_count: 0,
+    reasons: {}
   };
 
   if (!env?.DB || !userId) {
@@ -309,18 +311,21 @@ export async function reconcileSoldEbaySales(env, userId, options = {}) {
       };
 
       let financeData = null;
+      let financeErrReason = '';
       try {
-        financeData = await fetchFinancesFn(accessToken, orderId, env);
+        financeData = await fetchFinancesFn(env, accessToken, orderId);
         result.subrequest_count += 1;
-      } catch (_) {
+      } catch (finErr) {
         result.subrequest_count += 1;
         financeData = null;
+        financeErrReason = sanitizeAutoCheckReason(finErr?.isTimeout ? 'timeout' : (finErr?.message || 'eBay Finances lookup failed'));
       }
 
       if (!financeData || !financeData.finances_available) {
         if (Number(row.actual_shipping_cost || 0) <= 0 && Number(row.recon_shipping_label_cost || 0) <= 0) {
           result.pending_label += 1;
         }
+        result.reasons[row.sale_id] = financeErrReason || sanitizeAutoCheckReason(financeData?.error || financeData?.message || 'no_finances_transactions');
         continue;
       }
 
@@ -328,6 +333,9 @@ export async function reconcileSoldEbaySales(env, userId, options = {}) {
       const labelMissing = labelCost <= 0;
       if (labelMissing) {
         result.pending_label += 1;
+        if (Number(row.actual_shipping_cost || 0) <= 0) {
+          result.reasons[row.sale_id] = 'eBay Finances has not posted a shipping label cost yet';
+        }
       }
 
       const targetGross = orderData.lineItemCost > 0
@@ -364,8 +372,9 @@ export async function reconcileSoldEbaySales(env, userId, options = {}) {
 
       await reconcileSaveFn(env, userId, item, orderData, effectiveFinanceData);
       result.updated += 1;
-    } catch (_) {
+    } catch (recErr) {
       result.errors += 1;
+      result.reasons[row.sale_id] = sanitizeAutoCheckReason(recErr?.message || 'could not save updated eBay fee amounts');
     }
   }
 
@@ -389,7 +398,8 @@ export async function reconcileSoldEbaySales(env, userId, options = {}) {
         checked: result.checked,
         updated: result.updated,
         pending_label: result.pending_label,
-        errors: result.errors
+        errors: result.errors,
+        reasons: result.reasons
       }
     }],
     result: result.status === 'failed' ? 'failed' : 'applied',

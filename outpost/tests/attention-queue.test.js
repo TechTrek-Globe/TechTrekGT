@@ -648,7 +648,10 @@ describe('Recommendation #2: Unified Attention Queue & Audit Fix', () => {
     assert.ok(drift, 'drift sale finding must exist with stable fingerprint');
     assert.equal(uuidRegex.test(drift.title), false, 'drift title must not contain raw UUID');
     assert.ok(drift.title.includes('OP-260820-DRFT'));
-    assert.ok(drift.title.includes('16-15575-99999'));
+    assert.ok(drift.title.includes('2026-10-01'), 'drift title must include sale date');
+    assert.equal(drift.title.includes('card_collector'), false, 'drift title must not contain buyer handle');
+    assert.equal(drift.title.includes('16-15575-99999'), false, 'order ID stays in evidence chips, not title');
+    assert.equal(drift.evidence.ebay_order_id, '16-15575-99999');
     assert.equal(drift.evidence.sku, 'OP-260820-DRFT');
     assert.equal(drift.evidence.item_name, 'Vintage Signed Baseball Card Display');
     assert.equal(drift.evidence.gross_sale_price, 50);

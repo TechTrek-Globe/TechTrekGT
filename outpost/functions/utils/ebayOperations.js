@@ -49,6 +49,12 @@ import {
 import { stampPipelineFreshness } from './syncLogger.js';
 import { toIsoUtc, parseUtcDate } from '../../src/utils/dateFormat.js';
 import {
+  isZeroTransactionOrEmptyRecon,
+  classifySaleFeeDiscrepancy,
+  loadSaleAuditDiscrepancyContext,
+  sanitizeAutoCheckReason
+} from './feeDiscrepancy.js';
+import {
   getEbayUserToken,
   getEbayApiBase,
   fetchWithTimeout,
@@ -1320,28 +1326,7 @@ export async function pullEbayOperations(env, userId, options = {}) {
   };
 }
 
-export function isZeroTransactionOrEmptyRecon(row) {
-  if (!row) return false;
-  const raw = safeJsonParse(row.finances_api_raw, null);
-  if (raw && raw.transaction_count !== undefined && Number(raw.transaction_count) === 0) {
-    return true;
-  }
-  const stagedFvf = round2(Number(row.final_value_fee || 0));
-  const stagedReg = round2(Number(row.regulatory_fee || 0));
-  const stagedAd = round2(Number(row.fr_promoted_listing_fee ?? 0));
-  const stagedProc = round2(Number(row.fr_payment_processing_fee ?? 0));
-  const stagedLabel = round2(Number(row.shipping_label_cost || 0));
-  const stagedTotal = round2(Number(row.total_ebay_fees || 0));
-  const allStagedZero = stagedFvf === 0 && stagedReg === 0 && stagedAd === 0 && stagedProc === 0 && stagedLabel === 0 && stagedTotal === 0;
-  if (allStagedZero) {
-    const hasReconciledOrRecorded = Boolean(row.fee_reconciled_at) ||
-      round2(Number(row.platform_fees_amt || 0)) > 0 ||
-      round2(Number(row.actual_shipping_cost || 0)) > 0 ||
-      round2(Number(row.payment_processing_amt || 0)) > 0;
-    if (hasReconciledOrRecorded) return true;
-  }
-  return false;
-}
+export { isZeroTransactionOrEmptyRecon };
 
 export function isSaleFeeDrifted(sale) {
   if (!sale || isZeroTransactionOrEmptyRecon(sale)) return false;
@@ -1363,7 +1348,7 @@ export async function getOperationsSummary(db, userId, nowMs = Date.now(), env =
     db.prepare('SELECT case_status, requires_action, local_reconciled_at, case_type FROM ebay_post_order_cases WHERE user_id = ?').bind(userId),
     db.prepare('SELECT * FROM ebay_funds_snapshots WHERE user_id = ?').bind(userId),
     db.prepare(`
-      SELECT s.id, s.platform, s.sale_date, s.platform_fees_amt, s.payment_processing_amt, s.actual_shipping_cost, s.fee_reconciled_at,
+      SELECT s.id, s.platform, s.sale_date, s.ebay_order_id, s.platform_fees_amt, s.payment_processing_amt, s.actual_shipping_cost, s.fee_reconciled_at,
              fr.id AS recon_id, fr.final_value_fee, fr.regulatory_fee, fr.shipping_label_cost,
              fr.promoted_listing_fee AS fr_promoted_listing_fee,
              fr.payment_processing_fee AS fr_payment_processing_fee,
@@ -1418,14 +1403,21 @@ export async function getOperationsSummary(db, userId, nowMs = Date.now(), env =
     }
   }
 
+  const saleAuditCtx = await loadSaleAuditDiscrepancyContext(db, userId);
   let feeDriftSales = 0;
+  let missingLabelSales = 0;
   let unreconciledEbaySales = 0;
   for (const s of (salesReconRes?.results || [])) {
-    if (!s.recon_id && !s.fee_reconciled_at) {
-      unreconciledEbaySales++;
-    } else if (s.recon_id && isSaleFeeDrifted(s)) {
-      feeDriftSales++;
-    }
+    const disc = classifySaleFeeDiscrepancy(s, s.recon_id ? s : null, {
+      nowMs,
+      noLabelSaleIds: saleAuditCtx.noLabelSaleIds,
+      manualLabelSaleIds: saleAuditCtx.manualLabelSaleIds,
+      autoCheckReasons: saleAuditCtx.autoCheckReasons
+    });
+    if (!disc) continue;
+    feeDriftSales++;
+    if (disc.issue_type === 'missing_shipping_label') missingLabelSales++;
+    if (disc.issue_type === 'missing_finances_data') unreconciledEbaySales++;
   }
 
   let openOffers = 0;
@@ -1476,6 +1468,7 @@ export async function getOperationsSummary(db, userId, nowMs = Date.now(), env =
       open_cases: openCases,
       unreconciled_refunds: unreconciledRefunds,
       fee_drift_sales: feeDriftSales,
+      missing_label_sales: missingLabelSales,
       unreconciled_ebay_sales: unreconciledEbaySales,
       unmatched_orders: unmatchedOrders,
       open_offers: openOffers,
@@ -1718,7 +1711,7 @@ export async function listOperationsCases(db, userId, filters = {}) {
   };
 }
 
-export async function getOperationsPayoutsAndFees(db, userId) {
+export async function getOperationsPayoutsAndFees(db, userId, nowMs = Date.now()) {
   const [payoutsRes, fundsRes, salesRes] = await db.batch([
     db.prepare('SELECT * FROM ebay_payouts WHERE user_id = ? ORDER BY payout_date DESC, created_at DESC LIMIT 100').bind(userId),
     db.prepare('SELECT * FROM ebay_funds_snapshots WHERE user_id = ?').bind(userId),
@@ -1739,6 +1732,8 @@ export async function getOperationsPayoutsAndFees(db, userId) {
       ORDER BY s.sale_date DESC
     `).bind(userId)
   ]);
+
+  const saleAuditCtx = await loadSaleAuditDiscrepancyContext(db, userId);
 
   const payouts = (payoutsRes?.results || []).map(p => ({
     ...p,
@@ -1764,14 +1759,19 @@ export async function getOperationsPayoutsAndFees(db, userId) {
       totalAd += Number(s.fr_promoted_listing_fee || 0);
       totalShippingLabels += Number(s.shipping_label_cost || 0);
     }
-    const drifted = Boolean(s.recon_id && isSaleFeeDrifted(s));
-    const unreconciled = !s.recon_id;
-    if (drifted || unreconciled) {
+    const disc = classifySaleFeeDiscrepancy(s, s.recon_id ? s : null, {
+      nowMs,
+      noLabelSaleIds: saleAuditCtx.noLabelSaleIds,
+      manualLabelSaleIds: saleAuditCtx.manualLabelSaleIds,
+      autoCheckReasons: saleAuditCtx.autoCheckReasons
+    });
+    if (disc) {
       feeVariances.push({
         ...s,
-        issue_type: drifted ? 'fee_drift' : 'missing_finances_data',
-        proposed_platform_fees: s.recon_id ? round2(Number(s.final_value_fee || 0) + Number(s.regulatory_fee || 0)) : null,
-        proposed_shipping_cost: s.recon_id && Number(s.shipping_label_cost || 0) > 0 ? round2(Number(s.shipping_label_cost)) : null,
+        issue_type: disc.issue_type,
+        auto_check_reason: disc.auto_check_reason || null,
+        proposed_platform_fees: disc.fvfPlusReg != null ? disc.fvfPlusReg : null,
+        proposed_shipping_cost: disc.shipLabel != null && disc.shipLabel > 0 ? disc.shipLabel : null,
         profit_delta: s.recon_id ? round2(Number(s.reconciled_net_profit || 0) - Number(s.net_profit || 0)) : null
       });
     }
@@ -1787,7 +1787,9 @@ export async function getOperationsPayoutsAndFees(db, userId) {
     fee_variances: feeVariances,
     summary: {
       total_ebay_sales: ebaySales.length,
+      total_variances: feeVariances.length,
       drifted_count: feeVariances.filter(v => v.issue_type === 'fee_drift').length,
+      missing_label_count: feeVariances.filter(v => v.issue_type === 'missing_shipping_label').length,
       unreconciled_count: feeVariances.filter(v => v.issue_type === 'missing_finances_data').length,
       total_gross: round2(totalGross),
       total_fvf_and_reg: round2(totalFvf),
@@ -1855,6 +1857,8 @@ function buildFeeReconcileCandidate(row) {
     sale_date: row.sale_date,
     before,
     after,
+    label_missing: after.actual_shipping_cost <= 0,
+    has_fee_diff: Math.abs(after.platform_fees_amt - before.platform_fees_amt) >= 0.01 || Math.abs(after.promoted_listing_fee - before.promoted_listing_fee) >= 0.01,
     profit_delta: round2(after.net_profit - before.net_profit),
     risk_flags
   };
@@ -1911,6 +1915,8 @@ export async function previewFeeReconciliation(env, userId, actor, { sale_ids, r
   const explicitTo = ISO_DATE_ONLY_RE.test(String(to || '').trim()) ? String(to).trim() : '';
 
   let financesRefresh = null;
+  let financesRefreshError = null;
+  let targetSalesForLookup = [];
   const wantsExplicitRefresh = refresh_finances === true || Boolean(explicitFrom);
   const allowImplicitTargetedRefresh = Boolean(normalizedSaleIds) && refresh_finances !== false;
 
@@ -1920,6 +1926,9 @@ export async function previewFeeReconciliation(env, userId, actor, { sale_ids, r
       db.prepare('SELECT id, sale_id, ebay_order_id FROM ebay_fee_reconciliations WHERE user_id = ?').bind(userId)
     ]);
     const allSales = salesRes?.results || [];
+    targetSalesForLookup = normalizedSaleIds
+      ? allSales.filter(s => normalizedSaleIds.includes(s.id))
+      : [];
     const existingReconBySaleId = new Map();
     for (const r of (reconRes?.results || [])) existingReconBySaleId.set(r.sale_id, r);
 
@@ -1937,13 +1946,125 @@ export async function previewFeeReconciliation(env, userId, actor, { sale_ids, r
         });
 
     if (targets.length > 0) {
-      financesRefresh = await pullTargetedFinancesForSales(env, userId, targets, existingReconBySaleId, {
-        maxFetches: MAX_TARGETED_FINANCES_FETCHES
-      });
+      try {
+        financesRefresh = await pullTargetedFinancesForSales(env, userId, targets, existingReconBySaleId, {
+          maxFetches: MAX_TARGETED_FINANCES_FETCHES
+        });
+        if (financesRefresh?.errors?.length > 0 && financesRefresh.staged_sales === 0) {
+          financesRefreshError = sanitizeAutoCheckReason(financesRefresh.errors[0]);
+        }
+      } catch (refreshErr) {
+        financesRefreshError = sanitizeAutoCheckReason(refreshErr?.isTimeout ? 'timeout' : (refreshErr?.message || 'Finances lookup failed'));
+      }
     }
   }
 
   const { candidates, skipped_zero_transaction_sales } = await loadFeeReconcileCandidatesWithMeta(db, userId, normalizedSaleIds);
+  const saleStatuses = [];
+  if (normalizedSaleIds && normalizedSaleIds.length > 0) {
+    const candidateMap = new Map(candidates.map(c => [c.sale_id, c]));
+    const skippedMap = new Map(skipped_zero_transaction_sales.map(s => [s.sale_id, s]));
+    const saleLookupMap = new Map(targetSalesForLookup.map(s => [s.id, s]));
+    const statusReconsRes = await db.prepare(
+      'SELECT sale_id, final_value_fee, regulatory_fee, shipping_label_cost, promoted_listing_fee, payment_processing_fee, total_ebay_fees, finances_api_raw FROM ebay_fee_reconciliations WHERE user_id = ?'
+    ).bind(userId).all().catch(() => ({ results: [] }));
+    const reconMap = new Map((statusReconsRes?.results || []).map(r => [r.sale_id, r]));
+
+    for (const sid of normalizedSaleIds) {
+      const cand = candidateMap.get(sid);
+      const saleRow = saleLookupMap.get(sid) || null;
+      const reconRow = reconMap.get(sid) || null;
+      const hasOrderId = Boolean(normalizeEbayOrderId(saleRow?.ebay_order_id || cand?.ebay_order_id));
+
+      if (cand) {
+        const labelMissing = Boolean(cand.label_missing);
+        saleStatuses.push({
+          sale_id: sid,
+          status: labelMissing ? 'label_missing' : 'actuals_found',
+          has_actuals: true,
+          label_missing: labelMissing,
+          has_fee_diff: Boolean(cand.has_fee_diff),
+          ebay_order_id: cand.ebay_order_id || null,
+          recorded_platform_fees: cand.before.platform_fees_amt,
+          recorded_shipping_cost: cand.before.actual_shipping_cost,
+          proposed_platform_fees: cand.after.platform_fees_amt,
+          proposed_shipping_cost: cand.after.actual_shipping_cost,
+          reason: labelMissing ? 'label_missing_in_finances' : 'actuals_ready',
+          message: labelMissing
+            ? 'No shipping label cost was found in eBay Finances for this sale. You can apply any fee updates above, enter the label cost, or confirm no label was bought.'
+            : 'Verified eBay amounts found and ready to apply to your local sale record.'
+        });
+        continue;
+      }
+
+      if (!hasOrderId) {
+        saleStatuses.push({
+          sale_id: sid,
+          status: 'actuals_unavailable',
+          has_actuals: false,
+          label_missing: true,
+          ebay_order_id: null,
+          reason: 'no_order_id',
+          message: 'eBay actuals are unavailable because this sale does not have a linked eBay order ID yet.'
+        });
+        continue;
+      }
+
+      if (financesRefreshError) {
+        saleStatuses.push({
+          sale_id: sid,
+          status: 'actuals_unavailable',
+          has_actuals: false,
+          label_missing: false,
+          ebay_order_id: saleRow?.ebay_order_id || null,
+          reason: financesRefreshError,
+          message: `eBay actuals are unavailable right now because ${financesRefreshError}.`
+        });
+        continue;
+      }
+
+      if (skippedMap.has(sid) || !reconRow || isZeroTransactionOrEmptyRecon(reconRow)) {
+        saleStatuses.push({
+          sale_id: sid,
+          status: 'actuals_unavailable',
+          has_actuals: false,
+          label_missing: false,
+          ebay_order_id: saleRow?.ebay_order_id || null,
+          reason: 'no_finances_transactions',
+          message: 'eBay Finances did not return any fee transactions for this order yet.'
+        });
+        continue;
+      }
+
+      const reconLabel = round2(Number(reconRow.shipping_label_cost || 0));
+      const recShip = round2(Number(saleRow?.actual_shipping_cost || 0));
+      if (reconLabel <= 0 && recShip <= 0) {
+        saleStatuses.push({
+          sale_id: sid,
+          status: 'label_missing',
+          has_actuals: false,
+          label_missing: true,
+          ebay_order_id: saleRow?.ebay_order_id || null,
+          recorded_platform_fees: round2(Number(saleRow?.platform_fees_amt || 0)),
+          recorded_shipping_cost: recShip,
+          reason: 'label_missing_in_finances',
+          message: 'No shipping label cost was found in eBay Finances for this sale.'
+        });
+        continue;
+      }
+
+      saleStatuses.push({
+        sale_id: sid,
+        status: 'actuals_unavailable',
+        has_actuals: false,
+        label_missing: false,
+        ebay_order_id: saleRow?.ebay_order_id || null,
+        reason: 'no_changes_found',
+        message: 'No updated fee or label amounts were found in eBay Finances for this sale.'
+      });
+    }
+  }
+
   const selectedIds = candidates.map(c => c.sale_id).sort();
   const stateHash = await sha256Hex(candidates.map(c => ({ sale_id: c.sale_id, before: c.before, after: c.after })));
   const preview_token = await createPreviewToken(env, {
@@ -1962,8 +2083,10 @@ export async function previewFeeReconciliation(env, userId, actor, { sale_ids, r
     count: candidates.length,
     total_profit_delta: round2(candidates.reduce((acc, c) => acc + c.profit_delta, 0)),
     candidates,
+    sale_statuses: saleStatuses,
     skipped_zero_transaction_sales,
     ...(financesRefresh ? { finances_refresh: financesRefresh } : {}),
+    ...(financesRefreshError ? { finances_refresh_error: financesRefreshError } : {}),
     note: 'Preview only. Zero auction_sales rows were modified.'
   };
 }

@@ -247,7 +247,10 @@ describe('Tranche 1: OAuth start/callback hardening', () => {
     assert.equal(kv.puts.length, 1);
     assert.match(kv.puts[0].key, /^oauth_state_/);
     assert.equal(kv.puts[0].opts.expirationTtl, 600);
-    assert.deepEqual(JSON.parse(kv.puts[0].value), { userId: USER_ID });
+    assert.deepEqual(JSON.parse(kv.puts[0].value), {
+      userId: USER_ID,
+      requestedScopes: EXPECTED_EBAY_ACG_SCOPES.join(' ')
+    });
 
     const location = new URL(res.headers.get('Location'));
     const scopes = (location.searchParams.get('scope') || '').trim().split(/\s+/).filter(Boolean);
@@ -334,57 +337,205 @@ describe('Tranche 1: OAuth start/callback hardening', () => {
     }
   });
 
-  test('missing or non-string tokenData.scope stores empty string and logs structured warning', async () => {
+  test('onRequestGetCallback persists KV requestedScopes when realistic eBay ACG token response omits scope', async () => {
+    const originalFetch = globalThis.fetch;
+    const originalInfo = console.info;
+    const infos = [];
+    console.info = (msg) => infos.push(String(msg));
+    const requestedScopes = EXPECTED_EBAY_ACG_SCOPES.join(' ');
+
+    try {
+      globalThis.fetch = async (url) => {
+        const u = String(url);
+        if (u.includes('/identity/v1/oauth2/token')) {
+          return new Response(JSON.stringify({
+            access_token: 'v^1.1#i^1#access-token-sample',
+            token_type: 'User Access Token',
+            expires_in: 7200,
+            refresh_token: 'v^1.1#i^1#refresh-token-sample',
+            refresh_token_expires_in: 47304000
+          }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        return new Response(JSON.stringify({ userId: 'u-1', username: 'seller1' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      };
+
+      const kv = createMockKV({
+        oauth_state_ms1: JSON.stringify({ userId: USER_ID, requestedScopes })
+      });
+      const db = createRecordingDB();
+      const res = await ebayOAuthCallback({
+        request: new Request('https://techtrekgt.com/api/ebay/oauth/callback?code=authcode-secret&state=ms1'),
+        env: {
+          EBAY_CLIENT_ID: 'ProdApp-PRD-12345',
+          EBAY_CLIENT_SECRET: 'prod-secret',
+          EBAY_RUNAME: 'Test_RuName',
+          TOKEN_ENCRYPTION_KEY: TEST_ENC_KEY,
+          GATEWAY_KV: kv,
+          DB: db
+        }
+      });
+      assert.equal(res.status, 302);
+      assert.match(res.headers.get('Location') || '', /ebay=connected/);
+      assert.equal(db.runs.length, 1);
+      assert.equal(db.runs[0].params[6], requestedScopes);
+      assert.equal(db.runs[0].params[6].split(/\s+/).length, 18);
+      assert.equal(infos.length, 1);
+      const parsed = JSON.parse(infos[0]);
+      assert.equal(parsed.component, 'ebayOAuth');
+      assert.equal(parsed.outcome, 'scope_resolved');
+      assert.equal(parsed.scope_source, 'kv_state_requested');
+      assert.equal(parsed.scope_count, 18);
+      assert.equal(infos[0].includes('access-token-sample'), false);
+      assert.equal(infos[0].includes('refresh-token-sample'), false);
+      assert.equal(infos[0].includes('authcode-secret'), false);
+      assert.equal(infos[0].includes('ms1'), false);
+    } finally {
+      globalThis.fetch = originalFetch;
+      console.info = originalInfo;
+    }
+  });
+
+  test('onRequestGetCallback prefers non-empty tokenData.scope over KV requestedScopes', async () => {
+    const originalFetch = globalThis.fetch;
+    const originalInfo = console.info;
+    const infos = [];
+    console.info = (msg) => infos.push(String(msg));
+    const ebayReturnedScope = 'https://api.ebay.com/oauth/api_scope https://api.ebay.com/oauth/api_scope/sell.inventory';
+
+    try {
+      globalThis.fetch = async (url) => {
+        const u = String(url);
+        if (u.includes('/identity/v1/oauth2/token')) {
+          return new Response(JSON.stringify({
+            access_token: 'tok-access',
+            token_type: 'User Access Token',
+            expires_in: 7200,
+            refresh_token: 'tok-refresh',
+            refresh_token_expires_in: 47304000,
+            scope: `  ${ebayReturnedScope}  `
+          }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+        return new Response(JSON.stringify({ userId: 'u-2', username: 'seller2' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      };
+
+      const kv = createMockKV({
+        oauth_state_resp1: JSON.stringify({
+          userId: USER_ID,
+          requestedScopes: EXPECTED_EBAY_ACG_SCOPES.join(' ')
+        })
+      });
+      const db = createRecordingDB();
+      const res = await ebayOAuthCallback({
+        request: new Request('https://techtrekgt.com/api/ebay/oauth/callback?code=authcode&state=resp1'),
+        env: {
+          EBAY_CLIENT_ID: 'ProdApp-PRD-12345',
+          EBAY_CLIENT_SECRET: 'prod-secret',
+          EBAY_RUNAME: 'Test_RuName',
+          TOKEN_ENCRYPTION_KEY: TEST_ENC_KEY,
+          GATEWAY_KV: kv,
+          DB: db
+        }
+      });
+      assert.equal(res.status, 302);
+      assert.match(res.headers.get('Location') || '', /ebay=connected/);
+      assert.equal(db.runs.length, 1);
+      assert.equal(db.runs[0].params[6], ebayReturnedScope);
+      assert.equal(infos.length, 1);
+      const parsed = JSON.parse(infos[0]);
+      assert.equal(parsed.scope_source, 'ebay_response');
+      assert.equal(parsed.scope_count, 2);
+    } finally {
+      globalThis.fetch = originalFetch;
+      console.info = originalInfo;
+    }
+  });
+
+  test('onRequestGetStart stores both userId and requestedScopes in GATEWAY_KV with expirationTtl 600', async () => {
+    const token = await createToken({ userId: USER_ID, tv: 1 }, TEST_JWT_SECRET);
+    const kv = createMockKV();
+    const res = await ebayOAuthStart({
+      request: new Request('https://techtrekgt.com/api/ebay/oauth/start', {
+        headers: { Cookie: `auth_token=${token}` }
+      }),
+      env: {
+        JWT_SECRET: TEST_JWT_SECRET,
+        EBAY_CLIENT_ID: 'ProdApp-PRD-12345',
+        EBAY_RUNAME: 'Test_RuName',
+        GATEWAY_KV: kv
+      }
+    });
+    assert.equal(res.status, 302);
+    assert.equal(kv.puts.length, 1);
+    assert.equal(kv.puts[0].opts.expirationTtl, 600);
+    const stored = JSON.parse(kv.puts[0].value);
+    assert.equal(stored.userId, USER_ID);
+    assert.equal(stored.requestedScopes, EXPECTED_EBAY_ACG_SCOPES.join(' '));
+    const location = new URL(res.headers.get('Location'));
+    assert.equal(location.searchParams.get('scope'), stored.requestedScopes);
+  });
+
+  test('onRequestGetCallback falls back to default EBAY_ACG_SCOPES when tokenData.scope and KV requestedScopes are absent', async () => {
     const originalFetch = globalThis.fetch;
     const originalWarn = console.warn;
     const warnings = [];
     console.warn = (msg) => warnings.push(String(msg));
 
     try {
-      for (const badScope of [undefined, 12345]) {
-        globalThis.fetch = async (url) => {
-          const u = String(url);
-          if (u.includes('/identity/v1/oauth2/token')) {
-            const payload = {
-              access_token: 'tok-access',
-              refresh_token: 'tok-refresh',
-              expires_in: 7200
-            };
-            if (badScope !== undefined) payload.scope = badScope;
-            return new Response(JSON.stringify(payload), {
-              status: 200,
-              headers: { 'Content-Type': 'application/json' }
-            });
-          }
-          return new Response(JSON.stringify({ userId: 'u-1', username: 'seller1' }), {
+      globalThis.fetch = async (url) => {
+        const u = String(url);
+        if (u.includes('/identity/v1/oauth2/token')) {
+          return new Response(JSON.stringify({
+            access_token: 'tok-access',
+            token_type: 'User Access Token',
+            expires_in: 7200,
+            refresh_token: 'tok-refresh',
+            refresh_token_expires_in: 47304000,
+            scope: 12345
+          }), {
             status: 200,
             headers: { 'Content-Type': 'application/json' }
           });
-        };
-
-        const kv = createMockKV({ oauth_state_ms1: JSON.stringify({ userId: USER_ID }) });
-        const db = createRecordingDB();
-        const res = await ebayOAuthCallback({
-          request: new Request('https://techtrekgt.com/api/ebay/oauth/callback?code=authcode&state=ms1'),
-          env: {
-            EBAY_CLIENT_ID: 'ProdApp-PRD-12345',
-            EBAY_CLIENT_SECRET: 'prod-secret',
-            EBAY_RUNAME: 'Test_RuName',
-            TOKEN_ENCRYPTION_KEY: TEST_ENC_KEY,
-            GATEWAY_KV: kv,
-            DB: db
-          }
+        }
+        return new Response(JSON.stringify({ userId: 'u-3', username: 'seller3' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' }
         });
-        assert.equal(res.status, 302);
-        assert.equal(db.runs.length, 1);
-        assert.equal(db.runs[0].params[6], '');
-      }
-      assert.equal(warnings.length, 2);
-      for (const raw of warnings) {
-        const parsed = JSON.parse(raw);
-        assert.equal(parsed.component, 'ebayOAuth');
-        assert.equal(parsed.outcome, 'missing_token_scope');
-      }
+      };
+
+      const kv = createMockKV({
+        oauth_state_def1: JSON.stringify({ userId: USER_ID })
+      });
+      const db = createRecordingDB();
+      const res = await ebayOAuthCallback({
+        request: new Request('https://techtrekgt.com/api/ebay/oauth/callback?code=authcode&state=def1'),
+        env: {
+          EBAY_CLIENT_ID: 'ProdApp-PRD-12345',
+          EBAY_CLIENT_SECRET: 'prod-secret',
+          EBAY_RUNAME: 'Test_RuName',
+          TOKEN_ENCRYPTION_KEY: TEST_ENC_KEY,
+          GATEWAY_KV: kv,
+          DB: db
+        }
+      });
+      assert.equal(res.status, 302);
+      assert.equal(db.runs.length, 1);
+      assert.equal(db.runs[0].params[6], EXPECTED_EBAY_ACG_SCOPES.join(' '));
+      assert.equal(warnings.length, 1);
+      const parsed = JSON.parse(warnings[0]);
+      assert.equal(parsed.scope_source, 'default_acg_scopes');
+      assert.equal(parsed.scope_count, 18);
     } finally {
       globalThis.fetch = originalFetch;
       console.warn = originalWarn;

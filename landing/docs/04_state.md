@@ -66,7 +66,7 @@ Static frontend assets (HTML, CSS, images, SVGs, web manifest) are managed by Cl
 - `/api/ebay/comps` retired fail-closed: `GET` and `POST` enforce `requireGatewayAuth` (401 unauthenticated) then return HTTP `410 Gone` (`code: "COMPS_ENDPOINT_RETIRED"`, `marketplace_insights: "blocked_unapproved_prod"`, `scraping: "disabled"`) with zero outbound fetch calls, zero KV/D1 reads, and one structured warning log. `insightsUrl`, `relaxQuery()`, `fetchEbaySoldHtmlScrape()`, and `fetchEbaySoldComps()` are deleted from `src/gateway/ebay.js`.
 - `getEbayEndpoints(env)` now exports `apizBase` and `identityUrl` (`https://apiz.sandbox.ebay.com` in Sandbox, `https://apiz.ebay.com` in Production). `src/gateway/ebayOAuth.js` routes identity lookups through `getEbayEndpoints(env).identityUrl` and enforces `AbortSignal.timeout(15000)` on refresh, exchange, identity, and revoke fetches; `fetchFreshEbayToken()` also enforces `AbortSignal.timeout(15000)`.
 - `GATEWAY_KV` CSRF state hardening: `onRequestGetStart` fails closed with HTTP `500` if `GATEWAY_KV` is unbound and stores `oauth_state_*` with 600s TTL; `onRequestGetCallback` deletes unused `oauth_state_*` keys on `?error=` responses with zero D1 writes/deletes.
-- Missing or non-string `tokenData.scope` now stores `""` and emits a structured warning instead of fabricating `EBAY_ACG_SCOPES`.
+- Missing or non-string `tokenData.scope` originally stored `""` in Tranche 1, which caused a scope-wipe regression on the 2026-12-29 grant (`last_refreshed_at: 2026-12-29 17:38:06`, `scopes: ""`). Superseded by Section 10 below.
 - `EBAY_ACG_SCOPES` expanded in Tranche 2 (below). `wrangler secret list` confirmed no `EBAY_SCOPES` secret exists in `techtrek-landing`.
 - Unit and static guard tests added in `tests/ebay-insights-shutdown.test.js` and wired to `npm test` (`node --test tests/*.test.js`).
 
@@ -97,3 +97,13 @@ Static frontend assets (HTML, CSS, images, SVGs, web manifest) are managed by Cl
 - `tests/ebay-insights-shutdown.test.js` updated to assert exact 18 unique URIs including `sell.fulfillment`, `sell.marketing`, and `sell.payment.dispute` while excluding `sell.fulfillment.readonly`, `sell.dispute`, `sell.marketing.readonly`, and Marketplace Insights variants.
 - Plan file `docs/_plans/landing-ebay-insights-block-and-oauth-scopes.md` deleted after migrating decisions to [ADR-0001](file:///e:/TechTrekGT/landing/docs/adr/0001-ebay-insights-shutdown-and-oauth-scope-expansion.md) and [03_features.md](file:///e:/TechTrekGT/landing/docs/03_features.md).
 - Outpost follow-up: `outpost/tests/ebay-phase2b-scope-guard.test.js` must be updated from 8 scopes to these 18 verified scopes (including `sell.fulfillment`) before flipping `EBAY_RECONSENT_READY=true` in Outpost.
+
+## 10. OAuth Callback Scope-Wipe Regression Fix (2026-12-29)
+
+- Deployed `techtrek-landing` Version ID: `2047f850-80bb-4cd5-b879-ea06db3e51a5` (prior Tranche 2 fulfillment swap `02036480-e8d3-4490-b2f5-3cd08b934d27`).
+- Root cause confirmed read-only against remote `outpost-db.ebay_oauth_tokens` (metadata columns only): `user_id: usr-1785511589441-3fvgv`, `ebay_user_id: VsciTLHxRwm`, `ebay_username: tt_globetrotter`, `last_refreshed_at: 2026-12-29 17:38:06`, `scopes: ""`. Tranche 1 changed missing `tokenData.scope` to store `""`, and eBay omits `scope` from Authorization Code Grant `oauth2/token` responses (RFC 6749 section 5.1).
+- `onRequestGetStart` now computes `requestedScopes = (env.EBAY_SCOPES || EBAY_ACG_SCOPES).trim() || EBAY_ACG_SCOPES`, stores `JSON.stringify({ userId, requestedScopes })` in `GATEWAY_KV` (`expirationTtl: 600`), and passes `requestedScopes` in the authorize URL.
+- `onRequestGetCallback` persists non-empty `tokenData.scope.trim()` (`ebay_response`), else non-empty `stateData.requestedScopes.trim()` (`kv_state_requested`), else `(env.EBAY_SCOPES || EBAY_ACG_SCOPES).trim()` (`default_acg_scopes`), logging structured JSON with `scope_source` and `scope_count` (never logging tokens, auth code, cookies, state, or secrets).
+- `getEbayUserToken` refresh UPDATE touches only `access_token`, `access_token_exp`, and `last_refreshed_at`, so populated `scopes` values are never overwritten.
+- Recorded in [agent-failures.md](file:///e:/TechTrekGT/landing/docs/agent-failures.md) and amended in [ADR-0001](file:///e:/TechTrekGT/landing/docs/adr/0001-ebay-insights-shutdown-and-oauth-scope-expansion.md).
+- Pending owner action after deploy: one re-consent pass (Approve only, since Cancel already passed) restores all 18 scopes cleanly in `outpost-db.ebay_oauth_tokens`.

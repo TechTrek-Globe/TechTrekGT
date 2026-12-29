@@ -1,0 +1,1 @@
+2026-12-29 | techtrek-landing | Tranche 1 changed missing tokenData.scope fallback to "" on Authorization Code Grant callback, wiping ebay_oauth_tokens.scopes because eBay omits scope from oauth2/token responses | Unit test with realistic eBay token JSON omitting scope asserting requested scopes from KV state are persisted

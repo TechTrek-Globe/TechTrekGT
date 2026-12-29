@@ -190,10 +190,11 @@ export async function onRequestGetStart(context) {
     }
 
     const state = randomBase64Url(24);
+    const requestedScopes = (env.EBAY_SCOPES || EBAY_ACG_SCOPES).trim() || EBAY_ACG_SCOPES;
 
     await env.GATEWAY_KV.put(
       `${KV_STATE_PREFIX}${state}`,
-      JSON.stringify({ userId }),
+      JSON.stringify({ userId, requestedScopes }),
       { expirationTtl: KV_STATE_TTL }
     );
 
@@ -201,7 +202,7 @@ export async function onRequestGetStart(context) {
       client_id: getClientId(env),
       response_type: 'code',
       redirect_uri: redirectUri,
-      scope: env.EBAY_SCOPES || EBAY_ACG_SCOPES,
+      scope: requestedScopes,
       prompt: 'consent',
       state
     });
@@ -315,18 +316,42 @@ export async function onRequestGetCallback(context) {
       }
     } catch (_) { /* non-fatal */ }
 
-    let scopesStr = '';
-    if (typeof tokenData.scope === 'string') {
-      scopesStr = tokenData.scope;
-    } else if (Array.isArray(tokenData.scope)) {
-      scopesStr = tokenData.scope.filter(s => typeof s === 'string').join(' ');
+    const responseScope = typeof tokenData.scope === 'string'
+      ? tokenData.scope.trim()
+      : Array.isArray(tokenData.scope)
+        ? tokenData.scope.filter(s => typeof s === 'string').join(' ').trim()
+        : '';
+    const stateRequestedScopes = typeof stateData.requestedScopes === 'string'
+      ? stateData.requestedScopes.trim()
+      : '';
+    const defaultScopes = (env.EBAY_SCOPES || EBAY_ACG_SCOPES).trim() || EBAY_ACG_SCOPES;
+
+    let scopesStr;
+    let scopeSource;
+    if (responseScope) {
+      scopesStr = responseScope;
+      scopeSource = 'ebay_response';
+    } else if (stateRequestedScopes) {
+      scopesStr = stateRequestedScopes;
+      scopeSource = 'kv_state_requested';
     } else {
-      console.warn(JSON.stringify({
-        component: 'ebayOAuth',
-        route: '/api/ebay/oauth/callback',
-        outcome: 'missing_token_scope',
-        ts: new Date().toISOString()
-      }));
+      scopesStr = defaultScopes;
+      scopeSource = 'default_acg_scopes';
+    }
+
+    const scopeCount = scopesStr ? scopesStr.split(/\s+/).filter(Boolean).length : 0;
+    const scopeEvent = JSON.stringify({
+      component: 'ebayOAuth',
+      route: '/api/ebay/oauth/callback',
+      outcome: 'scope_resolved',
+      scope_source: scopeSource,
+      scope_count: scopeCount,
+      ts: new Date().toISOString()
+    });
+    if (scopeSource === 'default_acg_scopes') {
+      console.warn(scopeEvent);
+    } else {
+      console.info(scopeEvent);
     }
 
     const tokenId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')

@@ -132,7 +132,7 @@ export function MarketPositionCard({
         <div className="flex items-start gap-2 p-2.5 rounded-lg bg-red-500/10 border border-red-500/30 text-red-300 text-[11px]">
           <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
           <span>
-            Last refresh failed (HTTP {latestSnap.http_status || '?'}): {latestSnap.error_message || latestSnap.error_code || 'Unknown error'}
+            Last market check did not finish. Please try again in a moment.
           </span>
         </div>
       )}
@@ -199,8 +199,8 @@ export function MarketPositionCard({
                 </span>
               )}
               {snapshotData?.latest_successful_snapshot?.subrequest_count != null && (
-                <span className="text-slate-500">
-                  {snapshotData.latest_successful_snapshot.subrequest_count} subreq
+                <span className="text-slate-400">
+                  {snapshotData.latest_successful_snapshot.subrequest_count} eBay {Number(snapshotData.latest_successful_snapshot.subrequest_count) === 1 ? 'lookup' : 'lookups'}
                 </span>
               )}
             </div>
@@ -314,7 +314,9 @@ export function MarketPositionCard({
         </div>
       ) : (
         <div className="text-xs text-slate-400 py-2">
-          {loading ? 'Loading cached comp snapshot...' : 'No comp snapshot yet. Click Refresh Market Comps to fetch active Browse API comps.'}
+          {loading
+            ? 'Loading saved market check...'
+            : 'No market check yet. Click Refresh Market Comps to check current asking prices (not sold prices) plus any sales recorded in Outpost.'}
         </div>
       )}
 

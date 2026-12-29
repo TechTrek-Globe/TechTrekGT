@@ -19,7 +19,8 @@ import {
   EMPTY_FORM,
   buildFormFromItem,
   buildItemPayloadFromForm,
-  isItemFormDirty
+  isItemFormDirty,
+  applyHydrationToBaseline
 } from '../utils/itemFormMapper';
 
 // Subcomponents
@@ -108,6 +109,19 @@ export function EditItemModal({
 
   const [form, setForm] = useState(initialSeedForm);
   const [initialForm, setInitialForm] = useState(initialSeedForm);
+  const formRef = useRef(form);
+  formRef.current = form;
+
+  const handleApplyFieldsWithBaseline = useCallback((patch, opts = {}) => {
+    if (!patch || typeof patch !== 'object') return;
+    if (opts?.hydrateBaseline) {
+      const currentForm = formRef.current;
+      setForm(prev => ({ ...prev, ...patch }));
+      setInitialForm(prevInit => applyHydrationToBaseline(currentForm, prevInit, patch));
+      return;
+    }
+    setForm(prev => ({ ...prev, ...patch }));
+  }, []);
 
   const isSold = form.status === 'Sold' || item?.status === 'Sold';
   const isVine = Boolean(form.is_vinescout);
@@ -1241,6 +1255,7 @@ export function EditItemModal({
               onDismissFixGuide={handleDismissFixGuide}
               onBackToReadiness={handleBackToReadiness}
               onSwitchTab={selectTab}
+              snapshotData={snapshotData}
               acquisitionSlot={
                 <AcquisitionCostCard
                   form={form}
@@ -1273,12 +1288,13 @@ export function EditItemModal({
               item={item}
               form={form}
               updateField={updateField}
-              onApplyFields={(patch) => setForm(prev => ({ ...prev, ...patch }))}
+              onApplyFields={handleApplyFieldsWithBaseline}
               liveFees={liveFees}
               livePricing={livePricing}
               compsDraft={compsDraft}
               updateCompDraft={updateCompDraft}
               handleSaveComps={handleSaveComps}
+              snapshotData={snapshotData}
               compsSlot={
                 <EditTabComps
                   item={item}

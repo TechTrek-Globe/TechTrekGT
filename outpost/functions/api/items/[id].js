@@ -105,9 +105,23 @@ export async function onRequestGet(context) {
       try {
         const parsed = typeof item.attributes === 'string' ? JSON.parse(item.attributes) : item.attributes;
         if (parsed && typeof parsed === 'object') {
+          const rawAspects = unpackedItem.ebay_aspects ?? parsed.ebay_aspects ?? null;
+          const dedupedAspects = (rawAspects && typeof rawAspects === 'object' && !Array.isArray(rawAspects))
+            ? (() => {
+                const d = dedupeAspectMapKeys(rawAspects, { preserveArrayShape: true });
+                return Object.keys(d).length > 0 ? d : null;
+              })()
+            : rawAspects;
+          const normalizedParsed = (parsed.ebay_aspects && typeof parsed.ebay_aspects === 'object' && !Array.isArray(parsed.ebay_aspects))
+            ? { ...parsed, ebay_aspects: dedupedAspects }
+            : parsed;
+          const normalizedAttributes = typeof item.attributes === 'string'
+            ? JSON.stringify(normalizedParsed)
+            : normalizedParsed;
           unpackedItem = {
-            ...parsed,
+            ...normalizedParsed,
             ...unpackedItem,
+            attributes: normalizedAttributes,
             brand: unpackedItem.brand || parsed.brand || null,
             team_or_band: unpackedItem.team_or_band || parsed.team_or_band || null,
             inscription: unpackedItem.inscription || parsed.inscription || null,
@@ -129,12 +143,7 @@ export async function onRequestGet(context) {
             cert_verified_at: unpackedItem.cert_verified_at || parsed.cert_verified_at || null,
             ebay_title: unpackedItem.ebay_title ?? parsed.ebay_title ?? null,
             ebay_description: unpackedItem.ebay_description ?? parsed.ebay_description ?? null,
-            ebay_aspects: (() => {
-              const raw = unpackedItem.ebay_aspects ?? parsed.ebay_aspects ?? null;
-              if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
-              const deduped = dedupeAspectMapKeys(raw, { preserveArrayShape: true });
-              return Object.keys(deduped).length > 0 ? deduped : null;
-            })(),
+            ebay_aspects: dedupedAspects,
             category_id: unpackedItem.category_id ?? parsed.category_id ?? null,
             category_path: unpackedItem.category_path ?? parsed.category_path ?? null,
             ebay_aspects_required: unpackedItem.ebay_aspects_required ?? parsed.ebay_aspects_required ?? null,
@@ -961,9 +970,12 @@ export async function onRequestPut(context) {
         nextAttrs.ebay_aspects_cleared = Array.from(new Set(body.ebay_aspects_cleared.map(v => String(v ?? '').trim()).filter(Boolean)));
       }
     }
+    if (nextAttrs.ebay_aspects && typeof nextAttrs.ebay_aspects === 'object' && !Array.isArray(nextAttrs.ebay_aspects)) {
+      const deduped = dedupeAspectMapKeys(nextAttrs.ebay_aspects, { preserveArrayShape: true });
+      nextAttrs.ebay_aspects = Object.keys(deduped).length > 0 ? deduped : null;
+    }
     const aspectsUpdated = body.ebay_aspects !== undefined || (body.attributes && typeof body.attributes === 'object' && body.attributes.ebay_aspects !== undefined);
     if (aspectsUpdated && nextAttrs.ebay_aspects && typeof nextAttrs.ebay_aspects === 'object' && !Array.isArray(nextAttrs.ebay_aspects)) {
-      nextAttrs.ebay_aspects = dedupeAspectMapKeys(nextAttrs.ebay_aspects, { preserveArrayShape: true });
       const semCheck = enforceWriteTimeAspectSemantics({
         item: updated,
         attrs: nextAttrs,

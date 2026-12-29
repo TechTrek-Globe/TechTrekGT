@@ -77,7 +77,7 @@ export function FeeReconcilePreviewModal({ isOpen, preview, onClose, onApplied }
 
         <div className="p-4 overflow-y-auto space-y-3 flex-1 min-h-0">
           <p className="text-xs text-slate-300">
-            Updates local <code className="text-amber-300">auction_sales</code> rows to match verified eBay Finances API charges (Final Value Fee, regulatory fee, promoted ad fee, and shipping label cost). Zero eBay write calls are made.
+            Updates local Outpost sale records to match verified eBay fee and payout charges (Final Value Fee, regulatory fee, promoted ad fee, and shipping label cost). Zero changes are pushed to eBay.
           </p>
 
           {error && (

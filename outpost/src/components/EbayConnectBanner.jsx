@@ -10,17 +10,23 @@ import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
 
 const GATEWAY_BASE = getGatewayBase();
 
-function formatScopeLabel(scope) {
-  const clean = String(scope || '').trim().replace(/^https:\/\/api\.ebay\.com\/oauth\/api_scope\/?/, '');
-  return clean || 'api_scope';
-}
+const FEATURE_LABELS = [
+  { key: 'offers', label: 'Buyer offers', detail: 'view and respond to offers' },
+  { key: 'shipping', label: 'Shipping prep', detail: 'quotes, labels, and tracking' },
+  { key: 'traffic', label: 'Listing traffic', detail: 'views and click activity' },
+  { key: 'promotions', label: 'Promotions', detail: 'review and adjust ad rates (asks before spending)' },
+  { key: 'webhooks', label: 'Instant updates', detail: 'automatic store updates with an off switch' },
+  { key: 'inbox', label: 'Buyer requests', detail: 'returns, cancellations, questions, and disputes' },
+  { key: 'catalog_mapping', label: 'Catalog matching', detail: 'product details and item matching' },
+  { key: 'listing_extras', label: 'Listing checks', detail: 'extra checks before publishing' }
+];
 
 /**
  * EbayConnectBanner - Single source of truth for eBay connection status from /api/ebay/oauth-status.
  * States are strictly mutually exclusive: 'loading' | 'connected' | 'disconnected' | 'error'.
- * Never renders Connected and Not connected simultaneously, and never treats fetch errors as Not connected.
+ * Owner-facing copy uses plain English only (zero raw scope names, API names, or error codes).
  */
-export function EbayConnectBanner({ onFindListings, syncSettings = null }) {
+export function EbayConnectBanner({ onFindListings, syncSettings = null, isEbayReconsentReady = false }) {
   const [status, setStatus] = useState(null);
   const [connState, setConnState] = useState('loading'); // 'loading' | 'connected' | 'disconnected' | 'error'
   const [loading, setLoading] = useState(true);
@@ -58,18 +64,15 @@ export function EbayConnectBanner({ onFindListings, syncSettings = null }) {
       window.history.replaceState({}, '', window.location.pathname);
     } else if (params.get('ebay') === 'error') {
       const reason = params.get('reason') || '';
-      const detail = params.get('detail') || '';
-      const httpStatus = params.get('status') || '';
       const reasonMap = {
-        token_exchange: `eBay token exchange failed${httpStatus ? ` (HTTP ${httpStatus})` : ''}. Please verify that your eBay developer credentials are active.`,
-        invalid_state: 'The OAuth state parameter expired or was invalid. Please try connecting again.',
-        access_denied: 'eBay authorization was cancelled or denied.',
-        server_config: 'Server configuration error: missing required environment secrets or bindings.',
-        missing_params: 'Missing required OAuth response parameters from eBay.',
-        invalid_scope: 'One or more requested permissions are not approved on your eBay developer account.'
+        token_exchange: 'eBay could not finish signing you in right now. Your previous connection was kept if it is still valid. Please try again.',
+        invalid_state: 'Your eBay sign-in timed out before finishing. Please try again.',
+        access_denied: 'eBay permission update was cancelled. Nothing was changed.',
+        server_config: 'The eBay connection is temporarily unavailable. Please try again later.',
+        missing_params: 'eBay did not return the sign-in confirmation needed. Please try again.',
+        invalid_scope: 'Some requested eBay permissions are not ready yet. Your existing connection keeps working.'
       };
-      const baseMsg = reasonMap[reason] || `eBay connection failed (${reason}). Please try again.`;
-      setError(detail ? `${baseMsg} (${detail})` : baseMsg);
+      setError(reasonMap[reason] || 'Could not finish updating your eBay connection. Please try again.');
       window.history.replaceState({}, '', window.location.pathname);
     }
   }, [fetchStatus]);
@@ -91,10 +94,10 @@ export function EbayConnectBanner({ onFindListings, syncSettings = null }) {
         signal: globalThis.AbortSignal ? globalThis.AbortSignal.timeout(15000) : undefined
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+      if (!res.ok) throw new Error('Could not disconnect right now. Please try again.');
       await fetchStatus();
     } catch (e) {
-      setError(`Disconnect failed: ${e.message}`);
+      setError(`Could not disconnect right now. Please try again.`);
       fetchStatus();
     } finally {
       setDisconnecting(false);
@@ -114,14 +117,14 @@ export function EbayConnectBanner({ onFindListings, syncSettings = null }) {
     } catch (e) {
       const msg = e.message || '';
       if (msg.includes('sell.inventory') || msg.includes('scope approval')) {
-        setError('eBay Sell Inventory scope not approved. Apply for sell.inventory at developer.ebay.com.');
+        setError('Listing discovery needs updated eBay permissions before it can run.');
       } else if (msg.includes('not connected') || msg.includes('expired') || msg.includes('reconnect')) {
-        setError('eBay account not connected or token expired. Please reconnect your eBay account.');
+        setError('Your eBay account needs to be reconnected before checking listings.');
         await fetchStatus();
       } else if (msg.includes('Endpoint not found') || msg.includes('gateway')) {
-        setError('Backend routing error. Please contact support.');
+        setError('Could not reach eBay right now. Please try again shortly.');
       } else {
-        setError(`Listing discovery failed: ${msg}`);
+        setError('Could not check your eBay listings right now. Please try again.');
       }
     } finally {
       setFinding(false);
@@ -207,7 +210,7 @@ export function EbayConnectBanner({ onFindListings, syncSettings = null }) {
           </button>
         </div>
         <p className="text-xs text-slate-200">
-          Connect your eBay seller account to enable webhooks, fee reconciliation via the Finances API, and listing discovery.
+          What this is: connect your eBay store so Outpost can track orders, fees, and listings in one place. What happens if clicked: you sign in on eBay and return here automatically. What it costs: $0.00.
         </p>
         {scheduledPullLine}
         {error && (
@@ -229,8 +232,16 @@ export function EbayConnectBanner({ onFindListings, syncSettings = null }) {
   }
 
   const daysLeft = status.days_until_expiry ?? 0;
-  const scopeList = String(status.scopes || '').split(/\s+/).filter(Boolean);
-  const hasWriteScope = Boolean(status.scope_flags?.has_sell_inventory_write);
+  const hasWriteAccess = Boolean(status.scope_flags?.has_sell_inventory_write);
+  const reconsentReady = Boolean(isEbayReconsentReady || status.reconsent_ready);
+  const capabilityFlags = status.capability_flags || null;
+  const reconsentNeeded = Boolean(status.reconsent_needed || (capabilityFlags && Object.values(capabilityFlags).some(v => !v)));
+  const missingFeatureLabels = Array.isArray(status.missing_feature_labels) && status.missing_feature_labels.length > 0
+    ? status.missing_feature_labels
+    : FEATURE_LABELS.filter(f => capabilityFlags && !capabilityFlags[f.key]).map(f => `${f.label}: ${f.detail}`);
+  const enabledCount = capabilityFlags
+    ? FEATURE_LABELS.filter(f => Boolean(capabilityFlags[f.key])).length
+    : (hasWriteAccess ? 1 : 0);
 
   return (
     <div className="p-4 rounded-xl bg-slate-900 border border-slate-700 space-y-3">
@@ -319,45 +330,77 @@ export function EbayConnectBanner({ onFindListings, syncSettings = null }) {
       {/* Scheduled Pull as its own clear line */}
       {scheduledPullLine}
 
-      {/* Granted Scopes including explicit sell.inventory write check */}
-      <div className="p-3 rounded-lg bg-slate-950/70 border border-slate-800 space-y-1.5">
+      {/* Plain-English Store Feature Permissions & Re-Consent */}
+      <div className="p-3 rounded-lg bg-slate-950/70 border border-slate-800 space-y-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-          <span className="text-slate-300 font-semibold uppercase tracking-wide">
-            Granted Scopes ({scopeList.length})
+          <span className="text-slate-200 font-semibold">
+            {reconsentNeeded
+              ? `Connected: permission update available (${enabledCount} of ${FEATURE_LABELS.length} ready)`
+              : 'Connected: all store features enabled'}
           </span>
           <span className={`px-2 py-0.5 rounded font-bold border text-[10px] ${
-            hasWriteScope
+            hasWriteAccess
               ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35'
               : 'bg-amber-500/15 text-amber-200 border-amber-500/35'
           }`}>
-            {hasWriteScope ? 'sell.inventory write: GRANTED' : 'sell.inventory write: MISSING'}
+            {hasWriteAccess ? 'Listing updates: Ready' : 'Listing updates: Needs update'}
           </span>
         </div>
-        <div className="flex flex-wrap gap-1.5">
-          {scopeList.map(scope => {
-            const label = formatScopeLabel(scope);
-            const isWrite = label === 'sell.inventory';
+
+        <p className="text-[11px] leading-relaxed text-slate-300">
+          What this is: updating permissions lets Outpost manage offers, shipping prep, traffic, promotions, instant updates, buyer requests, and listing checks in one place. What happens if clicked: you review and confirm on eBay, then return here with your listings, prices, and sales unchanged. What it costs: $0.00.
+        </p>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-[11px]">
+          {FEATURE_LABELS.map(feature => {
+            const enabled = capabilityFlags ? Boolean(capabilityFlags[feature.key]) : false;
             return (
-              <span
-                key={scope}
-                className={`px-1.5 py-0.5 rounded font-mono text-[10px] border ${
-                  isWrite
-                    ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/35 font-bold'
-                    : 'bg-slate-900 text-slate-200 border-slate-700'
+              <div
+                key={feature.key}
+                className={`px-2 py-1.5 rounded border flex items-center gap-1.5 ${
+                  enabled
+                    ? 'bg-emerald-500/10 text-emerald-200 border-emerald-500/30'
+                    : 'bg-slate-900 text-slate-300 border-slate-700'
                 }`}
               >
-                {label}
-              </span>
+                <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${enabled ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+                <span className="font-semibold text-white">{feature.label}:</span>
+                <span className="truncate text-slate-300">{feature.detail}</span>
+              </div>
             );
           })}
         </div>
+
+        {reconsentNeeded && missingFeatureLabels.length > 0 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-800/80 text-[11px]">
+            <span className="text-amber-200">
+              {reconsentReady
+                ? 'Update permissions anytime on eBay. Nothing changes or spends money until you confirm.'
+                : 'Permission update will unlock once the sign-in update is live. Your current connection keeps working.'}
+            </span>
+            <button
+              type="button"
+              id="ebay-update-permissions-btn"
+              onClick={handleConnect}
+              disabled={!reconsentReady}
+              className={`px-3 py-1.5 rounded-lg font-bold text-[11px] flex items-center gap-1.5 flex-shrink-0 transition-all ${
+                reconsentReady
+                  ? 'bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer'
+                  : 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed'
+              }`}
+            >
+              <span>Update Permissions</span>
+              {reconsentReady && <ExternalLink className="w-3 h-3" />}
+            </button>
+          </div>
+        )}
       </div>
 
       {daysLeft < 30 && (
         <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-lg bg-amber-500/15 border border-amber-500/35 text-xs text-amber-100">
           <span className="flex items-center gap-2">
             <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 text-amber-300" />
-            Refresh token expires in {daysLeft} days. Disconnect and reconnect before it expires to maintain webhook access.
+            Your eBay sign-in expires in {daysLeft} days. Reconnect before then to keep updates running.
           </span>
           <a
             href="/outpost/attention?rule=ebay_refresh_token_expiring"
@@ -376,16 +419,15 @@ export function EbayConnectBanner({ onFindListings, syncSettings = null }) {
       {status.scope_flags && !status.scope_flags.has_sell_inventory && (
         <div className="flex items-center gap-2 p-2.5 rounded-lg bg-blue-500/15 border border-blue-500/35 text-xs text-blue-100">
           <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 text-blue-300" />
-          Listing discovery requires <strong>sell.inventory</strong> scope approval at
-          {' '}<a href="https://developer.ebay.com" target="_blank" rel="noopener noreferrer" className="underline">developer.ebay.com</a>.
+          <span>Listing discovery needs updated eBay permissions before it can run.</span>
         </div>
       )}
 
-      {status.scope_flags && !hasWriteScope && (
+      {status.scope_flags && !hasWriteAccess && (
         <div className="flex items-center justify-between gap-3 p-3 rounded-lg bg-amber-500/15 border border-amber-500/35 text-xs text-amber-100 flex-wrap">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-amber-300 flex-shrink-0" />
-            <span>Reconnect eBay to enable creating and revising listings with the Inventory API.</span>
+            <span>Reconnect eBay to turn on creating and updating listings from Outpost.</span>
           </div>
           <button
             type="button"
@@ -403,15 +445,20 @@ export function EbayConnectBanner({ onFindListings, syncSettings = null }) {
         <div className="flex items-center justify-between gap-3 p-3 rounded-lg bg-purple-500/15 border border-purple-500/35 text-xs text-purple-100 flex-wrap">
           <div className="flex items-center gap-2">
             <AlertTriangle className="w-4 h-4 text-purple-300 flex-shrink-0" />
-            <span>Listing traffic and conversion analytics requires the <strong>sell.analytics.readonly</strong> permission.</span>
+            <span>Listing views and click activity need updated eBay permissions.</span>
           </div>
           <button
             type="button"
             onClick={handleConnect}
-            className="px-2.5 py-1 rounded bg-purple-500 hover:bg-purple-400 text-slate-950 font-bold text-[11px] transition-all flex items-center gap-1 flex-shrink-0 cursor-pointer"
+            disabled={!reconsentReady}
+            className={`px-2.5 py-1 rounded font-bold text-[11px] transition-all flex items-center gap-1 flex-shrink-0 ${
+              reconsentReady
+                ? 'bg-purple-500 hover:bg-purple-400 text-slate-950 cursor-pointer'
+                : 'bg-slate-800 text-slate-400 border border-slate-700 cursor-not-allowed'
+            }`}
           >
-            <span>Upgrade Permissions</span>
-            <ExternalLink className="w-3 h-3" />
+            <span>Update Permissions</span>
+            {reconsentReady && <ExternalLink className="w-3 h-3" />}
           </button>
         </div>
       )}

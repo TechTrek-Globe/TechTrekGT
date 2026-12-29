@@ -35,7 +35,7 @@ export function PlatformQuickCopyPanels({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Live-Show Scannable Title ({computeUtf16Length(curWhatnot.title || '')}/80 UTF-16)
+              Live-Show Scannable Title ({computeUtf16Length(curWhatnot.title || '')}/80 chars)
             </label>
             <div className="flex items-center gap-2">
               {onOpenAiTitleSuggestions && (
@@ -115,7 +115,7 @@ export function PlatformQuickCopyPanels({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Mercari Title ({computeUtf16Length(curMercari.title || '')}/80 UTF-16)
+              Mercari Title ({computeUtf16Length(curMercari.title || '')}/80 chars)
             </label>
             <div className="flex items-center gap-2">
               {onOpenAiTitleSuggestions && (
@@ -195,7 +195,7 @@ export function PlatformQuickCopyPanels({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Reverb SEO Title ({computeUtf16Length(curReverb.title || '')}/80 UTF-16)
+              Reverb SEO Title ({computeUtf16Length(curReverb.title || '')}/80 chars)
             </label>
             <div className="flex items-center gap-2">
               {onOpenAiTitleSuggestions && (

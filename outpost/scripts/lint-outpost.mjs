@@ -83,6 +83,25 @@ export function checkJsxMissingSpaceCopy(text, rel = '<fixture>') {
   return errs;
 }
 
+export function checkMarketplaceInsightsRestriction(text, rel = '<fixture>') {
+  const norm = String(rel || '').replace(/\\/g, '/');
+  if (norm === 'functions/utils/ebayInsightsGuard.js') return [];
+  const errs = [];
+  // Strip single-line and block comments so documentation notes do not false-positive
+  const codeOnly = text
+    .replace(/\/\*[\s\S]*?\*\//g, '')
+    .replace(/^\s*\/\/.*$/gm, '');
+  const fetchTokenRe = /marketplace_insights|buy\.marketplace\.insights|sell\.marketplace\.insights/i;
+  if (fetchTokenRe.test(codeOnly)) {
+    // Allow purely descriptive response JSON keys / comparison values in pricing.js while blocking URLs/scopes/fetches
+    const forbiddenRe = /(?:https?:\/\/|\/buy\/|oauth\/api_scope\/|scope=)[^\s'"`]*?(?:marketplace_insights|buy\.marketplace\.insights|sell\.marketplace\.insights)|(?:buy|sell)\.marketplace\.insights/i;
+    if (forbiddenRe.test(codeOnly)) {
+      errs.push(`[insights-guard] ${norm}: references Marketplace Insights URL or scope outside functions/utils/ebayInsightsGuard.js`);
+    }
+  }
+  return errs;
+}
+
 export function runLint(rootDir = ROOT) {
   const errors = [];
 
@@ -147,6 +166,19 @@ export function runLint(rootDir = ROOT) {
     const text = fs.readFileSync(file, 'utf8');
     const rel = path.relative(rootDir, file).replace(/\\/g, '/');
     errors.push(...checkJsxMissingSpaceCopy(text, rel));
+  }
+
+  // 6b. Marketplace Insights URL/scope guard outside functions/utils/ebayInsightsGuard.js
+  const insightsTargets = [
+    ...walkFiles(path.join(rootDir, 'functions'), ['.js', '.mjs']),
+    ...walkFiles(path.join(rootDir, 'src'), ['.js', '.jsx', '.mjs']),
+    ...walkFiles(path.join(rootDir, 'scripts'), ['.js', '.mjs'])
+  ];
+  for (const file of insightsTargets) {
+    const rel = path.relative(rootDir, file).replace(/\\/g, '/');
+    if (rel === 'scripts/lint-outpost.mjs') continue;
+    const text = fs.readFileSync(file, 'utf8');
+    errors.push(...checkMarketplaceInsightsRestriction(text, rel));
   }
 
   // 7. Static D1 SQL interpolation guard on functions/

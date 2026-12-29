@@ -863,7 +863,7 @@ export function SettingsView() {
                   eBay Integration (Pull, Push &amp; Reconcile)
                 </h2>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  Connect your eBay seller account for real-time webhook notifications, automated Finances API fee reconciliation, and listing discovery. Creating and revising listings requires an eBay reconnect with Inventory write permission.
+                  Connect your eBay seller account for real-time store updates, automated fee reconciliation, and listing discovery. Creating and revising listings requires an eBay reconnect with listing write permission.
                 </p>
               </div>
               <EbayConnectBanner
@@ -1131,7 +1131,7 @@ export function SettingsView() {
                     eBay Sell Analytics Daily Quota (100 Calls / Day)
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Official rate limit for the eBay Sell Analytics API. The quota resets daily at midnight Pacific Time (07:00 UTC / 3:00 AM EDT).
+                    Daily limit for eBay listing traffic reports. The quota resets daily at midnight Pacific Time (07:00 UTC / 3:00 AM EDT).
                   </p>
                 </div>
                 <button

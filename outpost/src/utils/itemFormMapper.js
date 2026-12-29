@@ -565,6 +565,32 @@ export function isItemFormDirty(form, initialForm) {
 }
 
 /**
+ * Advances initialForm baseline for background read-hydration fields (e.g.
+ * category_path, taxonomy required aspect names, aspect prefill) ONLY when
+ * the user has not already dirtied that key. Keeps opening a clean record
+ * pristine without masking real user edits.
+ */
+export function applyHydrationToBaseline(currentForm, initialForm, patch) {
+  if (!patch || typeof patch !== 'object') return initialForm;
+  if (!initialForm || typeof initialForm !== 'object') return initialForm;
+  const cur = currentForm && typeof currentForm === 'object' ? currentForm : {};
+  let nextInit = null;
+  for (const [key, val] of Object.entries(patch)) {
+    const a = cur[key];
+    const b = initialForm[key];
+    const wasClean = (Array.isArray(a) || Array.isArray(b))
+      ? JSON.stringify((Array.isArray(a) ? a.filter(Boolean) : []).map(normalizeForDirtyCheck)) ===
+        JSON.stringify((Array.isArray(b) ? b.filter(Boolean) : []).map(normalizeForDirtyCheck))
+      : normalizeForDirtyCheck(a) === normalizeForDirtyCheck(b);
+    if (wasClean) {
+      if (!nextInit) nextInit = { ...initialForm };
+      nextInit[key] = val;
+    }
+  }
+  return nextInit || initialForm;
+}
+
+/**
  * Computes a safe, guardrail-enforced form patch from a normalized
  * Photo Vision / Pristine extraction payload. Never pollutes private `notes`.
  *

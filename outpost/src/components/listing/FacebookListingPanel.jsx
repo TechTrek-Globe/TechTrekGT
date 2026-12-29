@@ -576,7 +576,7 @@ export function FacebookListingPanel({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              Primary Marketplace Title ({computeUtf16Length(curFacebook.title || '')}/80 UTF-16)
+              Primary Marketplace Title ({computeUtf16Length(curFacebook.title || '')}/80 chars)
             </label>
             <div className="flex items-center gap-2">
               {onOpenAiTitleSuggestions && (
@@ -619,7 +619,7 @@ export function FacebookListingPanel({
         <div className="space-y-1.5">
           <div className="flex items-center justify-between">
             <label className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-              14-Day Relist Title ({computeUtf16Length(curFacebook.payload?.relist_title || curFacebook.relistTitle || '')}/80 UTF-16)
+              14-Day Relist Title ({computeUtf16Length(curFacebook.payload?.relist_title || curFacebook.relistTitle || '')}/80 chars)
             </label>
             <button
               type="button"

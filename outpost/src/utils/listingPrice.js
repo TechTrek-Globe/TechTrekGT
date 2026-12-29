@@ -178,6 +178,7 @@ export function extractMarketPriceContext({
   activeSlots = []
 } = {}) {
   const g = snapshotData?.guidance || null;
+  const latestSnap = snapshotData?.latest_successful_snapshot || snapshotData?.latest_snapshot || null;
   const fetchedActiveArr = Array.isArray(snapshotData?.entries) && snapshotData.entries.length > 0
     ? snapshotData.entries
     : (Array.isArray(compsDraft?.active_comps) ? compsDraft.active_comps : null);
@@ -187,33 +188,40 @@ export function extractMarketPriceContext({
 
   const activeCount = fetchedActiveArr !== null
     ? fetchedActiveArr.length
-    : (toCompTotal(compsDraft?.active_count, null) ?? toCompTotal(g?.valid_count, null) ?? toCompTotal(activeSlots));
+    : (toCompTotal(compsDraft?.active_count, null) ?? toCompTotal(g?.valid_count, null) ?? toCompTotal(latestSnap?.valid_count, null) ?? toCompTotal(activeSlots));
   const soldCount = fetchedSoldArr !== null
     ? fetchedSoldArr.length
-    : (toCompTotal(compsDraft?.sold_count, null) ?? toCompTotal(soldSlots));
+    : (toCompTotal(compsDraft?.sold_count, null) ?? toCompTotal(g?.sold_count, null) ?? toCompTotal(soldSlots));
 
   const landedMedian =
     toPositiveOrNull(g?.median_landed) ??
     toPositiveOrNull(g?.landed_median) ??
     toPositiveOrNull(g?.benchmark) ??
+    toPositiveOrNull(latestSnap?.median_landed) ??
     toPositiveOrNull(compsDraft?.landed_median) ??
     toPositiveOrNull(compsDraft?.median_landed) ??
     null;
 
-  const p25Landed = toPositiveOrNull(g?.p25_landed);
-  const p75Landed = toPositiveOrNull(g?.p75_landed);
+  const p25Landed = toPositiveOrNull(g?.p25_landed) ?? toPositiveOrNull(latestSnap?.p25_landed);
+  const p75Landed = toPositiveOrNull(g?.p75_landed) ?? toPositiveOrNull(latestSnap?.p75_landed);
+  const minLanded = toPositiveOrNull(g?.min_landed) ?? toPositiveOrNull(latestSnap?.min_landed);
+  const maxLanded = toPositiveOrNull(g?.max_landed) ?? toPositiveOrNull(latestSnap?.max_landed);
   const minComp = toPositiveOrNull(compsDraft?.min_comp);
   const maxComp = toPositiveOrNull(compsDraft?.max_comp);
 
   const marketRange = (p25Landed != null && p75Landed != null)
     ? { min: p25Landed, max: p75Landed, basis: 'landed' }
-    : (minComp != null && maxComp != null)
-      ? { min: minComp, max: maxComp, basis: soldCount > 0 ? 'landed' : 'price-only' }
-      : null;
+    : (minLanded != null && maxLanded != null)
+      ? { min: minLanded, max: maxLanded, basis: 'landed' }
+      : (minComp != null && maxComp != null)
+        ? { min: minComp, max: maxComp, basis: soldCount > 0 ? 'landed' : 'price-only' }
+        : null;
 
+  // Live snapshot guidance takes precedence over stale compsDraft.recommended_list_price
+  // so every price surface renders the exact same single Suggested price.
   const compsRecommended =
-    toPositiveOrNull(compsDraft?.recommended_list_price) ??
     toPositiveOrNull(g?.suggested_price) ??
+    toPositiveOrNull(compsDraft?.recommended_list_price) ??
     null;
 
   return {

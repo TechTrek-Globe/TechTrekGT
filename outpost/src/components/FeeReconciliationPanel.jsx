@@ -92,7 +92,7 @@ export function FeeReconciliationPanel({ sale, onReconciled }) {
       {pendingScope && (
         <div className="flex items-start gap-1.5 p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-[10px] text-amber-300">
           <HelpCircle className="w-3 h-3 flex-shrink-0 mt-0.5" />
-          <span>eBay Finances API (sell.finances) scope not yet approved. Apply at developer.ebay.com under "Application Access Requests."</span>
+          <span>eBay fee details access is not yet approved on this account. Enable fee access in your eBay developer account settings to pull exact charges.</span>
         </div>
       )}
 

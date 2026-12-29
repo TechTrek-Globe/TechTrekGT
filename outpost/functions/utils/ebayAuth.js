@@ -1,5 +1,5 @@
 import { decryptToken, encryptToken } from './tokenCrypto.js';
-import { fetchWithTimeout } from '../api/ebay/tokenHelper.js';
+import { fetchWithTimeout, getEbayOAuthUrl } from '../api/ebay/tokenHelper.js';
 
 // Startup-time binding presence log (value is never logged)
 if (typeof console !== 'undefined') {
@@ -86,7 +86,7 @@ export async function getEbayUserToken(env, userId) {
 
   let res;
   try {
-    res = await fetchWithTimeout('https://api.ebay.com/identity/v1/oauth2/token', {
+    res = await fetchWithTimeout(getEbayOAuthUrl(env), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/x-www-form-urlencoded',

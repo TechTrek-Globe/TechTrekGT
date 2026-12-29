@@ -715,7 +715,7 @@ export function SalesLogView() {
                 ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-300'
                 : 'bg-slate-950 border-slate-700/80 text-slate-400 hover:text-slate-200'
             }`}
-            title="Show only eBay Finances API reconciled sales"
+            title="Show only sales matched to actual eBay fees"
           >
             Reconciled
           </button>
@@ -1593,7 +1593,7 @@ export function SalesLogView() {
 
                 <div className="pt-1 border-t border-slate-800/60 text-[9.5px] text-slate-400">
                   {sale.fee_reconciled_at ? (
-                    <p className="text-emerald-400 font-medium">✓ Reconciled with live eBay Finances API</p>
+                    <p className="text-emerald-400 font-medium">✓ Matched with actual eBay fees</p>
                   ) : (
                     <p className="italic text-slate-500">
                       {isEbay ? 'Calculated via standard eBay Sell fee schedules.' : 'Direct / Custom channel sales deductions.'}

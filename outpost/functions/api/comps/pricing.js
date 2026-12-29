@@ -22,6 +22,7 @@ import {
   probeMarketplaceInsightsCapability,
   isEbaySandbox
 } from '../ebay/tokenHelper.js';
+import { evaluateSandboxInsightsGate } from '../../utils/ebayInsightsGuard.js';
 import {
   buildStructuredCompQuery
 } from '../../../src/utils/ebaySearch.js';
@@ -158,6 +159,9 @@ async function loadBaselineSnapshotRow(db, userId, itemId) {
 
 /**
  * GET /api/comps/capabilities?force=1
+ *
+ * Production never calls or caches Marketplace Insights. Returns 0-subrequest
+ * honest status describing active asking prices plus own Outpost sold history.
  */
 export async function onRequestCapabilitiesGet(context) {
   const { request, env } = context;
@@ -165,9 +169,36 @@ export async function onRequestCapabilitiesGet(context) {
     await requireAuth(request, env);
     const url = new URL(request.url);
     const force = url.searchParams.get('force') === '1' || url.searchParams.get('force') === 'true';
-    const envTag = isEbaySandbox(env) ? 'sbx' : 'prod';
-    const kvKey = `comps_capabilities:v1:${envTag}`;
+    const gate = evaluateSandboxInsightsGate(env);
 
+    // Hard block: Production and flag-off Sandbox perform ZERO outbound requests
+    // and never cache available Insights status.
+    if (!gate.allowed) {
+      const isProdBlock = gate.reason === 'prod_env_blocked';
+      const payload = {
+        browse: 'available',
+        active_asking_prices: 'available',
+        marketplace_insights: isProdBlock ? 'blocked_unapproved_prod' : 'disabled_by_flag',
+        external_sold_comps: 'unavailable',
+        own_outpost_history: 'available',
+        mi_http_status: null,
+        mi_error_code: isProdBlock ? 'PROD_INSIGHTS_BLOCKED' : 'SANDBOX_FLAG_OFF',
+        mi_error: isProdBlock
+          ? 'External sold-listing data is not enabled for this store.'
+          : 'Sandbox sold-listing proof is turned off.',
+        sold_source: 'own_outpost_history',
+        status_note: 'Showing current asking prices from active listings (not sold prices), plus any sales recorded in Outpost.',
+        probed_at: new Date().toISOString().replace(/\.000Z$/, 'Z')
+      };
+      return ok({
+        ...payload,
+        cached: false,
+        subrequest_count: 0,
+        subrequest_ceiling: COMP_CAPABILITIES_SUBREQUEST_CEILING
+      });
+    }
+
+    const kvKey = 'comps_capabilities:v1:sbx_insights';
     if (!force && env?.RATE_LIMIT_KV) {
       try {
         const cached = await env.RATE_LIMIT_KV.get(kvKey, { type: 'json' });
@@ -187,11 +218,16 @@ export async function onRequestCapabilitiesGet(context) {
     const miProbe = await probeMarketplaceInsightsCapability(env);
     const payload = {
       browse: 'available',
+      active_asking_prices: 'available',
       marketplace_insights: miProbe.capability,
+      external_sold_comps: miProbe.capability === 'available' ? 'sandbox_available' : 'unavailable',
+      own_outpost_history: 'available',
+      environment: 'sandbox',
+      correlation_id: miProbe.correlation_id || null,
       mi_http_status: miProbe.http_status,
       mi_error_code: miProbe.error_code,
       mi_error: miProbe.error_message,
-      sold_source: miProbe.capability === 'available' ? 'marketplace_insights' : 'unavailable',
+      sold_source: miProbe.capability === 'available' ? 'sandbox_marketplace_insights' : 'own_outpost_history',
       probed_at: new Date().toISOString().replace(/\.000Z$/, 'Z')
     };
 

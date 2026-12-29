@@ -108,20 +108,28 @@ export async function onRequestGet(context) {
     const cleanedItems = (rows.results || []).map(rawRow => {
       const { _inv_json, _sale_json, _recon_json, ...row } = rawRow;
       const parsedAttrs = parseJsonSafe(row.attributes);
+      const rawAspects = row.ebay_aspects ?? parsedAttrs.ebay_aspects ?? null;
+      const dedupedAspects = (rawAspects && typeof rawAspects === 'object' && !Array.isArray(rawAspects))
+        ? (() => {
+            const d = dedupeAspectMapKeys(rawAspects, { preserveArrayShape: true });
+            return Object.keys(d).length > 0 ? d : null;
+          })()
+        : rawAspects;
+      const normalizedAttributes = (parsedAttrs.ebay_aspects && typeof parsedAttrs.ebay_aspects === 'object' && !Array.isArray(parsedAttrs.ebay_aspects))
+        ? (typeof row.attributes === 'string'
+            ? JSON.stringify({ ...parsedAttrs, ebay_aspects: dedupedAspects })
+            : { ...parsedAttrs, ebay_aspects: dedupedAspects })
+        : row.attributes;
       const effType = row.item_type || resolveItemType(row.category, row.item_name, Boolean(row.is_vinescout));
       return {
         ...row,
         ...parseJsonSafe(_inv_json),
         ...parseJsonSafe(_sale_json),
         ...parseJsonSafe(_recon_json),
+        attributes: normalizedAttributes,
         ebay_title: row.ebay_title ?? parsedAttrs.ebay_title ?? null,
         ebay_description: row.ebay_description ?? parsedAttrs.ebay_description ?? null,
-        ebay_aspects: (() => {
-          const raw = row.ebay_aspects ?? parsedAttrs.ebay_aspects ?? null;
-          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
-          const deduped = dedupeAspectMapKeys(raw, { preserveArrayShape: true });
-          return Object.keys(deduped).length > 0 ? deduped : null;
-        })(),
+        ebay_aspects: dedupedAspects,
         category_id: row.category_id ?? parsedAttrs.category_id ?? null,
         category_path: row.category_path ?? parsedAttrs.category_path ?? null,
         ebay_aspects_required: row.ebay_aspects_required ?? parsedAttrs.ebay_aspects_required ?? null,

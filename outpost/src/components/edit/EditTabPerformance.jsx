@@ -491,7 +491,7 @@ export function EditTabPerformance({
                 position="bottom"
                 align="center"
               >
-                eBay enforces a strict developer quota of 100 calls per 24 hours for the Sell Analytics API. The quota resets daily at midnight Pacific Time (07:00 UTC / 3:00 AM EDT, in {analytics.quota.resets_in_hours}h). You have used {analytics.quota.used} calls with {analytics.quota.remaining} remaining today.
+                eBay enforces a daily limit of 100 refreshes per 24 hours for listing traffic reports. The quota resets daily at midnight Pacific Time (07:00 UTC / 3:00 AM EDT, in {analytics.quota.resets_in_hours}h). You have used {analytics.quota.used} calls with {analytics.quota.remaining} remaining today.
               </InfoTooltip>
             </span>
           )}
@@ -597,7 +597,7 @@ export function EditTabPerformance({
           <div className="text-xs space-y-1">
             <span className="font-bold text-amber-300">eBay Daily Analytics Quota Reached (100 Calls / Day)</span>
             <p className="text-slate-300">
-              {analytics.quota_warning || 'eBay Sell Analytics API limits queries to 100 calls per 24 hours. The quota resets at midnight Pacific Time (07:00 UTC / 3:00 AM EDT). Baseline telemetry is active until the quota resets.'}
+              {analytics.quota_warning || 'eBay limits listing traffic report refreshes to 100 per 24 hours. The quota resets at midnight Pacific Time (07:00 UTC / 3:00 AM EDT). Cached traffic data remains visible until the limit resets.'}
             </p>
           </div>
         </div>
@@ -973,7 +973,7 @@ export function EditTabPerformance({
                 {analytics.cached ? (
                   <>Served from 12h cache (updated {formatEasternTime(analytics.fetched_at)}).</>
                 ) : (
-                  <>Fresh data retrieved from eBay Sell Analytics API.</>
+                  <>Fresh traffic data loaded from eBay.</>
                 )}
                 {' '}
                 {analytics.click_through_rate >= 5.0 ? (

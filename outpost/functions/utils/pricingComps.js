@@ -619,8 +619,8 @@ export function evaluatePricingGuidance({
   if (recentSold.length >= COMP_MIN_SOLD_BENCHMARK_COUNT) {
     const soldStats = computeCompStats(recentSold.map(c => Number(c.landed_cost)));
     benchmark = soldStats.median_landed;
-    benchmarkSource = recentSold.some(c => c.snapshot_id) ? 'sold_insights' : 'sold_logged';
-    benchmarkLabel = benchmarkSource === 'sold_insights' ? 'Sold (Marketplace Insights)' : 'Sold (logged)';
+    benchmarkSource = 'sold_logged';
+    benchmarkLabel = 'Your sold history';
     validCount = recentSold.length;
     p25 = soldStats.p25_landed;
     p75 = soldStats.p75_landed;
@@ -640,7 +640,7 @@ export function evaluatePricingGuidance({
   ) {
     benchmark = round2(Number(activeSnapshot.median_landed));
     benchmarkSource = 'active_browse';
-    benchmarkLabel = 'Active listings (Browse API)';
+    benchmarkLabel = 'Current asking prices (not sold prices)';
     validCount = Number(activeSnapshot.valid_count);
   } else if (activeSnapshot && activeSnapshot.status === 'success') {
     validCount = Number(activeSnapshot.valid_count || 0);

@@ -3,6 +3,22 @@ import { Webhook, RefreshCw, CheckCircle2, AlertTriangle, ShieldCheck, Copy, Che
 import { getWebhookStatus } from '../utils/auctionApi';
 import { formatEasternDateTime } from '../utils/dateFormat';
 
+function formatWebhookTopicLabel(topic) {
+  const raw = String(topic || '').trim();
+  if (!raw) return 'Store Event';
+  if (raw === 'MARKETPLACE_ACCOUNT_DELETION') return 'Account Deletion Notice';
+  return raw
+    .toLowerCase()
+    .split('_')
+    .filter(Boolean)
+    .map(w => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
+function formatWebhookAlertMessage(message) {
+  return String(message || '').replace(/MARKETPLACE_ACCOUNT_DELETION/g, 'account deletion notice');
+}
+
 export function WebhookStatusCard() {
   const [statusData, setStatusData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -83,10 +99,10 @@ export function WebhookStatusCard() {
               <AlertTriangle className="w-4 h-4 text-amber-300 flex-shrink-0 mt-0.5" />
               <div className="min-w-0 space-y-0.5">
                 <div className="font-bold text-amber-200">
-                  High {statusData.anomaly_alert.topic} Volume ({statusData.anomaly_alert.count_15m}/15m, {statusData.anomaly_alert.count_60m}/60m)
+                  High {formatWebhookTopicLabel(statusData.anomaly_alert.topic)} Volume ({statusData.anomaly_alert.count_15m}/15m, {statusData.anomaly_alert.count_60m}/60m)
                 </div>
                 <div className="text-[11px] text-amber-100/90 break-words">
-                  {statusData.anomaly_alert.message}
+                  {formatWebhookAlertMessage(statusData.anomaly_alert.message)}
                 </div>
               </div>
             </div>
@@ -173,7 +189,7 @@ export function WebhookStatusCard() {
                   >
                     <div className="min-w-0 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="font-semibold text-slate-200 break-all">{ev.topic}</span>
+                        <span className="font-semibold text-slate-200 break-all">{formatWebhookTopicLabel(ev.topic)}</span>
                         <span className="px-1.5 py-0.5 rounded bg-slate-800 text-slate-300 text-[10px] font-mono">
                           {ev.signature_scheme}
                         </span>

@@ -52,7 +52,7 @@ export function ReturnsCasesTab({ refreshTick = 0, onMutated }) {
           <div className="flex items-start gap-2 min-w-0">
             <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0 mt-0.5" />
             <div className="min-w-0 break-words">
-              <strong>Post-Order Return Search unavailable</strong> ({formatCapabilityStatusLabel(poCap)}). Cancellations, refunds, and payment disputes from Fulfillment and Finances APIs remain active below.
+              <strong>Post-Order Return Search unavailable</strong> ({formatCapabilityStatusLabel(poCap)}). Cancellations, refunds, and payment disputes from eBay order and payout records remain active below.
             </div>
           </div>
           <a

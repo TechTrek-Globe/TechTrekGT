@@ -50,7 +50,7 @@ export function EbayTitleBuilder({
             eBay SEO Title Builder
           </label>
           <span className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold tabular-nums border ${budgetTone}`}>
-            {lint.utf16Length} / {lint.maxUtf16} UTF-16
+            {lint.utf16Length} / {lint.maxUtf16} chars
           </span>
           <span className={`px-2 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 border ${
             lint.passed

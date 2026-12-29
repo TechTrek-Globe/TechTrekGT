@@ -299,7 +299,11 @@ export function EditTabListing({
           setCategoryConditions(res && typeof res === 'object' ? res : null);
           const resolvedPath = resolveCategoryPathForId(ebayCategoryId, { conditions: res });
           if (resolvedPath && (!ebayCategoryPath || (!ebayCategoryPath.includes(' > ') && resolvedPath.includes(' > ')))) {
-            updateField('category_path', resolvedPath);
+            if (onApplyFields) {
+              onApplyFields({ category_path: resolvedPath }, { hydrateBaseline: true });
+            } else {
+              updateField('category_path', resolvedPath);
+            }
           }
         })
         .catch(() => {
@@ -367,7 +371,7 @@ export function EditTabListing({
           onApplyFields({
             ebay_aspects: merged,
             ebay_aspects_required: requiredNames
-          });
+          }, { hydrateBaseline: true });
         }
       })
       .catch(err => {
@@ -1489,7 +1493,7 @@ export function EditTabListing({
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800 text-[11px]">
           <div className="flex flex-wrap items-center gap-2">
             <span className="font-bold text-amber-300">{activePlatformRules.name}</span>
-            <span className="font-mono text-slate-300">UTF-16: {activeTitleUtf16}/{activePlatformRules.titleMaxUtf16}</span>
+            <span className="font-mono text-slate-300">Length: {activeTitleUtf16}/{activePlatformRules.titleMaxUtf16} chars</span>
             <span className={`px-2 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 border ${
               activeValidation.passed
                 ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'

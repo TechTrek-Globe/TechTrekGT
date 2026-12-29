@@ -444,23 +444,24 @@ describe('Rec #4: Worker Edge Cases (Ephemeral, Retention, Zero Fan-Out, Fail Lo
     assert.equal(body.subrequest_count, 0);
   });
 
-  it('fails loudly when Marketplace Insights token/scope returns 403 and never scrapes eBay HTML', async () => {
+  it('blocks Marketplace Insights in Production with 0 outbound requests and never scrapes eBay HTML', async () => {
     const origFetch = globalThis.fetch;
     const calledUrls = [];
     globalThis.fetch = async (url) => {
       calledUrls.push(String(url));
-      return new Response(JSON.stringify({ error: 'invalid_scope', error_description: 'The requested scope is invalid' }), { status: 400 });
+      throw new Error('Unexpected outbound fetch in Production Insights probe');
     };
     try {
       const probe = await probeMarketplaceInsightsCapability({
         EBAY_CLIENT_ID: 'fake-id',
         EBAY_CLIENT_SECRET: 'fake-secret'
       });
-      assert.equal(probe.capability, 'unavailable');
-      assert.equal(probe.http_status, 400);
-      assert.equal(probe.error_code, 'invalid_scope');
-      assert.equal(probe.subrequests, 1);
-      assert.equal(calledUrls.some(u => u.includes('www.ebay.com/sch')), false);
+      assert.equal(probe.capability, 'blocked_unapproved_prod');
+      assert.equal(probe.reason, 'prod_env_blocked');
+      assert.equal(probe.http_status, null);
+      assert.equal(probe.error_code, 'PROD_INSIGHTS_BLOCKED');
+      assert.equal(probe.subrequests, 0);
+      assert.equal(calledUrls.length, 0);
     } finally {
       globalThis.fetch = origFetch;
     }

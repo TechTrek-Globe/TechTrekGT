@@ -350,6 +350,10 @@ export function EditTabComps({
           </a>
         </div>
 
+        <p className="text-[11px] text-slate-300 bg-slate-950/70 border border-slate-800 rounded-lg px-3 py-2">
+          What this shows: current asking prices on similar active listings (not sold prices), plus any sales recorded in Outpost. What happens: searches eBay without changing your listing. What it costs: $0.00.
+        </p>
+
         {/* Search Query Input with Re-fetch */}
         <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap">
           <div className="relative flex-1 min-w-[220px]">

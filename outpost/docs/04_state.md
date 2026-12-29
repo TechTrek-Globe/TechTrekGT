@@ -1553,3 +1553,27 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - Deleted orphaned `src/components/listing/ListingDetailsForm.jsx` after verifying zero remaining `src/` or `functions/` imports.
 - Migrated all 4 legacy static test files (`tests/ebay-condition-policy-ui.test.js`, `tests/listing-workspace-tranche2-ai.test.js`, `tests/phase3c-aspects-prefill.test.js`, `tests/phase4-cross-channel-sync.test.js`) to live owning components (`EditTabListing.jsx`, `EditTabDetails.jsx`).
 - Appended the Tranche 4C cleanup entry to `docs/agent-failures.md`. Zero runtime, Worker, D1, or live data changes.
+
+## Phase 2.0 State: eBay OAuth Scope Plumbing, Prod Insights Hard Block & Sandbox Proof Flag
+
+- **Zero D1 schema migrations / zero new Production routes / zero live data edits**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **Marketplace Insights guardrail**: `functions/utils/ebayInsightsGuard.js` blocks all Production calls (`0` outbound fetch calls, structured JSON guard logs with `correlation_id`). `EBAY_MARKETPLACE_INSIGHTS_SANDBOX_ENABLED` remains unset/off in `wrangler.jsonc`; `EBAY_RECONSENT_READY` remains unset/`false` until the separate `landing` handoff deploys.
+- **Cross-project dependency**: `e:/TechTrekGT/landing` owns `/api/ebay/oauth/start`, `/callback`, `/disconnect`, writes `ebay_oauth_tokens` in shared `outpost-db`, requests only 8 scopes in `EBAY_ACG_SCOPES`, and still exposes `/api/ebay/comps` with Production `buy.marketplace.insights` + HTML scraping (separate approved handoff required).
+- **ADR & plan cleanup**: Created `docs/adr/0001-ebay-oauth-reconsent-and-marketplace-insights-guardrail.md`; deleted `docs/_plans/phase2-oauth-scopes-and-sandbox-insights.md` after transferring permanent decisions and the Phase 2.1-2.7 merge map to ADR-0001 and `docs/03_features.md`.
+- **Verification & deploy**: `npm run lint`: PASS (`292 files syntax-checked, 301 files em-dash scanned, 0 errors.`). `npm test`: PASS (`1,524 / 1,524` passing across `305` suites, `0` failures, `0` skipped, `duration_ms 31902.2964`). `npm run build`: PASS (SSR `5.69s`/`5.59s`, client `7.81s`/`6.06s`). `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3121.17 KiB / gzip: 672.41 KiB`). Deployed `techtrek-outpost` Version ID **`f3e4af0b-e177-49d1-a7ce-f34651b8c5ab`** (superseding `2b2f21a6-7b82-43ff-81cb-16041e49c512`, URL `https://techtrekgt.com/outpost/`).
+
+## MUSE Step 4 HOLD Remediation State (on f3e4af0b)
+
+- **Zero D1 schema migrations / zero new routes / zero live D1 or eBay mutations**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes. Production Marketplace Insights stays hard-blocked at 0 outbound fetch calls.
+- **Root causes resolved**:
+  - `(#7)` `GET /api/items/:id` and `GET /api/items` deduped top-level `ebay_aspects` while leaving `attributes` JSON untouched with duplicate `"Brand:"`; `PUT /api/items/:id` only deduped when `ebay_aspects` was explicitly supplied in the request body. Fixed across read and preview/write paths without mutating live D1.
+  - `(#12 Suggested + grid)` `EditItemModal.jsx` omitted `snapshotData` on `<EditTabListing>` and `<EditTabFinancials>`, and `extractMarketPriceContext` let stale `compsDraft.recommended_list_price` (`$228.64`) override live `guidance.suggested_price` (`$222.99`). Wired `snapshotData` into both tabs and reversed precedence so live guidance wins and `Market median (landed)` (`$235.98`) and `Market range` (`$200.00 - $269.99`) populate in the grid.
+  - `(#12 Floor / Cost-plus)` Valid math confirmed with zero missing-field bugs: live `buyer_shipping_cost = $12.99` yields Floor `$98.93` (`netProfit = $0.00`) and Cost-plus `$117.77` vs earlier mock fixture `buyer_shipping_cost = $0.00` (`$112.23` floor / `$129.06` 15% markup).
+  - `(#12 dirty-on-open)` Mount-time `category_path` and taxonomy `ebay_aspects`/`ebay_aspects_required` hydration in `EditTabListing.jsx` mutated `form` without advancing `initialForm`. Fixed via `applyHydrationToBaseline` + `{ hydrateBaseline: true }`, preserving `condition_subheader`/`condition_notes` on save.
+  - `(#12 plain-English UI copy)` Sanitized rendered UI copy across Integrations and item modal components (leaving internal identifiers in backend code, logs, and tests intact).
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`293 files syntax-checked, 301 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1,529 / 1,529` passing across `306` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 25264.1828`, including `5/5` in `tests/muse-hold-f3e4af0b-regression.test.js`).
+  - `npm run build`: PASS (SSR `5.50s`, client `6.01s`; deploy build SSR `5.59s`, client `6.11s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3122.18 KiB / gzip: 672.58 KiB`, `3` modules).
+  - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`77b38d9c-1640-4ea1-9b49-7a9e01e562bc`**, superseding `f3e4af0b-e177-49d1-a7ce-f34651b8c5ab`, URL `https://techtrekgt.com/outpost/`).

@@ -171,7 +171,7 @@ export function CrossChannelSyncBar({
         </div>
 
         <span className="text-[10px] text-slate-500">
-          Persists to D1 cross-platform tracker
+          Saved to your Outpost cross-listing tracker
         </span>
       </div>
 

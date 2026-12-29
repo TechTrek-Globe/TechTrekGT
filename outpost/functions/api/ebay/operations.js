@@ -14,10 +14,33 @@
  *   GET  /api/ebay/operations/offers
  *   POST /api/ebay/operations/offers
  *   PUT  /api/ebay/operations/offers/:id
+ *   POST /api/ebay/operations/offers/sync
+ *   POST /api/ebay/operations/offers/preview
+ *   POST /api/ebay/operations/offers/apply
  */
 
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
-import { resolveActor } from '../../utils/syncAudit.js';
+import { resolveActor, createOperationId, buildAuditStatement, writeSyncAuditSafe } from '../../utils/syncAudit.js';
+import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
+import { getStoredEbayScopes, hasSellOfferScope } from '../../utils/ebayScopes.js';
+import {
+  ALLOWED_OFFER_ACTIONS,
+  CLOSED_OFFER_STATUSES,
+  OFFER_PERMISSION_REQUIRED_MSG,
+  OFFER_ACTIONS_DISABLED_MSG,
+  OFFER_WATCHER_UNAVAILABLE_MSG,
+  isOfferActionsEnabled,
+  evaluateOfferCapabilities,
+  sanitizeOfferMessage,
+  hashOfferMessage,
+  buildOfferPreviewFinancials,
+  buildOfferPreviewSummary,
+  createOfferPreviewToken,
+  verifyOfferPreviewToken,
+  readOfferIdempotency,
+  writeOfferIdempotency,
+  logOfferEvent
+} from '../../utils/offerControl.js';
 import {
   pullEbayOperations,
   backfillHistoricalOrders,
@@ -229,7 +252,575 @@ export async function onRequestOffersList({ request, env }) {
     const data = await listOffers(env.DB, auth.userId, {
       status: url.searchParams.get('status') || 'all'
     });
-    return ok(data);
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    const capabilities = evaluateOfferCapabilities(scopes, env);
+    return ok({
+      ...data,
+      capabilities,
+      degraded: !capabilities.offers,
+      degraded_message: capabilities.offers ? null : OFFER_PERMISSION_REQUIRED_MSG
+    });
+  });
+}
+
+function getOfferCorrelationId(request) {
+  return request?.correlationId || request?.headers?.get?.('x-correlation-id') || crypto.randomUUID();
+}
+
+export async function onRequestOffersSync(context) {
+  const { request, env } = context;
+  const correlationId = getOfferCorrelationId(request);
+  const startedMs = Date.now();
+  return withAuth(async () => {
+    const auth = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    const capabilities = evaluateOfferCapabilities(scopes, env);
+    const localData = await listOffers(env.DB, auth.userId, { status: 'all' });
+
+    if (!capabilities.offers) {
+      logOfferEvent('info', {
+        correlation_id: correlationId,
+        action: 'sync',
+        outcome: 'ungranted',
+        duration_ms: Date.now() - startedMs,
+        offer_count: localData.total
+      });
+      return ok({
+        synced: false,
+        available: false,
+        reason: 'missing_permission',
+        message: OFFER_PERMISSION_REQUIRED_MSG,
+        capabilities,
+        offers: localData.offers,
+        total: localData.total,
+        correlation_id: correlationId
+      });
+    }
+
+    if (typeof context?.syncAdapter === 'function') {
+      try {
+        const adapterRes = await context.syncAdapter({ env, userId: auth.userId, correlationId });
+        const refreshed = await listOffers(env.DB, auth.userId, { status: 'all' });
+        logOfferEvent('info', {
+          correlation_id: correlationId,
+          action: 'sync',
+          outcome: 'ok',
+          ebay_http_status: adapterRes?.http_status ?? 200,
+          duration_ms: Date.now() - startedMs,
+          offer_count: refreshed.total
+        });
+        return ok({
+          synced: true,
+          available: true,
+          probe_pending: false,
+          message: 'Offers checked on eBay.',
+          capabilities,
+          offers: refreshed.offers,
+          total: refreshed.total,
+          correlation_id: correlationId
+        });
+      } catch (e) {
+        const isTimeout = Boolean(e?.isTimeout || e?.name === 'TimeoutError' || e?.name === 'AbortError');
+        logOfferEvent('warn', {
+          correlation_id: correlationId,
+          action: 'sync',
+          outcome: isTimeout ? 'timeout' : 'error',
+          duration_ms: Date.now() - startedMs,
+          offer_count: localData.total
+        });
+        return err(
+          isTimeout
+            ? 'eBay took too long to respond. Showing your saved offers.'
+            : 'Could not reach eBay to check offers right now. Showing your saved offers.',
+          isTimeout ? 504 : 502
+        );
+      }
+    }
+
+    logOfferEvent('info', {
+      correlation_id: correlationId,
+      action: 'sync',
+      outcome: 'ok',
+      duration_ms: Date.now() - startedMs,
+      offer_count: localData.total
+    });
+    return ok({
+      synced: false,
+      available: true,
+      probe_pending: true,
+      reason: 'live_probe_pending',
+      message: 'Live eBay offer sync will turn on once the store offer connection check is completed. Showing your saved offers.',
+      capabilities,
+      offers: localData.offers,
+      total: localData.total,
+      correlation_id: correlationId
+    });
+  });
+}
+
+export async function onRequestOffersPreview(context) {
+  const { request, env } = context;
+  const correlationId = getOfferCorrelationId(request);
+  const startedMs = Date.now();
+  return withAuth(async () => {
+    const auth = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    if (!hasSellOfferScope(scopes)) {
+      logOfferEvent('info', {
+        correlation_id: correlationId,
+        action: 'preview',
+        outcome: 'ungranted',
+        duration_ms: Date.now() - startedMs
+      });
+      return err(OFFER_PERMISSION_REQUIRED_MSG, 403, { code: 'OFFERS_SCOPE_REQUIRED' });
+    }
+
+    let body = null;
+    try {
+      body = await request.json();
+    } catch (_) {
+      return err('Invalid JSON request body.', 400);
+    }
+
+    const action = String(body?.action || '').trim().toLowerCase();
+    if (!ALLOWED_OFFER_ACTIONS.has(action)) {
+      return err('Action must be accept, counter, decline, or send_watcher_offer.', 400);
+    }
+
+    if (action === 'send_watcher_offer') {
+      logOfferEvent('info', {
+        correlation_id: correlationId,
+        action,
+        outcome: 'disabled',
+        duration_ms: Date.now() - startedMs
+      });
+      return err(OFFER_WATCHER_UNAVAILABLE_MSG, 400, { code: 'WATCHER_OFFERS_UNAVAILABLE' });
+    }
+
+    const offerId = String(body?.offer_id || '').trim();
+    if (!offerId) {
+      return err('An offer ID is required to build a preview.', 400);
+    }
+
+    const offer = await env.DB.prepare(
+      'SELECT * FROM ebay_offers WHERE id = ? AND user_id = ?'
+    ).bind(offerId, auth.userId).first();
+    if (!offer) {
+      return err('Offer not found.', 404);
+    }
+
+    if (CLOSED_OFFER_STATUSES.has(String(offer.status || '').toLowerCase())) {
+      logOfferEvent('info', {
+        correlation_id: correlationId,
+        action,
+        outcome: 'conflict',
+        duration_ms: Date.now() - startedMs
+      });
+      return err('This offer is no longer open. Refresh to see the latest status.', 409);
+    }
+
+    let item = null;
+    if (offer.item_id) {
+      item = await env.DB.prepare(
+        'SELECT * FROM auction_items WHERE id = ? AND user_id = ?'
+      ).bind(offer.item_id, auth.userId).first();
+      if (item && String(item.status || '') === 'Sold') {
+        logOfferEvent('info', {
+          correlation_id: correlationId,
+          action,
+          outcome: 'conflict',
+          duration_ms: Date.now() - startedMs
+        });
+        return err('This item is already marked sold.', 409);
+      }
+    }
+
+    let effectivePrice;
+    if (action === 'counter') {
+      const parsedCounter = parseFloat(body?.counter_price);
+      if (!Number.isFinite(parsedCounter) || parsedCounter <= 0) {
+        return err('Enter a valid counter price greater than $0.00.', 400);
+      }
+      effectivePrice = parsedCounter;
+    } else {
+      effectivePrice = Number(offer.offer_price || 0);
+      if (!Number.isFinite(effectivePrice) || effectivePrice <= 0) {
+        return err('Offer price must be greater than $0.00.', 400);
+      }
+    }
+
+    const quantity = Math.max(1, parseInt(body?.quantity ?? offer.quantity ?? '1', 10) || 1);
+    const cleanMessage = sanitizeOfferMessage(body?.message);
+    const messageHash = await hashOfferMessage(cleanMessage);
+    const financials = buildOfferPreviewFinancials({ effectivePrice, item });
+    const summary = buildOfferPreviewSummary({ action, effectivePrice, financials });
+
+    let signed;
+    try {
+      signed = await createOfferPreviewToken(env, {
+        userId: auth.userId,
+        offerId: offer.id,
+        externalOfferId: offer.external_offer_id || null,
+        ebayListingId: offer.ebay_listing_id || item?.ebay_listing_id || null,
+        action,
+        effectivePrice,
+        quantity,
+        belowFloor: financials.below_floor,
+        messageHash
+      });
+    } catch (e) {
+      return err(e?.message || 'Could not create offer preview.', 500);
+    }
+
+    logOfferEvent('info', {
+      correlation_id: correlationId,
+      action,
+      outcome: 'previewed',
+      below_floor: financials.below_floor,
+      duration_ms: Date.now() - startedMs
+    });
+
+    return ok({
+      preview_token: signed.token,
+      expires_at: signed.expires_at,
+      action,
+      offer_id: offer.id,
+      ebay_offer_id: offer.external_offer_id || null,
+      ebay_listing_id: offer.ebay_listing_id || item?.ebay_listing_id || null,
+      item_id: offer.item_id || null,
+      effective_price: financials.gross_item_price,
+      quantity,
+      financials,
+      ...summary,
+      correlation_id: correlationId
+    });
+  });
+}
+
+export async function onRequestOffersApply(context) {
+  const { request, env } = context;
+  const correlationId = getOfferCorrelationId(request);
+  const startedMs = Date.now();
+  return withAuth(async () => {
+    const auth = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+
+    if (!isOfferActionsEnabled(env)) {
+      logOfferEvent('warn', {
+        correlation_id: correlationId,
+        action: 'apply',
+        outcome: 'disabled',
+        duration_ms: Date.now() - startedMs
+      });
+      return err(OFFER_ACTIONS_DISABLED_MSG, 503, { code: 'OFFERS_ACTIONS_DISABLED' });
+    }
+
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    if (!hasSellOfferScope(scopes)) {
+      logOfferEvent('info', {
+        correlation_id: correlationId,
+        action: 'apply',
+        outcome: 'ungranted',
+        duration_ms: Date.now() - startedMs
+      });
+      return err(OFFER_PERMISSION_REQUIRED_MSG, 403, { code: 'OFFERS_SCOPE_REQUIRED' });
+    }
+
+    let body = null;
+    try {
+      body = await request.json();
+    } catch (_) {
+      return err('Invalid JSON request body.', 400);
+    }
+
+    if (body?.confirmed !== true) {
+      return err('Explicit confirmation is required before sending this response.', 400, {
+        code: 'CONFIRMATION_REQUIRED'
+      });
+    }
+
+    const idempotencyKey = typeof body?.idempotency_key === 'string' ? body.idempotency_key.trim() : '';
+    if (!idempotencyKey || idempotencyKey.length > 128) {
+      return err('A valid idempotency_key is required.', 400, {
+        code: 'IDEMPOTENCY_KEY_REQUIRED'
+      });
+    }
+
+    const tokenCheck = await verifyOfferPreviewToken(env, body?.preview_token, { userId: auth.userId });
+    if (!tokenCheck.ok) {
+      const statusCode = tokenCheck.code === 'PREVIEW_TOKEN_EXPIRED'
+        ? 409
+        : (tokenCheck.code === 'SERVER_CONFIG_ERROR' ? 500 : 400);
+      return err(tokenCheck.error, statusCode, { code: tokenCheck.code });
+    }
+
+    const { claims } = tokenCheck;
+    if (claims.action === 'send_watcher_offer') {
+      return err(OFFER_WATCHER_UNAVAILABLE_MSG, 400, { code: 'WATCHER_OFFERS_UNAVAILABLE' });
+    }
+
+    const cached = await readOfferIdempotency(env, auth.userId, idempotencyKey);
+    if (cached) {
+      logOfferEvent('info', {
+        correlation_id: correlationId,
+        action: claims.action,
+        outcome: 'idempotent_replay',
+        below_floor: claims.below_floor,
+        duration_ms: Date.now() - startedMs
+      });
+      return ok({ ...cached, idempotent_replay: true });
+    }
+
+    const offer = await env.DB.prepare(
+      'SELECT * FROM ebay_offers WHERE id = ? AND user_id = ?'
+    ).bind(claims.offer_id, auth.userId).first();
+    if (!offer) {
+      return err('Offer not found.', 404);
+    }
+
+    if (CLOSED_OFFER_STATUSES.has(String(offer.status || '').toLowerCase())) {
+      logOfferEvent('info', {
+        correlation_id: correlationId,
+        action: claims.action,
+        outcome: 'conflict',
+        below_floor: claims.below_floor,
+        duration_ms: Date.now() - startedMs
+      });
+      return err('This offer is no longer open. Refresh to see the latest status.', 409);
+    }
+
+    let item = null;
+    if (offer.item_id) {
+      item = await env.DB.prepare(
+        'SELECT * FROM auction_items WHERE id = ? AND user_id = ?'
+      ).bind(offer.item_id, auth.userId).first();
+      if (item && String(item.status || '') === 'Sold') {
+        logOfferEvent('info', {
+          correlation_id: correlationId,
+          action: claims.action,
+          outcome: 'conflict',
+          below_floor: claims.below_floor,
+          duration_ms: Date.now() - startedMs
+        });
+        return err('This item is already marked sold.', 409);
+      }
+    }
+
+    const opMap = {
+      accept: SYNC_OPERATIONS.OFFER_ACCEPTED,
+      counter: SYNC_OPERATIONS.OFFER_COUNTERED,
+      decline: SYNC_OPERATIONS.OFFER_DECLINED
+    };
+    const nextStatusMap = {
+      accept: 'accepted',
+      counter: 'countered',
+      decline: 'declined'
+    };
+    const operation = opMap[claims.action];
+    const nextStatus = nextStatusMap[claims.action];
+    if (!operation || !nextStatus) {
+      return err('Unsupported offer action.', 400);
+    }
+
+    const actor = resolveActor(request);
+    const opId = createOperationId('ofract');
+    const cleanMessage = sanitizeOfferMessage(body?.message);
+    const msgHash = await hashOfferMessage(cleanMessage);
+    if (claims.message_hash && body?.message !== undefined && msgHash !== claims.message_hash) {
+      return err('Message changed after preview. Please preview again before confirming.', 400, {
+        code: 'PREVIEW_TOKEN_MISMATCH'
+      });
+    }
+
+    await writeSyncAuditSafe(env, {
+      operation_id: opId,
+      phase: 'intent',
+      user_id: auth.userId,
+      item_id: offer.item_id || null,
+      sku_snapshot: offer.sku || item?.sku || null,
+      title_snapshot: offer.title_snapshot || item?.item_name || null,
+      actor,
+      operation,
+      direction: 'outpost_to_ebay',
+      route: '/api/ebay/operations/offers/apply',
+      ebay_listing_id: claims.ebay_listing_id || offer.ebay_listing_id || null,
+      ebay_offer_id: claims.external_offer_id || offer.id,
+      preview_token: body.preview_token,
+      idempotency_key: idempotencyKey,
+      changes: [{ field: 'status', before: offer.status, after: nextStatus }],
+      result: 'pending',
+      reversible: false,
+      notes: `Offer ${claims.action} intent (correlation_id=${correlationId})`
+    });
+
+    if (typeof context?.applyAdapter !== 'function') {
+      await writeSyncAuditSafe(env, {
+        operation_id: opId,
+        phase: 'outcome',
+        user_id: auth.userId,
+        item_id: offer.item_id || null,
+        sku_snapshot: offer.sku || item?.sku || null,
+        title_snapshot: offer.title_snapshot || item?.item_name || null,
+        actor,
+        operation,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/operations/offers/apply',
+        ebay_listing_id: claims.ebay_listing_id || offer.ebay_listing_id || null,
+        ebay_offer_id: claims.external_offer_id || offer.id,
+        preview_token: body.preview_token,
+        idempotency_key: idempotencyKey,
+        changes: [],
+        result: 'failed',
+        reversible: false,
+        notes: 'Live eBay offer adapter not enabled yet.'
+      });
+      logOfferEvent('warn', {
+        correlation_id: correlationId,
+        action: claims.action,
+        outcome: 'disabled',
+        below_floor: claims.below_floor,
+        duration_ms: Date.now() - startedMs
+      });
+      return err('Live eBay offer responses are not enabled yet. Nothing was sent to eBay.', 503, {
+        code: 'OFFERS_ADAPTER_NOT_ENABLED'
+      });
+    }
+
+    let adapterRes;
+    try {
+      adapterRes = await context.applyAdapter({
+        env,
+        userId: auth.userId,
+        offer,
+        item,
+        claims,
+        message: cleanMessage,
+        correlationId,
+        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(15000)
+          : undefined
+      });
+    } catch (e) {
+      const isTimeout = Boolean(e?.isTimeout || e?.name === 'TimeoutError' || e?.name === 'AbortError');
+      await writeSyncAuditSafe(env, {
+        operation_id: opId,
+        phase: 'outcome',
+        user_id: auth.userId,
+        item_id: offer.item_id || null,
+        actor,
+        operation,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/operations/offers/apply',
+        ebay_listing_id: claims.ebay_listing_id || offer.ebay_listing_id || null,
+        ebay_offer_id: claims.external_offer_id || offer.id,
+        preview_token: body.preview_token,
+        idempotency_key: idempotencyKey,
+        changes: [],
+        result: 'failed',
+        reversible: false,
+        notes: isTimeout ? 'Upstream request timed out.' : 'Upstream offer call failed.'
+      });
+      logOfferEvent('warn', {
+        correlation_id: correlationId,
+        action: claims.action,
+        outcome: isTimeout ? 'timeout' : 'error',
+        below_floor: claims.below_floor,
+        duration_ms: Date.now() - startedMs
+      });
+      return err(
+        isTimeout
+          ? 'eBay took too long to respond. Refresh offers before trying again.'
+          : 'eBay could not complete this action right now. Nothing was changed.',
+        isTimeout ? 504 : 502
+      );
+    }
+
+    if (adapterRes && adapterRes.ok === false) {
+      await writeSyncAuditSafe(env, {
+        operation_id: opId,
+        phase: 'outcome',
+        user_id: auth.userId,
+        item_id: offer.item_id || null,
+        actor,
+        operation,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/operations/offers/apply',
+        ebay_listing_id: claims.ebay_listing_id || offer.ebay_listing_id || null,
+        ebay_offer_id: claims.external_offer_id || offer.id,
+        preview_token: body.preview_token,
+        idempotency_key: idempotencyKey,
+        changes: [],
+        result: 'failed',
+        reversible: false,
+        notes: 'Upstream rejected offer response.'
+      });
+      logOfferEvent('warn', {
+        correlation_id: correlationId,
+        action: claims.action,
+        outcome: 'error',
+        below_floor: claims.below_floor,
+        ebay_http_status: adapterRes.http_status ?? 502,
+        duration_ms: Date.now() - startedMs
+      });
+      return err('eBay could not complete this action right now. Nothing was changed.', 502);
+    }
+
+    // Never mark auction_items as 'Sold' on accept; wait for buyer payment / Fulfillment confirmation.
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE ebay_offers SET status = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?"
+      ).bind(nextStatus, offer.id, auth.userId),
+      buildAuditStatement(env.DB, {
+        operation_id: opId,
+        phase: 'outcome',
+        user_id: auth.userId,
+        item_id: offer.item_id || null,
+        sku_snapshot: offer.sku || item?.sku || null,
+        title_snapshot: offer.title_snapshot || item?.item_name || null,
+        actor,
+        operation,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/operations/offers/apply',
+        ebay_listing_id: claims.ebay_listing_id || offer.ebay_listing_id || null,
+        ebay_offer_id: claims.external_offer_id || offer.id,
+        preview_token: body.preview_token,
+        idempotency_key: idempotencyKey,
+        changes: [{ field: 'status', before: offer.status, after: nextStatus }],
+        result: 'applied',
+        reversible: false,
+        notes: `Offer ${claims.action} applied (correlation_id=${correlationId})`
+      })
+    ]);
+
+    const resultPayload = {
+      applied: true,
+      action: claims.action,
+      offer_id: offer.id,
+      status: nextStatus,
+      effective_price: claims.effective_price,
+      message: claims.action === 'accept'
+        ? 'Offer accepted. Outpost will record the sale once the buyer pays.'
+        : claims.action === 'counter'
+          ? 'Counteroffer sent to eBay.'
+          : 'Offer declined on eBay.',
+      correlation_id: correlationId
+    };
+
+    await writeOfferIdempotency(env, auth.userId, idempotencyKey, resultPayload);
+
+    logOfferEvent('info', {
+      correlation_id: correlationId,
+      action: claims.action,
+      outcome: 'applied',
+      below_floor: claims.below_floor,
+      ebay_http_status: adapterRes?.http_status ?? 200,
+      duration_ms: Date.now() - startedMs
+    });
+
+    return ok(resultPayload);
   });
 }
 

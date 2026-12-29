@@ -1650,3 +1650,23 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3172.66 KiB / gzip: 682.64 KiB`).
   - `npx wrangler deploy`: PASS (`techtrek-outpost` Version ID **`d3efdffe-5a67-41cb-b613-a382d238160e`**, superseding `c40e0073-827a-49c2-8b26-c76823c38193`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `GET https://techtrekgt.com/outpost/api/v1/webhooks/status` -> `401`.
+
+## Phase 2.1A State: Offers Management Guardrails & Plain-English UI
+
+- **Option A zero D1 migration / zero new tabs / default kill switch**: `outpost-db` remains at `43` tables, `SalesLogView.jsx` `OPS_TABS` remains at `5` (net tab count change: `0`), `wrangler.jsonc` adds `EBAY_OFFERS_ACTIONS_ENABLED="false"` (`EBAY_RECONSENT_READY` remains `"true"`, Production Marketplace Insights remains structurally blocked with `0` outbound fetch calls).
+- **Route & audit operation counts updated**:
+  - `src/worker.js` & `functions/utils/v1RouteCatalog.js`: `154 -> 157` routes (`docs/v1-api-reference.md` regenerated via `npm run docs:api`). Added `POST /api/ebay/operations/offers/sync`, `POST /api/ebay/operations/offers/preview`, and `POST /api/ebay/operations/offers/apply` (all `auth: 'session'`).
+  - `functions/utils/syncModel.js`: added `OFFER_SYNCED`, `OFFER_ACCEPTED`, `OFFER_COUNTERED`, `OFFER_DECLINED`, and `OFFER_SENT_WATCHERS`.
+- **Capability gating & preview guardrails (`functions/utils/offerControl.js`, `functions/api/ebay/operations.js`, `functions/utils/ebayOperations.js`)**:
+  - Token-exact `hasSellOfferScope(scopes)` check (isolated from `hasSellNegotiationReadScope`); `watcher_offers` remains `false`.
+  - Preview financial ledger anchored to `computeFeeBreakdown` and canonical floor precedence; 5-min user-bound HMAC-SHA256 `preview_token`, 10-min KV `idempotency_key`, kill switch (`503`), closed-offer/Sold guard (`409`), `sync_audit` intent/outcome rows, zero premature `'Sold'` write on accept, and allowlisted structured JSON logs (`scope: 'ebay_offers'`).
+  - Live GraphQL/Negotiation probe and optional Migration `0032` deferred to Tranche 2.1B; `docs/_plans/phase21-offers-management.md` retained on disk.
+- **ADR**: Created `docs/adr/0003-offers-api-boundaries-and-floor-guardrails.md`.
+- **Local gates & deploy**:
+  - `npm run docs:api`: PASS (`Generated E:\TechTrekGT\outpost\docs\v1-api-reference.md (157 routes).`).
+  - `npm run lint`: PASS (`300 files syntax-checked, 308 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1,569 / 1,569` passing across `310` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 25775.6925`, including `10/10` in `tests/phase21-offers-management.test.js`).
+  - `npm run build`: PASS (`built in 4.66s` SSR, `built in 5.92s` client).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3204.80 KiB / gzip: 689.36 KiB`, `3` modules).
+  - `npx wrangler deploy`: PASS (`techtrek-outpost` Version ID **`307d7ded-c4f3-4013-ab1f-0e0e04e7c9df`**, superseding `d3efdffe-5a67-41cb-b613-a382d238160e`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `GET https://techtrekgt.com/outpost/api/v1/ebay/operations/offers` -> `401`.

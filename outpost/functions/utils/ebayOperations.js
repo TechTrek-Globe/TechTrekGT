@@ -14,6 +14,10 @@
 import { computeSaleMetrics, round2 } from './auction.js';
 import { computeFeeBreakdown } from '../../src/utils/feeEngine.js';
 import {
+  evaluateEbayConnectionCapabilities,
+  getStoredEbayScopes
+} from './ebayScopes.js';
+import {
   isOrderCancelled,
   isOrderCancelPending,
   isOrderFulfilled,
@@ -1191,10 +1195,22 @@ export async function pullEbayOperations(env, userId, options = {}) {
     .filter(([k, v]) => k !== 'post_order_returns' && v.error)
     .map(([k, v]) => `${k}: ${v.error}`);
 
+  let storedScopesForOffers = null;
+  try {
+    storedScopesForOffers = await getStoredEbayScopes(env, userId);
+  } catch (_) {
+    storedScopesForOffers = null;
+  }
+  const offerCapEval = evaluateEbayConnectionCapabilities(storedScopesForOffers);
   const nextCapabilities = {
     ...prevCaps,
-    buyer_best_offers: 'manual_or_seller_hub_only',
-    negotiation_api: 'deferred_phase_3b_requires_scope',
+    buyer_best_offers: offerCapEval.capability_flags.offers ? 'scope_granted_probe_pending' : 'permission_required',
+    negotiation_api: 'not_in_production_scope_contract',
+    capability_flags: {
+      ...(prevCaps?.capability_flags || {}),
+      offers: offerCapEval.capability_flags.offers,
+      watcher_offers: false
+    },
     post_order_returns: pillarStatus.post_order_returns.capability,
     post_order_status: pillarStatus.post_order_returns.status,
     post_order_error: pillarStatus.post_order_returns.error || null
@@ -1415,11 +1431,26 @@ export async function getOperationsSummary(db, userId, nowMs = Date.now()) {
   }
 
   const snap = fundsRes?.results?.[0] || null;
-  const capabilities = safeJsonParse(snap?.capabilities_json, {
-    buyer_best_offers: 'manual_or_seller_hub_only',
-    negotiation_api: 'deferred_phase_3b_requires_scope',
+  let summaryStoredScopes = null;
+  try {
+    summaryStoredScopes = await getStoredEbayScopes({ DB: db }, userId);
+  } catch (_) {
+    summaryStoredScopes = null;
+  }
+  const summaryOfferCap = evaluateEbayConnectionCapabilities(summaryStoredScopes);
+  const baseCapabilities = safeJsonParse(snap?.capabilities_json, {
     post_order_returns: 'not_probed'
   });
+  const capabilities = {
+    ...baseCapabilities,
+    buyer_best_offers: summaryOfferCap.capability_flags.offers ? 'scope_granted_probe_pending' : 'permission_required',
+    negotiation_api: 'not_in_production_scope_contract',
+    capability_flags: {
+      ...(baseCapabilities?.capability_flags || {}),
+      offers: summaryOfferCap.capability_flags.offers,
+      watcher_offers: false
+    }
+  };
 
   return {
     counts: {

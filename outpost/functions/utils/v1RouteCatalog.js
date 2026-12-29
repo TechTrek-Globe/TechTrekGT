@@ -181,6 +181,9 @@ export const V1_ROUTE_CATALOG = Object.freeze({
   'GET /api/ebay/operations/offers': { group: 'eBay Operations', summary: 'List tracked buyer Best Offers with floor check', payload: '?status', audit: 'Read-only' },
   'POST /api/ebay/operations/offers': { group: 'eBay Operations', summary: 'Log buyer Best Offer locally', payload: '{ item_id, offer_price, buyer_handle?, ... }', audit: 'sync_audit (offer_logged)' },
   'PUT /api/ebay/operations/offers/:id': { group: 'eBay Operations', summary: 'Update local buyer Best Offer status or price', payload: '{ status?, offer_price?, notes? }', audit: 'sync_audit (offer_updated)' },
+  'POST /api/ebay/operations/offers/sync': { group: 'eBay Operations', summary: 'On-demand read-only eBay offers check (gated on sell.offer)', payload: 'None', audit: 'Read-only' },
+  'POST /api/ebay/operations/offers/preview': { group: 'eBay Operations', summary: 'Preview offer response fee/profit ledger and issue 5-min preview_token', payload: '{ offer_id, action, counter_price?, quantity?, message? }', audit: 'Read-only' },
+  'POST /api/ebay/operations/offers/apply': { group: 'eBay Operations', summary: 'Apply confirmed offer response with preview_token and idempotency_key', payload: '{ preview_token, confirmed: true, idempotency_key, message? }', audit: 'sync_audit (offer_accepted/countered/declined)' },
 
   // Versioning & Webhooks Status
   'GET /api/version': { group: 'Platform', summary: 'Public API version discovery (X-Outpost-Api-Version: 1)', payload: 'None', audit: 'Read-only' },

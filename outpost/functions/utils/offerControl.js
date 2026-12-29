@@ -8,14 +8,17 @@
 
 import { computeFeeBreakdown } from '../../src/utils/feeEngine.js';
 import { round2 } from './auction.js';
-import { hasSellOfferScope } from './ebayScopes.js';
+import { hasSellOfferScope, hasSellInventoryWriteScope } from './ebayScopes.js';
 
 export const OFFER_IDEMPOTENCY_KV_PREFIX = 'outpost_offer_idem:v1:';
+export const OFFER_ELIGIBLE_WATCHERS_KV_PREFIX = 'outpost_offer_eligible_watchers:v1:';
 export const OFFER_PREVIEW_TOKEN_TTL_MS = 5 * 60 * 1000;
 export const OFFER_IDEMPOTENCY_TTL_SEC = 600;
+export const OFFER_ELIGIBLE_WATCHERS_TTL_SEC = 1800;
 export const OFFER_PERMISSION_REQUIRED_MSG = 'Available after updating eBay permissions';
 export const OFFER_ACTIONS_DISABLED_MSG = 'Responding to offers from Outpost is temporarily turned off. Nothing was sent to eBay.';
 export const OFFER_WATCHER_UNAVAILABLE_MSG = 'Sending offers to watchers is not available yet.';
+export const OFFER_NEGOTIATION_UNAVAILABLE_MSG = 'Checking eligible listings for watcher offers is not available right now.';
 export const OFFER_MESSAGE_MAX_CHARS = 250;
 
 export const ALLOWED_OFFER_ACTIONS = new Set([
@@ -41,24 +44,274 @@ const SAFE_LOG_KEYS = new Set([
   'below_floor',
   'ebay_http_status',
   'duration_ms',
-  'offer_count'
+  'offer_count',
+  'adapter',
+  'eligible_count',
+  'graphql_gated'
 ]);
 
 export function isOfferActionsEnabled(env) {
   return String(env?.EBAY_OFFERS_ACTIONS_ENABLED || '').trim().toLowerCase() !== 'false';
 }
 
+export function isOffersLiveGraphqlEnabled(env) {
+  return String(env?.EBAY_OFFERS_LIVE_GRAPHQL_ENABLED || '').trim().toLowerCase() === 'true';
+}
+
+export function isWatcherOfferSendEnabled(env) {
+  return String(env?.EBAY_WATCHER_OFFER_SEND_ENABLED || '').trim().toLowerCase() === 'true';
+}
+
 /**
- * Token-exact offer capability check.
+ * Token-exact offer capability check (Phase 2.1A contract shape preserved).
  * Keeps sell.offer strictly separate from legacy sell.negotiation; watcher_offers
- * stays false until a Production read-only probe verifies keyset access.
+ * reflects explicit send flag (default false).
  */
 export function evaluateOfferCapabilities(scopes, env) {
   return {
     offers: hasSellOfferScope(scopes),
-    watcher_offers: false,
+    watcher_offers: isWatcherOfferSendEnabled(env),
     actions_enabled: isOfferActionsEnabled(env)
   };
+}
+
+/**
+ * Extended Tranche 2.1B adapter capability evaluator.
+ * Production /sell/negotiation/v1/find_eligible_items works under the 18-scope
+ * token with zero sell.negotiation scope required; writes remain gated separately.
+ */
+export function evaluateOfferAdapterCapabilities(scopes, env) {
+  const base = evaluateOfferCapabilities(scopes, env);
+  return {
+    ...base,
+    watcher_offers_read: Boolean(hasSellInventoryWriteScope(scopes) || hasSellOfferScope(scopes)),
+    graphql_enabled: isOffersLiveGraphqlEnabled(env)
+  };
+}
+
+function resolveSameOriginNextUrl(nextRaw, baseOrigin, apiBase) {
+  if (!nextRaw || typeof nextRaw !== 'string') return null;
+  try {
+    const resolved = new URL(nextRaw, apiBase);
+    if (resolved.origin !== baseOrigin) return null;
+    return resolved.toString();
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Normalizes a single item returned by GET /sell/negotiation/v1/find_eligible_items.
+ * Strictly strips any buyer PII and builds a safe Seller Hub link.
+ */
+export function normalizeEligibleWatcherItem(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const listingId = String(raw.listingId || raw.ebay_listing_id || '').trim();
+  if (!listingId) return null;
+  const priceVal = raw.listingPrice?.value ?? raw.price?.value ?? raw.listing_price ?? null;
+  const parsedPrice = priceVal !== null && priceVal !== undefined && priceVal !== ''
+    ? round2(Number(priceVal))
+    : null;
+  const discountPctRaw = raw.discountPercentage ?? raw.minimumDiscountPercentage ?? null;
+  const parsedDiscount = discountPctRaw !== null && discountPctRaw !== undefined && discountPctRaw !== ''
+    ? Number(discountPctRaw)
+    : null;
+  const title = raw.title ? String(raw.title).replace(/\u2014/g, '-').trim().slice(0, 120) : null;
+  const interestedCountRaw = raw.interestedBuyerCount ?? raw.watchCount ?? null;
+  const interestedCount = interestedCountRaw !== null && Number.isFinite(Number(interestedCountRaw))
+    ? Math.max(0, parseInt(String(interestedCountRaw), 10))
+    : null;
+
+  return {
+    ebay_listing_id: listingId,
+    title,
+    list_price: Number.isFinite(parsedPrice) ? parsedPrice : null,
+    min_discount_pct: Number.isFinite(parsedDiscount) ? parsedDiscount : null,
+    interested_count: interestedCount,
+    seller_hub_url: `https://www.ebay.com/sh/lst/active?keyword=${encodeURIComponent(listingId)}`
+  };
+}
+
+/**
+ * Read-only fetch against GET /sell/negotiation/v1/find_eligible_items.
+ * Follows same-origin `next` pagination links with a cycle guard and AbortSignal.timeout.
+ * Requires zero sell.negotiation scope under the verified Production 18-scope token.
+ * Zero retries on 401/403/429/timeout.
+ */
+export async function fetchNegotiationEligibleItems({
+  apiBase = 'https://api.ebay.com',
+  accessToken,
+  fetchFn = fetch,
+  limit = 25,
+  maxPages = 8,
+  timeoutMs = 15000
+} = {}) {
+  const cleanBase = String(apiBase || 'https://api.ebay.com').replace(/\/+$/, '');
+  if (!accessToken || typeof accessToken !== 'string') {
+    return {
+      ok: false,
+      http_status: null,
+      outcome: 'ungranted',
+      items: [],
+      pages_fetched: 0,
+      truncated: false,
+      message: OFFER_NEGOTIATION_UNAVAILABLE_MSG
+    };
+  }
+
+  let baseOrigin;
+  try {
+    baseOrigin = new URL(cleanBase).origin;
+  } catch (_) {
+    return {
+      ok: false,
+      http_status: null,
+      outcome: 'error',
+      items: [],
+      pages_fetched: 0,
+      truncated: false,
+      message: OFFER_NEGOTIATION_UNAVAILABLE_MSG
+    };
+  }
+
+  const safeLimit = Math.max(1, Math.min(200, parseInt(String(limit || 25), 10) || 25));
+  const safeMaxPages = Math.max(1, Math.min(20, parseInt(String(maxPages || 8), 10) || 8));
+  const seenUrls = new Set();
+  const seenListings = new Set();
+  const items = [];
+  let nextUrl = `${cleanBase}/sell/negotiation/v1/find_eligible_items?limit=${safeLimit}`;
+  let pagesFetched = 0;
+  let lastStatus = null;
+
+  while (nextUrl && pagesFetched < safeMaxPages) {
+    if (seenUrls.has(nextUrl)) {
+      break;
+    }
+    seenUrls.add(nextUrl);
+    pagesFetched++;
+
+    let res;
+    try {
+      res = await fetchFn(nextUrl, {
+        method: 'GET',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US',
+          Accept: 'application/json'
+        },
+        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(timeoutMs)
+          : undefined
+      });
+    } catch (e) {
+      const isTimeout = Boolean(e?.isTimeout || e?.name === 'TimeoutError' || e?.name === 'AbortError');
+      return {
+        ok: false,
+        http_status: isTimeout ? 504 : null,
+        outcome: isTimeout ? 'timeout' : 'error',
+        items,
+        pages_fetched: pagesFetched,
+        truncated: false,
+        message: isTimeout
+          ? 'eBay took too long to respond while checking eligible listings.'
+          : OFFER_NEGOTIATION_UNAVAILABLE_MSG
+      };
+    }
+
+    lastStatus = Number(res?.status || 0);
+    if (lastStatus === 401 || lastStatus === 403) {
+      return {
+        ok: false,
+        http_status: lastStatus,
+        outcome: 'ungranted',
+        items: [],
+        pages_fetched: pagesFetched,
+        truncated: false,
+        message: OFFER_WATCHER_UNAVAILABLE_MSG
+      };
+    }
+    if (!res?.ok) {
+      return {
+        ok: false,
+        http_status: lastStatus || 502,
+        outcome: lastStatus === 429 ? 'rate_limited' : 'error',
+        items: [],
+        pages_fetched: pagesFetched,
+        truncated: false,
+        message: OFFER_NEGOTIATION_UNAVAILABLE_MSG
+      };
+    }
+
+    let data;
+    try {
+      data = await res.json();
+    } catch (_) {
+      return {
+        ok: false,
+        http_status: lastStatus || 502,
+        outcome: 'error',
+        items,
+        pages_fetched: pagesFetched,
+        truncated: false,
+        message: OFFER_NEGOTIATION_UNAVAILABLE_MSG
+      };
+    }
+
+    const pageItems = Array.isArray(data?.eligibleItems) ? data.eligibleItems : [];
+    for (const raw of pageItems) {
+      const normalized = normalizeEligibleWatcherItem(raw);
+      if (!normalized || seenListings.has(normalized.ebay_listing_id)) continue;
+      seenListings.add(normalized.ebay_listing_id);
+      items.push(normalized);
+    }
+
+    const safeNext = resolveSameOriginNextUrl(data?.next, baseOrigin, cleanBase);
+    if (!safeNext || seenUrls.has(safeNext)) {
+      nextUrl = null;
+    } else {
+      nextUrl = safeNext;
+    }
+  }
+
+  const truncated = Boolean(nextUrl && pagesFetched >= safeMaxPages);
+  return {
+    ok: true,
+    http_status: lastStatus || 200,
+    outcome: 'ok',
+    items,
+    pages_fetched: pagesFetched,
+    truncated,
+    message: null
+  };
+}
+
+export async function readEligibleWatcherItemsSnapshot(env, userId) {
+  if (!env?.RATE_LIMIT_KV || !userId) return [];
+  try {
+    const cached = await env.RATE_LIMIT_KV.get(
+      `${OFFER_ELIGIBLE_WATCHERS_KV_PREFIX}${String(userId).trim()}`,
+      { type: 'json' }
+    );
+    return Array.isArray(cached?.items) ? cached.items : [];
+  } catch (_) {
+    return [];
+  }
+}
+
+export async function writeEligibleWatcherItemsSnapshot(env, userId, items) {
+  if (!env?.RATE_LIMIT_KV || !userId) return;
+  try {
+    await env.RATE_LIMIT_KV.put(
+      `${OFFER_ELIGIBLE_WATCHERS_KV_PREFIX}${String(userId).trim()}`,
+      JSON.stringify({
+        items: Array.isArray(items) ? items : [],
+        synced_at: new Date().toISOString()
+      }),
+      { expirationTtl: OFFER_ELIGIBLE_WATCHERS_TTL_SEC }
+    );
+  } catch (_) {
+    // Fail-open on snapshot cache writes
+  }
 }
 
 /**

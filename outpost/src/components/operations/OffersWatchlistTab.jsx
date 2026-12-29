@@ -381,13 +381,15 @@ function OfferPreviewModal({ offer, initialAction, onClose, onApplied }) {
 
 export function OffersWatchlistTab({ items = [], refreshTick = 0 }) {
   const [offers, setOffers] = useState([]);
-  const [capabilities, setCapabilities] = useState({ offers: false, watcher_offers: false, actions_enabled: false });
+  const [eligibleWatcherItems, setEligibleWatcherItems] = useState([]);
+  const [capabilities, setCapabilities] = useState({ offers: false, watcher_offers: false, watcher_offers_read: false, actions_enabled: false });
   const [loading, setLoading] = useState(true);
   const [checkingEbay, setCheckingEbay] = useState(false);
   const [error, setError] = useState('');
   const [banner, setBanner] = useState('');
   const [saving, setSaving] = useState(false);
   const [showLogForm, setShowLogForm] = useState(false);
+  const [showEligibleWatchers, setShowEligibleWatchers] = useState(false);
   const [showAllHistory, setShowAllHistory] = useState(false);
   const [previewTarget, setPreviewTarget] = useState(null);
 
@@ -438,6 +440,9 @@ export function OffersWatchlistTab({ items = [], refreshTick = 0 }) {
       const res = await getOperationsOffers();
       if (reqId === reqIdRef.current) {
         setOffers(res.offers || []);
+        if (Array.isArray(res.eligible_watcher_items)) {
+          setEligibleWatcherItems(res.eligible_watcher_items);
+        }
         if (res.capabilities) {
           setCapabilities(res.capabilities);
         }
@@ -460,6 +465,7 @@ export function OffersWatchlistTab({ items = [], refreshTick = 0 }) {
     try {
       const res = await syncOperationsOffers();
       if (Array.isArray(res.offers)) setOffers(res.offers);
+      if (Array.isArray(res.eligible_watcher_items)) setEligibleWatcherItems(res.eligible_watcher_items);
       if (res.capabilities) setCapabilities(res.capabilities);
       if (res.message) setBanner(res.message);
     } catch (e) {
@@ -510,14 +516,21 @@ export function OffersWatchlistTab({ items = [], refreshTick = 0 }) {
     }
   };
 
-  const incomingOffers = useMemo(() => offers.filter(o => o.status === 'open'), [offers]);
-  const pendingCounters = useMemo(() => offers.filter(o => o.status === 'countered'), [offers]);
+  const incomingOffers = useMemo(
+    () => offers.filter(o => o.status === 'open' && o.direction !== 'outbound'),
+    [offers]
+  );
+  const pendingCounters = useMemo(
+    () => offers.filter(o => o.status === 'countered' || (o.status === 'open' && o.direction === 'outbound')),
+    [offers]
+  );
   const historyOffers = useMemo(
     () => offers.filter(o => o.status !== 'open' && o.status !== 'countered'),
     [offers]
   );
   const visibleHistory = showAllHistory ? historyOffers : historyOffers.slice(0, 5);
   const canSendLive = Boolean(capabilities.offers && capabilities.actions_enabled);
+  const canCheckEbay = Boolean(capabilities.offers || capabilities.watcher_offers_read);
 
   const renderOfferRow = (o, { showResponseButtons = false } = {}) => (
     <div key={o.id} className="rounded-xl p-3.5 bg-slate-900/70 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -608,8 +621,8 @@ export function OffersWatchlistTab({ items = [], refreshTick = 0 }) {
           <button
             type="button"
             onClick={handleCheckEbayOffers}
-            disabled={checkingEbay || !capabilities.offers}
-            title={!capabilities.offers ? 'Available after updating eBay permissions.' : 'Check eBay for updated buyer offers'}
+            disabled={checkingEbay || !canCheckEbay}
+            title={!canCheckEbay ? 'Available after updating eBay permissions.' : 'Check eBay for updated buyer offers'}
             className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 whitespace-nowrap disabled:opacity-50 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${checkingEbay ? 'animate-spin' : ''}`} />
@@ -723,6 +736,66 @@ export function OffersWatchlistTab({ items = [], refreshTick = 0 }) {
             ) : (
               <div className="space-y-2">
                 {visibleHistory.map(o => renderOfferRow(o))}
+              </div>
+            )}
+          </section>
+
+          {/* Collapsible Eligible Watcher Offers Sub-Section (inside Offers tab) */}
+          <section className="rounded-2xl bg-slate-900/70 border border-slate-800 overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setShowEligibleWatchers(v => !v)}
+              className="w-full px-4 py-3 flex items-center justify-between text-left text-xs font-black uppercase tracking-wider text-slate-200 cursor-pointer hover:bg-slate-800/40"
+            >
+              <span>Eligible for watcher offer ({eligibleWatcherItems.length})</span>
+              {showEligibleWatchers ? <ChevronUp className="w-4 h-4 text-slate-400" /> : <ChevronDown className="w-4 h-4 text-slate-400" />}
+            </button>
+
+            {showEligibleWatchers && (
+              <div className="px-4 pb-4 pt-3 border-t border-slate-800 space-y-2 text-xs">
+                <div className="text-[11px] text-slate-300">
+                  Sending offers to watchers is not available yet. You can review eligible listings below and send offers in eBay Seller Hub.
+                </div>
+                {eligibleWatcherItems.length === 0 ? (
+                  <div className="p-3 rounded-xl border border-slate-800 bg-slate-950/50 text-slate-400">
+                    No eligible listings cached yet. Use Check eBay offers to refresh.
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {eligibleWatcherItems.map(item => (
+                      <div
+                        key={item.ebay_listing_id}
+                        className="rounded-xl p-3 bg-slate-950/60 border border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-2"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="font-semibold text-slate-100 break-words">
+                            {item.title || `Listing ${item.ebay_listing_id}`}
+                          </div>
+                          <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[11px] text-slate-300">
+                            {item.list_price != null && (
+                              <span>List: <strong className="font-mono text-slate-100">{fmtCurrency(item.list_price)}</strong></span>
+                            )}
+                            {item.interested_count != null && (
+                              <span>Watchers: <strong className="font-mono text-amber-200">{item.interested_count}</strong></span>
+                            )}
+                            {item.min_discount_pct != null && (
+                              <span>Min discount: <strong className="font-mono text-cyan-300">{item.min_discount_pct}%</strong></span>
+                            )}
+                          </div>
+                        </div>
+                        <a
+                          href={item.seller_hub_url || 'https://www.ebay.com/sh/lst/active?status=ACTIVE'}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-700 whitespace-nowrap flex-shrink-0"
+                        >
+                          <span>Open Seller Hub</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </section>

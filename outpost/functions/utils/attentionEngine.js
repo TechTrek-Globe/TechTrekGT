@@ -1918,6 +1918,7 @@ export function evaluateAttentionRules({
     evaluatedRules.add(ATTENTION_RULES.OFFER_EXPIRING_SOON);
     for (const ofr of opsOffers) {
       if (String(ofr.status || '').toLowerCase() !== 'open') continue;
+      if (String(ofr.direction || 'incoming').toLowerCase() === 'outbound') continue;
       if (!ofr.expires_at) continue;
       const expDate = parseUtcDate(ofr.expires_at);
       if (!expDate) continue;

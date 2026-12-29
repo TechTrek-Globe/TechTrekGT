@@ -113,7 +113,12 @@ import {
   OFFER_ACTIONS_DISABLED_MSG,
   OFFER_WATCHER_UNAVAILABLE_MSG,
   isOfferActionsEnabled,
+  isWatcherOfferSendEnabled,
   evaluateOfferCapabilities,
+  evaluateOfferAdapterCapabilities,
+  fetchNegotiationEligibleItems,
+  readEligibleWatcherItemsSnapshot,
+  writeEligibleWatcherItemsSnapshot,
   sanitizeOfferMessage,
   hashOfferMessage,
   buildOfferPreviewFinancials,
@@ -124,6 +129,11 @@ import {
   writeOfferIdempotency,
   logOfferEvent
 } from '../../utils/offerControl.js';
+import {
+  canExecuteOfferGraphql,
+  executeOfferGraphqlReadAdapter,
+  executeOfferGraphqlWriteAdapter
+} from '../../utils/offerGraphqlAdapter.js';
 import {
   pullEbayOperations,
   backfillHistoricalOrders,
@@ -391,9 +401,11 @@ export async function onRequestOffersList({ request, env }) {
       status: url.searchParams.get('status') || 'all'
     });
     const scopes = await getStoredEbayScopes(env, auth.userId);
-    const capabilities = evaluateOfferCapabilities(scopes, env);
+    const capabilities = evaluateOfferAdapterCapabilities(scopes, env);
+    const eligibleWatcherItems = await readEligibleWatcherItemsSnapshot(env, auth.userId);
     return ok({
       ...data,
+      eligible_watcher_items: eligibleWatcherItems,
       capabilities,
       degraded: !capabilities.offers,
       degraded_message: capabilities.offers ? null : OFFER_PERMISSION_REQUIRED_MSG
@@ -413,7 +425,7 @@ export async function onRequestOffersSync(context) {
     const auth = await requireAuth(request, env);
     if (!env.DB) return err('Database not available', 500);
     const scopes = await getStoredEbayScopes(env, auth.userId);
-    const capabilities = evaluateOfferCapabilities(scopes, env);
+    const capabilities = evaluateOfferAdapterCapabilities(scopes, env);
     const localData = await listOffers(env.DB, auth.userId, { status: 'all' });
 
     if (!capabilities.offers) {
@@ -421,6 +433,9 @@ export async function onRequestOffersSync(context) {
         correlation_id: correlationId,
         action: 'sync',
         outcome: 'ungranted',
+        adapter: 'local',
+        graphql_gated: !capabilities.graphql_enabled,
+        eligible_count: 0,
         duration_ms: Date.now() - startedMs,
         offer_count: localData.total
       });
@@ -432,6 +447,9 @@ export async function onRequestOffersSync(context) {
         capabilities,
         offers: localData.offers,
         total: localData.total,
+        eligible_watcher_items: [],
+        negotiation_sync_status: 'ungranted',
+        graphql_sync_status: 'gated_pending_schema',
         correlation_id: correlationId
       });
     }
@@ -440,10 +458,16 @@ export async function onRequestOffersSync(context) {
       try {
         const adapterRes = await context.syncAdapter({ env, userId: auth.userId, correlationId });
         const refreshed = await listOffers(env.DB, auth.userId, { status: 'all' });
+        const eligibleWatcherItems = Array.isArray(adapterRes?.eligible_watcher_items)
+          ? adapterRes.eligible_watcher_items
+          : await readEligibleWatcherItemsSnapshot(env, auth.userId);
         logOfferEvent('info', {
           correlation_id: correlationId,
           action: 'sync',
           outcome: 'ok',
+          adapter: 'local',
+          graphql_gated: !canExecuteOfferGraphql(env, scopes),
+          eligible_count: eligibleWatcherItems.length,
           ebay_http_status: adapterRes?.http_status ?? 200,
           duration_ms: Date.now() - startedMs,
           offer_count: refreshed.total
@@ -456,6 +480,9 @@ export async function onRequestOffersSync(context) {
           capabilities,
           offers: refreshed.offers,
           total: refreshed.total,
+          eligible_watcher_items: eligibleWatcherItems,
+          negotiation_sync_status: adapterRes?.negotiation_sync_status || 'ok',
+          graphql_sync_status: canExecuteOfferGraphql(env, scopes) ? 'ok' : 'gated_pending_schema',
           correlation_id: correlationId
         });
       } catch (e) {
@@ -464,6 +491,8 @@ export async function onRequestOffersSync(context) {
           correlation_id: correlationId,
           action: 'sync',
           outcome: isTimeout ? 'timeout' : 'error',
+          adapter: 'local',
+          graphql_gated: !canExecuteOfferGraphql(env, scopes),
           duration_ms: Date.now() - startedMs,
           offer_count: localData.total
         });
@@ -476,22 +505,75 @@ export async function onRequestOffersSync(context) {
       }
     }
 
-    logOfferEvent('info', {
+    // Read-only GraphQL adapter stays strictly fail-closed until official field
+    // signatures are verified and EBAY_OFFERS_LIVE_GRAPHQL_ENABLED === 'true'.
+    const gqlRes = await executeOfferGraphqlReadAdapter({ env, scopes });
+    const graphqlGated = Boolean(gqlRes?.gated);
+
+    // Read-only /sell/negotiation/v1/find_eligible_items works under the 18-scope
+    // Production token with zero sell.negotiation scope required.
+    let eligibleWatcherItems = await readEligibleWatcherItemsSnapshot(env, auth.userId);
+    let negotiationSyncStatus = 'skipped';
+    let negotiationHttpStatus = null;
+    let accessToken = context?.accessToken || null;
+    if (!accessToken && capabilities.watcher_offers_read) {
+      try {
+        accessToken = await getEbayUserToken(env, auth.userId);
+      } catch (_) {
+        accessToken = null;
+      }
+    }
+
+    if (capabilities.watcher_offers_read && accessToken) {
+      const apiBase = typeof getEbayApiBase === 'function' ? getEbayApiBase(env) : 'https://api.ebay.com';
+      const negRes = await fetchNegotiationEligibleItems({
+        apiBase,
+        accessToken,
+        fetchFn: context?.fetchFn || fetch,
+        timeoutMs: 15000
+      });
+      negotiationHttpStatus = negRes.http_status;
+      if (negRes.ok) {
+        eligibleWatcherItems = negRes.items;
+        negotiationSyncStatus = 'ok';
+        await writeEligibleWatcherItemsSnapshot(env, auth.userId, eligibleWatcherItems);
+      } else {
+        negotiationSyncStatus = negRes.outcome || 'error';
+      }
+    } else if (capabilities.watcher_offers_read) {
+      negotiationSyncStatus = 'no_token';
+    }
+
+    logOfferEvent(negotiationSyncStatus === 'error' || negotiationSyncStatus === 'timeout' ? 'warn' : 'info', {
       correlation_id: correlationId,
       action: 'sync',
-      outcome: 'ok',
+      outcome: negotiationSyncStatus === 'ok' ? 'ok' : (negotiationSyncStatus === 'ungranted' ? 'ungranted' : 'ok'),
+      adapter: negotiationSyncStatus === 'ok' ? 'negotiation_rest' : 'local',
+      graphql_gated: graphqlGated,
+      eligible_count: eligibleWatcherItems.length,
+      ...(negotiationHttpStatus != null ? { ebay_http_status: negotiationHttpStatus } : {}),
       duration_ms: Date.now() - startedMs,
       offer_count: localData.total
     });
+
+    const syncMessage = negotiationSyncStatus === 'ok'
+      ? (eligibleWatcherItems.length > 0
+          ? `Checked eBay. Found ${eligibleWatcherItems.length} listing${eligibleWatcherItems.length === 1 ? '' : 's'} eligible for watcher offers. Live buyer offer sync is paused while the store connection is finalized.`
+          : 'Checked eBay. No listings are currently eligible for watcher offers. Live buyer offer sync is paused while the store connection is finalized.')
+      : 'Live buyer offer sync is paused while the store connection is finalized. Showing your saved offers.';
+
     return ok({
-      synced: false,
+      synced: negotiationSyncStatus === 'ok',
       available: true,
-      probe_pending: true,
-      reason: 'live_probe_pending',
-      message: 'Live eBay offer sync will turn on once the store offer connection check is completed. Showing your saved offers.',
+      probe_pending: graphqlGated,
+      reason: graphqlGated ? 'graphql_schema_gated' : null,
+      message: syncMessage,
       capabilities,
       offers: localData.offers,
       total: localData.total,
+      eligible_watcher_items: eligibleWatcherItems,
+      negotiation_sync_status: negotiationSyncStatus,
+      graphql_sync_status: gqlRes.graphql_sync_status || 'gated_pending_schema',
       correlation_id: correlationId
     });
   });
@@ -528,11 +610,12 @@ export async function onRequestOffersPreview(context) {
       return err('Action must be accept, counter, decline, or send_watcher_offer.', 400);
     }
 
-    if (action === 'send_watcher_offer') {
+    if (action === 'send_watcher_offer' && !isWatcherOfferSendEnabled(env)) {
       logOfferEvent('info', {
         correlation_id: correlationId,
         action,
         outcome: 'disabled',
+        adapter: 'negotiation_rest',
         duration_ms: Date.now() - startedMs
       });
       return err(OFFER_WATCHER_UNAVAILABLE_MSG, 400, { code: 'WATCHER_OFFERS_UNAVAILABLE' });
@@ -696,7 +779,7 @@ export async function onRequestOffersApply(context) {
     }
 
     const { claims } = tokenCheck;
-    if (claims.action === 'send_watcher_offer') {
+    if (claims.action === 'send_watcher_offer' && !isWatcherOfferSendEnabled(env)) {
       return err(OFFER_WATCHER_UNAVAILABLE_MSG, 400, { code: 'WATCHER_OFFERS_UNAVAILABLE' });
     }
 
@@ -795,6 +878,7 @@ export async function onRequestOffersApply(context) {
     });
 
     if (typeof context?.applyAdapter !== 'function') {
+      const gqlWriteRes = await executeOfferGraphqlWriteAdapter({ env, scopes });
       await writeSyncAuditSafe(env, {
         operation_id: opId,
         phase: 'outcome',
@@ -813,12 +897,16 @@ export async function onRequestOffersApply(context) {
         changes: [],
         result: 'failed',
         reversible: false,
-        notes: 'Live eBay offer adapter not enabled yet.'
+        notes: gqlWriteRes.gated
+          ? 'Live eBay offer adapter is schema-gated and disabled.'
+          : 'Live eBay offer adapter not enabled yet.'
       });
       logOfferEvent('warn', {
         correlation_id: correlationId,
         action: claims.action,
         outcome: 'disabled',
+        adapter: 'graphql_offer',
+        graphql_gated: Boolean(gqlWriteRes.gated),
         below_floor: claims.below_floor,
         duration_ms: Date.now() - startedMs
       });

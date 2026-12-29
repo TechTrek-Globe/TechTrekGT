@@ -27,6 +27,10 @@ import {
   SHIPPING_PERMISSION_REQUIRED_MSG
 } from './shippingControl.js';
 import {
+  evaluateOfferAdapterCapabilities,
+  isOffersLiveGraphqlEnabled
+} from './offerControl.js';
+import {
   isOrderCancelled,
   isOrderCancelPending,
   isOrderFulfilled,
@@ -1217,14 +1221,19 @@ export async function pullEbayOperations(env, userId, options = {}) {
     storedScopesForOffers = null;
   }
   const offerCapEval = evaluateEbayConnectionCapabilities(storedScopesForOffers);
+  const offerAdapterCaps = evaluateOfferAdapterCapabilities(storedScopesForOffers, env);
   const nextCapabilities = {
     ...prevCaps,
-    buyer_best_offers: offerCapEval.capability_flags.offers ? 'scope_granted_probe_pending' : 'permission_required',
-    negotiation_api: 'not_in_production_scope_contract',
+    buyer_best_offers: isOffersLiveGraphqlEnabled(env)
+      ? 'live_graphql_enabled'
+      : (offerCapEval.capability_flags.offers ? 'scope_granted_schema_gated' : 'permission_required'),
+    negotiation_api: 'read_verified_write_gated',
     capability_flags: {
       ...(prevCaps?.capability_flags || {}),
       offers: offerCapEval.capability_flags.offers,
-      watcher_offers: false
+      watcher_offers: offerAdapterCaps.watcher_offers,
+      watcher_offers_read: offerAdapterCaps.watcher_offers_read,
+      graphql_enabled: offerAdapterCaps.graphql_enabled
     },
     post_order_returns: pillarStatus.post_order_returns.capability,
     post_order_status: pillarStatus.post_order_returns.status,
@@ -1357,7 +1366,7 @@ export async function getOperationsSummary(db, userId, nowMs = Date.now(), env =
       LEFT JOIN ebay_fee_reconciliations fr ON fr.sale_id = s.id AND fr.user_id = s.user_id
       WHERE s.user_id = ? AND LOWER(s.platform) LIKE '%ebay%'
     `).bind(userId),
-    db.prepare("SELECT status, expires_at FROM ebay_offers WHERE user_id = ?").bind(userId)
+    db.prepare("SELECT status, direction, expires_at FROM ebay_offers WHERE user_id = ?").bind(userId)
   ]);
 
   const trackedOrders = new Set((fulfillRes?.results || []).map(r => r.ebay_order_id));
@@ -1424,6 +1433,7 @@ export async function getOperationsSummary(db, userId, nowMs = Date.now(), env =
   let expiringOffers = 0;
   for (const ofr of (offersRes?.results || [])) {
     if (ofr.status !== 'open') continue;
+    if (String(ofr.direction || 'incoming').toLowerCase() === 'outbound') continue;
     openOffers++;
     if (ofr.expires_at) {
       const expMs = parseUtcDate(ofr.expires_at)?.getTime();
@@ -1439,6 +1449,7 @@ export async function getOperationsSummary(db, userId, nowMs = Date.now(), env =
     summaryStoredScopes = null;
   }
   const summaryOfferCap = evaluateEbayConnectionCapabilities(summaryStoredScopes);
+  const summaryOfferAdapterCaps = evaluateOfferAdapterCapabilities(summaryStoredScopes, env || { DB: db });
   const summaryBuyerReqCap = evaluateBuyerRequestCapabilities(summaryStoredScopes, env || { DB: db });
   const summaryShippingCap = evaluateShippingCapabilities(summaryStoredScopes, env || { DB: db });
   const summaryShippingMessages = buildShippingDegradedMessages(summaryShippingCap);
@@ -1447,15 +1458,19 @@ export async function getOperationsSummary(db, userId, nowMs = Date.now(), env =
   });
   const capabilities = {
     ...baseCapabilities,
-    buyer_best_offers: summaryOfferCap.capability_flags.offers ? 'scope_granted_probe_pending' : 'permission_required',
-    negotiation_api: 'not_in_production_scope_contract',
+    buyer_best_offers: isOffersLiveGraphqlEnabled(env || {})
+      ? 'live_graphql_enabled'
+      : (summaryOfferCap.capability_flags.offers ? 'scope_granted_schema_gated' : 'permission_required'),
+    negotiation_api: 'read_verified_write_gated',
     buyer_requests: summaryBuyerReqCap,
     shipping: summaryShippingCap,
     shipping_messages: summaryShippingMessages,
     capability_flags: {
       ...(baseCapabilities?.capability_flags || {}),
       offers: summaryOfferCap.capability_flags.offers,
-      watcher_offers: false
+      watcher_offers: summaryOfferAdapterCaps.watcher_offers,
+      watcher_offers_read: summaryOfferAdapterCaps.watcher_offers_read,
+      graphql_enabled: summaryOfferAdapterCaps.graphql_enabled
     }
   };
 
@@ -2468,15 +2483,22 @@ export async function listOffers(db, userId, filters = {}) {
       return {
         id: o.id,
         source: o.source,
+        direction: o.direction || (o.source === 'negotiation_api' ? 'outbound' : 'incoming'),
         external_offer_id: o.external_offer_id,
+        thread_id: o.thread_id || null,
         item_id: o.item_id,
         ebay_listing_id: lid,
         sku: o.sku || o.item_sku || null,
         title_snapshot: o.title_snapshot || o.item_name || null,
         buyer_handle: o.buyer_handle,
         offer_price: Number(o.offer_price || 0),
+        counter_price: o.counter_price != null ? Number(o.counter_price) : null,
         list_price_snapshot: o.list_price_snapshot ?? o.current_list_price ?? null,
         floor_price_snapshot: o.floor_price_snapshot ?? check.break_even_floor ?? null,
+        shipping_est_snapshot: o.shipping_est_snapshot != null ? Number(o.shipping_est_snapshot) : null,
+        fees_snapshot: o.fees_snapshot != null ? Number(o.fees_snapshot) : null,
+        ad_fee_snapshot: o.ad_fee_snapshot != null ? Number(o.ad_fee_snapshot) : null,
+        net_proceeds_snapshot: o.net_proceeds_snapshot != null ? Number(o.net_proceeds_snapshot) : null,
         estimated_net_profit: check.estimated_net_profit ?? o.estimated_net_profit ?? null,
         margin_pct: check.margin_pct,
         net_proceeds: check.net_proceeds ?? null,
@@ -2486,6 +2508,7 @@ export async function listOffers(db, userId, filters = {}) {
         quantity: Number(o.quantity || 1),
         status: o.status,
         expires_at: toIsoUtc(o.expires_at),
+        last_synced_at: toIsoUtc(o.last_synced_at),
         notes: o.notes,
         created_at: toIsoUtc(o.created_at),
         updated_at: toIsoUtc(o.updated_at),
@@ -2506,7 +2529,15 @@ export async function createOffer(env, userId, actor, body = {}) {
   const status = VALID_OFFER_STATUSES.has(String(body.status || 'open').toLowerCase())
     ? String(body.status || 'open').toLowerCase()
     : 'open';
-  const source = body.source === 'negotiation_api' ? 'negotiation_api' : 'manual_best_offer';
+  const allowedSources = new Set(['manual_best_offer', 'negotiation_api', 'ebay_offer_api']);
+  const source = allowedSources.has(body.source) ? body.source : 'manual_best_offer';
+  const direction = body.direction === 'outbound' || (body.direction !== 'incoming' && source === 'negotiation_api')
+    ? 'outbound'
+    : 'incoming';
+  const counterPrice = body.counter_price !== undefined && body.counter_price !== null && body.counter_price !== ''
+    ? normalizeAmount(body.counter_price)
+    : null;
+  const threadId = body.thread_id ? String(body.thread_id).trim() : null;
 
   let item = null;
   if (body.item_id) {
@@ -2521,19 +2552,21 @@ export async function createOffer(env, userId, actor, body = {}) {
   await db.batch([
     db.prepare(`
       INSERT INTO ebay_offers (
-        id, user_id, source, external_offer_id, item_id, ebay_listing_id, sku,
-        title_snapshot, buyer_handle, offer_price, list_price_snapshot,
+        id, user_id, source, direction, external_offer_id, thread_id, item_id, ebay_listing_id, sku,
+        title_snapshot, buyer_handle, offer_price, counter_price, list_price_snapshot,
         floor_price_snapshot, estimated_net_profit, quantity, status,
         expires_at, notes, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
     `).bind(
-      id, userId, source, body.external_offer_id ? String(body.external_offer_id).trim() : null,
+      id, userId, source, direction, body.external_offer_id ? String(body.external_offer_id).trim() : null,
+      threadId,
       item?.id || null,
       body.ebay_listing_id || item?.ebay_listing_id || null,
       body.sku || item?.sku || null,
       body.title_snapshot || item?.item_name || null,
       body.buyer_handle ? String(body.buyer_handle).trim() : null,
       offerPrice,
+      counterPrice,
       item?.current_list_price ?? null,
       check.break_even_floor ?? null,
       check.estimated_net_profit ?? null,

@@ -1660,7 +1660,7 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Capability gating & preview guardrails (`functions/utils/offerControl.js`, `functions/api/ebay/operations.js`, `functions/utils/ebayOperations.js`)**:
   - Token-exact `hasSellOfferScope(scopes)` check (isolated from `hasSellNegotiationReadScope`); `watcher_offers` remains `false`.
   - Preview financial ledger anchored to `computeFeeBreakdown` and canonical floor precedence; 5-min user-bound HMAC-SHA256 `preview_token`, 10-min KV `idempotency_key`, kill switch (`503`), closed-offer/Sold guard (`409`), `sync_audit` intent/outcome rows, zero premature `'Sold'` write on accept, and allowlisted structured JSON logs (`scope: 'ebay_offers'`).
-  - Live GraphQL/Negotiation probe and optional Migration `0032` deferred to Tranche 2.1B; `docs/_plans/phase21-offers-management.md` retained on disk.
+  - Live GraphQL/Negotiation probe and Migration `0034` (`ebay_offers` rebuild) deferred at that point to Tranche 2.1B; `docs/_plans/phase21-offers-management.md` retained on disk.
 - **ADR**: Created `docs/adr/0003-offers-api-boundaries-and-floor-guardrails.md`.
 - **Local gates & deploy**:
   - `npm run docs:api`: PASS (`Generated E:\TechTrekGT\outpost\docs\v1-api-reference.md (157 routes).`).
@@ -1715,7 +1715,7 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `POST /api/ebay/operations/buyer-requests/sync` executes read-only `GET` adapters on `api.ebay.com` Post-Order v2 (`IAF` + `X-EBAY-C-MARKETPLACE-ID: EBAY_US`) and **`apiz.ebay.com`** Fulfillment Payment Disputes (`Bearer`), gated independently per token-exact scope (`sell.return`, `sell.cancellation`, `sell.inquiry`, `sell.payment.dispute`) with `AbortSignal.timeout(15000)`.
   - `wrangler.jsonc` untouched; `EBAY_BUYER_REQUESTS_ACTIONS_ENABLED` remains `"false"`; `POST /api/ebay/operations/buyer-requests/apply` remains fail-closed with zero live mutating adapters.
   - Production Marketplace Insights remains structurally blocked (`0` subrequests).
-- **ADR & plan retirement**: Updated `docs/adr/0004-buyer-requests-protocol-boundaries-and-ledger-safety.md` with `apiz.ebay.com` host correction, Production probe results, and Migration `0032`; deleted `docs/_plans/phase26-buyer-requests-inbox.md`. `docs/_plans/phase21-offers-management.md` retained for Tranche 2.1B (Migration `0033`).
+- **ADR & plan retirement**: Updated `docs/adr/0004-buyer-requests-protocol-boundaries-and-ledger-safety.md` with `apiz.ebay.com` host correction, Production probe results, and Migration `0032`; deleted `docs/_plans/phase26-buyer-requests-inbox.md`. `docs/_plans/phase21-offers-management.md` retained for Tranche 2.1B (Migration `0034`).
 - **Local gates & deploy**:
   - `npm run lint`: PASS (`303` syntax-checked, `310` em-dash scanned, `0` errors).
   - `npm test`: PASS (`1,589 / 1,589` passing across `312` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 27193.9695`, including `12/12` in `tests/phase26-buyer-requests-inbox.test.js`).
@@ -1731,7 +1731,7 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `src/worker.js` & `functions/utils/v1RouteCatalog.js`: `160 -> 163` routes (`docs/v1-api-reference.md` regenerated via `npm run docs:api`). Added `POST /api/ebay/operations/shipping/sync`, `POST /api/ebay/operations/shipping/preview`, and `POST /api/ebay/operations/shipping/apply` (all `auth: 'session'`, auto-normalized under `/api/v1/...`).
   - `functions/utils/syncModel.js`: added `SHIPPING_TRACKING_SYNCED`, `SHIPPING_TRACKING_UPLOADED`, `SHIPPING_LABEL_QUOTED`, and `SHIPPING_LABEL_PURCHASED`.
   - `functions/utils/attentionEngine.js`: removed `buyer_handle` from `ORDER_SHIP_BY_OVERDUE` and `ORDER_SHIP_BY_SOON` `evidence_json`.
-- **Recovery & ADR**: Verified `functions/utils/offerControl.js` present and clean in git (`13,876` bytes); appended failure-log entry to `docs/agent-failures.md`; created `docs/adr/0005-shipping-scope-boundaries-and-tracking-guardrails.md`; deleted `docs/_plans/phase22-shipping-workflow.md`. Live label purchasing and optional Migration `0034` deferred to Tranche 2.2B post-probe.
+- **Recovery & ADR**: Verified `functions/utils/offerControl.js` present and clean in git (`13,876` bytes); appended failure-log entry to `docs/agent-failures.md`; created `docs/adr/0005-shipping-scope-boundaries-and-tracking-guardrails.md`; deleted `docs/_plans/phase22-shipping-workflow.md`. Live label purchasing deferred to Tranche 2.2B post-probe (Migration `0034` reserved for `ebay_offers`).
 - **Local gates & deploy**:
   - `npm run docs:api`: PASS (`Generated E:\TechTrekGT\outpost\docs\v1-api-reference.md (163 routes).`).
   - `npm run lint`: PASS (`305 files syntax-checked, 313 files em-dash scanned, 0 errors.`).
@@ -1803,3 +1803,21 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3396.27 KiB / gzip: 722.13 KiB`, `3` modules, `env.EBAY_PROMOTIONS_ACTIONS_ENABLED ("false")`).
   - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`be1b95b0-f01b-4c52-819b-e4514e9147cb`**, superseding `c71161b4-5acf-4dda-adc2-43e126b11fc5`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.
+
+## Phase 2.1B State: Migration 0034 Rebuild, Read-Only Negotiation Sync & Fail-Closed GraphQL
+
+- **Migration 0034 applied (`outpost-db`, `43` tables)**:
+  - Table-copy rebuild of `ebay_offers` (`migrations/0034_ebay_offers_live_adapters.sql`, synced in `auction-schema.sql`; no explicit `BEGIN`/`COMMIT`) expanding `source CHECK` to include `'ebay_offer_api'`, adding `direction`, `counter_price`, `thread_id`, `shipping_est_snapshot`, `fees_snapshot`, `ad_fee_snapshot`, `net_proceeds_snapshot`, and `last_synced_at`, preserving FK cascade and 3 indexes, and adding `idx_ebay_offers_user_dir_status`.
+  - Local apply: `cnt_before: 0`, `cnt_after: 0`, `PRAGMA foreign_key_check` clean (`[]`), all 4 indexes verified.
+  - Remote apply: Time Travel bookmark **`0000094a-00000050-00005150-e07fe5c06ab96e81297418dbef4d0a22`** (post-migration bookmark **`0000094a-00000056-00005150-6e34d9e131b544fa9e6eb5b838f2ca09`**), `cnt_before: 0`, `cnt_after: 0`, `num_tables: 43`, `PRAGMA foreign_key_check` clean (`[]`), all 4 indexes verified.
+- **Flags & adapter gating**: `wrangler.jsonc` keeps `EBAY_OFFERS_ACTIONS_ENABLED="false"` and adds `EBAY_OFFERS_LIVE_GRAPHQL_ENABLED="false"` and `EBAY_WATCHER_OFFER_SEND_ENABLED="false"`. `functions/utils/offerGraphqlAdapter.js` fails closed with `0` outbound GraphQL calls and zero introspection queries (`OFFER_GRAPHQL_SCHEMA_VERIFIED = false`). `fetchNegotiationEligibleItems` performs read-only `GET /sell/negotiation/v1/find_eligible_items` with `AbortSignal.timeout(15000)`, `X-EBAY-C-MARKETPLACE-ID: EBAY_US`, same-origin `next` pagination cycle guard, and zero `sell.negotiation` requirement; normalized results cache in `RATE_LIMIT_KV` (`outpost_offer_eligible_watchers:v1:${userId}`, 30-min TTL) without inflating `open_offers` or `OFFER_EXPIRING_SOON`.
+- **Direction & UI state**: `attentionEngine.js` (`OFFER_EXPIRING_SOON`) and `ebayOperations.js` (`getOperationsSummary` `open_offers` / `expiring_offers`) skip `direction === 'outbound'`. `OffersWatchlistTab.jsx` separates incoming vs outbound rows and adds a collapsible **Eligible for watcher offer** sub-section inside **Sales Log > Offers** (`OPS_TABS` remains `5`, net route change `0`, `166` routes total). `SAFE_LOG_KEYS` adds only non-PII `adapter`, `eligible_count`, and `graphql_gated`.
+- **ADR & plan retirement**: Created `docs/adr/0007-offers-live-adapters-negotiation-and-graphql-gating.md`; cleaned up 3 stale migration references above; deleted `docs/_plans/phase21b-offers-live-adapters.md`.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`313 files syntax-checked, 319 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1,642 / 1,642` passing across `319` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 26572.0104`, including `12/12` in `tests/phase21b-offers-live-adapters.test.js`).
+  - `npm run build`: PASS (SSR `5.04s`, client `6.37s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3410.46 KiB / gzip: 726.59 KiB`, `3` modules).
+  - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`83d5f3b9-265f-4630-aa6e-feddb45d3fdb`**, superseding `be1b95b0-f01b-4c52-819b-e4514e9147cb`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `GET https://techtrekgt.com/outpost/api/v1/ebay/operations/offers` -> `401`.
+- **Stage explicitly**: `migrations/0034_ebay_offers_live_adapters.sql` (with `git add -f`), `auction-schema.sql`, `functions/utils/offerControl.js`, `functions/utils/offerGraphqlAdapter.js`, `functions/api/ebay/operations.js`, `functions/utils/ebayOperations.js`, `functions/utils/attentionEngine.js`, `wrangler.jsonc`, `src/components/operations/OffersWatchlistTab.jsx`, `tests/phase21b-offers-live-adapters.test.js`, `docs/adr/0007-offers-live-adapters-negotiation-and-graphql-gating.md`, `docs/03_features.md`, `docs/04_state.md`.

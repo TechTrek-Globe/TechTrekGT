@@ -1287,21 +1287,30 @@ CREATE TABLE IF NOT EXISTS ebay_offers (
   id                    TEXT PRIMARY KEY,
   user_id               TEXT NOT NULL,
   source                TEXT NOT NULL DEFAULT 'manual_best_offer'
-                          CHECK(source IN ('manual_best_offer', 'negotiation_api')),
+                          CHECK(source IN ('manual_best_offer', 'negotiation_api', 'ebay_offer_api')),
+  direction             TEXT NOT NULL DEFAULT 'incoming'
+                          CHECK(direction IN ('incoming', 'outbound')),
   external_offer_id     TEXT,
+  thread_id             TEXT,
   item_id               TEXT,
   ebay_listing_id       TEXT,
   sku                   TEXT,
   title_snapshot        TEXT,
   buyer_handle          TEXT,
   offer_price           REAL NOT NULL DEFAULT 0.0,
+  counter_price         REAL,
   list_price_snapshot   REAL,
   floor_price_snapshot  REAL,
+  shipping_est_snapshot REAL,
+  fees_snapshot         REAL,
+  ad_fee_snapshot       REAL,
+  net_proceeds_snapshot REAL,
   estimated_net_profit  REAL,
   quantity              INTEGER NOT NULL DEFAULT 1,
   status                TEXT NOT NULL DEFAULT 'open'
                           CHECK(status IN ('open', 'accepted', 'declined', 'countered', 'expired', 'withdrawn')),
   expires_at            TEXT,
+  last_synced_at        TEXT,
   notes                 TEXT,
   created_at            TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at            TEXT NOT NULL DEFAULT (datetime('now')),
@@ -1318,6 +1327,9 @@ CREATE INDEX IF NOT EXISTS idx_ebay_offers_user_item
 CREATE UNIQUE INDEX IF NOT EXISTS idx_ebay_offers_user_source_ext
   ON ebay_offers(user_id, source, external_offer_id)
   WHERE external_offer_id IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS idx_ebay_offers_user_dir_status
+  ON ebay_offers(user_id, direction, status, expires_at ASC);
 
 -- ============================================================
 -- MIGRATION 0026: PRICING COMP SNAPSHOTS (Rec #4)

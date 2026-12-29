@@ -1,7 +1,7 @@
 # ADR-0004: Buyer Requests Inbox Protocol Boundaries, Preview Guardrails, and Ledger Safety
 
 - **Date**: 2026-12-29
-- **Status**: Accepted (Tranche 2.6A implemented; live Post-Order v2 / Payment Dispute adapters and 4-call Production probe deferred to Tranche 2.6B)
+- **Status**: Accepted (Tranche 2.6A and Tranche 2.6B implemented; Migration 0032 + strictly read-only live sync adapters active; mutating actions remain behind `EBAY_BUYER_REQUESTS_ACTIONS_ENABLED="false"`)
 - **App**: TechTrekGT - Outpost Tracker (`e:/TechTrekGT/outpost`)
 
 ## Context
@@ -12,14 +12,16 @@ With TechTrekGT's Production 18-scope contract (`docs/adr/0001-ebay-oauth-recons
 
 ## Decisions
 
-1. **Strict Protocol & Auth Header Separation (Deferred Live Wiring to Tranche 2.6B)**:
-   - eBay Post-Order API v2 (`sell.return`, `sell.cancellation`, `sell.inquiry`) requires `Authorization: IAF <user_token>` (not `Bearer`) with `X-EBAY-C-MARKETPLACE-ID: EBAY_US`.
-   - eBay Sell Fulfillment Payment Dispute API (`/sell/fulfillment/v1/payment_dispute*`, gated strictly on `sell.payment.dispute`) requires `Authorization: Bearer <user_token>`.
+1. **Strict Protocol & Auth Header Separation (Live Read-Only Sync in Tranche 2.6B)**:
+   - eBay Post-Order API v2 (`sell.return`, `sell.cancellation`, `sell.inquiry`) uses `https://api.ebay.com/post-order/v2/{return,cancellation,inquiry}/search` with `Authorization: IAF <user_token>` (not `Bearer`) and `X-EBAY-C-MARKETPLACE-ID: EBAY_US`, bounded by `AbortSignal.timeout(15000)`.
+   - eBay Sell Fulfillment Payment Dispute API uses **`https://apiz.ebay.com/sell/fulfillment/v1/payment_dispute_summary`** (NOT `api.ebay.com`, which returns HTTP 404), gated strictly on `sell.payment.dispute`, with `Authorization: Bearer <user_token>` and `AbortSignal.timeout(15000)`.
+   - Production probe results confirmed: Post-Order v2 `IAF` returns HTTP `200`, `apiz.ebay.com` Fulfillment Payment Disputes `Bearer` returns HTTP `200`, and Migration `0032_buyer_requests_inbox.sql` expands `ebay_post_order_cases` CHECK constraints to accept `'inquiry'`, `'post_order_cancel'`, `'post_order_inquiry'`, and `'fulfillment_payment_dispute'`.
    - Legacy Trading XML remains explicitly forbidden. Production Marketplace Insights remains structurally blocked (`0` outbound fetch calls).
-   - Live mutating adapters and the 4-call read-only Production probe are deferred to Tranche 2.6B after owner re-consent.
-2. **Option A Zero-Migration Tranche 2.6A**:
-   - Keep `outpost-db` at `43` tables with zero D1 schema migrations in Tranche 2.6A.
-   - Defer additive/rebuild Migration `0032` (extending `ebay_post_order_cases` CHECK constraints for `'inquiry'`, `'post_order_cancel'`, `'post_order_inquiry'`, `'fulfillment_payment_dispute'`) to Tranche 2.6B, coordinating numbering with deferred Phase 2.1B `ebay_offers` migration.
+   - Live mutating Post-Order/Dispute action calls are not wired in Tranche 2.6B; `POST /api/ebay/operations/buyer-requests/apply` remains fail-closed behind `EBAY_BUYER_REQUESTS_ACTIONS_ENABLED="false"`.
+2. **Migration 0032 (`migrations/0032_buyer_requests_inbox.sql`)**:
+   - Table-copy rebuild of `ebay_post_order_cases` preserving all existing rows, foreign key cascade, and both indexes (`idx_ebay_cases_user_status`, `idx_ebay_cases_user_order`).
+   - Expands `case_type` CHECK to include `'inquiry'` and `case_source` CHECK to include `'post_order_cancel'`, `'post_order_inquiry'`, and `'fulfillment_payment_dispute'`.
+   - Coordinates migration numbering with deferred Phase 2.1B `ebay_offers` migration (which takes `0033`).
 3. **Independent 4-Family Capability Gating & Preview-Before-Apply (`functions/utils/buyerRequestControl.js`)**:
    - Evaluate `returns`, `cancellations`, `inquiries`, and `payment_disputes` independently using token-exact helpers in `functions/utils/ebayScopes.js` so partial grants work cleanly. Ungranted families return plain `"Available after updating eBay permissions"` with `0` outbound eBay calls while local D1 rows remain readable.
    - Add `3` session-authenticated routes (`157 -> 160`): `POST /api/ebay/operations/buyer-requests/sync`, `POST /api/ebay/operations/buyer-requests/preview`, and `POST /api/ebay/operations/buyer-requests/apply` (all normalized under `/api/v1/...` automatically by `src/worker.js`).
@@ -51,5 +53,5 @@ With TechTrekGT's Production 18-scope contract (`docs/adr/0001-ebay-oauth-recons
 
 - Route table expands from `157` to `160` routes (`docs/v1-api-reference.md` regenerated via `npm run docs:api`).
 - Attention rules expand from `52` to `54`.
-- `EBAY_BUYER_REQUESTS_ACTIONS_ENABLED` defaults to `"false"` in `wrangler.jsonc`; `outpost-db` remains at `43` tables.
-- `docs/_plans/phase26-buyer-requests-inbox.md` and `docs/_plans/phase21-offers-management.md` are retained on disk for Tranches 2.6B and 2.1B.
+- `EBAY_BUYER_REQUESTS_ACTIONS_ENABLED` remains `"false"` in `wrangler.jsonc`; `POST /api/ebay/operations/buyer-requests/apply` remains fail-closed; `outpost-db` remains at `43` tables with Migration `0032` live.
+- `docs/_plans/phase26-buyer-requests-inbox.md` is retired (deleted) now that ADR-0004 and `docs/03_features.md` capture all permanent decisions. `docs/_plans/phase21-offers-management.md` is retained for Tranche 2.1B (Migration `0033`).

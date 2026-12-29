@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DatabaseSync } from 'node:sqlite';
 
 import {
   BUYER_REQUEST_PERMISSION_REQUIRED_MSG,
@@ -18,7 +19,13 @@ import {
   buildBuyerRequestPreviewSummary,
   createBuyerRequestPreviewToken,
   verifyBuyerRequestPreviewToken,
-  logBuyerRequestEvent
+  logBuyerRequestEvent,
+  getEbayApizBase,
+  buildPostOrderHeaders,
+  buildPaymentDisputeHeaders,
+  normalizeBuyerRequestPayload,
+  fetchBuyerRequestFamily,
+  upsertBuyerRequestCases
 } from '../functions/utils/buyerRequestControl.js';
 import {
   EBAY_SCOPE_SELL_RETURN,
@@ -245,7 +252,7 @@ describe('Phase 2.6A Buyer Requests Inbox', () => {
         request: new Request('https://techtrekgt.com/outpost/api/ebay/operations/buyer-requests/sync', {
           method: 'POST',
           headers: { Cookie: cookie, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ family: 'all' })
+          body: JSON.stringify({ family: 'cancellations' })
         }),
         env
       });
@@ -253,7 +260,7 @@ describe('Phase 2.6A Buyer Requests Inbox', () => {
       const syncJson = await syncRes.json();
       assert.equal(syncJson.family_status.cancellations.available, false);
       assert.equal(syncJson.family_status.cancellations.message, BUYER_REQUEST_PERMISSION_REQUIRED_MSG);
-      assert.equal(syncJson.family_status.returns.probe_pending, true);
+      assert.equal(syncJson.family_status.cancellations.fetched_count, 0);
       assert.equal(fetchCalls, 0);
     } finally {
       globalThis.fetch = origFetch;
@@ -615,5 +622,251 @@ describe('Phase 2.6A Buyer Requests Inbox', () => {
     assert.ok(returnsSrc.includes('Waiting on buyer or eBay'));
     assert.ok(returnsSrc.includes('Resolved history'));
     assert.ok(returnsSrc.includes('Check eBay requests'));
+  });
+
+  it('10. applies Migration 0032 cleanly, preserving existing rows and indexes while expanding CHECK constraints', () => {
+    const sqlite = new DatabaseSync(':memory:');
+    sqlite.exec('PRAGMA foreign_keys = ON;');
+    sqlite.exec(`
+      CREATE TABLE users (id TEXT PRIMARY KEY);
+      INSERT INTO users (id) VALUES ('u1');
+    `);
+    const mig0025 = fs.readFileSync(path.join(ROOT, 'migrations/0025_operations_orders_cases_payouts_offers.sql'), 'utf8');
+    sqlite.exec(mig0025);
+
+    // Seed existing 0025 rows
+    sqlite.prepare(`
+      INSERT INTO ebay_post_order_cases (id, user_id, case_source, external_case_id, case_type, case_status)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run('case_por_1', 'u1', 'post_order_return', 'RET-1', 'return', 'OPEN');
+    sqlite.prepare(`
+      INSERT INTO ebay_post_order_cases (id, user_id, case_source, external_case_id, case_type, case_status)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run('case_fc_1', 'u1', 'fulfillment_cancel', 'CAN-1', 'cancellation', 'CLOSED');
+
+    const beforeCount = sqlite.prepare('SELECT COUNT(*) AS cnt FROM ebay_post_order_cases').get().cnt;
+    assert.equal(beforeCount, 2);
+
+    const mig0032 = fs.readFileSync(path.join(ROOT, 'migrations/0032_buyer_requests_inbox.sql'), 'utf8');
+    assert.equal(mig0032.includes('\u2014'), false, '0032 migration must contain zero em dashes');
+    sqlite.exec(mig0032);
+
+    const afterCount = sqlite.prepare('SELECT COUNT(*) AS cnt FROM ebay_post_order_cases').get().cnt;
+    assert.equal(afterCount, 2);
+    const preserved = sqlite.prepare('SELECT id, case_source, case_type, case_status FROM ebay_post_order_cases ORDER BY id').all();
+    assert.equal(preserved[0].id, 'case_fc_1');
+    assert.equal(preserved[1].id, 'case_por_1');
+
+    // Verify both indexes exist
+    const indexes = sqlite.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'ebay_post_order_cases'").all().map(r => r.name);
+    assert.ok(indexes.includes('idx_ebay_cases_user_status'));
+    assert.ok(indexes.includes('idx_ebay_cases_user_order'));
+
+    // Verify FK check clean
+    const fkErrors = sqlite.prepare('PRAGMA foreign_key_check').all();
+    assert.equal(fkErrors.length, 0);
+
+    // Expanded CHECK constraints accept new case_source and case_type values
+    sqlite.prepare(`
+      INSERT INTO ebay_post_order_cases (id, user_id, case_source, external_case_id, case_type, case_status)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run('case_poc_1', 'u1', 'post_order_cancel', 'C-1', 'cancellation', 'OPEN');
+    sqlite.prepare(`
+      INSERT INTO ebay_post_order_cases (id, user_id, case_source, external_case_id, case_type, case_status)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run('case_poi_1', 'u1', 'post_order_inquiry', 'I-1', 'inquiry', 'OPEN');
+    sqlite.prepare(`
+      INSERT INTO ebay_post_order_cases (id, user_id, case_source, external_case_id, case_type, case_status)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run('case_fpd_1', 'u1', 'fulfillment_payment_dispute', 'D-1', 'dispute', 'ACTION_NEEDED');
+
+    // Invalid CHECK values still fail
+    assert.throws(() => {
+      sqlite.prepare(`
+        INSERT INTO ebay_post_order_cases (id, user_id, case_source, external_case_id, case_type, case_status)
+        VALUES ('bad1', 'u1', 'invalid_source', 'X-1', 'return', 'OPEN')
+      `).run();
+    });
+    assert.throws(() => {
+      sqlite.prepare(`
+        INSERT INTO ebay_post_order_cases (id, user_id, case_source, external_case_id, case_type, case_status)
+        VALUES ('bad2', 'u1', 'post_order_inquiry', 'X-2', 'invalid_type', 'OPEN')
+      `).run();
+    });
+    sqlite.close();
+  });
+
+  it('11. sends IAF + EBAY_US for Post-Order v2 and Bearer on apiz.ebay.com for Payment Disputes', async () => {
+    assert.equal(getEbayApizBase({}), 'https://apiz.ebay.com');
+    assert.equal(getEbayApizBase({ EBAY_ENV: 'sandbox' }), 'https://apiz.sandbox.ebay.com');
+    const poHeaders = buildPostOrderHeaders('tok-iaf');
+    assert.equal(poHeaders.Authorization, 'IAF tok-iaf');
+    assert.equal(poHeaders['X-EBAY-C-MARKETPLACE-ID'], 'EBAY_US');
+    const pdHeaders = buildPaymentDisputeHeaders('tok-bearer');
+    assert.equal(pdHeaders.Authorization, 'Bearer tok-bearer');
+
+    const seen = [];
+    const origFetch = globalThis.fetch;
+    globalThis.fetch = async (url, opts) => {
+      seen.push({ url: String(url), headers: opts?.headers || {}, hasSignal: Boolean(opts?.signal) });
+      if (String(url).includes('/return/search')) {
+        return new Response(JSON.stringify({
+          members: [{
+            returnId: '5001234567',
+            state: 'ITEM_DELIVERED',
+            status: 'RETURN_STARTED',
+            buyerLoginName: 'private_buyer_handle_99',
+            creationInfo: {
+              reason: 'NOT_AS_DESCRIBED',
+              creationDate: { value: '2026-12-20T10:00:00.000Z' },
+              item: { legacyOrderId: '12-34567-89012' }
+            },
+            sellerTotalRefund: {
+              estimatedRefundAmount: { value: '45.00', currency: 'USD' },
+              actualRefundAmount: { value: '0.00', currency: 'USD' }
+            },
+            sellerResponseDue: {
+              respondByDate: { value: '2026-12-30T10:00:00.000Z' }
+            }
+          }]
+        }), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (String(url).includes('/cancellation/search')) {
+        return new Response(JSON.stringify({ cancellations: [] }), { status: 200 });
+      }
+      if (String(url).includes('/inquiry/search')) {
+        return new Response(JSON.stringify({ members: [] }), { status: 200 });
+      }
+      if (String(url).includes('/payment_dispute_summary')) {
+        return new Response(JSON.stringify({ paymentDisputeSummaries: [] }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    try {
+      const env = { EBAY_ENV: 'production' };
+      const rRet = await fetchBuyerRequestFamily(env, 'secret-token', 'returns');
+      const rCan = await fetchBuyerRequestFamily(env, 'secret-token', 'cancellations');
+      const rInq = await fetchBuyerRequestFamily(env, 'secret-token', 'inquiries');
+      const rDis = await fetchBuyerRequestFamily(env, 'secret-token', 'payment_disputes');
+
+      assert.equal(rRet.ok, true);
+      assert.equal(rRet.fetched_count, 1);
+      assert.equal(rRet.rows[0].case_source, 'post_order_return');
+      assert.equal(rRet.rows[0].case_type, 'return');
+      assert.equal(rRet.rows[0].ebay_order_id, '12-34567-89012');
+      assert.equal(rRet.rows[0].claim_amount, 45);
+      assert.equal(rRet.rows[0].raw_summary_json.includes('private_buyer_handle_99'), false);
+
+      assert.equal(rCan.ok, true);
+      assert.equal(rCan.fetched_count, 0);
+      assert.equal(rInq.ok, true);
+      assert.equal(rInq.fetched_count, 0);
+      assert.equal(rDis.ok, true);
+      assert.equal(rDis.fetched_count, 0);
+
+      assert.equal(seen.length, 4);
+      assert.ok(seen[0].url.startsWith('https://api.ebay.com/post-order/v2/return/search'));
+      assert.equal(seen[0].headers.Authorization, 'IAF secret-token');
+      assert.equal(seen[0].headers['X-EBAY-C-MARKETPLACE-ID'], 'EBAY_US');
+      assert.equal(seen[0].hasSignal, true);
+
+      assert.ok(seen[1].url.startsWith('https://api.ebay.com/post-order/v2/cancellation/search'));
+      assert.equal(seen[1].headers.Authorization, 'IAF secret-token');
+      assert.equal(seen[1].headers['X-EBAY-C-MARKETPLACE-ID'], 'EBAY_US');
+
+      assert.ok(seen[2].url.startsWith('https://api.ebay.com/post-order/v2/inquiry/search'));
+      assert.equal(seen[2].headers.Authorization, 'IAF secret-token');
+      assert.equal(seen[2].headers['X-EBAY-C-MARKETPLACE-ID'], 'EBAY_US');
+
+      assert.ok(seen[3].url.startsWith('https://apiz.ebay.com/sell/fulfillment/v1/payment_dispute_summary'));
+      assert.equal(seen[3].url.includes('://api.ebay.com/'), false, 'MUST NOT use api.ebay.com for payment disputes');
+      assert.equal(seen[3].headers.Authorization, 'Bearer secret-token');
+      assert.equal(seen[3].hasSignal, true);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
+
+  it('12. defensively parses empty shapes, gates partial scopes in sync route, and emits zero-PII logs', async () => {
+    assert.deepEqual(normalizeBuyerRequestPayload('returns', null), []);
+    assert.deepEqual(normalizeBuyerRequestPayload('returns', {}), []);
+    assert.deepEqual(normalizeBuyerRequestPayload('cancellations', { cancellations: [] }), []);
+    assert.deepEqual(normalizeBuyerRequestPayload('inquiries', { members: [] }), []);
+    assert.deepEqual(normalizeBuyerRequestPayload('payment_disputes', { paymentDisputeSummaries: [] }), []);
+
+    const upsertRes = await upsertBuyerRequestCases(null, 'u1', []);
+    assert.equal(upsertRes.upserted, 0);
+
+    const calledUrls = [];
+    const logs = [];
+    const origFetch = globalThis.fetch;
+    const origLog = console.log;
+    globalThis.fetch = async (url) => {
+      calledUrls.push(String(url));
+      if (String(url).includes('/return/search')) {
+        return new Response(JSON.stringify({
+          members: [{
+            returnId: '9988',
+            status: 'OPEN',
+            buyerLoginName: 'sensitive_user_abc',
+            creationInfo: { reason: 'DEFECTIVE', item: { legacyOrderId: '11-11111-11111' } }
+          }]
+        }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ paymentDisputeSummaries: [] }), { status: 200 });
+    };
+    console.log = (line) => logs.push(line);
+
+    try {
+      const secret = 'test-secret-phase26';
+      const cookie = await createSignedAuthCookie('user-1', secret);
+      const db = createMockDb({
+        scopes: `${EBAY_SCOPE_SELL_RETURN} ${EBAY_SCOPE_SELL_PAYMENT_DISPUTE}`,
+        cases: []
+      });
+      const env = { DB: db, JWT_SECRET: secret, RATE_LIMIT_KV: createMockKv(), EBAY_BUYER_REQUESTS_ACTIONS_ENABLED: 'false' };
+
+      const syncRes = await onRequestBuyerRequestsSync({
+        request: new Request('https://techtrekgt.com/outpost/api/ebay/operations/buyer-requests/sync', {
+          method: 'POST',
+          headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ family: 'all' })
+        }),
+        env,
+        getAccessToken: async () => 'super-secret-oauth-token'
+      });
+      assert.equal(syncRes.status, 200);
+      const json = await syncRes.json();
+      assert.equal(json.probe_pending, false);
+      assert.equal(json.family_status.returns.synced, true);
+      assert.equal(json.family_status.returns.fetched_count, 1);
+      assert.equal(json.family_status.payment_disputes.synced, true);
+      assert.equal(json.family_status.payment_disputes.fetched_count, 0);
+      assert.equal(json.family_status.cancellations.available, false);
+      assert.equal(json.family_status.inquiries.available, false);
+
+      // Only 2 calls made (returns + payment_disputes); 0 calls to cancellations/inquiries
+      assert.equal(calledUrls.length, 2);
+      assert.ok(calledUrls.some(u => u.includes('api.ebay.com/post-order/v2/return/search')));
+      assert.ok(calledUrls.some(u => u.includes('apiz.ebay.com/sell/fulfillment/v1/payment_dispute_summary')));
+      assert.equal(calledUrls.some(u => u.includes('cancellation') || u.includes('inquiry')), false);
+
+      // Verify structured JSON logs contain required keys and ZERO PII / tokens
+      assert.equal(logs.length, 4);
+      for (const raw of logs) {
+        assert.equal(raw.includes('sensitive_user_abc'), false);
+        assert.equal(raw.includes('super-secret-oauth-token'), false);
+        const entry = JSON.parse(raw);
+        assert.ok(entry.correlation_id);
+        assert.ok(entry.request_family);
+        assert.ok(entry.outcome);
+        assert.equal(typeof entry.fetched_count, 'number');
+        assert.equal(typeof entry.duration_ms, 'number');
+      }
+    } finally {
+      globalThis.fetch = origFetch;
+      console.log = origLog;
+    }
   });
 });

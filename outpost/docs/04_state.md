@@ -1704,3 +1704,22 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3246.70 KiB / gzip: 695.18 KiB`, `3` modules).
   - `npx wrangler deploy`: PASS (`techtrek-outpost` Version ID **`743f25ba-ae8b-4a22-b999-72b6922907ad`**, superseding `3bc3d4f8-8bd1-4f86-8278-66a63ecc4fb5`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.
+
+## Phase 2.6B State: Migration 0032 & Read-Only Live Buyer Requests Sync
+
+- **Migration 0032 applied (`outpost-db`, `43` tables)**:
+  - Table-copy rebuild of `ebay_post_order_cases` (`migrations/0032_buyer_requests_inbox.sql`, synced in `auction-schema.sql`) expanding `case_type` CHECK to include `'inquiry'` and `case_source` CHECK to include `'post_order_cancel'`, `'post_order_inquiry'`, and `'fulfillment_payment_dispute'`, preserving existing rows, FK cascade, and both indexes (`idx_ebay_cases_user_status`, `idx_ebay_cases_user_order`).
+  - Local apply: `cnt_before: 0`, `cnt_after: 0`, `PRAGMA foreign_key_check` clean (`[]`).
+  - Remote apply: Time Travel bookmark **`00000925-00000020-00005150-ea687ec7635ae6fde5b9d3e7a7fcd78f`** (post-migration bookmark `00000925-00000026-00005150-21fd8812ba3fd788746f97e3eb247d2c`), `cnt_before: 8`, `cnt_after: 8`, `PRAGMA foreign_key_check` clean (`[]`).
+- **Read-only live sync & fail-closed writes**:
+  - `POST /api/ebay/operations/buyer-requests/sync` executes read-only `GET` adapters on `api.ebay.com` Post-Order v2 (`IAF` + `X-EBAY-C-MARKETPLACE-ID: EBAY_US`) and **`apiz.ebay.com`** Fulfillment Payment Disputes (`Bearer`), gated independently per token-exact scope (`sell.return`, `sell.cancellation`, `sell.inquiry`, `sell.payment.dispute`) with `AbortSignal.timeout(15000)`.
+  - `wrangler.jsonc` untouched; `EBAY_BUYER_REQUESTS_ACTIONS_ENABLED` remains `"false"`; `POST /api/ebay/operations/buyer-requests/apply` remains fail-closed with zero live mutating adapters.
+  - Production Marketplace Insights remains structurally blocked (`0` subrequests).
+- **ADR & plan retirement**: Updated `docs/adr/0004-buyer-requests-protocol-boundaries-and-ledger-safety.md` with `apiz.ebay.com` host correction, Production probe results, and Migration `0032`; deleted `docs/_plans/phase26-buyer-requests-inbox.md`. `docs/_plans/phase21-offers-management.md` retained for Tranche 2.1B (Migration `0033`).
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`303` syntax-checked, `310` em-dash scanned, `0` errors).
+  - `npm test`: PASS (`1,589 / 1,589` passing across `312` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 27193.9695`, including `12/12` in `tests/phase26-buyer-requests-inbox.test.js`).
+  - `npm run build`: PASS (SSR `4.78s`, client `6.20s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3268.31 KiB / gzip: 699.08 KiB`, `3` modules, `env.EBAY_BUYER_REQUESTS_ACTIONS_ENABLED ("false")`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`cd412782-8142-4690-8ea0-d5fc902444b1`**, superseding `743f25ba-ae8b-4a22-b999-72b6922907ad`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.

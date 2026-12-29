@@ -26,6 +26,7 @@ import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { resolveActor, createOperationId, buildAuditStatement, writeSyncAuditSafe } from '../../utils/syncAudit.js';
 import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
 import { getStoredEbayScopes, hasSellOfferScope } from '../../utils/ebayScopes.js';
+import { getEbayUserToken } from '../../utils/ebayAuth.js';
 import {
   REQUEST_FAMILIES,
   CLOSED_CASE_STATUSES,
@@ -49,7 +50,9 @@ import {
   verifyBuyerRequestPreviewToken,
   readBuyerRequestIdempotency,
   writeBuyerRequestIdempotency,
-  logBuyerRequestEvent
+  logBuyerRequestEvent,
+  fetchBuyerRequestFamily,
+  upsertBuyerRequestCases
 } from '../../utils/buyerRequestControl.js';
 import {
   ALLOWED_OFFER_ACTIONS,
@@ -907,7 +910,6 @@ function getBuyerRequestCorrelationId(request) {
 export async function onRequestBuyerRequestsSync(context) {
   const { request, env } = context;
   const correlationId = getBuyerRequestCorrelationId(request);
-  const startedMs = Date.now();
   return withAuth(async () => {
     const auth = await requireAuth(request, env);
     if (!env.DB) return err('Database not available', 500);
@@ -925,13 +927,18 @@ export async function onRequestBuyerRequestsSync(context) {
     const familyMessages = buildFamilyDegradedMessages(buyerRequestCaps);
     const familyStatus = {};
     let anySynced = false;
-    let probePending = false;
+    let cachedAccessToken = null;
+    let tokenError = null;
+    const useCustomAdapter = typeof context?.syncAdapter === 'function';
 
     for (const family of targetFamilies) {
+      const familyStartMs = Date.now();
       if (!hasFamilyScope(scopes, family)) {
         familyStatus[family] = {
           synced: false,
           available: false,
+          fetched_count: 0,
+          upserted_count: 0,
           reason: 'missing_permission',
           message: BUYER_REQUEST_PERMISSION_REQUIRED_MSG
         };
@@ -940,12 +947,13 @@ export async function onRequestBuyerRequestsSync(context) {
           request_family: family,
           action: 'sync',
           outcome: 'ungranted',
-          duration_ms: Date.now() - startedMs
+          fetched_count: 0,
+          duration_ms: Date.now() - familyStartMs
         });
         continue;
       }
 
-      if (typeof context?.syncAdapter === 'function') {
+      if (useCustomAdapter) {
         try {
           const adapterRes = await context.syncAdapter({
             env,
@@ -956,10 +964,12 @@ export async function onRequestBuyerRequestsSync(context) {
               ? AbortSignal.timeout(15000)
               : undefined
           });
+          const fetchedCount = Number(adapterRes?.fetched_count ?? 0);
           familyStatus[family] = {
             synced: true,
             available: true,
-            probe_pending: false,
+            fetched_count: fetchedCount,
+            upserted_count: Number(adapterRes?.upserted_count ?? 0),
             message: 'Requests checked on eBay.'
           };
           anySynced = true;
@@ -969,13 +979,16 @@ export async function onRequestBuyerRequestsSync(context) {
             action: 'sync',
             outcome: 'ok',
             ebay_http_status: adapterRes?.http_status ?? 200,
-            duration_ms: Date.now() - startedMs
+            fetched_count: fetchedCount,
+            duration_ms: Date.now() - familyStartMs
           });
         } catch (e) {
           const isTimeout = Boolean(e?.isTimeout || e?.name === 'TimeoutError' || e?.name === 'AbortError');
           familyStatus[family] = {
             synced: false,
             available: true,
+            fetched_count: 0,
+            upserted_count: 0,
             reason: isTimeout ? 'timeout' : 'upstream_error',
             message: isTimeout
               ? 'eBay took too long to respond. Showing your saved requests.'
@@ -986,24 +999,107 @@ export async function onRequestBuyerRequestsSync(context) {
             request_family: family,
             action: 'sync',
             outcome: isTimeout ? 'timeout' : 'error',
-            duration_ms: Date.now() - startedMs
+            fetched_count: 0,
+            duration_ms: Date.now() - familyStartMs
           });
         }
-      } else {
-        probePending = true;
+        continue;
+      }
+
+      if (!cachedAccessToken && !tokenError) {
+        try {
+          cachedAccessToken = typeof context?.getAccessToken === 'function'
+            ? await context.getAccessToken(env, auth.userId)
+            : await getEbayUserToken(env, auth.userId);
+        } catch (e) {
+          tokenError = e;
+        }
+      }
+      if (tokenError || !cachedAccessToken) {
         familyStatus[family] = {
           synced: false,
           available: true,
-          probe_pending: true,
-          reason: 'live_probe_pending',
-          message: 'Live eBay buyer request sync will turn on after the connection check is completed. Showing your saved requests.'
+          fetched_count: 0,
+          upserted_count: 0,
+          reason: 'auth_unavailable',
+          message: 'Could not connect to eBay right now. Showing your saved requests.'
         };
+        logBuyerRequestEvent('warn', {
+          correlation_id: correlationId,
+          request_family: family,
+          action: 'sync',
+          outcome: 'auth_unavailable',
+          fetched_count: 0,
+          duration_ms: Date.now() - familyStartMs
+        });
+        continue;
+      }
+
+      try {
+        const fetchRes = await fetchBuyerRequestFamily(env, cachedAccessToken, family, {
+          limit: 50,
+          timeoutMs: 15000
+        });
+        if (!fetchRes.ok) {
+          familyStatus[family] = {
+            synced: false,
+            available: true,
+            fetched_count: 0,
+            upserted_count: 0,
+            reason: fetchRes.error_code || 'upstream_error',
+            message: fetchRes.http_status === 401 || fetchRes.http_status === 403
+              ? BUYER_REQUEST_PERMISSION_REQUIRED_MSG
+              : 'Could not reach eBay right now. Showing your saved requests.'
+          };
+          logBuyerRequestEvent('warn', {
+            correlation_id: correlationId,
+            request_family: family,
+            action: 'sync',
+            outcome: 'error',
+            ebay_http_status: fetchRes.http_status,
+            fetched_count: 0,
+            duration_ms: Date.now() - familyStartMs
+          });
+          continue;
+        }
+
+        const { upserted } = await upsertBuyerRequestCases(env.DB, auth.userId, fetchRes.rows);
+        familyStatus[family] = {
+          synced: true,
+          available: true,
+          fetched_count: fetchRes.fetched_count,
+          upserted_count: upserted,
+          message: 'Requests checked on eBay.'
+        };
+        anySynced = true;
         logBuyerRequestEvent('info', {
           correlation_id: correlationId,
           request_family: family,
           action: 'sync',
-          outcome: 'probe_pending',
-          duration_ms: Date.now() - startedMs
+          outcome: 'ok',
+          ebay_http_status: fetchRes.http_status,
+          fetched_count: fetchRes.fetched_count,
+          duration_ms: Date.now() - familyStartMs
+        });
+      } catch (e) {
+        const isTimeout = Boolean(e?.isTimeout || e?.name === 'TimeoutError' || e?.name === 'AbortError');
+        familyStatus[family] = {
+          synced: false,
+          available: true,
+          fetched_count: 0,
+          upserted_count: 0,
+          reason: isTimeout ? 'timeout' : 'upstream_error',
+          message: isTimeout
+            ? 'eBay took too long to respond. Showing your saved requests.'
+            : 'Could not reach eBay right now. Showing your saved requests.'
+        };
+        logBuyerRequestEvent('warn', {
+          correlation_id: correlationId,
+          request_family: family,
+          action: 'sync',
+          outcome: isTimeout ? 'timeout' : 'error',
+          fetched_count: 0,
+          duration_ms: Date.now() - familyStartMs
         });
       }
     }
@@ -1012,7 +1108,7 @@ export async function onRequestBuyerRequestsSync(context) {
     const allGranted = REQUEST_FAMILIES.every(f => Boolean(buyerRequestCaps[f]));
     return ok({
       synced: anySynced,
-      probe_pending: probePending,
+      probe_pending: false,
       family_status: familyStatus,
       family_messages: familyMessages,
       capabilities: {

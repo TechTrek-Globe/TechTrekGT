@@ -1211,10 +1211,10 @@ CREATE TABLE IF NOT EXISTS ebay_post_order_cases (
   id                   TEXT PRIMARY KEY,
   user_id              TEXT NOT NULL,
   case_source          TEXT NOT NULL
-                         CHECK(case_source IN ('fulfillment_cancel', 'fulfillment_refund', 'finances_refund', 'finances_dispute', 'post_order_return', 'manual')),
+                         CHECK(case_source IN ('fulfillment_cancel', 'fulfillment_refund', 'finances_refund', 'finances_dispute', 'post_order_return', 'post_order_cancel', 'post_order_inquiry', 'fulfillment_payment_dispute', 'manual')),
   external_case_id     TEXT NOT NULL,
   case_type            TEXT NOT NULL
-                         CHECK(case_type IN ('return', 'cancellation', 'refund', 'dispute')),
+                         CHECK(case_type IN ('return', 'cancellation', 'inquiry', 'refund', 'dispute')),
   ebay_order_id        TEXT,
   sale_id              TEXT,
   item_id              TEXT,

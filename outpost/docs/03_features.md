@@ -2615,3 +2615,20 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
   - `ebay=declined` (with or without `error=access_denied`) or `ebay=error` with `reason=access_denied` / `error=access_denied`: calm slate cancel banner (`"Permission update cancelled. Your existing eBay connection was not changed."`).
   - Any other `ebay=error` or unrecognized error value: calm amber warning banner (`"Could not update eBay permissions right now. Your existing connection was not changed."`).
 - **Tests & deploy**: Added `tests/ebay-oauth-redirect-banners.test.js` (`5/5` passing, SSR + unit coverage for all 5 states, single-banner deduplication, selective query cleanup, dismiss action, zero raw leaks, and `TABS` length `5`). Full suite `1,586 / 1,586` passing across `312` suites; lint PASS (`303` syntax-checked, `311` em-dash scanned, `0` errors); deployed `techtrek-outpost` Version ID **`743f25ba-ae8b-4a22-b999-72b6922907ad`** (superseding `3bc3d4f8-8bd1-4f86-8278-66a63ecc4fb5`).
+
+## Phase 2.6B: Migration 0032 & Read-Only Live Buyer Requests Sync Adapters
+
+- **Additive rebuild Migration 0032 (`migrations/0032_buyer_requests_inbox.sql`, `auction-schema.sql`)**:
+  - Table-copy rebuild of `ebay_post_order_cases` (D1-safe without explicit `BEGIN`/`COMMIT`), preserving all existing rows, foreign key cascade, and both indexes (`idx_ebay_cases_user_status`, `idx_ebay_cases_user_order`).
+  - Expanded `case_type` CHECK to include `'inquiry'`.
+  - Expanded `case_source` CHECK to include `'post_order_cancel'`, `'post_order_inquiry'`, and `'fulfillment_payment_dispute'`.
+  - Remote apply on `outpost-db`: Time Travel bookmark **`00000925-00000020-00005150-ea687ec7635ae6fde5b9d3e7a7fcd78f`** (post-migration bookmark `00000925-00000026-00005150-21fd8812ba3fd788746f97e3eb247d2c`), row count `8` before and `8` after, `PRAGMA foreign_key_check` clean (`0` violations).
+- **Strictly read-only live sync adapters (`functions/utils/buyerRequestControl.js`, `functions/api/ebay/operations.js`)**:
+  - Post-Order v2 returns (`GET https://api.ebay.com/post-order/v2/return/search`), cancellations (`GET https://api.ebay.com/post-order/v2/cancellation/search`), and inquiries (`GET https://api.ebay.com/post-order/v2/inquiry/search`) use `Authorization: IAF <token>`, `X-EBAY-C-MARKETPLACE-ID: EBAY_US`, and `AbortSignal.timeout(15000)`.
+  - Fulfillment Payment Disputes (`GET https://apiz.ebay.com/sell/fulfillment/v1/payment_dispute_summary`) MUST use **`apiz.ebay.com`** (NOT `api.ebay.com`, which returns 404) with `Authorization: Bearer <token>` and `AbortSignal.timeout(15000)`.
+  - Independent token-exact scope gating per family (`sell.return`, `sell.cancellation`, `sell.inquiry`, `sell.payment.dispute`); zero token lookups or outbound calls to ungranted families.
+  - Defensive optional-chaining normalizers handle live `members[0]` return shapes and empty/0-row families (cancellations, inquiries, disputes), upserting into `ebay_post_order_cases` via positional `.bind()` statements while preserving existing local records and `local_reconciled_at`.
+  - Redacted single-line JSON logs emit `correlation_id`, `request_family`, `outcome`, `fetched_count`, and `duration_ms` with zero buyer handles, names, emails, addresses, message bodies, or tokens.
+  - `EBAY_BUYER_REQUESTS_ACTIONS_ENABLED` remains `"false"` in `wrangler.jsonc`; `POST /api/ebay/operations/buyer-requests/apply` stays fail-closed with zero live mutating Post-Order/Dispute action calls wired.
+- **ADR & plan retirement**: Updated `docs/adr/0004-buyer-requests-protocol-boundaries-and-ledger-safety.md` (`apiz.ebay.com` host correction + Production probe results + Migration `0032`) and deleted `docs/_plans/phase26-buyer-requests-inbox.md`.
+- **Tests & deploy**: Expanded `tests/phase26-buyer-requests-inbox.test.js` (`12/12` passing). Full suite `1,589 / 1,589` passing across `312` suites; lint PASS (`303` syntax-checked, `310` em-dash scanned, `0` errors); deployed `techtrek-outpost` Version ID **`cd412782-8142-4690-8ea0-d5fc902444b1`** (superseding `743f25ba-ae8b-4a22-b999-72b6922907ad`).

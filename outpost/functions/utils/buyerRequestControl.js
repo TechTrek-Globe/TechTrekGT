@@ -17,6 +17,7 @@ import {
   hasSellInquiryScope,
   hasSellPaymentDisputeScope
 } from './ebayScopes.js';
+import { isEbaySandbox, getEbayApiBase } from '../api/ebay/tokenHelper.js';
 
 export const BUYER_REQUEST_IDEMPOTENCY_KV_PREFIX = 'outpost_buyer_req_idem:v1:';
 export const BUYER_REQUEST_PREVIEW_TOKEN_TTL_MS = 5 * 60 * 1000;
@@ -104,6 +105,7 @@ const SAFE_LOG_KEYS = new Set([
   'action',
   'outcome',
   'ebay_http_status',
+  'fetched_count',
   'duration_ms',
   'case_count',
   'deadline_urgent',
@@ -583,4 +585,417 @@ export function logBuyerRequestEvent(level, payload = {}) {
   } else {
     console.log(line);
   }
+}
+
+// =========================================================================
+// TRANCHE 2.6B: STRICTLY READ-ONLY LIVE SYNC ADAPTERS
+// =========================================================================
+
+const OPEN_SYNC_CASE_STATUSES = new Set([
+  'OPEN',
+  'WAITING_SELLER_RESPONSE',
+  'WAITING_FOR_SELLER_RESPONSE',
+  'ACTION_REQUIRED',
+  'IN_PROGRESS',
+  'PENDING',
+  'CANCEL_REQUESTED',
+  'RETURN_REQUESTED',
+  'RETURN_WAITING_FOR_RMA',
+  'ITEM_DELIVERED',
+  'ITEM_SHIPPED',
+  'SELLER_INFO_NEEDED',
+  'OPEN_DISPUTE',
+  'UNDER_REVIEW',
+  'WAITING_FOR_BUYER_RESPONSE'
+]);
+
+/**
+ * Returns the eBay apiz host for Fulfillment Payment Disputes.
+ * MUST use apiz.ebay.com (api.ebay.com returns 404 for payment_dispute_summary).
+ */
+export function getEbayApizBase(env) {
+  return isEbaySandbox(env)
+    ? 'https://apiz.sandbox.ebay.com'
+    : 'https://apiz.ebay.com';
+}
+
+/**
+ * Header builder for eBay Post-Order API v2 (returns, cancellations, inquiries).
+ * MUST use Authorization: IAF <token> (Bearer returns 401 on Post-Order v2).
+ */
+export function buildPostOrderHeaders(accessToken) {
+  return {
+    Authorization: `IAF ${accessToken}`,
+    Accept: 'application/json',
+    'Content-Type': 'application/json',
+    'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US'
+  };
+}
+
+/**
+ * Header builder for eBay Sell Fulfillment Payment Disputes (apiz.ebay.com).
+ * Uses standard OAuth Authorization: Bearer <token>.
+ */
+export function buildPaymentDisputeHeaders(accessToken) {
+  return {
+    Authorization: `Bearer ${accessToken}`,
+    Accept: 'application/json',
+    'Content-Type': 'application/json'
+  };
+}
+
+function sanitizeCaseKeyPart(raw) {
+  return String(raw || '').replace(/[^a-zA-Z0-9_-]/g, '');
+}
+
+function parseMoneyValue(raw) {
+  if (raw === null || raw === undefined || raw === '') return 0;
+  const num = typeof raw === 'object' ? parseFloat(raw?.value ?? '0') : parseFloat(raw);
+  return Number.isFinite(num) ? round2(Math.abs(num)) : 0;
+}
+
+function parseDateValue(raw) {
+  if (!raw) return null;
+  if (typeof raw === 'string') return raw.trim() || null;
+  if (typeof raw === 'object' && typeof raw.value === 'string') return raw.value.trim() || null;
+  return null;
+}
+
+export function normalizePostOrderReturnRow(ret) {
+  const extId = String(ret?.returnId ?? '').trim();
+  if (!extId) return null;
+  const statusStr = String(ret?.status || ret?.state || ret?.returnStatus || 'OPEN').toUpperCase();
+  const orderId = ret?.creationInfo?.item?.legacyOrderId || ret?.legacyOrderId || ret?.orderId || null;
+  const claimAmt = parseMoneyValue(
+    ret?.sellerTotalRefund?.estimatedRefundAmount ??
+    ret?.buyerTotalRefund?.estimatedRefundAmount ??
+    ret?.claimAmount
+  );
+  const refundAmt = parseMoneyValue(
+    ret?.sellerTotalRefund?.actualRefundAmount ??
+    ret?.buyerTotalRefund?.actualRefundAmount
+  );
+  const responseDueAt = parseDateValue(ret?.sellerResponseDue?.respondByDate) || parseDateValue(ret?.responseDueDate);
+  const openedAt = parseDateValue(ret?.creationInfo?.creationDate);
+  const closedAt = parseDateValue(ret?.closeInfo?.closeDate || ret?.closedDate);
+  const reason = ret?.creationInfo?.reason || ret?.returnReason || 'Return request';
+
+  return {
+    id: `case_por_${sanitizeCaseKeyPart(extId)}`,
+    case_source: 'post_order_return',
+    external_case_id: extId,
+    case_type: 'return',
+    ebay_order_id: orderId ? String(orderId).trim() : null,
+    buyer_handle: ret?.buyerLoginName ? String(ret.buyerLoginName).trim() : null,
+    case_status: statusStr,
+    requires_action: CLOSED_CASE_STATUSES.has(statusStr) ? 0 : (OPEN_SYNC_CASE_STATUSES.has(statusStr) ? 1 : 0),
+    reason: String(reason),
+    claim_amount: claimAmt,
+    refund_amount: refundAmt,
+    currency: String(
+      ret?.sellerTotalRefund?.estimatedRefundAmount?.currency ||
+      ret?.buyerTotalRefund?.estimatedRefundAmount?.currency ||
+      'USD'
+    ),
+    response_due_at: responseDueAt,
+    opened_at: openedAt,
+    closed_at: closedAt,
+    raw_summary_json: JSON.stringify({
+      family: 'returns',
+      returnId: extId,
+      status: statusStr,
+      reason: String(reason),
+      claim_amount: claimAmt,
+      refund_amount: refundAmt,
+      response_due_at: responseDueAt
+    })
+  };
+}
+
+export function normalizePostOrderCancellationRow(cancel) {
+  const extId = String(cancel?.cancelId ?? '').trim();
+  if (!extId) return null;
+  const statusStr = String(cancel?.cancelState || cancel?.cancelStatus || cancel?.status || 'OPEN').toUpperCase();
+  const orderId = cancel?.legacyOrderId || cancel?.orderId || null;
+  const claimAmt = parseMoneyValue(cancel?.requestRefundAmount ?? cancel?.claimAmount);
+  const refundAmt = parseMoneyValue(cancel?.refundAmount);
+  const responseDueAt = parseDateValue(cancel?.sellerResponseDueDate) || parseDateValue(cancel?.responseDueDate);
+  const openedAt = parseDateValue(cancel?.cancelRequestDate || cancel?.creationDate);
+  const closedAt = parseDateValue(cancel?.cancelCloseDate || cancel?.closeDate);
+  const reason = cancel?.cancelReason || 'Cancellation request';
+
+  return {
+    id: `case_poc_${sanitizeCaseKeyPart(extId)}`,
+    case_source: 'post_order_cancel',
+    external_case_id: extId,
+    case_type: 'cancellation',
+    ebay_order_id: orderId ? String(orderId).trim() : null,
+    buyer_handle: cancel?.buyerLoginName ? String(cancel.buyerLoginName).trim() : null,
+    case_status: statusStr,
+    requires_action: CLOSED_CASE_STATUSES.has(statusStr) ? 0 : (OPEN_SYNC_CASE_STATUSES.has(statusStr) ? 1 : 0),
+    reason: String(reason),
+    claim_amount: claimAmt,
+    refund_amount: refundAmt,
+    currency: String(cancel?.requestRefundAmount?.currency || cancel?.refundAmount?.currency || 'USD'),
+    response_due_at: responseDueAt,
+    opened_at: openedAt,
+    closed_at: closedAt,
+    raw_summary_json: JSON.stringify({
+      family: 'cancellations',
+      cancelId: extId,
+      status: statusStr,
+      reason: String(reason),
+      claim_amount: claimAmt,
+      refund_amount: refundAmt,
+      response_due_at: responseDueAt
+    })
+  };
+}
+
+export function normalizePostOrderInquiryRow(inq) {
+  const extId = String(inq?.inquiryId ?? '').trim();
+  if (!extId) return null;
+  const statusStr = String(inq?.inquiryStatusEnum || inq?.status || inq?.state || 'OPEN').toUpperCase();
+  const orderId = inq?.legacyOrderId || inq?.orderId || null;
+  const claimAmt = parseMoneyValue(inq?.claimAmount);
+  const responseDueAt = parseDateValue(inq?.respondByDate) || parseDateValue(inq?.sellerResponseDueDate);
+  const openedAt = parseDateValue(inq?.creationDate);
+  const closedAt = parseDateValue(inq?.closeDate);
+  const reason = inq?.inquiryType || 'Item not received inquiry';
+
+  return {
+    id: `case_poi_${sanitizeCaseKeyPart(extId)}`,
+    case_source: 'post_order_inquiry',
+    external_case_id: extId,
+    case_type: 'inquiry',
+    ebay_order_id: orderId ? String(orderId).trim() : null,
+    buyer_handle: inq?.buyerLoginName || inq?.buyer ? String(inq.buyerLoginName || inq.buyer).trim() : null,
+    case_status: statusStr,
+    requires_action: CLOSED_CASE_STATUSES.has(statusStr) ? 0 : (OPEN_SYNC_CASE_STATUSES.has(statusStr) ? 1 : 0),
+    reason: String(reason),
+    claim_amount: claimAmt,
+    refund_amount: 0,
+    currency: String(inq?.claimAmount?.currency || 'USD'),
+    response_due_at: responseDueAt,
+    opened_at: openedAt,
+    closed_at: closedAt,
+    raw_summary_json: JSON.stringify({
+      family: 'inquiries',
+      inquiryId: extId,
+      status: statusStr,
+      reason: String(reason),
+      claim_amount: claimAmt,
+      response_due_at: responseDueAt
+    })
+  };
+}
+
+export function normalizePaymentDisputeRow(dispute) {
+  const extId = String(dispute?.paymentDisputeId ?? '').trim();
+  if (!extId) return null;
+  const statusStr = String(dispute?.paymentDisputeStatus || dispute?.status || 'OPEN').toUpperCase();
+  const orderId = dispute?.orderId || null;
+  const claimAmt = parseMoneyValue(dispute?.amount);
+  const responseDueAt = parseDateValue(dispute?.respondByDate);
+  const openedAt = parseDateValue(dispute?.openDate);
+  const closedAt = parseDateValue(dispute?.closedDate);
+  const reason = dispute?.reason || 'Payment dispute';
+
+  return {
+    id: `case_fpd_${sanitizeCaseKeyPart(extId)}`,
+    case_source: 'fulfillment_payment_dispute',
+    external_case_id: extId,
+    case_type: 'dispute',
+    ebay_order_id: orderId ? String(orderId).trim() : null,
+    buyer_handle: dispute?.buyerUsername ? String(dispute.buyerUsername).trim() : null,
+    case_status: statusStr,
+    requires_action: statusStr === 'ACTION_NEEDED' || (!CLOSED_CASE_STATUSES.has(statusStr) && OPEN_SYNC_CASE_STATUSES.has(statusStr)) ? 1 : 0,
+    reason: String(reason),
+    claim_amount: claimAmt,
+    refund_amount: 0,
+    currency: String(dispute?.amount?.currency || 'USD'),
+    response_due_at: responseDueAt,
+    opened_at: openedAt,
+    closed_at: closedAt,
+    raw_summary_json: JSON.stringify({
+      family: 'payment_disputes',
+      paymentDisputeId: extId,
+      status: statusStr,
+      reason: String(reason),
+      claim_amount: claimAmt,
+      response_due_at: responseDueAt
+    })
+  };
+}
+
+export function normalizeBuyerRequestPayload(family, data) {
+  if (!data || typeof data !== 'object') return [];
+  if (family === 'returns') {
+    const list = Array.isArray(data.members)
+      ? data.members
+      : (Array.isArray(data.returns) ? data.returns : []);
+    return list.map(normalizePostOrderReturnRow).filter(Boolean);
+  }
+  if (family === 'cancellations') {
+    const list = Array.isArray(data.cancellations)
+      ? data.cancellations
+      : (Array.isArray(data.members) ? data.members : []);
+    return list.map(normalizePostOrderCancellationRow).filter(Boolean);
+  }
+  if (family === 'inquiries') {
+    const list = Array.isArray(data.members)
+      ? data.members
+      : (Array.isArray(data.inquiries) ? data.inquiries : []);
+    return list.map(normalizePostOrderInquiryRow).filter(Boolean);
+  }
+  if (family === 'payment_disputes') {
+    const list = Array.isArray(data.paymentDisputeSummaries)
+      ? data.paymentDisputeSummaries
+      : [];
+    return list.map(normalizePaymentDisputeRow).filter(Boolean);
+  }
+  return [];
+}
+
+/**
+ * Strictly read-only live sync adapter for one buyer request family.
+ * - returns / cancellations / inquiries -> api.ebay.com Post-Order v2 with Authorization: IAF + X-EBAY-C-MARKETPLACE-ID: EBAY_US
+ * - payment_disputes -> apiz.ebay.com Fulfillment v1 with Authorization: Bearer
+ * Enforces AbortSignal.timeout(15000). Never logs tokens or response bodies.
+ */
+export async function fetchBuyerRequestFamily(
+  env,
+  accessToken,
+  family,
+  { limit = 50, timeoutMs = 15000 } = {}
+) {
+  const safeLimit = Math.min(Math.max(Number(limit) || 50, 1), 200);
+  const restBase = getEbayApiBase(env);
+  const apizBase = getEbayApizBase(env);
+
+  let url;
+  let headers;
+  if (family === 'returns') {
+    url = `${restBase}/post-order/v2/return/search?limit=${safeLimit}`;
+    headers = buildPostOrderHeaders(accessToken);
+  } else if (family === 'cancellations') {
+    url = `${restBase}/post-order/v2/cancellation/search?limit=${safeLimit}`;
+    headers = buildPostOrderHeaders(accessToken);
+  } else if (family === 'inquiries') {
+    url = `${restBase}/post-order/v2/inquiry/search?limit=${safeLimit}`;
+    headers = buildPostOrderHeaders(accessToken);
+  } else if (family === 'payment_disputes') {
+    url = `${apizBase}/sell/fulfillment/v1/payment_dispute_summary?limit=${safeLimit}`;
+    headers = buildPaymentDisputeHeaders(accessToken);
+  } else {
+    return { ok: false, http_status: 400, rows: [], fetched_count: 0, error_code: 'invalid_family' };
+  }
+
+  const res = await fetch(url, {
+    method: 'GET',
+    headers,
+    signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+      ? AbortSignal.timeout(timeoutMs)
+      : undefined
+  });
+
+  if (!res.ok) {
+    return {
+      ok: false,
+      http_status: res.status,
+      rows: [],
+      fetched_count: 0,
+      error_code: (res.status === 401 || res.status === 403) ? 'permission_or_auth_error' : 'upstream_error'
+    };
+  }
+
+  const data = await res.json().catch(() => ({}));
+  const rows = normalizeBuyerRequestPayload(family, data);
+  return {
+    ok: true,
+    http_status: res.status,
+    rows,
+    fetched_count: rows.length,
+    error_code: null
+  };
+}
+
+/**
+ * Safely upserts normalized buyer request rows into ebay_post_order_cases using
+ * positional .bind() parameters and chunked db.batch() writes.
+ * Preserves existing local_reconciled_at and unrelated local records.
+ */
+export async function upsertBuyerRequestCases(db, userId, rows = []) {
+  if (!db || !userId || !Array.isArray(rows) || rows.length === 0) {
+    return { upserted: 0 };
+  }
+
+  // Optional sale/item linkage lookup by ebay_order_id (read-only)
+  const saleMap = new Map();
+  const orderIds = [...new Set(rows.map(r => r?.ebay_order_id).filter(Boolean))];
+  if (orderIds.length > 0) {
+    try {
+      const salesRes = await db.prepare(
+        'SELECT id, item_id, ebay_order_id FROM auction_sales WHERE user_id = ? AND ebay_order_id IS NOT NULL'
+      ).bind(userId).all();
+      for (const s of (salesRes?.results || [])) {
+        if (s?.ebay_order_id) saleMap.set(String(s.ebay_order_id).trim(), s);
+      }
+    } catch (_) {
+      // Non-fatal: continue upserting without sale linkage
+    }
+  }
+
+  const stmts = rows.map(row => {
+    const matched = row.ebay_order_id ? saleMap.get(row.ebay_order_id) : null;
+    return db.prepare(`
+      INSERT INTO ebay_post_order_cases (
+        id, user_id, case_source, external_case_id, case_type,
+        ebay_order_id, sale_id, item_id, buyer_handle,
+        case_status, requires_action, reason, claim_amount, refund_amount,
+        currency, response_due_at, opened_at, closed_at, raw_summary_json,
+        synced_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+      ON CONFLICT(user_id, case_source, external_case_id) DO UPDATE SET
+        case_status      = excluded.case_status,
+        requires_action  = excluded.requires_action,
+        ebay_order_id    = COALESCE(excluded.ebay_order_id, ebay_post_order_cases.ebay_order_id),
+        sale_id          = COALESCE(excluded.sale_id, ebay_post_order_cases.sale_id),
+        item_id          = COALESCE(excluded.item_id, ebay_post_order_cases.item_id),
+        reason           = COALESCE(excluded.reason, ebay_post_order_cases.reason),
+        claim_amount     = excluded.claim_amount,
+        refund_amount    = excluded.refund_amount,
+        response_due_at  = COALESCE(excluded.response_due_at, ebay_post_order_cases.response_due_at),
+        closed_at        = COALESCE(excluded.closed_at, ebay_post_order_cases.closed_at),
+        raw_summary_json = excluded.raw_summary_json,
+        synced_at        = datetime('now'),
+        updated_at       = datetime('now')
+    `).bind(
+      row.id,
+      userId,
+      row.case_source,
+      row.external_case_id,
+      row.case_type,
+      row.ebay_order_id || null,
+      matched?.id || null,
+      matched?.item_id || null,
+      row.buyer_handle || null,
+      row.case_status,
+      row.requires_action ? 1 : 0,
+      row.reason || null,
+      Number(row.claim_amount || 0),
+      Number(row.refund_amount || 0),
+      row.currency || 'USD',
+      row.response_due_at || null,
+      row.opened_at || null,
+      row.closed_at || null,
+      row.raw_summary_json || '{}'
+    );
+  });
+
+  const CHUNK_SIZE = 50;
+  for (let i = 0; i < stmts.length; i += CHUNK_SIZE) {
+    await db.batch(stmts.slice(i, i + CHUNK_SIZE));
+  }
+  return { upserted: stmts.length };
 }

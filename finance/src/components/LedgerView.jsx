@@ -151,6 +151,7 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
   isTotal = false,
   isNegative = false,
   billStatus = null,
+  dragLabel = '',
   selectedAccountId
 }) {
   const isZero = !value || value === 0;
@@ -179,7 +180,12 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
   }
 
   const isUnpaidPlanned = isBill && billStatus === 'unpaid_planned';
-  const cellTitle = isUnpaidPlanned ? 'Unpaid planned bill (awaiting actual)' : undefined;
+  const cellTitle = isUnpaidPlanned
+    ? 'Unpaid (Planned): awaiting actual payment'
+    : undefined;
+  const cellAriaLabel = isUnpaidPlanned
+    ? `${dragLabel || field}, ${fmtGrid(value, { isDebit: true })}, Unpaid (Planned)`
+    : undefined;
 
   return (
     <div
@@ -187,6 +193,7 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
       data-matrix-field={field}
       data-bill-status={isBill && billStatus ? billStatus : undefined}
       title={cellTitle}
+      aria-label={cellAriaLabel}
       className="group/matrix relative flex items-center justify-end w-full"
     >
       <InlineEdit
@@ -197,6 +204,7 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
         onCommit={commitHandler}
         displayFn={() => (
           <span
+            title={cellTitle}
             className={`font-mono tabular-nums text-[10px] ${
               isUnpaidPlanned
                 ? 'text-amber-300 italic underline decoration-dashed underline-offset-2'
@@ -286,6 +294,10 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
   }, [isDragging]);
 
   const isUnpaidPlanned = isBill && billStatus === 'unpaid_planned';
+  const unpaidPlannedTitle = 'Unpaid (Planned): awaiting actual payment. Drag to move or click to edit.';
+  const cellAriaLabel = isUnpaidPlanned
+    ? `${dragLabel || field}, ${fmtGrid(value, { isDebit: true })}, Unpaid (Planned)`
+    : undefined;
 
   return (
     <div
@@ -295,6 +307,7 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
       data-bill-status={isBill && billStatus ? billStatus : undefined}
       {...(draggable ? attributes : {})}
       {...(draggable ? listeners : {})}
+      aria-label={cellAriaLabel}
       onClickCapture={(e) => {
         if (Date.now() - dragEndedAtRef.current < 250) {
           e.preventDefault();
@@ -306,7 +319,7 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
       } ${isDragging ? 'opacity-30 scale-95' : ''}`}
       title={
         isUnpaidPlanned
-          ? 'Unpaid planned bill (awaiting actual). Drag to move or click to edit.'
+          ? unpaidPlannedTitle
           : draggable
             ? 'Drag to move to a different date line, or click to edit'
             : undefined
@@ -318,7 +331,7 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
           data-drag-handle="true"
           className="w-5 h-5 min-w-[20px] min-h-[20px] flex items-center justify-center rounded opacity-45 group-hover/matrix:opacity-100 hover:opacity-100 hover:text-blue-300 hover:bg-blue-500/15 text-slate-400 transition-all absolute left-0 top-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing z-10 focus:outline-none focus:ring-1 focus:ring-blue-400"
           title="Drag amount to move date (Arrow keys move, Escape cancels)"
-          aria-label={`Drag ${dragLabel || field} (${fmtMoney(value)})`}
+          aria-label={`Drag ${dragLabel || field} (${fmtMoney(value)})${isUnpaidPlanned ? ', Unpaid (Planned)' : ''}`}
           tabIndex={0}
         >
           <GripVertical className="w-3.5 h-3.5 pointer-events-none" />
@@ -330,6 +343,7 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
         onCommit={commitHandler}
         displayFn={() => (
           <span
+            title={isUnpaidPlanned ? unpaidPlannedTitle : undefined}
             className={`font-mono tabular-nums text-[10px] ${
               isUnpaidPlanned
                 ? 'text-amber-300 italic underline decoration-dashed underline-offset-2'
@@ -1791,12 +1805,18 @@ function DailySpreadsheetMatrix() {
     const totals = {
       regCredits: {},
       bills: {},
+      billsActual: {},
+      billsUnpaidPlanned: {},
+      billsPlanned: {},
       interest: 0,
       interestInflows: 0,
       interestOutflows: 0,
       other: 0,
       totalRegCredits: 0,
-      totalBills: 0
+      totalBills: 0,
+      totalBillsActual: 0,
+      totalBillsUnpaidPlanned: 0,
+      totalBillsPlanned: 0
     };
 
     accountPeople.forEach(p => {
@@ -1805,6 +1825,9 @@ function DailySpreadsheetMatrix() {
 
     accountBills.forEach(b => {
       totals.bills[b.id] = 0;
+      totals.billsActual[b.id] = 0;
+      totals.billsUnpaidPlanned[b.id] = 0;
+      totals.billsPlanned[b.id] = 0;
     });
 
     const selectedMonthRows = matrixData.filter(r => r.month === selectedMonth && r.year === selectedYear);
@@ -1815,7 +1838,18 @@ function DailySpreadsheetMatrix() {
       });
 
       accountBills.forEach(b => {
-        totals.bills[b.id] += r.billValues[b.id] || 0;
+        const amt = round2(r.billValues[b.id] || 0);
+        const status = r.billStatuses?.[b.id] || null;
+        totals.bills[b.id] = round2((totals.bills[b.id] || 0) + amt);
+        if (amt !== 0) {
+          if (status === 'actual') {
+            totals.billsActual[b.id] = round2((totals.billsActual[b.id] || 0) + amt);
+          } else if (status === 'unpaid_planned') {
+            totals.billsUnpaidPlanned[b.id] = round2((totals.billsUnpaidPlanned[b.id] || 0) + amt);
+          } else if (status === 'planned') {
+            totals.billsPlanned[b.id] = round2((totals.billsPlanned[b.id] || 0) + amt);
+          }
+        }
       });
 
       const rowInt = round2(r.interestAmt || 0);
@@ -1833,6 +1867,9 @@ function DailySpreadsheetMatrix() {
     totals.other = round2(totals.other);
     totals.totalRegCredits = round2(totals.totalRegCredits);
     totals.totalBills = round2(Object.values(totals.bills).reduce((s, v) => s + v, 0));
+    totals.totalBillsActual = round2(Object.values(totals.billsActual).reduce((s, v) => s + v, 0));
+    totals.totalBillsUnpaidPlanned = round2(Object.values(totals.billsUnpaidPlanned).reduce((s, v) => s + v, 0));
+    totals.totalBillsPlanned = round2(Object.values(totals.billsPlanned).reduce((s, v) => s + v, 0));
 
     return totals;
   }, [matrixData, selectedMonth, selectedYear, accountPeople, accountBills]);
@@ -2747,7 +2784,12 @@ function DailySpreadsheetMatrix() {
           {/* Matrix Footers (Sticky Totals) */}
           <tfoot className="sticky bottom-0 z-30 bg-slate-900 font-extrabold text-[10px] text-slate-100 border-t-2 border-slate-700 shadow-lg">
             <tr>
-              <td className="p-1 text-slate-300 bg-slate-900 sticky left-0 z-[42] min-w-[88px] w-[88px] max-w-[88px] overflow-hidden shadow-[2px_0_5px_rgba(0,0,0,0.5)]">Monthly</td>
+              <td
+                className="p-1 text-slate-300 bg-slate-900 sticky left-0 z-[42] min-w-[88px] w-[88px] max-w-[88px] overflow-hidden shadow-[2px_0_5px_rgba(0,0,0,0.5)]"
+                title={`Bills total ${fmtDebit(columnTotals.totalBills, { zeroText: '$0.00' })} (Actual: ${fmtDebit(columnTotals.totalBillsActual, { zeroText: '$0.00' })} | Unpaid (Planned): ${fmtDebit(columnTotals.totalBillsUnpaidPlanned, { zeroText: '$0.00' })}${columnTotals.totalBillsPlanned > 0 ? ` | Planned: ${fmtDebit(columnTotals.totalBillsPlanned)}` : ''})`}
+              >
+                Monthly
+              </td>
               <td className="p-1 text-slate-300 bg-slate-900 sticky left-[88px] z-[41] min-w-[54px] w-[54px] max-w-[54px]">Totals</td>
               <td className="p-1 text-slate-300 bg-slate-900 border-r border-slate-700 sticky left-[142px] z-[40] min-w-[84px] w-[84px] max-w-[84px] overflow-hidden shadow-[4px_0_8px_rgba(0,0,0,0.5)] text-right">&mdash;</td>
               <td className="p-1 text-right text-slate-400 bg-slate-900 min-w-[72px]">&mdash;</td>
@@ -2775,9 +2817,40 @@ function DailySpreadsheetMatrix() {
               {/* Bill Subtotals */}
               {accountBills.map(b => {
                 const billTot = round2(columnTotals.bills[b.id] || 0);
+                const billActual = round2(columnTotals.billsActual[b.id] || 0);
+                const billUnpaid = round2(columnTotals.billsUnpaidPlanned[b.id] || 0);
+                const billPlanned = round2(columnTotals.billsPlanned[b.id] || 0);
+                const billTotalPlanned = round2(billUnpaid + billPlanned);
+                const hasMixedOrUnpaid = billUnpaid > 0 || (billActual > 0 && billTotalPlanned > 0);
+                const breakdownParts = [];
+                if (billActual > 0) breakdownParts.push(`Actual: ${fmtDebit(billActual)}`);
+                if (billUnpaid > 0) breakdownParts.push(`Unpaid (Planned): ${fmtDebit(billUnpaid)}`);
+                if (billPlanned > 0) breakdownParts.push(`Planned: ${fmtDebit(billPlanned)}`);
+                const billTitle = breakdownParts.length > 0
+                  ? `${b.name} total ${fmtDebit(billTot, { zeroText: '$0.00' })} (${breakdownParts.join(' | ')})`
+                  : `${b.name} total ${fmtDebit(billTot, { zeroText: '$0.00' })}`;
                 return (
-                  <td key={`tot-bill-${b.id}`} className={`p-1 text-right font-mono tabular-nums bg-slate-900 min-w-[115px] ${billTot !== 0 ? 'text-rose-400' : 'text-slate-400'}`}>
-                    {fmtDebit(billTot, { zeroText: '$0.00' })}
+                  <td
+                    key={`tot-bill-${b.id}`}
+                    title={billTitle}
+                    aria-label={billTitle}
+                    data-bill-total-actual={billActual}
+                    data-bill-total-unpaid-planned={billUnpaid}
+                    data-bill-total-planned={billPlanned}
+                    className={`p-1 text-right font-mono tabular-nums bg-slate-900 min-w-[115px] ${billTot !== 0 ? 'text-rose-400' : 'text-slate-400'}`}
+                  >
+                    <div>{fmtDebit(billTot, { zeroText: '$0.00' })}</div>
+                    {hasMixedOrUnpaid && (
+                      <div className="text-[9px] font-normal leading-tight text-slate-400 whitespace-nowrap">
+                        <span>Act {fmtDebit(billActual, { zeroText: '$0.00' })}</span>
+                        {billUnpaid > 0 && (
+                          <span className="text-amber-300/90 ml-1">Unp {fmtDebit(billUnpaid)}</span>
+                        )}
+                        {billPlanned > 0 && (
+                          <span className="text-slate-400 ml-1">Plan {fmtDebit(billPlanned)}</span>
+                        )}
+                      </div>
+                    )}
                   </td>
                 );
               })}

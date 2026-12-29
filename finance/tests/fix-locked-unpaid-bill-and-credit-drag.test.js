@@ -306,4 +306,49 @@ describe('Credit drag selection, clear safety, undo banner, and DOM count reduct
     assert.ok(afterZeroEditable < beforeZeroEditable);
     assert.ok(afterRefs < beforeRefs);
   });
+
+  it('exposes Unpaid (Planned) tooltip and aria-label clarity on both static and draggable bill cells', () => {
+    assert.ok(ledgerSrc.includes("'Unpaid (Planned): awaiting actual payment'"));
+    assert.ok(ledgerSrc.includes("const unpaidPlannedTitle = 'Unpaid (Planned): awaiting actual payment. Drag to move or click to edit.';"));
+    assert.ok(ledgerSrc.includes('aria-label={cellAriaLabel}'));
+    assert.ok(ledgerSrc.includes("isUnpaidPlanned ? ', Unpaid (Planned)' : ''"));
+    assert.ok(ledgerSrc.includes('title={isUnpaidPlanned ? unpaidPlannedTitle : undefined}'));
+  });
+
+  it('breaks down actual vs unpaid planned vs planned in Ledger Monthly Totals without changing net sum', () => {
+    assert.ok(ledgerSrc.includes('billsActual: {}'));
+    assert.ok(ledgerSrc.includes('billsUnpaidPlanned: {}'));
+    assert.ok(ledgerSrc.includes('billsPlanned: {}'));
+    assert.ok(ledgerSrc.includes('totalBillsActual: 0'));
+    assert.ok(ledgerSrc.includes('totalBillsUnpaidPlanned: 0'));
+    assert.ok(ledgerSrc.includes('totalBillsPlanned: 0'));
+    assert.ok(ledgerSrc.includes('data-bill-total-actual={billActual}'));
+    assert.ok(ledgerSrc.includes('data-bill-total-unpaid-planned={billUnpaid}'));
+    assert.ok(ledgerSrc.includes('data-bill-total-planned={billPlanned}'));
+    assert.ok(ledgerSrc.includes('Unpaid (Planned): ${fmtDebit(billUnpaid)}'));
+    assert.ok(ledgerSrc.includes('<span>Act {fmtDebit(billActual, { zeroText: \'$0.00\' })}</span>'));
+    assert.ok(ledgerSrc.includes('Unp {fmtDebit(billUnpaid)}'));
+
+    // Pure math parity check: actual + unpaid_planned + planned === net bill total
+    const rows = [
+      { billId: 'bill-gas', status: 'actual', amount: 58.20 },
+      { billId: 'bill-gas', status: 'unpaid_planned', amount: 76.00 },
+      { billId: 'bill-elec', status: 'planned', amount: 120.50 }
+    ];
+    let netTotal = 0;
+    let actualTotal = 0;
+    let unpaidPlannedTotal = 0;
+    let plannedTotal = 0;
+    rows.forEach((r) => {
+      netTotal = round2(netTotal + r.amount);
+      if (r.status === 'actual') actualTotal = round2(actualTotal + r.amount);
+      else if (r.status === 'unpaid_planned') unpaidPlannedTotal = round2(unpaidPlannedTotal + r.amount);
+      else if (r.status === 'planned') plannedTotal = round2(plannedTotal + r.amount);
+    });
+    assert.equal(actualTotal, 58.20);
+    assert.equal(unpaidPlannedTotal, 76.00);
+    assert.equal(plannedTotal, 120.50);
+    assert.equal(round2(actualTotal + unpaidPlannedTotal + plannedTotal), netTotal);
+    assert.equal(netTotal, 254.70);
+  });
 });

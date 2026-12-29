@@ -310,7 +310,7 @@ describe('MUSE Audit Tranche 2 Regressions (#5, #6, #7, #8, #10, #13, #14)', () 
       assert.equal(formatCarrierLabel('FEDEX'), 'FedEx');
       assert.equal(formatCaseTypeLabel('cancellation'), 'Cancellation');
       assert.equal(formatCaseStatusLabel('CLOSED'), 'Closed');
-      assert.equal(formatCaseSourceLabel('FULFILLMENT_CANCEL'), 'eBay Fulfillment');
+      assert.equal(formatCaseSourceLabel('FULFILLMENT_CANCEL'), 'Order update');
     });
 
     it('#7b formats compound colon-delimited statuses, reason codes, and generic enum fallbacks', () => {
@@ -322,7 +322,7 @@ describe('MUSE Audit Tranche 2 Regressions (#5, #6, #7, #8, #10, #13, #14)', () 
       assert.equal(formatCaseReasonLabel('ORDER_PLACED_BY_MISTAKE'), 'Order Placed by Mistake');
       assert.equal(formatCaseReasonLabel('CUSTOM_EBAY_REASON:PENDING_REVIEW'), 'Custom eBay Reason: Pending Review');
       assert.equal(formatCaseReasonLabel('Customer wrote a note about the box'), 'Customer wrote a note about the box');
-      assert.equal(formatCapabilityStatusLabel('unavailable_scope_or_app_approval'), 'Unavailable: Missing Scope or App Approval');
+      assert.equal(formatCapabilityStatusLabel('unavailable_scope_or_app_approval'), 'Available after updating eBay permissions');
 
       const tabSrc = fs.readFileSync(path.join(ROOT, 'src/components/operations/ReturnsCasesTab.jsx'), 'utf8');
       assert.equal(tabSrc.includes('border uppercase'), false, 'ReturnsCasesTab badge must not force CSS uppercase');

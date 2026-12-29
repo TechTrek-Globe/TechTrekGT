@@ -9,7 +9,8 @@
   "vars": {
     "ADMIN_EMAIL": "jgk1865@gmail.com",
     "EBAY_RECONSENT_READY": "true",
-    "EBAY_OFFERS_ACTIONS_ENABLED": "false"
+    "EBAY_OFFERS_ACTIONS_ENABLED": "false",
+    "EBAY_BUYER_REQUESTS_ACTIONS_ENABLED": "false"
   },
   "assets": {
     "directory": "./dist/client",

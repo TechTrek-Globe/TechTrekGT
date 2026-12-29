@@ -1670,3 +1670,24 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3204.80 KiB / gzip: 689.36 KiB`, `3` modules).
   - `npx wrangler deploy`: PASS (`techtrek-outpost` Version ID **`307d7ded-c4f3-4013-ab1f-0e0e04e7c9df`**, superseding `d3efdffe-5a67-41cb-b613-a382d238160e`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `GET https://techtrekgt.com/outpost/api/v1/ebay/operations/offers` -> `401`.
+
+## Phase 2.6A State: Buyer Requests Inbox Guardrails & Plain-English UI
+
+- **Option A zero D1 migration / zero new tabs / default kill switch**: `outpost-db` remains at `43` tables, `SalesLogView.jsx` `OPS_TABS` remains at `5` (net tab change: `0`), `wrangler.jsonc` adds `EBAY_BUYER_REQUESTS_ACTIONS_ENABLED="false"` (`EBAY_RECONSENT_READY` remains `"true"`, `EBAY_OFFERS_ACTIONS_ENABLED` remains `"false"`, Production Marketplace Insights remains structurally blocked with `0` outbound fetch calls).
+- **Route & rule counts updated**:
+  - `src/worker.js` & `functions/utils/v1RouteCatalog.js`: `157 -> 160` routes (`docs/v1-api-reference.md` regenerated via `npm run docs:api`). Added `POST /api/ebay/operations/buyer-requests/sync`, `POST /api/ebay/operations/buyer-requests/preview`, and `POST /api/ebay/operations/buyer-requests/apply` (all `auth: 'session'`, automatically normalized under `/api/v1/...`).
+  - `functions/utils/attentionEngine.js`: `52 -> 54` rules. Added D1-only (`+0` subrequests) `BUYER_REQUEST_DEADLINE_OVERDUE` and `BUYER_REQUEST_DEADLINE_SOON`; removed `buyer_handle` from `OPEN_RETURN_OR_CANCEL_ACTION` `evidence_json`; updated `"Sales > Returns"` copy to `"Sales Log > Returns & Cancels"`.
+  - `functions/utils/syncModel.js`: added `BUYER_REQUEST_SYNCED` and `BUYER_REQUEST_RESPONDED`.
+- **Capability gating & preview guardrails (`functions/utils/buyerRequestControl.js`, `functions/api/ebay/operations.js`, `functions/utils/ebayOperations.js`)**:
+  - Independent token-exact checks for `returns` (`sell.return`), `cancellations` (`sell.cancellation`), `inquiries` (`sell.inquiry`), and `payment_disputes` (`sell.payment.dispute`); zero shortened dispute alias.
+  - Refund/fee-credit/shipping-loss/net-profit waterfall preview anchored to existing sale/recon/fee helpers, deadline urgency warning, 5-min user-bound HMAC-SHA256 `preview_token`, 10-min KV `idempotency_key`, kill switch (`503`), `500`-char blocking PII/SKU message validator, `sync_audit` intent/outcome rows, zero silent `auction_sales` deletion or `auction_items` status overwrite, and allowlisted structured JSON logs (`scope: 'ebay_buyer_requests'`).
+  - Live Post-Order v2 (`IAF`) / Payment Dispute (`Bearer`) adapters, 4-call read-only Production probe, and optional `0032` D1 rebuild migration deferred to Tranche 2.6B; `docs/_plans/phase26-buyer-requests-inbox.md` retained on disk.
+- **ADR**: Created `docs/adr/0004-buyer-requests-protocol-boundaries-and-ledger-safety.md`.
+- **Local gates & deploy**:
+  - `npm run docs:api`: PASS (`Generated E:\TechTrekGT\outpost\docs\v1-api-reference.md (160 routes).`).
+  - `npm run lint`: PASS (`302 files syntax-checked, 311 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1,581 / 1,581` passing across `311` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 25292.0973`, including `9/9` in `tests/phase26-buyer-requests-inbox.test.js`).
+  - `npm run build`: PASS (`built in 5.87s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3246.70 KiB / gzip: 695.18 KiB`, `3` modules, `env.EBAY_BUYER_REQUESTS_ACTIONS_ENABLED ("false")`).
+  - `npx wrangler deploy`: PASS (`techtrek-outpost` Version ID **`3bc3d4f8-8bd1-4f86-8278-66a63ecc4fb5`**, superseding `307d7ded-c4f3-4013-ab1f-0e0e04e7c9df`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `GET https://techtrekgt.com/outpost/api/v1/ebay/operations/cases` -> `401`.

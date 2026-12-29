@@ -18,6 +18,10 @@ import {
   getStoredEbayScopes
 } from './ebayScopes.js';
 import {
+  evaluateBuyerRequestCapabilities,
+  resolveCaseFamily
+} from './buyerRequestControl.js';
+import {
   isOrderCancelled,
   isOrderCancelPending,
   isOrderFulfilled,
@@ -1438,6 +1442,7 @@ export async function getOperationsSummary(db, userId, nowMs = Date.now()) {
     summaryStoredScopes = null;
   }
   const summaryOfferCap = evaluateEbayConnectionCapabilities(summaryStoredScopes);
+  const summaryBuyerReqCap = evaluateBuyerRequestCapabilities(summaryStoredScopes, { DB: db });
   const baseCapabilities = safeJsonParse(snap?.capabilities_json, {
     post_order_returns: 'not_probed'
   });
@@ -1445,6 +1450,7 @@ export async function getOperationsSummary(db, userId, nowMs = Date.now()) {
     ...baseCapabilities,
     buyer_best_offers: summaryOfferCap.capability_flags.offers ? 'scope_granted_probe_pending' : 'permission_required',
     negotiation_api: 'not_in_production_scope_contract',
+    buyer_requests: summaryBuyerReqCap,
     capability_flags: {
       ...(baseCapabilities?.capability_flags || {}),
       offers: summaryOfferCap.capability_flags.offers,
@@ -1645,7 +1651,7 @@ export async function listOperationsCases(db, userId, filters = {}) {
     + 'LEFT JOIN auction_items i ON i.id = c.item_id AND i.user_id = c.user_id '
     + 'LEFT JOIN auction_sales s ON s.id = c.sale_id AND s.user_id = c.user_id '
     + 'WHERE ' + whereSql + ' '
-    + 'ORDER BY c.requires_action DESC, COALESCE(c.response_due_at, c.opened_at, c.created_at) DESC '
+    + 'ORDER BY c.requires_action DESC, CASE WHEN c.response_due_at IS NOT NULL THEN 0 ELSE 1 END ASC, c.response_due_at ASC, COALESCE(c.opened_at, c.created_at) DESC '
     + 'LIMIT ? OFFSET ?';
 
   const [countRow, casesRes, snapRes] = await db.batch([
@@ -1656,19 +1662,34 @@ export async function listOperationsCases(db, userId, filters = {}) {
 
   const totalCount = Number(countRow?.results?.[0]?.total || 0);
   const capabilities = safeJsonParse(snapRes?.results?.[0]?.capabilities_json, {});
-  const cases = (casesRes?.results || []).map(c => ({
-    ...c,
-    response_due_at: toIsoUtc(c.response_due_at),
-    opened_at: toIsoUtc(c.opened_at),
-    closed_at: toIsoUtc(c.closed_at),
-    local_reconciled_at: toIsoUtc(c.local_reconciled_at),
-    synced_at: toIsoUtc(c.synced_at),
-    seller_hub_url: c.case_type === 'return'
-      ? 'https://www.ebay.com/sh/ord/return'
-      : (c.ebay_order_id
-        ? `https://www.ebay.com/sh/ord/details?orderid=${encodeURIComponent(c.ebay_order_id)}`
-        : 'https://www.ebay.com/sh/ord/return')
-  }));
+  const nowMs = Date.now();
+  const cases = (casesRes?.results || []).map(c => {
+    const requestFamily = resolveCaseFamily(c);
+    const dueDate = c.response_due_at ? parseUtcDate(c.response_due_at) : null;
+    const hoursUntilDue = dueDate ? Math.round(((dueDate.getTime() - nowMs) / 3600000) * 10) / 10 : null;
+    const isOverdue = Boolean(Number(c.requires_action) === 1 && dueDate && dueDate.getTime() < nowMs);
+    return {
+      ...c,
+      request_family: requestFamily,
+      hours_until_due: hoursUntilDue,
+      is_overdue: isOverdue,
+      response_due_at: toIsoUtc(c.response_due_at),
+      opened_at: toIsoUtc(c.opened_at),
+      closed_at: toIsoUtc(c.closed_at),
+      local_reconciled_at: toIsoUtc(c.local_reconciled_at),
+      synced_at: toIsoUtc(c.synced_at),
+      seller_hub_evidence_url: requestFamily === 'payment_disputes'
+        ? 'https://www.ebay.com/sh/ord/disputes'
+        : null,
+      seller_hub_url: c.case_type === 'return'
+        ? 'https://www.ebay.com/sh/ord/return'
+        : (requestFamily === 'payment_disputes'
+          ? 'https://www.ebay.com/sh/ord/disputes'
+          : (c.ebay_order_id
+            ? `https://www.ebay.com/sh/ord/details?orderid=${encodeURIComponent(c.ebay_order_id)}`
+            : 'https://www.ebay.com/sh/ord/return'))
+    };
+  });
 
   const pages = Math.max(1, Math.ceil(totalCount / limit));
   return {

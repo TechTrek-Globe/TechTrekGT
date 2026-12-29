@@ -84,6 +84,8 @@ export const ATTENTION_RULES = Object.freeze({
   ORDER_SHIP_BY_SOON: 'order_ship_by_soon',
   ORDER_SHIPPED_MISSING_TRACKING: 'order_shipped_missing_tracking',
   OPEN_RETURN_OR_CANCEL_ACTION: 'open_return_or_cancel_action',
+  BUYER_REQUEST_DEADLINE_OVERDUE: 'buyer_request_deadline_overdue',
+  BUYER_REQUEST_DEADLINE_SOON: 'buyer_request_deadline_soon',
   REFUND_NOT_REFLECTED_IN_OUTPOST: 'refund_not_reflected_in_outpost',
   OFFER_EXPIRING_SOON: 'offer_expiring_soon',
   SALE_FEE_DISCREPANCY: 'sale_fee_discrepancy',
@@ -144,6 +146,8 @@ export const RULE_LABELS = Object.freeze({
   [ATTENTION_RULES.ORDER_SHIP_BY_SOON]: 'Order Ship-By Deadline Soon (<24h)',
   [ATTENTION_RULES.ORDER_SHIPPED_MISSING_TRACKING]: 'Shipped Order Missing Tracking',
   [ATTENTION_RULES.OPEN_RETURN_OR_CANCEL_ACTION]: 'Open Return / Cancellation Action Needed',
+  [ATTENTION_RULES.BUYER_REQUEST_DEADLINE_OVERDUE]: 'Buyer Request Response Overdue',
+  [ATTENTION_RULES.BUYER_REQUEST_DEADLINE_SOON]: 'Buyer Request Response Due Soon (<24h)',
   [ATTENTION_RULES.REFUND_NOT_REFLECTED_IN_OUTPOST]: 'Refund / Cancel Not Reflected in Outpost',
   [ATTENTION_RULES.OFFER_EXPIRING_SOON]: 'Buyer Offer Expiring Soon (<12h)',
   [ATTENTION_RULES.SALE_FEE_DISCREPANCY]: 'eBay Sale Fee or Label Discrepancy',
@@ -206,6 +210,8 @@ const D1_ONLY_RULES = new Set([
   ATTENTION_RULES.ORDER_SHIP_BY_SOON,
   ATTENTION_RULES.ORDER_SHIPPED_MISSING_TRACKING,
   ATTENTION_RULES.OPEN_RETURN_OR_CANCEL_ACTION,
+  ATTENTION_RULES.BUYER_REQUEST_DEADLINE_OVERDUE,
+  ATTENTION_RULES.BUYER_REQUEST_DEADLINE_SOON,
   ATTENTION_RULES.REFUND_NOT_REFLECTED_IN_OUTPOST,
   ATTENTION_RULES.OFFER_EXPIRING_SOON,
   ATTENTION_RULES.SALE_FEE_DISCREPANCY,
@@ -1786,7 +1792,7 @@ export function evaluateAttentionRules({
               sale_id: o.sale_id,
               refund_amount: Number(o.refund_total_amount || 0),
               tab: 'returns',
-              clears_when: 'Preview and apply local return settlement in Sales > Returns.'
+              clears_when: 'Preview and apply local return settlement in Sales Log > Returns & Cancels.'
             }
           });
         }
@@ -1794,12 +1800,16 @@ export function evaluateAttentionRules({
     }
 
     evaluatedRules.add(ATTENTION_RULES.OPEN_RETURN_OR_CANCEL_ACTION);
+    evaluatedRules.add(ATTENTION_RULES.BUYER_REQUEST_DEADLINE_OVERDUE);
+    evaluatedRules.add(ATTENTION_RULES.BUYER_REQUEST_DEADLINE_SOON);
     evaluatedRules.add(ATTENTION_RULES.REFUND_NOT_REFLECTED_IN_OUTPOST);
     for (const c of opsCases) {
       const cStatus = String(c.case_status || '').toUpperCase();
       if (Number(c.requires_action) === 1 && openCaseStatusSet.has(cStatus)) {
         const linkedItem = c.item_id ? itemsById.get(c.item_id) || null : null;
         const prefix = formatItemTitlePrefix(linkedItem?.sku, linkedItem?.item_name, 44);
+        const dueIso = c.response_due_at ? toIsoUtc(c.response_due_at) : null;
+        const dueDate = dueIso ? parseUtcDate(dueIso) : null;
         pushFinding({
           rule: ATTENTION_RULES.OPEN_RETURN_OR_CANCEL_ACTION,
           severity: 'critical',
@@ -1810,19 +1820,64 @@ export function evaluateAttentionRules({
             sku: linkedItem?.sku || null,
             item_name: linkedItem?.item_name || null,
             claim_amount: Number(c.claim_amount || 0),
-            buyer_handle: c.buyer_handle || null,
             case_type: c.case_type,
             case_status: cStatus,
-            response_due_at: c.response_due_at ? toIsoUtc(c.response_due_at) : null,
+            response_due_at: dueIso,
             ebay_order_id: c.ebay_order_id || null,
             ebay_listing_id: linkedItem?.ebay_listing_id || null,
             case_source: c.case_source,
             case_id: c.id,
             image_url: linkedItem ? getItemImageUrl(linkedItem) : null,
             tab: 'returns',
-            clears_when: 'Resolve the case in eBay Seller Hub or mark reconciled locally.'
+            clears_when: 'Resolve the request in Sales Log > Returns & Cancels or Seller Hub, or mark reconciled locally.'
           }
         });
+
+        if (dueDate) {
+          const diffMs = dueDate.getTime() - nowMs;
+          const hoursRemaining = Math.round((diffMs / 3600000) * 10) / 10;
+          if (diffMs < 0) {
+            pushFinding({
+              rule: ATTENTION_RULES.BUYER_REQUEST_DEADLINE_OVERDUE,
+              severity: 'critical',
+              fingerprint: `case:${ATTENTION_RULES.BUYER_REQUEST_DEADLINE_OVERDUE}:${c.case_source}:${c.external_case_id}`,
+              item_id: c.item_id || null,
+              title: `${prefix}Response overdue on order ${c.ebay_order_id || c.external_case_id}`,
+              evidence: {
+                sku: linkedItem?.sku || null,
+                item_name: linkedItem?.item_name || null,
+                claim_amount: Number(c.claim_amount || 0),
+                case_type: c.case_type,
+                response_due_at: dueIso,
+                hours_remaining: hoursRemaining,
+                ebay_order_id: c.ebay_order_id || null,
+                case_id: c.id,
+                tab: 'returns',
+                clears_when: 'Respond in Sales Log > Returns & Cancels or Seller Hub, or mark reconciled locally.'
+              }
+            });
+          } else if (diffMs <= 24 * 3600 * 1000) {
+            pushFinding({
+              rule: ATTENTION_RULES.BUYER_REQUEST_DEADLINE_SOON,
+              severity: 'warning',
+              fingerprint: `case:${ATTENTION_RULES.BUYER_REQUEST_DEADLINE_SOON}:${c.case_source}:${c.external_case_id}`,
+              item_id: c.item_id || null,
+              title: `${prefix}Response due within 24h on order ${c.ebay_order_id || c.external_case_id}`,
+              evidence: {
+                sku: linkedItem?.sku || null,
+                item_name: linkedItem?.item_name || null,
+                claim_amount: Number(c.claim_amount || 0),
+                case_type: c.case_type,
+                response_due_at: dueIso,
+                hours_remaining: hoursRemaining,
+                ebay_order_id: c.ebay_order_id || null,
+                case_id: c.id,
+                tab: 'returns',
+                clears_when: 'Respond in Sales Log > Returns & Cancels or Seller Hub, or mark reconciled locally.'
+              }
+            });
+          }
+        }
       }
 
       const oid = c.ebay_order_id || c.external_case_id;
@@ -1850,7 +1905,7 @@ export function evaluateAttentionRules({
             sale_id: c.sale_id,
             refund_amount: Number(c.refund_amount || 0),
             tab: 'returns',
-            clears_when: 'Preview and apply local return settlement in Sales > Returns.'
+            clears_when: 'Preview and apply local return settlement in Sales Log > Returns & Cancels.'
           }
         });
       }

@@ -17,12 +17,40 @@
  *   POST /api/ebay/operations/offers/sync
  *   POST /api/ebay/operations/offers/preview
  *   POST /api/ebay/operations/offers/apply
+ *   POST /api/ebay/operations/buyer-requests/sync
+ *   POST /api/ebay/operations/buyer-requests/preview
+ *   POST /api/ebay/operations/buyer-requests/apply
  */
 
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { resolveActor, createOperationId, buildAuditStatement, writeSyncAuditSafe } from '../../utils/syncAudit.js';
 import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
 import { getStoredEbayScopes, hasSellOfferScope } from '../../utils/ebayScopes.js';
+import {
+  REQUEST_FAMILIES,
+  CLOSED_CASE_STATUSES,
+  PARTIAL_REFUND_ACTIONS,
+  BUYER_REQUEST_PERMISSION_REQUIRED_MSG,
+  BUYER_REQUEST_ACTIONS_DISABLED_MSG,
+  BUYER_REQUEST_ADAPTER_PENDING_MSG,
+  isBuyerRequestActionsEnabled,
+  evaluateBuyerRequestCapabilities,
+  hasFamilyScope,
+  resolveCaseFamily,
+  buildFamilyDegradedMessages,
+  isActionAllowedForFamily,
+  validateBuyerRequestMessage,
+  hashBuyerRequestMessage,
+  hashBuyerRequestState,
+  buildBuyerRequestDeadlineWarning,
+  buildBuyerRequestPreviewFinancials,
+  buildBuyerRequestPreviewSummary,
+  createBuyerRequestPreviewToken,
+  verifyBuyerRequestPreviewToken,
+  readBuyerRequestIdempotency,
+  writeBuyerRequestIdempotency,
+  logBuyerRequestEvent
+} from '../../utils/buyerRequestControl.js';
 import {
   ALLOWED_OFFER_ACTIONS,
   CLOSED_OFFER_STATUSES,
@@ -162,7 +190,20 @@ export async function onRequestCases({ request, env }) {
       offset: url.searchParams.get('offset') ?? '',
       limit: url.searchParams.get('limit') || '50'
     });
-    return ok(data);
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    const buyerRequestCaps = evaluateBuyerRequestCapabilities(scopes, env);
+    const familyMessages = buildFamilyDegradedMessages(buyerRequestCaps);
+    const allGranted = REQUEST_FAMILIES.every(f => Boolean(buyerRequestCaps[f]));
+    return ok({
+      ...data,
+      capabilities: {
+        ...(data.capabilities || {}),
+        buyer_requests: buyerRequestCaps
+      },
+      family_messages: familyMessages,
+      degraded: !allGranted,
+      degraded_message: allGranted ? null : BUYER_REQUEST_PERMISSION_REQUIRED_MSG
+    });
   });
 }
 
@@ -856,5 +897,568 @@ export async function onRequestOffersUpdate({ request, env, params }) {
     const result = await updateOffer(env, auth.userId, actor, offerId, body);
     if (!result.ok) return err(result.error, result.status);
     return ok(result.body, result.status);
+  });
+}
+
+function getBuyerRequestCorrelationId(request) {
+  return request?.correlationId || request?.headers?.get?.('x-correlation-id') || crypto.randomUUID();
+}
+
+export async function onRequestBuyerRequestsSync(context) {
+  const { request, env } = context;
+  const correlationId = getBuyerRequestCorrelationId(request);
+  const startedMs = Date.now();
+  return withAuth(async () => {
+    const auth = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+    const body = await request.json().catch(() => ({}));
+    const requestedFamily = String(body?.family || 'all').trim().toLowerCase();
+    const targetFamilies = requestedFamily === 'all'
+      ? [...REQUEST_FAMILIES]
+      : (REQUEST_FAMILIES.includes(requestedFamily) ? [requestedFamily] : []);
+    if (targetFamilies.length === 0) {
+      return err('Invalid request family.', 400);
+    }
+
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    const buyerRequestCaps = evaluateBuyerRequestCapabilities(scopes, env);
+    const familyMessages = buildFamilyDegradedMessages(buyerRequestCaps);
+    const familyStatus = {};
+    let anySynced = false;
+    let probePending = false;
+
+    for (const family of targetFamilies) {
+      if (!hasFamilyScope(scopes, family)) {
+        familyStatus[family] = {
+          synced: false,
+          available: false,
+          reason: 'missing_permission',
+          message: BUYER_REQUEST_PERMISSION_REQUIRED_MSG
+        };
+        logBuyerRequestEvent('info', {
+          correlation_id: correlationId,
+          request_family: family,
+          action: 'sync',
+          outcome: 'ungranted',
+          duration_ms: Date.now() - startedMs
+        });
+        continue;
+      }
+
+      if (typeof context?.syncAdapter === 'function') {
+        try {
+          const adapterRes = await context.syncAdapter({
+            env,
+            userId: auth.userId,
+            family,
+            correlationId,
+            signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+              ? AbortSignal.timeout(15000)
+              : undefined
+          });
+          familyStatus[family] = {
+            synced: true,
+            available: true,
+            probe_pending: false,
+            message: 'Requests checked on eBay.'
+          };
+          anySynced = true;
+          logBuyerRequestEvent('info', {
+            correlation_id: correlationId,
+            request_family: family,
+            action: 'sync',
+            outcome: 'ok',
+            ebay_http_status: adapterRes?.http_status ?? 200,
+            duration_ms: Date.now() - startedMs
+          });
+        } catch (e) {
+          const isTimeout = Boolean(e?.isTimeout || e?.name === 'TimeoutError' || e?.name === 'AbortError');
+          familyStatus[family] = {
+            synced: false,
+            available: true,
+            reason: isTimeout ? 'timeout' : 'upstream_error',
+            message: isTimeout
+              ? 'eBay took too long to respond. Showing your saved requests.'
+              : 'Could not reach eBay right now. Showing your saved requests.'
+          };
+          logBuyerRequestEvent('warn', {
+            correlation_id: correlationId,
+            request_family: family,
+            action: 'sync',
+            outcome: isTimeout ? 'timeout' : 'error',
+            duration_ms: Date.now() - startedMs
+          });
+        }
+      } else {
+        probePending = true;
+        familyStatus[family] = {
+          synced: false,
+          available: true,
+          probe_pending: true,
+          reason: 'live_probe_pending',
+          message: 'Live eBay buyer request sync will turn on after the connection check is completed. Showing your saved requests.'
+        };
+        logBuyerRequestEvent('info', {
+          correlation_id: correlationId,
+          request_family: family,
+          action: 'sync',
+          outcome: 'probe_pending',
+          duration_ms: Date.now() - startedMs
+        });
+      }
+    }
+
+    const localData = await listOperationsCases(env.DB, auth.userId, { status: 'all' });
+    const allGranted = REQUEST_FAMILIES.every(f => Boolean(buyerRequestCaps[f]));
+    return ok({
+      synced: anySynced,
+      probe_pending: probePending,
+      family_status: familyStatus,
+      family_messages: familyMessages,
+      capabilities: {
+        ...(localData.capabilities || {}),
+        buyer_requests: buyerRequestCaps
+      },
+      degraded: !allGranted,
+      degraded_message: allGranted ? null : BUYER_REQUEST_PERMISSION_REQUIRED_MSG,
+      cases: localData.cases,
+      total: localData.total,
+      correlation_id: correlationId
+    });
+  });
+}
+
+export async function onRequestBuyerRequestsPreview(context) {
+  const { request, env } = context;
+  const correlationId = getBuyerRequestCorrelationId(request);
+  const startedMs = Date.now();
+  return withAuth(async () => {
+    const auth = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+
+    let body = null;
+    try {
+      body = await request.json();
+    } catch (_) {
+      return err('Invalid JSON request body.', 400);
+    }
+
+    const caseId = String(body?.case_id || '').trim();
+    if (!caseId) {
+      return err('A case ID is required to build a preview.', 400);
+    }
+
+    const caseRow = await env.DB.prepare(
+      'SELECT * FROM ebay_post_order_cases WHERE id = ? AND user_id = ?'
+    ).bind(caseId, auth.userId).first();
+    if (!caseRow) {
+      return err('Request not found.', 404);
+    }
+
+    const requestFamily = resolveCaseFamily(caseRow);
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    if (!hasFamilyScope(scopes, requestFamily)) {
+      logBuyerRequestEvent('info', {
+        correlation_id: correlationId,
+        request_family: requestFamily,
+        action: 'preview',
+        outcome: 'ungranted',
+        duration_ms: Date.now() - startedMs
+      });
+      return err(BUYER_REQUEST_PERMISSION_REQUIRED_MSG, 403, { code: 'BUYER_REQUEST_SCOPE_REQUIRED' });
+    }
+
+    const action = String(body?.action || '').trim().toLowerCase();
+    if (!isActionAllowedForFamily(requestFamily, action)) {
+      return err('That action is not available for this request type.', 400);
+    }
+
+    if (CLOSED_CASE_STATUSES.has(String(caseRow.case_status || '').toUpperCase()) || caseRow.local_reconciled_at) {
+      logBuyerRequestEvent('info', {
+        correlation_id: correlationId,
+        request_family: requestFamily,
+        action,
+        outcome: 'conflict',
+        duration_ms: Date.now() - startedMs
+      });
+      return err('This request is already closed. Refresh to see the latest status.', 409);
+    }
+
+    const msgCheck = validateBuyerRequestMessage(body?.message);
+    if (!msgCheck.ok) {
+      return err(msgCheck.error, 400, { code: msgCheck.code });
+    }
+
+    const sale = caseRow.sale_id
+      ? await env.DB.prepare('SELECT * FROM auction_sales WHERE id = ? AND user_id = ?').bind(caseRow.sale_id, auth.userId).first()
+      : null;
+    const item = (caseRow.item_id || sale?.item_id)
+      ? await env.DB.prepare('SELECT * FROM auction_items WHERE id = ? AND user_id = ?').bind(caseRow.item_id || sale?.item_id, auth.userId).first()
+      : null;
+    const recon = sale
+      ? await env.DB.prepare('SELECT * FROM ebay_fee_reconciliations WHERE sale_id = ? AND user_id = ?').bind(sale.id, auth.userId).first()
+      : null;
+
+    let refundAmount = 0;
+    if (PARTIAL_REFUND_ACTIONS.has(action)) {
+      const parsedRefund = parseFloat(body?.refund_amount);
+      if (!Number.isFinite(parsedRefund) || parsedRefund <= 0) {
+        return err('Enter a valid refund amount greater than $0.00.', 400);
+      }
+      const maxRefundable = sale
+        ? Math.max(Number(sale.gross_sale_price || 0) + Number(sale.buyer_shipping_paid || 0), Number(caseRow.claim_amount || 0))
+        : Number(caseRow.claim_amount || 0);
+      if (maxRefundable > 0 && parsedRefund > maxRefundable) {
+        return err(`Refund amount cannot exceed $${maxRefundable.toFixed(2)}.`, 400);
+      }
+      refundAmount = parsedRefund;
+    }
+
+    const parsedLoss = Number(body?.shipping_loss ?? 0);
+    if (!Number.isFinite(parsedLoss) || parsedLoss < 0) {
+      return err('Unrecovered shipping loss cannot be negative.', 400);
+    }
+
+    const financials = buildBuyerRequestPreviewFinancials({
+      action,
+      caseRow,
+      sale,
+      item,
+      recon,
+      refundAmount,
+      shippingLoss: parsedLoss
+    });
+    const deadlineWarning = buildBuyerRequestDeadlineWarning(caseRow.response_due_at);
+    const summary = buildBuyerRequestPreviewSummary({ action, financials, deadlineWarning });
+    const messageHash = await hashBuyerRequestMessage(msgCheck.message);
+    const stateHash = await hashBuyerRequestState(caseRow);
+
+    let signed;
+    try {
+      signed = await createBuyerRequestPreviewToken(env, {
+        userId: auth.userId,
+        caseId: caseRow.id,
+        externalCaseId: caseRow.external_case_id || null,
+        requestFamily,
+        action,
+        refundAmount: financials.refund_amount,
+        shippingLoss: financials.unrecovered_shipping_loss,
+        messageHash,
+        stateHash
+      });
+    } catch (e) {
+      return err(e?.message || 'Could not create response preview.', 500);
+    }
+
+    logBuyerRequestEvent('info', {
+      correlation_id: correlationId,
+      request_family: requestFamily,
+      action,
+      outcome: 'previewed',
+      deadline_urgent: deadlineWarning.urgent,
+      estimate_complete: financials.estimate_complete,
+      duration_ms: Date.now() - startedMs
+    });
+
+    return ok({
+      preview_token: signed.token,
+      expires_at: signed.expires_at,
+      request_family: requestFamily,
+      case_id: caseRow.id,
+      action,
+      deadline_warning: deadlineWarning,
+      financials,
+      actions_enabled: isBuyerRequestActionsEnabled(env),
+      ...summary,
+      correlation_id: correlationId
+    });
+  });
+}
+
+export async function onRequestBuyerRequestsApply(context) {
+  const { request, env } = context;
+  const correlationId = getBuyerRequestCorrelationId(request);
+  const startedMs = Date.now();
+  return withAuth(async () => {
+    const auth = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+
+    if (!isBuyerRequestActionsEnabled(env)) {
+      logBuyerRequestEvent('warn', {
+        correlation_id: correlationId,
+        action: 'apply',
+        outcome: 'disabled',
+        duration_ms: Date.now() - startedMs
+      });
+      return err(BUYER_REQUEST_ACTIONS_DISABLED_MSG, 503, { code: 'BUYER_REQUESTS_ACTIONS_DISABLED' });
+    }
+
+    let body = null;
+    try {
+      body = await request.json();
+    } catch (_) {
+      return err('Invalid JSON request body.', 400);
+    }
+
+    if (body?.confirmed !== true) {
+      return err('Explicit confirmation is required before sending this response.', 400, {
+        code: 'CONFIRMATION_REQUIRED'
+      });
+    }
+
+    const idempotencyKey = typeof body?.idempotency_key === 'string' ? body.idempotency_key.trim() : '';
+    if (!idempotencyKey || idempotencyKey.length > 128) {
+      return err('A valid idempotency_key is required.', 400, {
+        code: 'IDEMPOTENCY_KEY_REQUIRED'
+      });
+    }
+
+    const tokenCheck = await verifyBuyerRequestPreviewToken(env, body?.preview_token, { userId: auth.userId });
+    if (!tokenCheck.ok) {
+      const statusCode = tokenCheck.code === 'PREVIEW_TOKEN_EXPIRED'
+        ? 409
+        : (tokenCheck.code === 'SERVER_CONFIG_ERROR' ? 500 : 400);
+      return err(tokenCheck.error, statusCode, { code: tokenCheck.code });
+    }
+
+    const { claims } = tokenCheck;
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    if (!hasFamilyScope(scopes, claims.request_family)) {
+      logBuyerRequestEvent('info', {
+        correlation_id: correlationId,
+        request_family: claims.request_family,
+        action: claims.action,
+        outcome: 'ungranted',
+        duration_ms: Date.now() - startedMs
+      });
+      return err(BUYER_REQUEST_PERMISSION_REQUIRED_MSG, 403, { code: 'BUYER_REQUEST_SCOPE_REQUIRED' });
+    }
+
+    const cached = await readBuyerRequestIdempotency(env, auth.userId, idempotencyKey);
+    if (cached) {
+      logBuyerRequestEvent('info', {
+        correlation_id: correlationId,
+        request_family: claims.request_family,
+        action: claims.action,
+        outcome: 'idempotent_replay',
+        duration_ms: Date.now() - startedMs
+      });
+      return ok({ ...cached, idempotent_replay: true });
+    }
+
+    const caseRow = await env.DB.prepare(
+      'SELECT * FROM ebay_post_order_cases WHERE id = ? AND user_id = ?'
+    ).bind(claims.case_id, auth.userId).first();
+    if (!caseRow) {
+      return err('Request not found.', 404);
+    }
+
+    if (CLOSED_CASE_STATUSES.has(String(caseRow.case_status || '').toUpperCase()) || caseRow.local_reconciled_at) {
+      logBuyerRequestEvent('info', {
+        correlation_id: correlationId,
+        request_family: claims.request_family,
+        action: claims.action,
+        outcome: 'conflict',
+        duration_ms: Date.now() - startedMs
+      });
+      return err('This request is already closed. Refresh to see the latest status.', 409);
+    }
+
+    const currentStateHash = await hashBuyerRequestState(caseRow);
+    if (claims.state_hash && currentStateHash !== claims.state_hash) {
+      return err('This request changed since you opened the preview. Refresh and review again.', 409, {
+        code: 'PREVIEW_TOKEN_STALE'
+      });
+    }
+
+    const msgCheck = validateBuyerRequestMessage(body?.message);
+    if (!msgCheck.ok) {
+      return err(msgCheck.error, 400, { code: msgCheck.code });
+    }
+    const msgHash = await hashBuyerRequestMessage(msgCheck.message);
+    if (claims.message_hash && body?.message !== undefined && msgHash !== claims.message_hash) {
+      return err('Message changed after preview. Please preview again before confirming.', 400, {
+        code: 'PREVIEW_TOKEN_MISMATCH'
+      });
+    }
+
+    const actor = resolveActor(request);
+    const opId = createOperationId('bract');
+
+    await writeSyncAuditSafe(env, {
+      operation_id: opId,
+      phase: 'intent',
+      user_id: auth.userId,
+      item_id: caseRow.item_id || null,
+      actor,
+      operation: SYNC_OPERATIONS.BUYER_REQUEST_RESPONDED,
+      direction: 'outpost_to_ebay',
+      route: '/api/ebay/operations/buyer-requests/apply',
+      preview_token: body.preview_token,
+      idempotency_key: idempotencyKey,
+      changes: [{
+        field: 'buyer_request_action',
+        before: { status: caseRow.case_status },
+        after: { request_family: claims.request_family, action: claims.action, refund_amount: claims.refund_amount, case_id: caseRow.id }
+      }],
+      result: 'pending',
+      reversible: false,
+      notes: `Buyer request ${claims.action} intent (correlation_id=${correlationId})`
+    });
+
+    if (typeof context?.applyAdapter !== 'function') {
+      await writeSyncAuditSafe(env, {
+        operation_id: opId,
+        phase: 'outcome',
+        user_id: auth.userId,
+        item_id: caseRow.item_id || null,
+        actor,
+        operation: SYNC_OPERATIONS.BUYER_REQUEST_RESPONDED,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/operations/buyer-requests/apply',
+        preview_token: body.preview_token,
+        idempotency_key: idempotencyKey,
+        changes: [],
+        result: 'failed',
+        reversible: false,
+        notes: 'Live eBay buyer request adapter not enabled yet.'
+      });
+      logBuyerRequestEvent('warn', {
+        correlation_id: correlationId,
+        request_family: claims.request_family,
+        action: claims.action,
+        outcome: 'disabled',
+        duration_ms: Date.now() - startedMs
+      });
+      return err(BUYER_REQUEST_ADAPTER_PENDING_MSG, 503, { code: 'BUYER_REQUESTS_ADAPTER_NOT_ENABLED' });
+    }
+
+    let adapterRes;
+    try {
+      adapterRes = await context.applyAdapter({
+        env,
+        userId: auth.userId,
+        caseRow,
+        claims,
+        message: msgCheck.message,
+        correlationId,
+        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(15000)
+          : undefined
+      });
+    } catch (e) {
+      const isTimeout = Boolean(e?.isTimeout || e?.name === 'TimeoutError' || e?.name === 'AbortError');
+      await writeSyncAuditSafe(env, {
+        operation_id: opId,
+        phase: 'outcome',
+        user_id: auth.userId,
+        item_id: caseRow.item_id || null,
+        actor,
+        operation: SYNC_OPERATIONS.BUYER_REQUEST_RESPONDED,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/operations/buyer-requests/apply',
+        preview_token: body.preview_token,
+        idempotency_key: idempotencyKey,
+        changes: [],
+        result: 'failed',
+        reversible: false,
+        notes: isTimeout ? 'Upstream request timed out.' : 'Upstream buyer request call failed.'
+      });
+      logBuyerRequestEvent('warn', {
+        correlation_id: correlationId,
+        request_family: claims.request_family,
+        action: claims.action,
+        outcome: isTimeout ? 'timeout' : 'error',
+        duration_ms: Date.now() - startedMs
+      });
+      return err(
+        isTimeout
+          ? 'eBay took too long to respond. Refresh requests before trying again.'
+          : 'eBay could not complete this action right now. Nothing was changed.',
+        isTimeout ? 504 : 502
+      );
+    }
+
+    if (adapterRes && adapterRes.ok === false) {
+      await writeSyncAuditSafe(env, {
+        operation_id: opId,
+        phase: 'outcome',
+        user_id: auth.userId,
+        item_id: caseRow.item_id || null,
+        actor,
+        operation: SYNC_OPERATIONS.BUYER_REQUEST_RESPONDED,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/operations/buyer-requests/apply',
+        preview_token: body.preview_token,
+        idempotency_key: idempotencyKey,
+        changes: [],
+        result: 'failed',
+        reversible: false,
+        notes: 'Upstream rejected buyer request response.'
+      });
+      logBuyerRequestEvent('warn', {
+        correlation_id: correlationId,
+        request_family: claims.request_family,
+        action: claims.action,
+        outcome: 'error',
+        ebay_http_status: adapterRes.http_status ?? 502,
+        duration_ms: Date.now() - startedMs
+      });
+      return err('eBay could not complete this action right now. Nothing was changed.', 502);
+    }
+
+    // Zero silent ledger mutation: update ONLY ebay_post_order_cases status metadata.
+    // Never delete auction_sales or overwrite auction_items.status automatically.
+    const nextCaseStatus = String(adapterRes?.next_status || 'IN_PROGRESS').toUpperCase();
+    const nextRequiresAction = adapterRes?.requires_action === 1 ? 1 : 0;
+    await env.DB.batch([
+      env.DB.prepare(
+        "UPDATE ebay_post_order_cases SET case_status = ?, requires_action = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?"
+      ).bind(nextCaseStatus, nextRequiresAction, caseRow.id, auth.userId),
+      buildAuditStatement(env.DB, {
+        operation_id: opId,
+        phase: 'outcome',
+        user_id: auth.userId,
+        item_id: caseRow.item_id || null,
+        actor,
+        operation: SYNC_OPERATIONS.BUYER_REQUEST_RESPONDED,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/operations/buyer-requests/apply',
+        preview_token: body.preview_token,
+        idempotency_key: idempotencyKey,
+        changes: [{
+          field: 'case_status',
+          before: caseRow.case_status,
+          after: nextCaseStatus
+        }],
+        result: 'applied',
+        reversible: false,
+        notes: `Buyer request ${claims.action} applied (correlation_id=${correlationId})`
+      })
+    ]);
+
+    const resultPayload = {
+      applied: true,
+      request_family: claims.request_family,
+      case_id: caseRow.id,
+      action: claims.action,
+      case_status: nextCaseStatus,
+      local_ledger_policy: 'owner_confirmation_required',
+      message: 'Response sent to eBay. Your local sales ledger was not changed automatically; confirm settlement when ready.',
+      correlation_id: correlationId
+    };
+
+    await writeBuyerRequestIdempotency(env, auth.userId, idempotencyKey, resultPayload);
+
+    logBuyerRequestEvent('info', {
+      correlation_id: correlationId,
+      request_family: claims.request_family,
+      action: claims.action,
+      outcome: 'applied',
+      ebay_http_status: adapterRes?.http_status ?? 200,
+      duration_ms: Date.now() - startedMs
+    });
+
+    return ok(resultPayload);
   });
 }

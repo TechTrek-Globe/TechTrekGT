@@ -1,5 +1,5 @@
 /**
- * v1RouteCatalog.js - Route-table-driven metadata catalog for all 150 Outpost v1 API routes.
+ * v1RouteCatalog.js - Route-table-driven metadata catalog for all 160 Outpost v1 API routes.
  * Pure ESM: shared between scripts/generate-v1-api-reference.mjs and tests/v1-api-reference-parity.test.js.
  */
 
@@ -184,6 +184,9 @@ export const V1_ROUTE_CATALOG = Object.freeze({
   'POST /api/ebay/operations/offers/sync': { group: 'eBay Operations', summary: 'On-demand read-only eBay offers check (gated on sell.offer)', payload: 'None', audit: 'Read-only' },
   'POST /api/ebay/operations/offers/preview': { group: 'eBay Operations', summary: 'Preview offer response fee/profit ledger and issue 5-min preview_token', payload: '{ offer_id, action, counter_price?, quantity?, message? }', audit: 'Read-only' },
   'POST /api/ebay/operations/offers/apply': { group: 'eBay Operations', summary: 'Apply confirmed offer response with preview_token and idempotency_key', payload: '{ preview_token, confirmed: true, idempotency_key, message? }', audit: 'sync_audit (offer_accepted/countered/declined)' },
+  'POST /api/ebay/operations/buyer-requests/sync': { group: 'eBay Operations', summary: 'On-demand read-only buyer requests check (gated independently per family)', payload: '{ family? }', audit: 'sync_audit (buyer_request_synced)' },
+  'POST /api/ebay/operations/buyer-requests/preview': { group: 'eBay Operations', summary: 'Preview buyer request response financial waterfall and issue 5-min preview_token', payload: '{ case_id, action, refund_amount?, shipping_loss?, message? }', audit: 'Read-only' },
+  'POST /api/ebay/operations/buyer-requests/apply': { group: 'eBay Operations', summary: 'Apply confirmed buyer request response with preview_token, kill switch, and idempotency_key', payload: '{ preview_token, confirmed: true, idempotency_key, message? }', audit: 'sync_audit (buyer_request_responded)' },
 
   // Versioning & Webhooks Status
   'GET /api/version': { group: 'Platform', summary: 'Public API version discovery (X-Outpost-Api-Version: 1)', payload: 'None', audit: 'Read-only' },

@@ -66,18 +66,23 @@ const CASE_TYPE_LABELS = Object.freeze({
   CANCELLATION: 'Cancellation',
   CANCEL: 'Cancellation',
   DISPUTE: 'Payment Dispute',
+  INQUIRY: 'Missing Item',
   INR: 'Item Not Received',
   SNAD: 'Significantly Not As Described'
 });
 
 const CASE_SOURCE_LABELS = Object.freeze({
-  FULFILLMENT_CANCEL: 'eBay Fulfillment',
-  FULFILLMENT_API: 'eBay Fulfillment',
-  FINANCES_REFUND: 'eBay Finances',
-  FINANCES_DISPUTE: 'eBay Finances',
-  FINANCES_API: 'eBay Finances',
-  POST_ORDER_RETURN: 'eBay Post-Order',
-  POST_ORDER_API: 'eBay Post-Order'
+  FULFILLMENT_CANCEL: 'Order update',
+  FULFILLMENT_API: 'Order update',
+  FULFILLMENT_PAYMENT_DISPUTE: 'Payment dispute',
+  FINANCES_REFUND: 'Payout update',
+  FINANCES_DISPUTE: 'Payout update',
+  FINANCES_API: 'Payout update',
+  POST_ORDER_RETURN: 'Buyer request',
+  POST_ORDER_CANCEL: 'Buyer request',
+  POST_ORDER_INQUIRY: 'Buyer request',
+  POST_ORDER_API: 'Buyer request',
+  MANUAL: 'Saved manually'
 });
 
 const CASE_STATUS_LABELS = Object.freeze({
@@ -131,9 +136,9 @@ const CASE_REASON_LABELS = Object.freeze({
 const CAPABILITY_STATUS_LABELS = Object.freeze({
   available: 'Available',
   ok: 'Available',
-  unavailable_scope_or_app_approval: 'Unavailable: Missing Scope or App Approval',
-  error: 'Unavailable: Error',
-  timeout: 'Unavailable: Timeout'
+  unavailable_scope_or_app_approval: 'Available after updating eBay permissions',
+  error: 'Temporarily unavailable',
+  timeout: 'Timed out'
 });
 
 const MINOR_TITLE_WORDS = new Set(['for', 'by', 'of', 'to', 'in', 'on', 'at', 'or', 'and', 'a', 'an', 'the']);

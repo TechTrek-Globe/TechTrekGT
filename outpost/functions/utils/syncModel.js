@@ -62,7 +62,9 @@ export const SYNC_OPERATIONS = Object.freeze({
   RELIST_ON_EBAY: 'relist_on_ebay',
   SYNC_ALL: 'sync_all',
   WEBHOOK_PAUSE_UPDATED: 'webhook_pause_updated',
-  WEBHOOK_SUBSCRIPTION_UPDATED: 'webhook_subscription_updated'
+  WEBHOOK_SUBSCRIPTION_UPDATED: 'webhook_subscription_updated',
+  BUYER_REQUEST_SYNCED: 'buyer_request_synced',
+  BUYER_REQUEST_RESPONDED: 'buyer_request_responded'
 });
 
 export const OPERATION_LABELS = Object.freeze({
@@ -116,7 +118,9 @@ export const OPERATION_LABELS = Object.freeze({
   [SYNC_OPERATIONS.RELIST_ON_EBAY]: 'Relist on eBay',
   [SYNC_OPERATIONS.SYNC_ALL]: 'Sync all pipelines',
   [SYNC_OPERATIONS.WEBHOOK_PAUSE_UPDATED]: 'Automatic store updates pause changed',
-  [SYNC_OPERATIONS.WEBHOOK_SUBSCRIPTION_UPDATED]: 'Update topic changed'
+  [SYNC_OPERATIONS.WEBHOOK_SUBSCRIPTION_UPDATED]: 'Update topic changed',
+  [SYNC_OPERATIONS.BUYER_REQUEST_SYNCED]: 'Buyer requests refreshed from eBay',
+  [SYNC_OPERATIONS.BUYER_REQUEST_RESPONDED]: 'Buyer request response sent'
 });
 
 export const DIRECTION_LABELS = Object.freeze({

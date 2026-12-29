@@ -942,6 +942,27 @@ export const applyOperationsOffer = (payload = {}) =>
     body: JSON.stringify(payload)
   });
 
+export const syncOperationsBuyerRequests = (payload = {}) =>
+  apiFetch('/api/ebay/operations/buyer-requests/sync', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload)
+  });
+
+export const previewOperationsBuyerRequest = (payload = {}) =>
+  apiFetch('/api/ebay/operations/buyer-requests/preview', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload)
+  });
+
+export const applyOperationsBuyerRequest = (payload = {}) =>
+  apiFetch('/api/ebay/operations/buyer-requests/apply', {
+    method: 'POST',
+    headers: JSON_HEADERS,
+    body: JSON.stringify(payload)
+  });
+
 // --- Recommendation #4: Pricing Comps & Listing Completeness ---
 export const getCompsCapabilities = (force = false) =>
   apiFetch(`/api/comps/capabilities${force ? '?force=1' : ''}`);

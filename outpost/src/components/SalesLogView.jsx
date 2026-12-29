@@ -150,11 +150,9 @@ export function SalesLogView() {
     setError('');
     try {
       const res = await pullEbayOperations();
-      const poCap = res?.pillar_status?.post_order_returns?.capability;
-      const poNote = poCap && poCap !== 'available' ? ` | Post-Order Returns: ${poCap}` : '';
       setOpsBanner({
         type: res?.status === 'success' ? 'success' : 'warning',
-        message: `Operations pull (${res?.status || 'done'}): ${res?.pillar_status?.orders?.count ?? 0} order(s), ${res?.pillar_status?.finances_transactions?.count ?? 0} txn(s), ${res?.pillar_status?.payouts?.count ?? 0} payout(s) (${res?.subrequest_count ?? 0} subrequests)${poNote}.`
+        message: `Updated orders (${res?.pillar_status?.orders?.count ?? 0}), transactions (${res?.pillar_status?.finances_transactions?.count ?? 0}), and payouts (${res?.pillar_status?.payouts?.count ?? 0}).`
       });
       await loadOpsSummary();
       setOpsRefreshTick(t => t + 1);

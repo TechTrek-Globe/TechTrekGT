@@ -514,11 +514,61 @@ export async function generateAiListingDetails(env, itemData = {}) {
   };
 }
 
+export function sanitizeOwnerAiMessage(rawMessage) {
+  const msg = String(rawMessage || '').trim();
+  if (!msg) return 'Could not complete the AI request. Your current listing was kept unchanged.';
+  if (/\b(?:HTTP\s*\d{3}|TITLE_VERIFIED_TOKEN_MISSING|TITLE_INVENTED_SIZE|TITLE_GENERIC_COA_FORBIDDEN|SEALED_CLAIM_WITHOUT_EVIDENCE|AUTH_TIER_IMMUTABLE)\b/i.test(msg)) {
+    return msg
+      .replace(/\(\s*HTTP\s*\d{3}\s*\)/gi, '')
+      .replace(/\bHTTP\s*\d{3}:?\s*/gi, '')
+      .replace(/\b(?:TITLE_VERIFIED_TOKEN_MISSING|TITLE_INVENTED_SIZE|TITLE_GENERIC_COA_FORBIDDEN|SEALED_CLAIM_WITHOUT_EVIDENCE|AUTH_TIER_IMMUTABLE)\b:?\s*/g, '')
+      .replace(/\s{2,}/g, ' ')
+      .trim() || 'Your current listing was kept unchanged because the AI draft did not match the verified record.';
+  }
+  return msg;
+}
+
+export function formatOwnerTitleGuardNote(optTitleCheck = {}) {
+  const code = String(optTitleCheck?.code || '');
+  if (code === 'TITLE_VERIFIED_TOKEN_MISSING') {
+    const details = Array.isArray(optTitleCheck?.missing_details) ? optTitleCheck.missing_details : [];
+    const cats = [];
+    const addCat = (c) => { if (c && !cats.includes(c)) cats.push(c); };
+    for (const d of details) {
+      const k = String(d?.key || '').toLowerCase();
+      if (k === 'cert_number') addCat('cert');
+      else if (k === 'auth_type' || k === 'authenticator') addCat('tier');
+      else if (k === 'color') addCat('color');
+      else if (d?.label) addCat(String(d.label).toLowerCase());
+    }
+    const label = cats.length > 0 ? cats.join('/') : 'verified details';
+    return `Title kept, AI draft dropped ${label}.`;
+  }
+  if (code === 'TITLE_INVENTED_SIZE') {
+    return 'Title kept, AI draft added an unverified size.';
+  }
+  if (code === 'TITLE_GENERIC_COA_FORBIDDEN') {
+    return 'Title kept, AI draft added an unverified certificate claim.';
+  }
+  return 'Title kept, AI draft did not match the verified record.';
+}
+
+function makeCorrelationId(prefix = 'ai-opt') {
+  try {
+    if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+      return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+    }
+  } catch {}
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
 /**
  * Generates a policy-compliant, platform-specific structured JSON listing payload
  * for ebay, facebook, mercari, whatnot, or reverb using Gemini + deterministic rules fallback.
  */
 export async function generateAiPlatformListing(env, itemData = {}) {
+  const correlationId = String(itemData._correlationId || makeCorrelationId());
+  const gracefulGuardFallback = Boolean(itemData._gracefulGuardFallback);
   const keys = resolveGeminiApiKeys(env);
   if (keys.length === 0) {
     throw Object.assign(new Error('AI generation service is not configured (missing GEMINI_API_KEY).'), { statusCode: 503 });
@@ -560,6 +610,9 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     itemData.targetNet ? `Target Net Payout USD: ${itemData.targetNet}` : null,
     flags.isCustomJersey ? 'Variant Flag: Custom Stitched Jersey (zero protected brands)' : null,
     flags.isPickguardSignedGuitar ? 'Variant Flag: Signed Pickguard mounted to generic display acoustic guitar' : null,
+    Array.isArray(itemData._hardConstraintTokens) && itemData._hardConstraintTokens.length > 0
+      ? `HARD CONSTRAINT (MANDATORY): Your output "title" MUST keep these exact verified tokens verbatim: ${itemData._hardConstraintTokens.join(', ')}. Do not omit, abbreviate, or paraphrase them.`
+      : null,
     cleanNotes ? `Item Notes:\n${cleanNotes}` : null
   ].filter(Boolean);
 
@@ -846,19 +899,102 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     color: itemData.color || '',
     parallel_serial: itemData.parallelSerial || itemData.parallel_serial || ''
   };
-  const optTitleCheck = validateOptimizerTitle(trimmedTitle, merged.title, optTitleRecord);
+  let optTitleCheck = validateOptimizerTitle(trimmedTitle, merged.title, optTitleRecord);
+  const guardNotes = [];
+  let titleKept = false;
+  let titleRetryAttempted = Boolean(itemData._isTitleRetry);
+  let titleRetrySucceeded = false;
+
   if (!optTitleCheck.ok) {
-    throw Object.assign(new Error(optTitleCheck.error), {
-      statusCode: 422,
-      payload: {
-        code: optTitleCheck.code,
-        dropped_tokens: optTitleCheck.dropped_tokens,
-        invented_tokens: optTitleCheck.invented_tokens,
-        token_validation: optTitleCheck,
-        baseline_title: baseline.title,
-        quarantined_proposals: { title: merged.title }
+    if (gracefulGuardFallback && !itemData._isTitleRetry && optTitleCheck.code === 'TITLE_VERIFIED_TOKEN_MISSING') {
+      const missingTokens = Array.isArray(optTitleCheck.dropped_tokens) ? optTitleCheck.dropped_tokens.filter(Boolean) : [];
+      titleRetryAttempted = true;
+      const retryPrompt = [
+        ...promptLines,
+        `HARD CONSTRAINT (MANDATORY): Your output "title" MUST keep these exact verified tokens verbatim: ${missingTokens.join(', ')}. Do not omit, abbreviate, or paraphrase them.`
+      ].join('\n');
+      let retryTitle = '';
+      try {
+        const retryRaw = await callGeminiWithKeyFailover(env, systemInstruction, retryPrompt, 'application/json');
+        const retryCleaned = retryRaw.replace(/^```(?:json)?\s*/i, '').replace(/```$/i, '').trim();
+        const retryJson = JSON.parse(retryCleaned);
+        if (retryJson && typeof retryJson.title === 'string' && retryJson.title.trim()) {
+          retryTitle = normalizeListingTitleTokens(
+            sanitizeNoEmDash(stripInternalTrackingNotes(retryJson.title.trim())),
+            itemData
+          );
+          if (computeUtf16Length(retryTitle) > EBAY_FIELD_LIMITS.title) {
+            retryTitle = clampEbayFieldValue('title', retryTitle).value || '';
+          }
+        }
+      } catch (retryErr) {
+        console.warn(JSON.stringify({
+          event: 'full_optimize_title_retry_error',
+          correlation_id: correlationId,
+          outcome: 'fallback_kept_title',
+          reason: retryErr?.message || 'retry_failed'
+        }));
       }
-    });
+
+      if (retryTitle) {
+        const retryCheck = validateOptimizerTitle(trimmedTitle, retryTitle, optTitleRecord);
+        if (retryCheck.ok) {
+          merged.title = retryTitle;
+          optTitleCheck = retryCheck;
+          titleRetrySucceeded = true;
+          if (normPlatform === 'ebay') merged.ebay_char_count = computeUtf16Length(merged.title);
+          else if (normPlatform === 'facebook') merged.char_count = computeUtf16Length(merged.title);
+          else merged.title_char_count = computeUtf16Length(merged.title);
+          console.info(JSON.stringify({
+            event: 'full_optimize_title_outcome',
+            correlation_id: correlationId,
+            outcome: 'retry_succeeded',
+            restored_tokens: missingTokens
+          }));
+        } else {
+          optTitleCheck = retryCheck;
+        }
+      }
+    }
+
+    if (!optTitleCheck.ok) {
+      if (gracefulGuardFallback) {
+        const noteMessage = formatOwnerTitleGuardNote(optTitleCheck);
+        const outcome = optTitleCheck.code === 'TITLE_VERIFIED_TOKEN_MISSING'
+          ? 'fallback_kept_title'
+          : 'partial_diff_guard_note';
+        merged.title = trimmedTitle || baseline.title;
+        if (normPlatform === 'ebay') merged.ebay_char_count = computeUtf16Length(merged.title);
+        else if (normPlatform === 'facebook') merged.char_count = computeUtf16Length(merged.title);
+        else merged.title_char_count = computeUtf16Length(merged.title);
+        titleKept = true;
+        guardNotes.push({
+          kind: outcome,
+          message: sanitizeOwnerAiMessage(noteMessage)
+        });
+        console.info(JSON.stringify({
+          event: 'full_optimize_title_outcome',
+          correlation_id: correlationId,
+          outcome,
+          guard_code: optTitleCheck.code,
+          dropped_tokens: optTitleCheck.dropped_tokens,
+          invented_tokens: optTitleCheck.invented_tokens,
+          note: noteMessage
+        }));
+      } else {
+        throw Object.assign(new Error(optTitleCheck.error), {
+          statusCode: 422,
+          payload: {
+            code: optTitleCheck.code,
+            dropped_tokens: optTitleCheck.dropped_tokens,
+            invented_tokens: optTitleCheck.invented_tokens,
+            token_validation: optTitleCheck,
+            baseline_title: baseline.title,
+            quarantined_proposals: { title: merged.title }
+          }
+        });
+      }
+    }
   }
 
   // AI-008 Issue 4: Strip hologram-only COA inflation in generated HTML/plain text
@@ -924,6 +1060,11 @@ export async function generateAiPlatformListing(env, itemData = {}) {
     clamped_fields: clampedFields,
     semantic_warnings: semanticWarnings,
     title_token_diff: titleTokenDiff,
+    guard_notes: guardNotes,
+    title_kept: titleKept,
+    title_retry_attempted: titleRetryAttempted,
+    title_retry_succeeded: titleRetrySucceeded,
+    correlation_id: correlationId,
     model_output_hash: modelOutputHash
   };
 }
@@ -1010,7 +1151,13 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
   const safePlatform = SUPPORTED_PLATFORMS.includes(normPlatform) ? normPlatform : 'ebay';
 
   if (scope === AI_SCOPE_IDS.FULL_OPTIMIZE) {
-    const res = await generateAiPlatformListing(env, { ...itemData, platform: safePlatform });
+    const correlationId = String(itemData._correlationId || makeCorrelationId());
+    const res = await generateAiPlatformListing(env, {
+      ...itemData,
+      platform: safePlatform,
+      _gracefulGuardFallback: true,
+      _correlationId: correlationId
+    });
     const p = res.payload || {};
     const rawProposed = {
       channel_title: p.title || '',
@@ -1050,6 +1197,12 @@ export async function generateScopedAiListing(env, itemData = {}, scopeInput = '
         ...(Array.isArray(enforced.clamped_fields) ? enforced.clamped_fields : [])
       ],
       semantic_warnings: Array.isArray(res.semantic_warnings) ? res.semantic_warnings : [],
+      quarantined_fields: Array.isArray(res.quarantined_fields) ? res.quarantined_fields : [],
+      guard_notes: Array.isArray(res.guard_notes) ? res.guard_notes : [],
+      title_kept: Boolean(res.title_kept),
+      title_retry_attempted: Boolean(res.title_retry_attempted),
+      title_retry_succeeded: Boolean(res.title_retry_succeeded),
+      correlation_id: res.correlation_id || correlationId,
       title_token_diff: res.title_token_diff || null,
       model_output_hash: res.model_output_hash || hashAiOutput(enforced.proposed)
     };

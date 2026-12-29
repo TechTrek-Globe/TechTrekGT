@@ -132,12 +132,17 @@ function geminiJsonResponse(obj) {
 }
 
 describe('AI-008 Tranche 1: Critical Issues 1-6 Regression Fixtures', () => {
-  it('F1a: Full Optimizer hard-rejects HTTP 422 TITLE_VERIFIED_TOKEN_MISSING when verified tokens are dropped', async () => {
+  it('F1a: Full Optimizer retries once and falls back to kept title with plain note on TITLE_VERIFIED_TOKEN_MISSING', async () => {
     const cookie = await makeAuthCookie();
     const env = makeEnv();
-    await withMockFetch(async () => geminiJsonResponse({
-      title: 'Ronald Acuna Signed Jersey'
-    }), async () => {
+    let calls = 0;
+    await withMockFetch(async () => {
+      calls += 1;
+      return geminiJsonResponse({
+        title: 'Ronald Acuna Signed Jersey',
+        description_plain_text: 'Authentic signed jersey.'
+      });
+    }, async () => {
       const req = new Request('https://techtrekgt.com/outpost/api/ai/generate-ebay-details', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Cookie: cookie },
@@ -158,23 +163,25 @@ describe('AI-008 Tranche 1: Critical Issues 1-6 Regression Fixtures', () => {
         })
       });
       const res = await aiPost({ request: req, env });
-      assert.equal(res.status, 422);
+      assert.equal(res.status, 200);
+      assert.equal(calls, 2);
       const body = await res.json();
-      assert.equal(body.success, false);
-      assert.equal(body.code, 'TITLE_VERIFIED_TOKEN_MISSING');
-      assert.ok(body.dropped_tokens.includes('AB12345'));
-      assert.ok(body.dropped_tokens.includes('Custom Stitched'));
-      assert.ok(body.dropped_tokens.includes('Red'));
-      assert.equal(body.proposed, undefined);
-      assert.ok(body.quarantined_proposals?.title);
+      assert.equal(body.success, true);
+      assert.equal(body.title_kept, true);
+      assert.equal(body.title_retry_attempted, true);
+      assert.equal(body.title_retry_succeeded, false);
+      assert.ok(body.proposed?.channel_title.includes('AB12345'));
+      assert.ok(body.guard_notes?.[0]?.message.startsWith('Title kept, AI draft dropped '));
+      assert.equal(/TITLE_VERIFIED_TOKEN_MISSING|HTTP 422/i.test(body.guard_notes[0].message), false);
     });
   });
 
-  it('F1b: Full Optimizer hard-rejects HTTP 422 TITLE_INVENTED_SIZE when size is absent from record', async () => {
+  it('F1b: Full Optimizer keeps current title and returns plain note on TITLE_INVENTED_SIZE', async () => {
     const cookie = await makeAuthCookie();
     const env = makeEnv();
     await withMockFetch(async () => geminiJsonResponse({
-      title: 'Test Player Signed Jersey XL'
+      title: 'Test Player Signed Jersey XL',
+      description_plain_text: 'Great jersey.'
     }), async () => {
       const req = new Request('https://techtrekgt.com/outpost/api/ai/generate-ebay-details', {
         method: 'POST',
@@ -189,14 +196,16 @@ describe('AI-008 Tranche 1: Critical Issues 1-6 Regression Fixtures', () => {
         })
       });
       const res = await aiPost({ request: req, env });
-      assert.equal(res.status, 422);
+      assert.equal(res.status, 200);
       const body = await res.json();
-      assert.equal(body.code, 'TITLE_INVENTED_SIZE');
-      assert.ok(body.invented_tokens.includes('XL'));
+      assert.equal(body.success, true);
+      assert.equal(body.title_kept, true);
+      assert.equal(body.proposed?.channel_title.includes('XL'), false);
+      assert.equal(body.guard_notes?.[0]?.message, 'Title kept, AI draft added an unverified size.');
     });
   });
 
-  it('F1c: formatAuthToken omits COA on hologram-only tier and Full Optimizer rejects TITLE_GENERIC_COA_FORBIDDEN', async () => {
+  it('F1c: formatAuthToken omits COA on hologram-only tier and Full Optimizer keeps title on generic COA', async () => {
     assert.equal(formatAuthToken('Fanatics', 'Hologram Only'), 'Fanatics');
     assert.equal(formatAuthToken('JSA', 'Sticker Only'), 'JSA');
     assert.equal(formatAuthToken('JSA', ''), 'JSA');
@@ -205,7 +214,8 @@ describe('AI-008 Tranche 1: Critical Issues 1-6 Regression Fixtures', () => {
     const cookie = await makeAuthCookie();
     const env = makeEnv();
     await withMockFetch(async () => geminiJsonResponse({
-      title: 'Test Player Signed Jersey Fanatics COA'
+      title: 'Test Player Signed Jersey Fanatics COA',
+      description_plain_text: 'Verified hologram.'
     }), async () => {
       const req = new Request('https://techtrekgt.com/outpost/api/ai/generate-ebay-details', {
         method: 'POST',
@@ -220,9 +230,12 @@ describe('AI-008 Tranche 1: Critical Issues 1-6 Regression Fixtures', () => {
         })
       });
       const res = await aiPost({ request: req, env });
-      assert.equal(res.status, 422);
+      assert.equal(res.status, 200);
       const body = await res.json();
-      assert.equal(body.code, 'TITLE_GENERIC_COA_FORBIDDEN');
+      assert.equal(body.success, true);
+      assert.equal(body.title_kept, true);
+      assert.equal(/\bCOA\b/i.test(body.proposed?.channel_title || ''), false);
+      assert.equal(body.guard_notes?.[0]?.message, 'Title kept, AI draft added an unverified certificate claim.');
     });
   });
 

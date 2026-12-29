@@ -844,12 +844,22 @@ export function EditTabListing({
         clamped_fields: Array.isArray(res.clamped_fields) ? res.clamped_fields : [],
         title_token_diff: res.title_token_diff || null,
         semantic_warnings: Array.isArray(res.semantic_warnings) ? res.semantic_warnings : [],
+        quarantined_fields: Array.isArray(res.quarantined_fields) ? res.quarantined_fields : [],
+        guard_notes: Array.isArray(res.guard_notes) ? res.guard_notes : [],
+        title_kept: Boolean(res.title_kept),
+        correlation_id: res.correlation_id || '',
         specs_notices: Array.isArray(res.specs_notices) ? res.specs_notices : [],
         model_output_hash: res.model_output_hash || ''
       });
     } catch (err) {
       if (reqId !== aiRequestIdRef.current) return;
-      setAiError(err?.message || 'Failed to generate AI listing updates.');
+      const cleanedMsg = String(err?.message || '')
+        .replace(/\(\s*HTTP\s*\d{3}\s*\)/gi, '')
+        .replace(/\bHTTP\s*\d{3}:?\s*/gi, '')
+        .replace(/\b(?:TITLE_VERIFIED_TOKEN_MISSING|TITLE_INVENTED_SIZE|TITLE_GENERIC_COA_FORBIDDEN|SEALED_CLAIM_WITHOUT_EVIDENCE|AUTH_TIER_IMMUTABLE)\b:?\s*/g, '')
+        .replace(/\s{2,}/g, ' ')
+        .trim();
+      setAiError(cleanedMsg || 'Could not generate AI listing updates. Your current listing was kept unchanged.');
     } finally {
       if (reqId === aiRequestIdRef.current) setAiRunning(false);
     }

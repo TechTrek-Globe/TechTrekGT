@@ -26,6 +26,17 @@ function stripHtmlForPreview(html) {
     .trim();
 }
 
+function sanitizeOwnerAiCopy(rawMessage) {
+  const msg = String(rawMessage || '').trim();
+  if (!msg) return 'Could not complete the AI request. Your current listing was kept unchanged.';
+  return msg
+    .replace(/\(\s*HTTP\s*\d{3}\s*\)/gi, '')
+    .replace(/\bHTTP\s*\d{3}:?\s*/gi, '')
+    .replace(/\b(?:TITLE_VERIFIED_TOKEN_MISSING|TITLE_INVENTED_SIZE|TITLE_GENERIC_COA_FORBIDDEN|SEALED_CLAIM_WITHOUT_EVIDENCE|AUTH_TIER_IMMUTABLE)\b:?\s*/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim() || 'Could not complete the AI request. Your current listing was kept unchanged.';
+}
+
 export function WorkspaceAiPanel({
   isOpen,
   onClose,
@@ -77,6 +88,9 @@ export function WorkspaceAiPanel({
     : [];
   const quarantinedFields = hasProposal && Array.isArray(pendingProposal.quarantined_fields)
     ? pendingProposal.quarantined_fields
+    : [];
+  const guardNotes = hasProposal && Array.isArray(pendingProposal.guard_notes)
+    ? pendingProposal.guard_notes
     : [];
   const rejectedCandidates = hasProposal && pendingProposal.rejected_candidates && typeof pendingProposal.rejected_candidates === 'object'
     ? pendingProposal.rejected_candidates
@@ -211,7 +225,7 @@ export function WorkspaceAiPanel({
         {error && (
           <div className="p-2.5 rounded-lg bg-rose-950/60 border border-rose-500/40 text-rose-200 text-xs flex items-center gap-2">
             <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-            <span className="flex-1">{error}</span>
+            <span className="flex-1">{sanitizeOwnerAiCopy(error)}</span>
             {onDismissError && (
               <button
                 type="button"
@@ -222,6 +236,21 @@ export function WorkspaceAiPanel({
                 <X className="w-3.5 h-3.5" />
               </button>
             )}
+          </div>
+        )}
+
+        {/* Plain-words AI Guard Notes (Tranche 3: never hard-error on guard fallback) */}
+        {guardNotes.length > 0 && (
+          <div
+            className="p-2.5 rounded-lg bg-amber-950/50 border border-amber-500/40 text-amber-200 text-xs flex items-start gap-2"
+            data-testid="workspace-ai-guard-notes"
+          >
+            <ShieldCheck className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+            <div className="space-y-0.5">
+              {guardNotes.map((note, idx) => (
+                <div key={`gn-${idx}`}>{sanitizeOwnerAiCopy(typeof note === 'string' ? note : note?.message)}</div>
+              ))}
+            </div>
           </div>
         )}
 
@@ -319,7 +348,7 @@ export function WorkspaceAiPanel({
             </div>
             {quarantinedFields.map((qf, idx) => (
               <div key={`qf-${idx}`} className="text-rose-100/90">
-                <span className="font-semibold">{qf.field}</span> [{qf.reason_code}]: {qf.message}
+                <span className="font-semibold">{qf.field}</span>: {sanitizeOwnerAiCopy(qf.message)}
               </div>
             ))}
             {rejectedCount > 0 && (

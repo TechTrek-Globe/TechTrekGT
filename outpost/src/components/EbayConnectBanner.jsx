@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import {
   ShoppingBag, CheckCircle2, AlertTriangle, ExternalLink,
-  RefreshCw, Search, Loader2, Unlink, GitCompare, ShieldAlert, Clock
+  RefreshCw, Search, Loader2, Unlink, GitCompare, ShieldAlert, Clock, X, Info
 } from 'lucide-react';
 import { getEbayOAuthStatus, findEbayListings, getGatewayBase } from '../utils/auctionApi';
 import { formatEasternDate, formatEasternDateTime } from '../utils/dateFormat';
@@ -21,12 +21,160 @@ const FEATURE_LABELS = [
   { key: 'listing_extras', label: 'Listing checks', detail: 'extra checks before publishing' }
 ];
 
+export const OAUTH_REDIRECT_PARAM_KEYS = ['ebay', 'error', 'reason', 'state'];
+
+export function parseEbayOAuthRedirect(search) {
+  const params = new URLSearchParams(search || '');
+  const hasOAuthParams = OAUTH_REDIRECT_PARAM_KEYS.some(key => params.has(key));
+  const ebay = (params.get('ebay') || '').trim().toLowerCase();
+  const reason = (params.get('reason') || '').trim().toLowerCase();
+  const error = (params.get('error') || '').trim().toLowerCase();
+
+  let notice = null;
+  if (ebay === 'connected') {
+    notice = 'connected';
+  } else if (ebay === 'declined') {
+    notice = 'declined';
+  } else if (ebay === 'error') {
+    notice = (reason === 'access_denied' || error === 'access_denied') ? 'declined' : 'error';
+  }
+
+  return { notice, hasOAuthParams };
+}
+
+export function stripEbayOAuthRedirectParams(pathname, search, hash = '') {
+  const params = new URLSearchParams(search || '');
+  for (const key of OAUTH_REDIRECT_PARAM_KEYS) {
+    params.delete(key);
+  }
+  const nextSearch = params.toString();
+  return `${pathname || ''}${nextSearch ? `?${nextSearch}` : ''}${hash || ''}`;
+}
+
+export function resolveEbayRedirectBanner({ redirectNotice, connState = 'loading', loading = false, status = null }) {
+  if (!redirectNotice) return null;
+
+  if (redirectNotice === 'declined') {
+    return {
+      kind: 'declined',
+      tone: 'slate',
+      role: 'status',
+      ariaLive: 'polite',
+      testId: 'ebay-oauth-redirect-banner',
+      message: 'Permission update cancelled. Your existing eBay connection was not changed.'
+    };
+  }
+
+  if (redirectNotice === 'connected') {
+    if (loading || connState === 'loading') {
+      return {
+        kind: 'pending',
+        tone: 'pending',
+        role: 'status',
+        ariaLive: 'polite',
+        testId: 'ebay-oauth-redirect-banner',
+        message: 'Checking your updated eBay connection...'
+      };
+    }
+
+    const capabilityFlags = status?.capability_flags || null;
+    const missingCapability = Boolean(capabilityFlags && Object.values(capabilityFlags).some(v => !v));
+    const verifiedReady = (
+      connState === 'connected' &&
+      status?.connected === true &&
+      status?.reconsent_needed === false &&
+      !missingCapability
+    );
+
+    if (verifiedReady) {
+      return {
+        kind: 'success',
+        tone: 'emerald',
+        role: 'status',
+        ariaLive: 'polite',
+        testId: 'ebay-oauth-redirect-banner',
+        message: 'eBay permissions updated. Your store connection is ready.'
+      };
+    }
+
+    return {
+      kind: 'incomplete',
+      tone: 'amber',
+      role: 'alert',
+      ariaLive: 'polite',
+      testId: 'ebay-oauth-redirect-banner',
+      message: 'eBay redirected back, but updated permissions were not saved yet. Wait a moment and refresh, or try again later.'
+    };
+  }
+
+  return {
+    kind: 'error',
+    tone: 'amber',
+    role: 'alert',
+    ariaLive: 'polite',
+    testId: 'ebay-oauth-redirect-banner',
+    message: 'Could not update eBay permissions right now. Your existing connection was not changed.'
+  };
+}
+
+export function EbayOAuthRedirectBanner({ banner, onDismiss }) {
+  if (!banner) return null;
+
+  const toneStyles = {
+    emerald: 'bg-emerald-950/60 border-emerald-500/40 text-emerald-100',
+    amber: 'bg-amber-950/60 border-amber-500/40 text-amber-100',
+    slate: 'bg-slate-900 border-slate-600 text-slate-100',
+    pending: 'bg-slate-900 border-blue-500/35 text-slate-100'
+  };
+
+  const IconEl = banner.tone === 'emerald'
+    ? <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
+    : banner.tone === 'amber'
+      ? <AlertTriangle className="w-4 h-4 text-amber-300 flex-shrink-0 mt-0.5" />
+      : banner.tone === 'pending'
+        ? <Loader2 className="w-4 h-4 text-blue-300 animate-spin flex-shrink-0 mt-0.5" />
+        : <Info className="w-4 h-4 text-slate-300 flex-shrink-0 mt-0.5" />;
+
+  return (
+    <div
+      data-testid={banner.testId}
+      data-banner-kind={banner.kind}
+      role={banner.role}
+      aria-live={banner.ariaLive}
+      className={`p-3 rounded-xl border text-xs flex items-start justify-between gap-3 ${toneStyles[banner.tone] || toneStyles.slate}`}
+    >
+      <div className="flex items-start gap-2 min-w-0">
+        {IconEl}
+        <span className="leading-relaxed">{banner.message}</span>
+      </div>
+      {typeof onDismiss === 'function' && (
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Dismiss eBay notice"
+          className="p-1 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800/80 transition-colors flex-shrink-0 cursor-pointer"
+        >
+          <X className="w-3.5 h-3.5" />
+        </button>
+      )}
+    </div>
+  );
+}
+
 /**
  * EbayConnectBanner - Single source of truth for eBay connection status from /api/ebay/oauth-status.
  * States are strictly mutually exclusive: 'loading' | 'connected' | 'disconnected' | 'error'.
  * Owner-facing copy uses plain English only (zero raw scope names, API names, or error codes).
  */
-export function EbayConnectBanner({ onFindListings, syncSettings = null, isEbayReconsentReady = false }) {
+export function EbayConnectBanner({
+  onFindListings,
+  syncSettings = null,
+  isEbayReconsentReady = false,
+  redirectNotice,
+  onDismissRedirectNotice
+}) {
+  const isRedirectControlled = redirectNotice !== undefined || typeof onDismissRedirectNotice === 'function';
+  const [localRedirectNotice, setLocalRedirectNotice] = useState(null);
   const [status, setStatus] = useState(null);
   const [connState, setConnState] = useState('loading'); // 'loading' | 'connected' | 'disconnected' | 'error'
   const [loading, setLoading] = useState(true);
@@ -37,6 +185,15 @@ export function EbayConnectBanner({ onFindListings, syncSettings = null, isEbayR
   const [statusError, setStatusError] = useState('');
   const [disconnecting, setDisconnecting] = useState(false);
   const [confirmDisconnectOpen, setConfirmDisconnectOpen] = useState(false);
+
+  const activeRedirectNotice = isRedirectControlled ? (redirectNotice || null) : localRedirectNotice;
+  const handleDismissRedirect = useCallback(() => {
+    if (isRedirectControlled) {
+      if (typeof onDismissRedirectNotice === 'function') onDismissRedirectNotice();
+    } else {
+      setLocalRedirectNotice(null);
+    }
+  }, [isRedirectControlled, onDismissRedirectNotice]);
 
   const fetchStatus = useCallback(async () => {
     setLoading(true);
@@ -58,24 +215,32 @@ export function EbayConnectBanner({ onFindListings, syncSettings = null, isEbayR
 
   useEffect(() => {
     fetchStatus();
-    const params = new URLSearchParams(window.location.search);
-    if (params.get('ebay') === 'connected') {
-      fetchStatus();
-      window.history.replaceState({}, '', window.location.pathname);
-    } else if (params.get('ebay') === 'error') {
-      const reason = params.get('reason') || '';
-      const reasonMap = {
-        token_exchange: 'eBay could not finish signing you in right now. Your previous connection was kept if it is still valid. Please try again.',
-        invalid_state: 'Your eBay sign-in timed out before finishing. Please try again.',
-        access_denied: 'eBay permission update was cancelled. Nothing was changed.',
-        server_config: 'The eBay connection is temporarily unavailable. Please try again later.',
-        missing_params: 'eBay did not return the sign-in confirmation needed. Please try again.',
-        invalid_scope: 'Some requested eBay permissions are not ready yet. Your existing connection keeps working.'
-      };
-      setError(reasonMap[reason] || 'Could not finish updating your eBay connection. Please try again.');
-      window.history.replaceState({}, '', window.location.pathname);
-    }
   }, [fetchStatus]);
+
+  useEffect(() => {
+    if (isRedirectControlled || typeof window === 'undefined') return;
+    const { notice, hasOAuthParams } = parseEbayOAuthRedirect(window.location.search);
+    if (notice) {
+      setLocalRedirectNotice(notice);
+    }
+    if (hasOAuthParams) {
+      const cleanedUrl = stripEbayOAuthRedirectParams(
+        window.location.pathname,
+        window.location.search,
+        window.location.hash
+      );
+      if (cleanedUrl !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+        window.history.replaceState({}, '', cleanedUrl);
+      }
+    }
+  }, [isRedirectControlled]);
+
+  const redirectBanner = resolveEbayRedirectBanner({
+    redirectNotice: activeRedirectNotice,
+    connState,
+    loading,
+    status
+  });
 
   const handleConnect = (e) => {
     if (e && typeof e.preventDefault === 'function') e.preventDefault();
@@ -153,80 +318,89 @@ export function EbayConnectBanner({ onFindListings, syncSettings = null, isEbayR
 
   if (loading || connState === 'loading') {
     return (
-      <div className="p-4 rounded-xl bg-slate-900 border border-slate-700 flex items-center gap-2 text-slate-200 text-xs">
-        <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-        <span>Checking eBay connection status...</span>
+      <div className="space-y-3">
+        <EbayOAuthRedirectBanner banner={redirectBanner} onDismiss={handleDismissRedirect} />
+        <div className="p-4 rounded-xl bg-slate-900 border border-slate-700 flex items-center gap-2 text-slate-200 text-xs">
+          <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
+          <span>Checking eBay connection status...</span>
+        </div>
       </div>
     );
   }
 
   if (connState === 'error') {
     return (
-      <div className="p-4 rounded-xl bg-slate-900 border border-amber-500/40 space-y-3">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2">
-            <ShieldAlert className="w-4 h-4 text-amber-300" />
-            <span className="text-sm font-bold text-white">eBay Integration</span>
-            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-200 border border-amber-500/35">
-              STATUS UNKNOWN
-            </span>
+      <div className="space-y-3">
+        <EbayOAuthRedirectBanner banner={redirectBanner} onDismiss={handleDismissRedirect} />
+        <div className="p-4 rounded-xl bg-slate-900 border border-amber-500/40 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-amber-300" />
+              <span className="text-sm font-bold text-white">eBay Integration</span>
+              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-200 border border-amber-500/35">
+                STATUS UNKNOWN
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={fetchStatus}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 cursor-pointer"
+            >
+              <RefreshCw className="w-3.5 h-3.5" /> Retry
+            </button>
           </div>
-          <button
-            type="button"
-            onClick={fetchStatus}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-100 border border-slate-600 cursor-pointer"
-          >
-            <RefreshCw className="w-3.5 h-3.5" /> Retry
-          </button>
+          <div className="p-2.5 rounded-lg bg-red-950/40 border border-red-500/35 text-xs text-red-100 flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-red-300 flex-shrink-0 mt-0.5" />
+            <span className="break-words">Could not verify eBay connection status: {statusError}</span>
+          </div>
+          {scheduledPullLine}
         </div>
-        <div className="p-2.5 rounded-lg bg-red-950/40 border border-red-500/35 text-xs text-red-100 flex items-start gap-2">
-          <AlertTriangle className="w-4 h-4 text-red-300 flex-shrink-0 mt-0.5" />
-          <span className="break-words">Could not verify eBay connection status: {statusError}</span>
-        </div>
-        {scheduledPullLine}
       </div>
     );
   }
 
   if (connState === 'disconnected' || !status?.connected) {
     return (
-      <div className="p-4 rounded-xl bg-slate-900 border border-slate-700 space-y-3">
-        <div className="flex items-center justify-between gap-2 flex-wrap">
-          <div className="flex items-center gap-2">
-            <ShoppingBag className="w-4 h-4 text-amber-400" />
-            <span className="text-sm font-bold text-white">eBay Integration</span>
-            <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-200 border border-slate-600">
-              NOT CONNECTED
-            </span>
+      <div className="space-y-3">
+        <EbayOAuthRedirectBanner banner={redirectBanner} onDismiss={handleDismissRedirect} />
+        <div className="p-4 rounded-xl bg-slate-900 border border-slate-700 space-y-3">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            <div className="flex items-center gap-2">
+              <ShoppingBag className="w-4 h-4 text-amber-400" />
+              <span className="text-sm font-bold text-white">eBay Integration</span>
+              <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-slate-800 text-slate-200 border border-slate-600">
+                NOT CONNECTED
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={fetchStatus}
+              className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition-all cursor-pointer"
+              title="Refresh connection status"
+              aria-label="Refresh connection status"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+            </button>
           </div>
+          <p className="text-xs text-slate-200">
+            What this is: connect your eBay store so Outpost can track orders, fees, and listings in one place. What happens if clicked: you sign in on eBay and return here automatically. What it costs: $0.00.
+          </p>
+          {scheduledPullLine}
+          {error && (
+            <div className="flex items-center gap-1.5 text-xs text-red-200">
+              <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 text-red-300" /> {error}
+            </div>
+          )}
           <button
             type="button"
-            onClick={fetchStatus}
-            className="p-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-slate-800 transition-all cursor-pointer"
-            title="Refresh connection status"
-            aria-label="Refresh connection status"
+            id="ebay-connect-btn"
+            onClick={handleConnect}
+            className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-all shadow-sm cursor-pointer"
           >
-            <RefreshCw className="w-3.5 h-3.5" />
+            <ShoppingBag className="w-3.5 h-3.5" />
+            Connect eBay Account
           </button>
         </div>
-        <p className="text-xs text-slate-200">
-          What this is: connect your eBay store so Outpost can track orders, fees, and listings in one place. What happens if clicked: you sign in on eBay and return here automatically. What it costs: $0.00.
-        </p>
-        {scheduledPullLine}
-        {error && (
-          <div className="flex items-center gap-1.5 text-xs text-red-200">
-            <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 text-red-300" /> {error}
-          </div>
-        )}
-        <button
-          type="button"
-          id="ebay-connect-btn"
-          onClick={handleConnect}
-          className="flex items-center gap-2 px-4 py-2 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-all shadow-sm cursor-pointer"
-        >
-          <ShoppingBag className="w-3.5 h-3.5" />
-          Connect eBay Account
-        </button>
       </div>
     );
   }
@@ -244,7 +418,9 @@ export function EbayConnectBanner({ onFindListings, syncSettings = null, isEbayR
     : (hasWriteAccess ? 1 : 0);
 
   return (
-    <div className="p-4 rounded-xl bg-slate-900 border border-slate-700 space-y-3">
+    <div className="space-y-3">
+      <EbayOAuthRedirectBanner banner={redirectBanner} onDismiss={handleDismissRedirect} />
+      <div className="p-4 rounded-xl bg-slate-900 border border-slate-700 space-y-3">
       <div className="flex items-center justify-between flex-wrap gap-2">
         <div className="flex items-center gap-2">
           <ShoppingBag className="w-4 h-4 text-emerald-400" />
@@ -488,6 +664,7 @@ export function EbayConnectBanner({ onFindListings, syncSettings = null, isEbayR
           setTimeout(() => setActionMsg(''), 5000);
         }}
       />
+      </div>
     </div>
   );
 }

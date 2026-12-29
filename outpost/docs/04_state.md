@@ -1691,3 +1691,16 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3246.70 KiB / gzip: 695.18 KiB`, `3` modules, `env.EBAY_BUYER_REQUESTS_ACTIONS_ENABLED ("false")`).
   - `npx wrangler deploy`: PASS (`techtrek-outpost` Version ID **`3bc3d4f8-8bd1-4f86-8278-66a63ecc4fb5`**, superseding `307d7ded-c4f3-4013-ab1f-0e0e04e7c9df`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `GET https://techtrekgt.com/outpost/api/v1/ebay/operations/cases` -> `401`.
+
+## eBay OAuth Redirect Banners State (Version 743f25ba)
+
+- **Frontend-only scope**: Modified only `src/components/SettingsView.jsx` and `src/components/EbayConnectBanner.jsx`, plus new unit/SSR suite `tests/ebay-oauth-redirect-banners.test.js`. Zero changes to `functions/`, `src/worker.js`, `wrangler.jsonc`, D1 schema/data, or `SettingsView.jsx` `TABS` (`5` tabs, net change `0`).
+- **State ownership**: `SettingsView.jsx` owns `ebayRedirectNotice` parsed once on mount via `parseEbayOAuthRedirect(window.location.search)` and strips only `ebay`, `error`, `reason`, and `state` via `stripEbayOAuthRedirectParams()` + `window.history.replaceState` (preserving `tab=integrations`, unrelated params, and hash). Passes `redirectNotice` and `onDismissRedirectNotice` into `EbayConnectBanner.jsx`, which renders a single dismissible `EbayOAuthRedirectBanner` across loading/error/disconnected/connected states and still supports standalone mounting without props.
+- **No raw leakage / no auto-retry**: Maps redirect states strictly to static plain-English copy (emerald success when `connected === true && reconsent_needed === false && !missingCapability`, neutral pending while loading, amber incomplete when `reconsent_needed === true` or disconnected or missing permissions, calm slate cancel on `ebay=declined` or `access_denied`, calm amber fallback on unrecognized `ebay=error`). Never echoes `error`, `reason`, or `state` values and never auto-retries OAuth.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`303 files syntax-checked, 311 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1,586 / 1,586` passing across `312` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 28590.0762`, including `5/5` in `tests/ebay-oauth-redirect-banners.test.js`).
+  - `npm run build`: PASS (`built in 4.93s` SSR, `built in 7.44s` client).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3246.70 KiB / gzip: 695.18 KiB`, `3` modules).
+  - `npx wrangler deploy`: PASS (`techtrek-outpost` Version ID **`743f25ba-ae8b-4a22-b999-72b6922907ad`**, superseding `3bc3d4f8-8bd1-4f86-8278-66a63ecc4fb5`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.

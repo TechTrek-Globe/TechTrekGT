@@ -9,7 +9,7 @@ import {
 import { SpreadsheetImporterModal } from './SpreadsheetImporterModal';
 import { FinanceSyncModal } from './FinanceSyncModal';
 import { TaxReportModal } from './TaxReportModal';
-import { EbayConnectBanner } from './EbayConnectBanner';
+import { EbayConnectBanner, parseEbayOAuthRedirect, stripEbayOAuthRedirectParams } from './EbayConnectBanner';
 import { ListingMatchReviewModal } from './ListingMatchReviewModal';
 import { GlobalActivityPanel } from './sync/GlobalActivityPanel';
 import { WebhookStatusCard } from './WebhookStatusCard';
@@ -50,6 +50,27 @@ export function SettingsView() {
     }
     return 'platforms';
   });
+
+  // Parse eBay OAuth redirect params once on mount and strip only OAuth redirect keys
+  const [ebayRedirectNotice, setEbayRedirectNotice] = useState(null);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const { notice, hasOAuthParams } = parseEbayOAuthRedirect(window.location.search);
+    if (notice) {
+      setEbayRedirectNotice(notice);
+    }
+    if (hasOAuthParams) {
+      const cleanedUrl = stripEbayOAuthRedirectParams(
+        window.location.pathname,
+        window.location.search,
+        window.location.hash
+      );
+      if (cleanedUrl !== `${window.location.pathname}${window.location.search}${window.location.hash}`) {
+        window.history.replaceState({}, '', cleanedUrl);
+      }
+    }
+  }, []);
 
   const [platforms, setPlatforms] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -868,6 +889,8 @@ export function SettingsView() {
               </div>
               <EbayConnectBanner
                 syncSettings={syncSettings}
+                redirectNotice={ebayRedirectNotice}
+                onDismissRedirectNotice={() => setEbayRedirectNotice(null)}
                 onFindListings={(matches, rawData) => {
                   setListingMatches(matches);
                   setListingMatchData(rawData || { matches });

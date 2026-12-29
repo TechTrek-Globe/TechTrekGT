@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import esbuild from 'esbuild';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
@@ -386,33 +387,48 @@ describe('Attention Fee/Label Discrepancy Fix Path, Lockstep Counts & Deep Linki
     assert.equal(/\bHTTP\b|\bsell\.finances\b|https?:\/\//i.test(cleanReason), false);
     assert.ok(formatAutoCheckExplanation(cleanReason).startsWith('Automatic check could not finish this one because '));
 
-    const { FeeDiscrepancyFixPanel } = await import('../src/components/attention/FeeDiscrepancyFixPanel.jsx');
-    const html = renderToStaticMarkup(
-      React.createElement(FeeDiscrepancyFixPanel, {
-        item: { id: 'att-1', evidence: { sale_id: 'sale-1' } },
-        state: {
-          loading: false,
-          applying: false,
-          savingLabel: false,
-          error: '',
-          preview: {
-            preview_token: 'tok',
-            candidates: [{
-              sale_id: 'sale-1',
-              label_missing: true,
-              before: { platform_fees_amt: 5, promoted_listing_fee: 0, actual_shipping_cost: 0, net_profit: 20 },
-              after: { platform_fees_amt: 7, promoted_listing_fee: 0, actual_shipping_cost: 0, net_profit: 18 }
-            }],
-            sale_statuses: [{
-              sale_id: 'sale-1',
-              status: 'label_missing',
-              label_missing: true,
-              message: 'No shipping label cost was found in eBay Finances for this sale.'
-            }]
+    const tmpOut = path.join(__dirname, `.tmp-feefix-ssr-${Date.now()}.mjs`);
+    let html = '';
+    try {
+      await esbuild.build({
+        entryPoints: [path.join(__dirname, '../src/components/attention/FeeDiscrepancyFixPanel.jsx')],
+        bundle: true,
+        format: 'esm',
+        platform: 'node',
+        jsx: 'automatic',
+        packages: 'external',
+        outfile: tmpOut
+      });
+      const { FeeDiscrepancyFixPanel } = await import(pathToFileURL(tmpOut).href);
+      html = renderToStaticMarkup(
+        React.createElement(FeeDiscrepancyFixPanel, {
+          item: { id: 'att-1', evidence: { sale_id: 'sale-1' } },
+          state: {
+            loading: false,
+            applying: false,
+            savingLabel: false,
+            error: '',
+            preview: {
+              preview_token: 'tok',
+              candidates: [{
+                sale_id: 'sale-1',
+                label_missing: true,
+                before: { platform_fees_amt: 5, promoted_listing_fee: 0, actual_shipping_cost: 0, net_profit: 20 },
+                after: { platform_fees_amt: 7, promoted_listing_fee: 0, actual_shipping_cost: 0, net_profit: 18 }
+              }],
+              sale_statuses: [{
+                sale_id: 'sale-1',
+                status: 'label_missing',
+                label_missing: true,
+                message: 'No shipping label cost was found in eBay Finances for this sale.'
+              }]
+            }
           }
-        }
-      })
-    );
+        })
+      );
+    } finally {
+      try { fs.unlinkSync(tmpOut); } catch (_) {}
+    }
     assert.ok(html.includes('Apply eBay amounts'));
     assert.ok(html.includes('Enter label cost'));
     assert.ok(html.includes('No label bought'));

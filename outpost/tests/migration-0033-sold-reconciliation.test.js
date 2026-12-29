@@ -301,8 +301,10 @@ describe('UI/API parity and invariants', () => {
 
   it('formats SALE_FEE_DISCREPANCY with plain-English dollar diffs and does not alert under 7 days for pending label', async () => {
     const attentionSrc = fs.readFileSync(path.resolve('functions/utils/attentionEngine.js'), 'utf8');
+    const feeDiscSrc = fs.readFileSync(path.resolve('functions/utils/feeDiscrepancy.js'), 'utf8');
     assert.ok(attentionSrc.includes('Sale fee or label difference on'));
-    assert.ok(attentionSrc.includes('labelMissingOver7d'));
+    assert.ok(attentionSrc.includes('classifySaleFeeDiscrepancy('));
+    assert.ok(feeDiscSrc.includes('labelMissingOver7d'));
     assert.ok(attentionSrc.includes('is still missing final fee data (7+ days)'));
     assert.ok(ATTENTION_RULES.SALE_FEE_DISCREPANCY === 'sale_fee_discrepancy');
     assert.equal(typeof runAttentionDetection, 'function');

@@ -1772,3 +1772,19 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run build`: PASS (SSR `4.95s`, client `6.07s`).
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3364.59 KiB / gzip: 714.66 KiB`, `3` modules, `env.EBAY_PROMOTIONS_ACTIONS_ENABLED ("false")`).
   - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`ed7dceaa-d84a-4cbe-b8c7-9ffeb67d2a0a`**, superseding `b81417d3-e141-456e-8b83-9ec19fd4f1c3`, URL `https://techtrekgt.com/outpost/`).
+
+## Attention Fee/Label Discrepancy Fix Path & Deep-Link State
+
+- **Zero D1 migration / zero new routes / zero new tabs**: `outpost-db` remains at `43` tables, `src/worker.js` remains at `166` routes, `SalesLogView.jsx` `OPS_TABS` remains at `5`, `wrangler.jsonc` and `functions/utils/ebayInsightsGuard.js` untouched. Zero live eBay writes.
+- **Root causes fixed**:
+  - `functions/utils/soldReconciliation.js` called `fetchFinancesFn(accessToken, orderId, env)` with swapped args instead of `(env, accessToken, orderId)`, silently skipping live Finances reconciliation on fresh sales.
+  - Attention (`attentionEngine.js`), Summary (`getOperationsSummary`), and Fees & Payouts (`getOperationsPayoutsAndFees`) used divergent fee-variance queries (Attention omitted `finances_api_raw`/zero-transaction checks; Operations ignored 7+ day missing-label checks and included `<7d` unreconciled rows). Unified via `functions/utils/feeDiscrepancy.js`.
+  - `src/App.jsx` `getViewFromPathname()` failed to strip `?query`/`#hash` and `navigateTo()` passed full URL with query into `setPathname`, causing Dashboard flash on `/outpost/sales?tab=fees&sale_id=<id>`. `AttentionView` omitted `sale_id` on `Open Fees & Payouts`.
+- **Owner-attested label state**: Stored in existing `sync_audit` rows (`field: 'no_label_bought'` and `field: 'manual_label_cost'`) via `PUT /api/sales/:id` with mandatory owner reason (>= 3 chars); zero D1 migrations. Both `fee-reconcile-apply` and label-resolution `PUT /api/sales/:id` run D1-only Attention detection so `Resolved` and variance counts stay in lockstep.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`311 files syntax-checked, 317 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1,625 / 1,625` passing across `318` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 26004.3556`, including `4/4` in `tests/attention-fee-fix-and-deeplink.test.js`).
+  - `npm run build`: PASS (`built in 5.91s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3383.70 KiB / gzip: 719.41 KiB`, `3` modules).
+  - `npx wrangler deploy`: PASS (`techtrek-outpost` Version ID **`b6dc5319-412f-45bc-8727-38b8803ca220`**, superseding `ed7dceaa-d84a-4cbe-b8c7-9ffeb67d2a0a`, URL `https://techtrekgt.com/outpost/`).
+- **Rollback note**: Run `npx wrangler rollback ed7dceaa-d84a-4cbe-b8c7-9ffeb67d2a0a` from `e:/TechTrekGT/outpost` (zero D1 schema changes to revert).

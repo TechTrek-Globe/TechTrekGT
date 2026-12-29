@@ -9,12 +9,13 @@ import {
   readExistingTransactionVersions,
   readStructuredBudget
 } from '../../utils/structuredBudgetStore.js';
-import { buildAccountLedgerRows, sumMonthlyTotals, parseEntryId, buildEntryId } from '../../../src/utils/ledgerRows.js';
+import { buildAccountLedgerRows, estimateAccountInterestForCreditDate, sumMonthlyTotals, parseEntryId, buildEntryId } from '../../../src/utils/ledgerRows.js';
 import { classifyInterestVsOther, centsToDollars, dollarsToCents } from '../../../src/utils/interestClassifier.js';
 import { round2 } from '../../../src/utils/formatters.js';
 import { calculateRunningBalanceAsOf, computeEffectiveLockBoundary } from '../../../src/utils/ledgerEngine.js';
 import {
   resolveAccountInterestConfig,
+  getDefaultInterestSettingsForAccount,
   getNextInterestCreditDate,
   describeInterestSchedule
 } from '../../../src/utils/interestEngine.js';
@@ -73,6 +74,29 @@ function accountPublicShape(acc, balanceCents = null, interestPreview = null) {
   };
 }
 
+/**
+ * Pure read-side parity helper for unmigrated (< V12) server snapshots only.
+ * Applies default interestSettings ONLY when schemaVersion < 12 AND an account
+ * lacks an explicit `interestSettings` object. Owner-disabled settings or V12+
+ * snapshots are never modified.
+ */
+export function withV12ReadDefaults(budget) {
+  if (!budget || typeof budget !== 'object') return budget;
+  if (Number(budget.schemaVersion || 1) >= 12) return budget;
+  const rawAccounts = Array.isArray(budget.accounts) ? budget.accounts : [];
+  let changed = false;
+  const accounts = rawAccounts.map(acc => {
+    if (!acc || typeof acc !== 'object') return acc;
+    if (acc.interestSettings && typeof acc.interestSettings === 'object') return acc;
+    changed = true;
+    return {
+      ...acc,
+      interestSettings: getDefaultInterestSettingsForAccount(acc)
+    };
+  });
+  return changed ? { ...budget, accounts } : budget;
+}
+
 function buildAccountInterestPreview(acc, budget, todayStr) {
   const cfg = resolveAccountInterestConfig(acc);
   if (!cfg.enabled || cfg.apyPercent <= 0) {
@@ -82,16 +106,14 @@ function buildAccountInterestPreview(acc, budget, todayStr) {
   if (!nextCreditDate) {
     return { nextCreditDate: null, nextEstimatedCents: 0 };
   }
-  const rows = buildAccountLedgerRows({
+  const est = estimateAccountInterestForCreditDate({
     accountId: acc.id,
-    fromIso: nextCreditDate,
-    toIso: nextCreditDate,
+    creditIso: nextCreditDate,
     todayStr,
     budget,
     dailyMatrix: budget.dailyMatrix || {}
   });
-  const estCents = rows[0] ? Number(rows[0].interest_cents) || 0 : 0;
-  return { nextCreditDate, nextEstimatedCents: estCents };
+  return { nextCreditDate, nextEstimatedCents: est.amountCents };
 }
 
 /** Loads the owner ledger budget from structured tables (JSON blob fallback). */
@@ -157,7 +179,8 @@ function isStrictInteger(val) {
 }
 
 export async function handleDashboard(ctx) {
-  const { budget, query } = ctx;
+  const { query } = ctx;
+  const budget = withV12ReadDefaults(ctx.budget);
   const monthKey = (query.get('month') || '').trim() || currentMonthKey();
   const rawToday = (query.get('today') || '').trim();
   const today = new Date();
@@ -182,9 +205,12 @@ export async function handleDashboard(ctx) {
 }
 
 export async function handleAccounts(ctx) {
-  const { budget } = ctx;
+  const budget = withV12ReadDefaults(ctx.budget);
+  const rawToday = (ctx.query?.get('today') || '').trim();
   const today = new Date();
-  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const todayStr = ISO_RE.test(rawToday)
+    ? rawToday
+    : `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
   const accounts = (budget.accounts || []).map(acc => {
     const preview = buildAccountInterestPreview(acc, budget, todayStr);
     return accountPublicShape(acc, null, preview);
@@ -193,7 +219,8 @@ export async function handleAccounts(ctx) {
 }
 
 export async function handleAccountLedger(ctx) {
-  const { budget, params, query } = ctx;
+  const { params, query } = ctx;
+  const budget = withV12ReadDefaults(ctx.budget);
   const accountId = decodeURIComponent(params.id);
   const acc = (budget.accounts || []).find(a => a.id === accountId);
   if (!acc) return errJson('Account not found', 404);

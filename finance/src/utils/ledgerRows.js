@@ -381,6 +381,61 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
 }
 
 /**
+ * Canonical single-path estimator for an account's interest credit on a given ISO date.
+ * Shared by Settings preview modal, Interest header tooltip, Ledger, and MUSE API so every
+ * surface produces the exact same cent value from the same accrual-period average daily balance.
+ *
+ * @param {object} opts
+ * @param {string} opts.accountId
+ * @param {string} opts.creditIso - YYYY-MM-DD
+ * @param {string} [opts.todayStr]
+ * @param {object} [opts.budget]
+ * @param {object} [opts.dailyMatrix]
+ * @param {object} [opts.interestConfigOverride] - Optional draft interestSettings for Settings preview
+ * @returns {{ amount: number, amountCents: number, status: string, isEstimated: boolean }}
+ */
+export function estimateAccountInterestForCreditDate({
+  accountId,
+  creditIso,
+  todayStr,
+  budget = {},
+  dailyMatrix = {},
+  interestConfigOverride = null
+} = {}) {
+  if (!accountId || !ISO_RE.test(creditIso || '')) {
+    return { amount: 0, amountCents: 0, status: 'none', isEstimated: false };
+  }
+  const effectiveBudget = interestConfigOverride
+    ? {
+        ...budget,
+        accounts: (budget.accounts || []).map(a =>
+          a.id === accountId ? { ...a, interestSettings: interestConfigOverride } : a
+        )
+      }
+    : budget;
+
+  const rows = buildAccountLedgerRows({
+    accountId,
+    fromIso: creditIso,
+    toIso: creditIso,
+    todayStr,
+    budget: effectiveBudget,
+    dailyMatrix: dailyMatrix || effectiveBudget.dailyMatrix || {}
+  });
+  const row = rows[0];
+  if (!row) {
+    return { amount: 0, amountCents: 0, status: 'none', isEstimated: false };
+  }
+  const cents = Number(row.interest_cents) || 0;
+  return {
+    amount: round2(cents / 100),
+    amountCents: cents,
+    status: row.interest_status || 'none',
+    isEstimated: Boolean(row.interest_is_estimated)
+  };
+}
+
+/**
  * Computes column sums across the rows of a single month for `monthly_totals`.
  * @param {Array<object>} rows
  * @returns {object} integer-cent totals keyed by column.

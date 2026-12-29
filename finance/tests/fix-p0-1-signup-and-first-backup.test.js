@@ -157,7 +157,7 @@ describe('P0.1 Defect B: first mutation triggers automatic first backup and reac
     // 2. 5s auto-backup effect uses pushCloudBackupRef and isReconciling so timer is never canceled by callback churn
     assert.match(ledgerSrc, /const pushCloudBackupRef = useRef\(pushCloudBackup\);/);
     assert.match(ledgerSrc, /await pushCloudBackupRef\.current\(syncPasscode, \{ auto: true \}\);/);
-    assert.match(ledgerSrc, /\}, \[budgetForUI, isDbLoaded, isSeedHydrated, isAutoCloudBackupEnabled, isVerifiedSession, syncPasscode, currentUserId, activeLedgerId, syncConflict, isReconciling\]\);/);
+    assert.match(ledgerSrc, /\}, \[budgetForUI, isDbLoaded, isSeedHydrated, isAutoCloudBackupEnabled, isVerifiedSession, syncPasscode, currentUserId, activeLedgerId, syncConflict, isReconciling, didMigrateOnLoad, clearDidMigrateOnLoad\]\);/);
 
     // 3. pushCloudBackup clears pending flags and localStorage queue on success and identical-skip
     const pushBlock = ledgerSrc.slice(

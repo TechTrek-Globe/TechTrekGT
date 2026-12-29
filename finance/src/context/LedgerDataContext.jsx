@@ -91,6 +91,8 @@ export function LedgerDataProvider({ children }) {
     setDbLoadError: setMetadataDbLoadError,
     setIsDbLoaded: setMetadataIsDbLoaded,
     setNeedsCloudInit: setMetadataNeedsCloudInit,
+    didMigrateOnLoad,
+    clearDidMigrateOnLoad,
     isPersonDepositDay,
     getPersonDepositAmountForAccount,
     getPersonExtraSavingsDepositAmountForAccount
@@ -619,9 +621,10 @@ export function LedgerDataProvider({ children }) {
       ...parsedData,
       schemaVersion: parsedData.schemaVersion || CURRENT_BUDGET_SCHEMA_VERSION
     };
-    const { budget: migratedData } = runBudgetMigrations(dataToRestore);
-    const { budget: interestMigrated } = migratePureInterestEntries(migratedData || dataToRestore);
+    const { budget: migratedData, wasMigrated: restoreWasMigrated } = runBudgetMigrations(dataToRestore);
+    const { budget: interestMigrated, modifiedCount: interestMigratedCount } = migratePureInterestEntries(migratedData || dataToRestore);
     const effectiveData = interestMigrated || migratedData || dataToRestore;
+    const needsPostRestoreSync = Boolean(restoreWasMigrated || (interestMigratedCount || 0) > 0);
 
     // CRIT-003: Build merged metadata using ALLOWED_BUDGET_KEYS so every persisted key round-trips
     const mergedMetadata = {};
@@ -663,18 +666,29 @@ export function LedgerDataProvider({ children }) {
     autoPushPendingRef.current = false;
     setIsAutoPushPending(false);
     await clearAndRestoreBudgetData(fullMerged, currentUserId || getCurrentUserId(), activeLedgerId);
-    suppressDirtyUntilRef.current = Date.now() + 2000;
-    autoPushPendingRef.current = false;
-    setIsAutoPushPending(false);
     dailyMatrixRef.current = newDailyMatrix;
     metadataStateRef.current = mergedMetadata;
     transactionsRef.current = newTransactions;
     lineItemsRef.current = newLineItems;
     budgetRef.current = fullMerged;
     const targetLid = activeLedgerId || currentUserId || getCurrentUserId();
-    const restoredHash = computePayloadFingerprint(fullMerged);
-    if (restoredHash && targetLid) {
-      lastSyncedPayloadHashRef.current = `${targetLid}:${restoredHash}`;
+    if (needsPostRestoreSync) {
+      suppressDirtyUntilRef.current = 0;
+      autoPushPendingRef.current = true;
+      setIsAutoPushPending(true);
+      lastSyncedPayloadHashRef.current = '';
+      try {
+        const mKey = targetLid ? `tt_budget_last_modified:${targetLid}` : 'tt_budget_last_modified';
+        localStorage.setItem(mKey, String(Date.now()));
+      } catch {}
+    } else {
+      suppressDirtyUntilRef.current = Date.now() + 2000;
+      autoPushPendingRef.current = false;
+      setIsAutoPushPending(false);
+      const restoredHash = computePayloadFingerprint(fullMerged);
+      if (restoredHash && targetLid) {
+        lastSyncedPayloadHashRef.current = `${targetLid}:${restoredHash}`;
+      }
     }
 
     setMetadataState(mergedMetadata);
@@ -1089,28 +1103,42 @@ export function LedgerDataProvider({ children }) {
               } catch {}
             }
           } else if (budgetFingerprint(localData) === budgetFingerprint(cloudData.budget)) {
-            // Identical content: adopt the cloud version silently, never prompt
-            shouldFlushPending = false;
-            clearPendingSync(uid);
-            autoPushPendingRef.current = false;
-            setIsAutoPushPending(false);
-            const adopted = Math.max(cloudTime, savedCloudVersion);
-            const adoptedTs = toValidEpochMs(adopted) || cloudSyncTs;
-            const syncedHash = computePayloadFingerprint(localData);
-            if (syncedHash && uid) {
-              lastSyncedPayloadHashRef.current = `${uid}:${syncedHash}`;
-            }
-            cloudVersionRef.current = adopted;
-            setCloudVersion(adopted);
-            setCloudSyncError(null);
-            persistLastSyncedAt(uid, adoptedTs);
-            setLastSyncedAt(adoptedTs);
-            setLastCloudSyncTime(new Date(adoptedTs).toLocaleTimeString());
-            if (adopted > 0) {
-              try {
-                localStorage.setItem(vKey, String(adopted));
-                localStorage.setItem(mKey, String(adopted));
-              } catch {}
+            const cloudSchemaVer = Number(cloudData.budget.schemaVersion || 1);
+            const localSchemaVer = Number(localData.schemaVersion || CURRENT_BUDGET_SCHEMA_VERSION);
+            if (cloudSchemaVer < localSchemaVer || didMigrateOnLoad) {
+              // Content matches apart from schema version upgrade (e.g. V11 -> V12):
+              // mark dirty and auto-sync so the server copy persists the new schema.
+              shouldFlushPending = false;
+              autoPushPendingRef.current = true;
+              setIsAutoPushPending(true);
+              if (didMigrateOnLoad && clearDidMigrateOnLoad) clearDidMigrateOnLoad();
+              cloudVersionRef.current = Math.max(cloudTime, savedCloudVersion);
+              setCloudVersion(Math.max(cloudTime, savedCloudVersion));
+              await pushCloudBackup(syncPasscode, { baseVersion: Math.max(savedCloudVersion, cloudTime), auto: true });
+            } else {
+              // Identical content: adopt the cloud version silently, never prompt
+              shouldFlushPending = false;
+              clearPendingSync(uid);
+              autoPushPendingRef.current = false;
+              setIsAutoPushPending(false);
+              const adopted = Math.max(cloudTime, savedCloudVersion);
+              const adoptedTs = toValidEpochMs(adopted) || cloudSyncTs;
+              const syncedHash = computePayloadFingerprint(localData);
+              if (syncedHash && uid) {
+                lastSyncedPayloadHashRef.current = `${uid}:${syncedHash}`;
+              }
+              cloudVersionRef.current = adopted;
+              setCloudVersion(adopted);
+              setCloudSyncError(null);
+              persistLastSyncedAt(uid, adoptedTs);
+              setLastSyncedAt(adoptedTs);
+              setLastCloudSyncTime(new Date(adoptedTs).toLocaleTimeString());
+              if (adopted > 0) {
+                try {
+                  localStorage.setItem(vKey, String(adopted));
+                  localStorage.setItem(mKey, String(adopted));
+                } catch {}
+              }
             }
           } else if (cloudTime > savedCloudVersion || (savedCloudVersion === 0 && cloudTime > localTime)) {
             // Cloud is more recent than this login's last sync: use cloud without prompting
@@ -1121,15 +1149,23 @@ export function LedgerDataProvider({ children }) {
             await restoreFromBackup(cloudData.budget, true);
             cloudVersionRef.current = cloudTime;
             setCloudVersion(cloudTime);
-            setCloudSyncError(null);
-            persistLastSyncedAt(uid, cloudSyncTs);
-            setLastSyncedAt(cloudSyncTs);
-            setLastCloudSyncTime(new Date(cloudSyncTs).toLocaleTimeString());
             if (cloudTime > 0) {
               try {
                 localStorage.setItem(vKey, String(cloudTime));
-                localStorage.setItem(mKey, String(cloudTime));
+                if (!autoPushPendingRef.current) {
+                  localStorage.setItem(mKey, String(cloudTime));
+                }
               } catch {}
+            }
+            if (autoPushPendingRef.current) {
+              // restoreFromBackup migrated an older cloud snapshot (e.g. V11 -> V12):
+              // keep dirty truthful and push migrated data to the server.
+              await pushCloudBackup(syncPasscode, { baseVersion: cloudTime, auto: true });
+            } else {
+              setCloudSyncError(null);
+              persistLastSyncedAt(uid, cloudSyncTs);
+              setLastSyncedAt(cloudSyncTs);
+              setLastCloudSyncTime(new Date(cloudSyncTs).toLocaleTimeString());
             }
           } else if (localTime > savedCloudVersion) {
             // Local changed since last sync and cloud has nothing newer: push local
@@ -1261,11 +1297,21 @@ export function LedgerDataProvider({ children }) {
     if (!isDbLoaded || !isSeedHydrated || !isVerifiedSession) return;
     if (isAutoCloudBackupEnabled === false) return;
 
-    // Establish initial baseline once hydrated without swallowing subsequent user mutations
+    // Establish initial baseline once hydrated without swallowing subsequent user mutations.
+    // Exception: if a schema migration (e.g. V11 -> V12) modified local data on load, keep it dirty
+    // so the normal auto-sync pushes migrated fields to the server.
     if (isInitialMountRef.current) {
       isInitialMountRef.current = false;
       lastSeenDataRef.current = { ui: budgetForUI };
-      return;
+      if (didMigrateOnLoad) {
+        if (clearDidMigrateOnLoad) clearDidMigrateOnLoad();
+        autoPushPendingRef.current = true;
+        setIsAutoPushPending(true);
+        const dirtyUid = activeLedgerId || currentUserId || getCurrentUserId();
+        try { localStorage.setItem(dirtyUid ? `tt_budget_last_modified:${dirtyUid}` : 'tt_budget_last_modified', String(Date.now())); } catch {}
+      } else {
+        return;
+      }
     }
 
     const dataChanged = lastSeenDataRef.current.ui !== budgetForUI;
@@ -1297,7 +1343,7 @@ export function LedgerDataProvider({ children }) {
     }, 5000);
 
     return () => clearTimeout(timer);
-  }, [budgetForUI, isDbLoaded, isSeedHydrated, isAutoCloudBackupEnabled, isVerifiedSession, syncPasscode, currentUserId, activeLedgerId, syncConflict, isReconciling]);
+  }, [budgetForUI, isDbLoaded, isSeedHydrated, isAutoCloudBackupEnabled, isVerifiedSession, syncPasscode, currentUserId, activeLedgerId, syncConflict, isReconciling, didMigrateOnLoad, clearDidMigrateOnLoad]);
 
   // Flush pending structural auto-backup on tab hide or unload
   useEffect(() => {

@@ -122,12 +122,15 @@ export function BudgetMetadataProvider({ children }) {
   const [loadedForUserId, setLoadedForUserId] = useState(null);
   const [dbLoadError, setDbLoadError] = useState(null);
   const [dbLoadAttempt, setDbLoadAttempt] = useState(0);
+  const [didMigrateOnLoad, setDidMigrateOnLoad] = useState(false);
+  const clearDidMigrateOnLoad = useCallback(() => setDidMigrateOnLoad(false), []);
   const [saveError, setSaveError] = useState(null);
   const retryDbLoad = useCallback(() => {
     setDbLoadError(null);
     setSaveError(null);
     setNeedsCloudInit(false);
     setLoadedForUserId(null);
+    setDidMigrateOnLoad(false);
     setIsDbLoaded(false);
     setDbLoadAttempt(a => a + 1);
   }, []);
@@ -289,10 +292,17 @@ export function BudgetMetadataProvider({ children }) {
           setDbLoadError(null);
           const { budget: stored, wasMigrated } = runBudgetMigrations(storedRaw);
           if (wasMigrated) {
+            setDidMigrateOnLoad(true);
+            try {
+              const dirtyKey = userId ? `tt_budget_last_modified:${userId}` : 'tt_budget_last_modified';
+              localStorage.setItem(dirtyKey, String(Date.now()));
+            } catch {}
             saveBudgetData(stored, userId, activeLid).catch(err => {
               console.warn('Migration save failed:', err);
               setSaveError('Migration save failed.');
             });
+          } else {
+            setDidMigrateOnLoad(false);
           }
 
           setMetadataState({
@@ -1048,6 +1058,7 @@ export function BudgetMetadataProvider({ children }) {
     needsCloudInit,
     loadedForUserId,
     dbLoadAttempt,
+    didMigrateOnLoad,
     saveError,
     dbLoadError,
     loadedRecordKeyRef,
@@ -1073,6 +1084,7 @@ export function BudgetMetadataProvider({ children }) {
     needsCloudInit,
     loadedForUserId,
     dbLoadAttempt,
+    didMigrateOnLoad,
     saveError,
     dbLoadError,
     initialLedgerSeed,
@@ -1114,6 +1126,7 @@ export function BudgetMetadataProvider({ children }) {
     setNeedsCloudInit,
     setDbLoadError,
     retryDbLoad,
+    clearDidMigrateOnLoad,
     // actions
     addAccount,
     updateAccount,

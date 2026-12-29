@@ -40,11 +40,9 @@ import {
   resolveAccountInterestConfig,
   getDefaultInterestSettingsForAccount,
   describeInterestSchedule,
-  getNextInterestCreditDate,
-  getInterestAccrualPeriodForMonth,
-  computeEstimatedInterest,
-  DEFAULT_INTEREST_SETTINGS
+  getNextInterestCreditDate
 } from '../../utils/interestEngine';
+import { estimateAccountInterestForCreditDate } from '../../utils/ledgerRows';
 import { formatLocalIso } from '../../utils/businessDays';
 import { logTransaction } from '../../utils/logger';
 import { ConfirmDialog } from '../ConfirmDialog';
@@ -1030,6 +1028,7 @@ export function AccountsPeoplePanel() {
                                   payWeekday: person.payWeekday ?? 5,
                                   businessDayAdjustment: person.businessDayAdjustment || 'none',
                                   postingOffsetBusinessDays: parseInt(person.postingOffsetBusinessDays, 10) || 0,
+                                  payOffsetDays: parseInt(person.payOffsetDays, 10) || 0,
                                   isActive: person.isActive !== false
                                 });
                               }}
@@ -1506,7 +1505,24 @@ export function AccountsPeoplePanel() {
                     onChange={e => setScheduleDraft({ ...scheduleDraft, postingOffsetBusinessDays: parseInt(e.target.value, 10) || 0 })}
                     className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 font-mono focus:outline-none focus:border-purple-500"
                   />
-                  <span className="text-[10px] text-slate-500 block mt-0.5">-1 = 1 business day prior</span>
+                  <span className="text-[10px] text-slate-500 block mt-0.5">-1 = 1 business day prior (overrides calendar offset)</span>
+                </div>
+
+                <div className="col-span-2">
+                  <label htmlFor="schedule-calendar-day-offset" className="block text-slate-300 font-medium mb-1">Calendar Day Offset (legacy)</label>
+                  <input
+                    id="schedule-calendar-day-offset"
+                    type="number"
+                    min={-10}
+                    max={10}
+                    step={1}
+                    value={scheduleDraft.payOffsetDays ?? 0}
+                    onChange={e => setScheduleDraft({ ...scheduleDraft, payOffsetDays: parseInt(e.target.value, 10) || 0 })}
+                    className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 font-mono focus:outline-none focus:border-purple-500"
+                  />
+                  <span className="text-[10px] text-slate-500 block mt-0.5">
+                    -2 = 2 calendar days earlier. Used only when Posting Offset (biz days) is 0.
+                  </span>
                 </div>
               </div>
 
@@ -1559,7 +1575,7 @@ export function AccountsPeoplePanel() {
                       payWeekday: scheduleDraft.payWeekday,
                       businessDayAdjustment: scheduleDraft.businessDayAdjustment,
                       postingOffsetBusinessDays: parseInt(scheduleDraft.postingOffsetBusinessDays, 10) || 0,
-                      payOffsetDays: 0,
+                      payOffsetDays: parseInt(scheduleDraft.payOffsetDays, 10) || 0,
                       isActive: scheduleDraft.isActive !== false
                     });
                     setScheduleEditingPerson(null);
@@ -1580,34 +1596,30 @@ export function AccountsPeoplePanel() {
         const todayIso = formatLocalIso(new Date());
         const nextCreditIso = interestDraft.enabled ? getNextInterestCreditDate(interestDraft, todayIso) : null;
         let previewEst = 0;
-        let previewPeriod = null;
         if (nextCreditIso && interestDraft.enabled && Number(interestDraft.apyPercent) > 0) {
-          const y = parseInt(nextCreditIso.slice(0, 4), 10);
-          const m = parseInt(nextCreditIso.slice(5, 7), 10) - 1;
-          previewPeriod = getInterestAccrualPeriodForMonth(interestDraft, y, m);
-          const bal = calculateRunningBalanceAsOf({
-            targetAccountId: interestEditingAccount.id,
-            targetDate: nextCreditIso,
-            metadataState: {
+          const estRes = estimateAccountInterestForCreditDate({
+            accountId: interestEditingAccount.id,
+            creditIso: nextCreditIso,
+            todayStr: todayIso,
+            budget: {
               ...budget,
-              accounts: (budget.accounts || []).map(a =>
-                a.id === interestEditingAccount.id
-                  ? { ...a, interestSettings: { ...DEFAULT_INTEREST_SETTINGS, enabled: false } }
-                  : a
-              )
+              transactions: transactions || budget.transactions || [],
+              lineItems: lineItems || budget.lineItems || []
             },
             dailyMatrix: getDailyMatrix ? getDailyMatrix() : {},
-            transactions: transactions || [],
-            lineItems: lineItems || [],
-            detailed: true,
-            todayStr: todayIso
+            interestConfigOverride: {
+              ...interestDraft,
+              enabled: true,
+              apyPercent: Math.max(0, Number(interestDraft.apyPercent) || 0),
+              scheduleType: interestDraft.scheduleType,
+              nominalDay: interestDraft.scheduleType === 'last_business_day' ? 'last' : (parseInt(interestDraft.nominalDay, 10) || 15),
+              businessDayAdjustment: interestDraft.businessDayAdjustment || 'prior',
+              balanceBasis: 'ledger_total_end',
+              roundingMode: 'half_up',
+              actualMatchWindowDays: Math.min(20, Math.max(0, parseInt(interestDraft.actualMatchWindowDays, 10) || 10))
+            }
           });
-          previewEst = computeEstimatedInterest({
-            avgDailyBalance: bal?.totalEnd ?? 0,
-            apyPercent: Number(interestDraft.apyPercent) || 0,
-            accrualDays: previewPeriod.days,
-            roundingMode: interestDraft.roundingMode || 'half_up'
-          });
+          previewEst = estRes.amount;
         }
 
         return (
@@ -1633,7 +1645,7 @@ export function AccountsPeoplePanel() {
                     <span>Auto-Interest: {interestEditingAccount.name}</span>
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Projects estimated interest on Reg only. Past locked actuals are never overwritten.
+                    Interest routes to Reg. Balance basis is Total End (Reg + Extra). Past locked actuals are never overwritten.
                   </p>
                 </div>
                 <button

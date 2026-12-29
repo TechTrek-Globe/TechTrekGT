@@ -39,6 +39,7 @@ import {
   describeInterestSchedule,
   DEFAULT_INTEREST_ALIASES
 } from '../utils/interestEngine';
+import { estimateAccountInterestForCreditDate } from '../utils/ledgerRows';
 import { formatLocalIso } from '../utils/businessDays';
 import { logTransaction, logMatrix, logLedger } from '../utils/logger';
 
@@ -693,6 +694,8 @@ function DailySpreadsheetMatrix() {
   const [selectedRowKey, setSelectedRowKey] = useState(null);
   const [hoveredHeader, setHoveredHeader] = useState(null);
   const hoverTimeoutRef = useRef(null);
+  const interestHeaderBtnRef = useRef(null);
+  const suppressInterestFocusRef = useRef(false);
   const [activeDragField, setActiveDragField] = useState(null);
   const [undoClearState, setUndoClearState] = useState(null);
   const isDraggingRef = useRef(false);
@@ -2029,18 +2032,16 @@ function DailySpreadsheetMatrix() {
       if (nextRow) {
         nextEstimatedAmount = round2(nextRow.interestAmt || 0);
       } else {
-        const bal = getCalculatedBalanceAsOf(selectedAccountId, nextCreditDate);
-        const estRes = resolveAccountInterestForDate({
-          account: selectedAccount,
-          year: parseInt(nextCreditDate.slice(0, 4), 10),
-          month: parseInt(nextCreditDate.slice(5, 7), 10) - 1,
-          day: parseInt(nextCreditDate.slice(8, 10), 10),
-          dailyMatrix: matrixObj,
-          transactions: transactions || budget.transactions || [],
-          isLockedDay: false,
+        const estRes = estimateAccountInterestForCreditDate({
+          accountId: selectedAccountId,
+          creditIso: nextCreditDate,
           todayStr: todayIso,
-          currentDayPreInterestBalance: bal?.totalEnd ?? 0,
-          fallbackBalance: bal?.totalEnd ?? 0
+          budget: {
+            ...budget,
+            transactions: transactions || budget.transactions || [],
+            lineItems: lineItems || budget.lineItems || []
+          },
+          dailyMatrix: matrixObj
         });
         nextEstimatedAmount = round2(estRes.amount || 0);
       }
@@ -2468,11 +2469,33 @@ function DailySpreadsheetMatrix() {
                 }}
               >
                 <button
+                  ref={interestHeaderBtnRef}
                   type="button"
-                  aria-label={`Interest history, ${interestHeaderMeta.enabled ? `${Number(interestHeaderMeta.apyPercent || 0).toFixed(2)}% APY, ${interestHeaderMeta.scheduleLabel}` : 'auto-interest disabled'}, routes to Reg`}
+                  aria-label={`Interest history, ${interestHeaderMeta.enabled ? `${Number(interestHeaderMeta.apyPercent || 0).toFixed(2)}% APY, ${interestHeaderMeta.scheduleLabel}${interestHeaderMeta.nextCreditDate ? `, next ${interestHeaderMeta.nextCreditDate}` : ''}` : 'auto-interest disabled'}, routes to Reg`}
                   aria-describedby={hoveredHeader?.type === 'interest' ? 'interest-header-tooltip' : undefined}
                   aria-expanded={hoveredHeader?.type === 'interest'}
+                  onClick={(e) => {
+                    suppressInterestFocusRef.current = false;
+                    if (hoverTimeoutRef.current) {
+                      clearTimeout(hoverTimeoutRef.current);
+                      hoverTimeoutRef.current = null;
+                    }
+                    const th = e.currentTarget.closest('th') || e.currentTarget;
+                    setHoveredHeader(prev => (
+                      prev?.type === 'interest'
+                        ? null
+                        : {
+                            column: { id: 'interest', name: 'Interest' },
+                            type: 'interest',
+                            rect: th.getBoundingClientRect()
+                          }
+                    ));
+                  }}
                   onFocus={(e) => {
+                    if (suppressInterestFocusRef.current) {
+                      suppressInterestFocusRef.current = false;
+                      return;
+                    }
                     if (hoverTimeoutRef.current) {
                       clearTimeout(hoverTimeoutRef.current);
                       hoverTimeoutRef.current = null;
@@ -2485,11 +2508,30 @@ function DailySpreadsheetMatrix() {
                     });
                   }}
                   onBlur={() => {
+                    suppressInterestFocusRef.current = false;
                     setHoveredHeader(prev => (prev?.type === 'interest' ? null : prev));
                   }}
                   onKeyDown={(e) => {
                     if (e.key === 'Escape') {
+                      e.preventDefault();
+                      suppressInterestFocusRef.current = true;
                       setHoveredHeader(null);
+                      if (interestHeaderBtnRef.current) {
+                        interestHeaderBtnRef.current.focus();
+                      }
+                    } else if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      suppressInterestFocusRef.current = false;
+                      const th = e.currentTarget.closest('th') || e.currentTarget;
+                      setHoveredHeader(prev => (
+                        prev?.type === 'interest'
+                          ? null
+                          : {
+                              column: { id: 'interest', name: 'Interest' },
+                              type: 'interest',
+                              rect: th.getBoundingClientRect()
+                            }
+                      ));
                     }
                   }}
                   className="w-full text-right text-[11px] leading-tight font-bold text-emerald-300 focus:outline-none focus:underline decoration-emerald-400 cursor-help"
@@ -3190,7 +3232,14 @@ function DailySpreadsheetMatrix() {
           interestMeta={hoveredHeader.type === 'interest' ? interestHeaderMeta : null}
           onUpdateAliases={handleUpdateAliases}
           onUpdateName={handleUpdateColumnName}
-          onClose={() => setHoveredHeader(null)}
+          onClose={() => {
+            const wasInterest = hoveredHeader?.type === 'interest';
+            setHoveredHeader(null);
+            if (wasInterest && interestHeaderBtnRef.current) {
+              suppressInterestFocusRef.current = true;
+              interestHeaderBtnRef.current.focus();
+            }
+          }}
           onMouseEnter={() => {
             if (hoverTimeoutRef.current) {
               clearTimeout(hoverTimeoutRef.current);

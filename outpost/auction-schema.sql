@@ -158,6 +158,8 @@ CREATE TABLE IF NOT EXISTS auction_sales (
                               OR ABS(roi_pct - (net_profit / true_total_cost)) < 0.01
                             ),
   days_to_sell            INTEGER,
+  listing_price_at_sale   REAL,
+  sale_price_source       TEXT CHECK (sale_price_source IS NULL OR sale_price_source IN ('ebay_order', 'manual', 'legacy')),
   created_at              TEXT NOT NULL DEFAULT (datetime('now')),
   FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   FOREIGN KEY (item_id) REFERENCES auction_items(id) ON DELETE RESTRICT

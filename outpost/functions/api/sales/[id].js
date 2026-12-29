@@ -26,6 +26,8 @@ const ALLOWED_SALE_PUT_KEYS = new Set([
   'ebay_order_id_source',
   'fee_reconciled_at',
   'fee_reconciled',
+  'listing_price_at_sale',
+  'sale_price_source',
   'idempotency_key'
 ]);
 
@@ -137,6 +139,9 @@ export async function onRequestPut(context) {
     let true_total_cost = item.true_total_cost;
     let days_to_sell = body.days_to_sell !== undefined ? body.days_to_sell : undefined;
     let directPlatformFees;
+    let listing_price_at_sale = existing.listing_price_at_sale ?? null;
+    let sale_price_source = existing.sale_price_source ?? null;
+    const VALID_SALE_PRICE_SOURCES = new Set(['ebay_order', 'manual', 'legacy']);
     // Left undefined so normalizeSaleInput derives net_proceeds from the (possibly
     // changed) gross/percentages. Seeding this with existing.net_proceeds made a
     // partial PUT keep the OLD net proceeds next to a NEW gross price, so the row
@@ -193,6 +198,20 @@ export async function onRequestPut(context) {
       } else if (body.net_earnings !== undefined) {
         directNetProceeds = validateSignedMoney(body.net_earnings, 'net_earnings');
       }
+      if (body.listing_price_at_sale !== undefined) {
+        listing_price_at_sale = body.listing_price_at_sale === null
+          ? null
+          : validateNonNegativeMoney(body.listing_price_at_sale, 'listing_price_at_sale');
+      }
+      if (body.sale_price_source !== undefined) {
+        if (body.sale_price_source === null || body.sale_price_source === '') {
+          sale_price_source = null;
+        } else if (VALID_SALE_PRICE_SOURCES.has(String(body.sale_price_source).trim())) {
+          sale_price_source = String(body.sale_price_source).trim();
+        } else {
+          return err("Invalid sale_price_source. Must be 'ebay_order', 'manual', or 'legacy'.", 400);
+        }
+      }
     } catch (e) {
       return err(e.message, 400);
     }
@@ -219,7 +238,9 @@ export async function onRequestPut(context) {
       promoted_listing_fee,
       net_proceeds: directNetProceeds,
       true_total_cost,
-      days_to_sell
+      days_to_sell,
+      listing_price_at_sale,
+      sale_price_source
     }, item);
 
     const savedSale = await upsertSale(env, payload.userId, record, { explicitNulls: true });

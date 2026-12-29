@@ -27,6 +27,8 @@ export const ALLOWED_SALE_POST_KEYS = new Set([
   'ebay_order_id_source',
   'fee_reconciled_at',
   'fee_reconciled',
+  'listing_price_at_sale',
+  'sale_price_source',
   'idempotency_key'
 ]);
 
@@ -294,7 +296,9 @@ export async function onRequestPost(context) {
       ebay_order_id_legacy,
       ebay_order_id_source,
       fee_reconciled_at,
-      fee_reconciled
+      fee_reconciled,
+      listing_price_at_sale,
+      sale_price_source
     } = body;
 
     if (!item_id) return err('item_id is required');
@@ -316,11 +320,29 @@ export async function onRequestPost(context) {
     let directNetProceeds;
     let directPlatformFees;
     let explicitCost;
+    let vListingPriceAtSale;
+    let vSalePriceSource;
+
+    const VALID_SALE_PRICE_SOURCES = new Set(['ebay_order', 'manual', 'legacy']);
 
     try {
       vGrossSalePrice = validateNonNegativeMoney(gross_sale_price, 'gross_sale_price');
       if (vGrossSalePrice === null) {
         return err('Valid gross_sale_price is required', 400);
+      }
+      if (listing_price_at_sale !== undefined) {
+        vListingPriceAtSale = listing_price_at_sale === null
+          ? null
+          : validateNonNegativeMoney(listing_price_at_sale, 'listing_price_at_sale');
+      }
+      if (sale_price_source !== undefined) {
+        if (sale_price_source === null || sale_price_source === '') {
+          vSalePriceSource = null;
+        } else if (VALID_SALE_PRICE_SOURCES.has(String(sale_price_source).trim())) {
+          vSalePriceSource = String(sale_price_source).trim();
+        } else {
+          return err("Invalid sale_price_source. Must be 'ebay_order', 'manual', or 'legacy'.", 400);
+        }
       }
       bShippingPaid = buyer_shipping_paid !== undefined
         ? (validateNonNegativeMoney(buyer_shipping_paid, 'buyer_shipping_paid') ?? 0)
@@ -409,7 +431,9 @@ export async function onRequestPost(context) {
       promoted_listing_fee: pListingFee,
       net_proceeds: directNetProceeds,
       true_total_cost: combinedCost,
-      days_to_sell
+      days_to_sell,
+      listing_price_at_sale: vListingPriceAtSale !== undefined ? vListingPriceAtSale : priorSale?.listing_price_at_sale,
+      sale_price_source: vSalePriceSource !== undefined ? vSalePriceSource : priorSale?.sale_price_source
     }, item);
 
     const savedSale = await upsertSale(env, payload.userId, record);

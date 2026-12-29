@@ -2,6 +2,7 @@ import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { executeEbayPull } from '../ebay/sync-all.js';
 import { pullEbayOperations } from '../../utils/ebayOperations.js';
 import { executeReconcileInventory } from '../ebay/reconcile-inventory.js';
+import { reconcileSoldEbaySales } from '../../utils/soldReconciliation.js';
 import { runAttentionDetection } from '../../utils/attentionEngine.js';
 import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
 import { resolveActor, createOperationId, writeSyncAuditSafe } from '../../utils/syncAudit.js';
@@ -11,12 +12,13 @@ const WORKER_SUBREQUEST_CEILING = 50;
 const OPS_BUDGET_SAFETY_FLOOR = 44;
 
 /**
- * Runs the full 4-step Outpost sync pipeline in order while sharing one canonical
+ * Runs the full 5-step Outpost sync pipeline in order while sharing one canonical
  * eBay inventory + orders fetch so total subrequests stay safely under 50:
  *   1. Listing Pull (executeEbayPull)
  *   2. Operations Pull (pullEbayOperations, reusing accessToken + bounded tracking)
  *   3. Reconcile (executeReconcileInventory, 0 extra eBay subrequests)
- *   4. Attention Detection (runAttentionDetection mode='full', 0 extra eBay subrequests)
+ *   4. Sold-Item Fee/Label Reconciliation (reconcileSoldEbaySales, read-only Orders/Finances)
+ *   5. Attention Detection (runAttentionDetection mode='full', 0 extra eBay subrequests)
  */
 export async function executeSyncAllPipeline(env, userId, options = {}) {
   if (!env?.DB) {
@@ -36,6 +38,7 @@ export async function executeSyncAllPipeline(env, userId, options = {}) {
     listing_pull: { status: 'skipped', subrequest_count: 0 },
     operations_pull: { status: 'skipped', subrequest_count: 0 },
     reconcile: { status: 'skipped', subrequest_count: 0 },
+    sold_reconciliation: { status: 'skipped', subrequest_count: 0 },
     attention: { status: 'skipped', subrequest_count: 0 }
   };
 
@@ -129,7 +132,35 @@ export async function executeSyncAllPipeline(env, userId, options = {}) {
     };
   }
 
-  // Step 4: Full Attention Detection (reuses preloadedCanonical -> 0 extra eBay subrequests)
+  // Step 4: Sold-Item Fee/Label Reconciliation (read-only Orders/Finances, skips manual sales)
+  const remainingForSoldRecon = Math.max(0, OPS_BUDGET_SAFETY_FLOOR - subrequestsUsed);
+  try {
+    const soldReconRes = await reconcileSoldEbaySales(env, userId, {
+      actor,
+      accessToken: pipelineCtx.accessToken || null,
+      preloadedOrders: pipelineCtx.recentOrders || null,
+      maxSubrequests: Math.min(8, remainingForSoldRecon),
+      nowMs
+    });
+    const soldReconSubreqs = Number(soldReconRes?.subrequest_count || 0);
+    subrequestsUsed += soldReconSubreqs;
+    steps.sold_reconciliation = {
+      status: soldReconRes?.status || 'success',
+      subrequest_count: soldReconSubreqs,
+      checked: soldReconRes?.checked ?? 0,
+      updated: soldReconRes?.updated ?? 0,
+      pending_label: soldReconRes?.pending_label ?? 0,
+      errors: soldReconRes?.errors ?? 0
+    };
+  } catch (e) {
+    steps.sold_reconciliation = {
+      status: 'failed',
+      subrequest_count: 0,
+      error: e?.message || 'Sold-item reconciliation failed'
+    };
+  }
+
+  // Step 5: Full Attention Detection (reuses preloadedCanonical -> 0 extra eBay subrequests)
   try {
     const attRes = await runAttentionDetection(env, userId, {
       trigger: isAutoPoll ? 'cron_sync_all' : 'manual_sync_all',
@@ -182,6 +213,7 @@ export async function executeSyncAllPipeline(env, userId, options = {}) {
         operations_pull: steps.operations_pull.status,
         skipped_partial_window: steps.operations_pull.skipped_partial_window ?? 0,
         reconcile: steps.reconcile.status,
+        sold_reconciliation: steps.sold_reconciliation.status,
         attention: steps.attention.status
       }
     }],
@@ -209,7 +241,7 @@ export async function executeSyncAllPipeline(env, userId, options = {}) {
 
 /**
  * POST /api/sync/all  (& /api/v1/sync/all)
- * Runs the 4-step pipeline (Listing Pull -> Operations Pull -> Reconcile -> Attention).
+ * Runs the 5-step pipeline (Listing Pull -> Operations Pull -> Reconcile -> Sold-Item Reconciliation -> Attention).
  */
 export async function onRequestPost(context) {
   const { request, env } = context;

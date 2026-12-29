@@ -1967,14 +1967,19 @@ export function evaluateAttentionRules({
         const shipRec = Math.round(Number(s.actual_shipping_cost || 0) * 100) / 100;
         const feeDiff = Math.abs(fvfPlusReg - platAmt);
         const shipDiff = shipLabel > 0 ? Math.abs(shipLabel - shipRec) : 0;
+        const saleAgeDays = s.sale_date ? daysSince(s.sale_date, nowMs) : 0;
+        const labelMissingOver7d = shipLabel <= 0 && shipRec <= 0 && s.sale_date && saleAgeDays >= 7;
         if (feeDiff >= 1.00 || shipDiff >= 0.50) {
           const orderPart = s.ebay_order_id ? `order ${s.ebay_order_id}` : 'eBay sale';
+          const diffParts = [];
+          if (feeDiff >= 1.00) diffParts.push(`fees off by $${feeDiff.toFixed(2)}`);
+          if (shipDiff >= 0.50) diffParts.push(`label off by $${shipDiff.toFixed(2)}`);
           pushFinding({
             rule: ATTENTION_RULES.SALE_FEE_DISCREPANCY,
             severity: 'warning',
             fingerprint: `sale:${ATTENTION_RULES.SALE_FEE_DISCREPANCY}:${s.id}`,
             item_id: s.item_id || null,
-            title: `${prefix}Sale fee/label drift on ${orderPart} (fee diff $${feeDiff.toFixed(2)}, label diff $${shipDiff.toFixed(2)})`,
+            title: `${prefix}Sale fee or label difference on ${orderPart}: ${diffParts.join(', ')}`,
             evidence: {
               ...sharedSaleEvidence,
               recorded_platform_fees: platAmt,
@@ -1982,6 +1987,20 @@ export function evaluateAttentionRules({
               recorded_shipping_cost: shipRec,
               ebay_shipping_label_cost: shipLabel,
               clears_when: 'Preview and apply fee reconciliation in Sales > Fees & Payouts.'
+            }
+          });
+        } else if (labelMissingOver7d) {
+          pushFinding({
+            rule: ATTENTION_RULES.SALE_FEE_DISCREPANCY,
+            severity: 'warning',
+            fingerprint: `sale:${ATTENTION_RULES.SALE_FEE_DISCREPANCY}:${s.id}`,
+            item_id: s.item_id || null,
+            title: `${prefix}eBay sale from ${s.sale_date} is still missing shipping label cost (7+ days)`,
+            evidence: {
+              ...sharedSaleEvidence,
+              recorded_shipping_cost: shipRec,
+              ebay_shipping_label_cost: shipLabel,
+              clears_when: 'Sync All or apply fee reconciliation once the shipping label posts.'
             }
           });
         }
@@ -1997,7 +2016,7 @@ export function evaluateAttentionRules({
           severity: 'warning',
           fingerprint: `sale:${ATTENTION_RULES.SALE_FEE_DISCREPANCY}:${s.id}`,
           item_id: s.item_id || null,
-          title: `${prefix}eBay sale unreconciled since ${s.sale_date}, estimated fees only`,
+          title: `${prefix}eBay sale from ${s.sale_date} is still missing final fee data (7+ days)`,
           evidence: {
             ...sharedSaleEvidence,
             clears_when: 'Link eBay order ID and pull Finances fee data.'

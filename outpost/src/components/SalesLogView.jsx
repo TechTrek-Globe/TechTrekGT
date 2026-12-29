@@ -923,7 +923,7 @@ export function SalesLogView() {
                   </div>
                 </div>
                 <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1 border-t border-slate-800/80">
-                  <span>Gross <strong className="text-slate-200 font-mono">{fmtCurrency(sale.gross_sale_price)}</strong></span>
+                  <span>Sale Price <strong className="text-slate-200 font-mono">{fmtCurrency(sale.gross_sale_price)}</strong>{sale.listing_price_at_sale != null && Math.abs(Number(sale.listing_price_at_sale) - Number(sale.gross_sale_price || 0)) >= 0.01 && <span className="ml-1 text-[10px] text-slate-500">(listed {fmtCurrency(sale.listing_price_at_sale)})</span>}</span>
                   <span>Cost <strong className="text-slate-200 font-mono">{fmtCurrency(sale.true_total_cost)}</strong></span>
                   <div className="flex items-center gap-1">
                     <button
@@ -1123,8 +1123,8 @@ export function SalesLogView() {
                           displayValue={fmtCurrency(sale.gross_sale_price)}
                           onSave={(newVal) => handleInlineSaleUpdate(sale.id, 'gross_sale_price', newVal)}
                           isSaving={Boolean(savingCellMap[`${sale.id}-gross_sale_price`])}
-                          ariaLabel={`Gross sale price for ${sale.item_name}`}
-                          colHeader="Gross Sale Price"
+                          ariaLabel={`Sale price for ${sale.item_name}`}
+                          colHeader="Sale Price"
                           align="right"
                           textClassName="font-bold text-slate-100 underline decoration-dotted decoration-slate-700 hover:decoration-amber-400"
                           onEditStart={() => {
@@ -1134,6 +1134,11 @@ export function SalesLogView() {
                           onEditEnd={() => setEditingCell(null)}
                           onMobileFallback={() => handleEditSale(sale)}
                         />
+                        {sale.listing_price_at_sale != null && Math.abs(Number(sale.listing_price_at_sale) - Number(sale.gross_sale_price || 0)) >= 0.01 && (
+                          <div className="text-[9.5px] font-normal text-slate-500 leading-tight">
+                            Listed {fmtCurrency(sale.listing_price_at_sale)}
+                          </div>
+                        )}
                       </td>
 
                       {/* Actual Shipping Cost (with Inline Editing) */}
@@ -1516,9 +1521,21 @@ export function SalesLogView() {
               </div>
               <div className="space-y-1 text-slate-300 font-mono text-[10.5px]">
                 <div className="flex justify-between">
-                  <span className="text-slate-400">Item Selling Price:</span>
+                  <span className="text-slate-400">Sale Price:</span>
                   <span className="text-slate-200 font-bold">{fmtCurrency(hoverTooltip.sale.gross_sale_price)}</span>
                 </div>
+                {hoverTooltip.sale.listing_price_at_sale != null && Math.abs(Number(hoverTooltip.sale.listing_price_at_sale) - Number(hoverTooltip.sale.gross_sale_price || 0)) >= 0.01 && (
+                  <div className="flex justify-between text-[10px]">
+                    <span className="text-slate-500">Listing Price (at sale):</span>
+                    <span className="text-slate-400">{fmtCurrency(hoverTooltip.sale.listing_price_at_sale)}</span>
+                  </div>
+                )}
+                {hoverTooltip.sale.sale_price_source && (
+                  <div className="flex justify-between text-[10px]">
+                    <span className="text-slate-500">Price Source:</span>
+                    <span className="text-slate-400">{hoverTooltip.sale.sale_price_source === 'ebay_order' ? 'eBay order' : hoverTooltip.sale.sale_price_source}</span>
+                  </div>
+                )}
                 {hoverTooltip.sale.buyer_shipping_paid != null && Number(hoverTooltip.sale.buyer_shipping_paid) > 0 && (
                   <div className="flex justify-between">
                     <span className="text-slate-400">Buyer Shipping Paid:</span>

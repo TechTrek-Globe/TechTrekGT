@@ -227,6 +227,16 @@ export function EditTabFinancials({
   const orderId = sale?.ebay_order_id ?? item?.ebay_order_id ?? item?.order_id;
   const buyerHandle = sale?.buyer_handle ?? item?.buyer_handle;
   const isReconciled = Boolean(sale?.fee_reconciled_at || reconciliation?.id || item?.fee_reconciled_at);
+  const rawListingPriceAtSale = sale?.listing_price_at_sale ?? item?.listing_price_at_sale ?? null;
+  const listingPriceAtSale = rawListingPriceAtSale != null && Number(rawListingPriceAtSale) > 0
+    ? Number(rawListingPriceAtSale)
+    : null;
+  const showListingBasis = Boolean(
+    isSold &&
+    listingPriceAtSale != null &&
+    Math.abs(listingPriceAtSale - Number(actualGross || 0)) >= 0.01
+  );
+  const salePriceSource = sale?.sale_price_source ?? item?.sale_price_source ?? null;
 
   // Outbound fulfillment & platform assumptions (pre-sale listing)
   const estShippingCost = enforceMinShippingCost(form.est_shipping_cost);
@@ -1501,9 +1511,15 @@ export function EditTabFinancials({
             {/* 1. Item List / Sale Price */}
             <div className="grid grid-cols-12 px-3 py-2 items-center hover:bg-slate-900/30">
               <span className="col-span-7 sm:col-span-6 text-slate-200 font-medium flex items-center gap-1.5 truncate">
-                <span className="text-emerald-400 font-bold">+</span> {isSold ? 'Item Final Sold Price' : 'Item Sale / List Price'}
+                <span className="text-emerald-400 font-bold">+</span> {isSold ? 'Sale Price' : 'Item Sale / List Price'}
               </span>
-              <span className="hidden sm:block sm:col-span-3 text-right text-slate-400 font-mono text-[11px]">{isSold ? 'eBay Final Sale' : 'Asking Price'}</span>
+              <span className="hidden sm:block sm:col-span-3 text-right text-slate-400 font-mono text-[11px]">
+                {isSold
+                  ? (showListingBasis
+                    ? `Listed at ${fmtCurrency(listingPriceAtSale)}${salePriceSource === 'ebay_order' ? ' (eBay order)' : ''}`
+                    : (salePriceSource === 'ebay_order' ? 'eBay order' : 'Final sale price'))
+                  : 'Asking Price'}
+              </span>
               <span className="col-span-5 sm:col-span-3 text-right font-mono font-bold text-slate-100">{fmtCurrency(isSold ? actualGross : sellPrice)}</span>
             </div>
 

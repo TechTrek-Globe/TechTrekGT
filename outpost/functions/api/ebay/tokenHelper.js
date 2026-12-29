@@ -3463,8 +3463,18 @@ export async function reconcileAndSaveEbaySale(env, userId, item, orderData = nu
   const daysToSell = daysBetween(startDate, saleDate);
 
   const priorSale = await env.DB.prepare(
-    'SELECT id FROM auction_sales WHERE item_id = ? AND user_id = ?'
+    'SELECT id, listing_price_at_sale FROM auction_sales WHERE item_id = ? AND user_id = ?'
   ).bind(item.id, userId).first();
+
+  const preservedListingPriceAtSale =
+    (priorSale?.listing_price_at_sale != null && Number(priorSale.listing_price_at_sale) > 0)
+      ? Number(priorSale.listing_price_at_sale)
+      : (item.current_list_price != null && Number(item.current_list_price) > 0
+        ? Number(item.current_list_price)
+        : null);
+  const salePriceSource = (orderData?.lineItemCost > 0 || financeData?.finances_available)
+    ? 'ebay_order'
+    : 'legacy';
 
   let savedSale = await markItemSold(env, userId, item, {
     sale_date: saleDate,
@@ -3482,6 +3492,8 @@ export async function reconcileAndSaveEbaySale(env, userId, item, orderData = nu
     net_proceeds: netProceeds,
     true_total_cost: trueCost,
     days_to_sell: daysToSell,
+    listing_price_at_sale: preservedListingPriceAtSale,
+    sale_price_source: salePriceSource,
     // T-12 item 1: the flag must describe what actually happened. The estimate
     // branch above (finances_available false) derives fees from platform_fee_pct
     // and never contacts the Finances API, so nothing was reconciled. Stamping

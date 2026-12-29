@@ -88,7 +88,7 @@ export async function onRequestGet(context) {
 
     const rowsSql = 'SELECT i.*, inv.invoice_ref, '
       + "json_object('inv_discount', inv.discount, 'inv_shipping', inv.shipping, 'inv_tax', inv.tax) AS _inv_json, "
-      + "json_object('sale_id', s.id, 'buyer_handle', s.buyer_handle, 'gross_sale_price', s.gross_sale_price, 'buyer_shipping_paid', s.buyer_shipping_paid, 'actual_shipping_cost', s.actual_shipping_cost, 'platform_fees_amt', s.platform_fees_amt, 'promoted_listing_fee', s.promoted_listing_fee, 'net_proceeds', s.net_proceeds, 'net_profit', s.net_profit, 'ebay_order_id', s.ebay_order_id, 'fee_reconciled_at', s.fee_reconciled_at) AS _sale_json, "
+      + "json_object('sale_id', s.id, 'buyer_handle', s.buyer_handle, 'gross_sale_price', s.gross_sale_price, 'listing_price_at_sale', s.listing_price_at_sale, 'sale_price_source', s.sale_price_source, 'buyer_shipping_paid', s.buyer_shipping_paid, 'actual_shipping_cost', s.actual_shipping_cost, 'platform_fees_amt', s.platform_fees_amt, 'promoted_listing_fee', s.promoted_listing_fee, 'net_proceeds', s.net_proceeds, 'net_profit', s.net_profit, 'ebay_order_id', s.ebay_order_id, 'fee_reconciled_at', s.fee_reconciled_at) AS _sale_json, "
       + "json_object('recon_final_value_fee', r.final_value_fee, 'recon_promoted_listing_fee', r.promoted_listing_fee, 'recon_shipping_label_cost', r.shipping_label_cost) AS _recon_json "
       + 'FROM auction_items i '
       + 'LEFT JOIN auction_invoices inv ON inv.id = i.invoice_id '

@@ -1740,3 +1740,21 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3307.98 KiB / gzip: 704.24 KiB`, `3` modules, `env.EBAY_SHIPPING_ACTIONS_ENABLED ("false")`).
   - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`7e2933d3-9758-4392-beef-7a8fbcc92416`**, superseding `cd412782-8142-4690-8ea0-d5fc902444b1`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `GET https://techtrekgt.com/outpost/api/v1/ebay/operations/orders` -> `401`.
+
+## Migration 0033 State: Sale Price Basis, Automatic Sold-Item Reconciliation & Dec 27 Backfill
+
+- **Migration 0033 applied (`outpost-db`, `43` tables)**:
+  - `migrations/0033_sales_listing_price_and_source.sql` (synced in `auction-schema.sql`) adds nullable `auction_sales.listing_price_at_sale` (REAL) and `auction_sales.sale_price_source` (TEXT CHECK `'ebay_order' | 'manual' | 'legacy'`). Migration `0033` is now used here; reserve `0034` for deferred `ebay_offers` rebuild.
+  - Local apply: `cnt_before: 13`, `cnt_after: 13`, `PRAGMA foreign_key_check` clean (`[]`).
+  - Remote apply: Time Travel bookmark **`00000938-00000020-00005150-834a80ceda08e657c6f2a02f5dfba0e9`** (post-migration bookmark `00000938-00000028-00005150-9f0e5b5f612e914f6872ac48cda22f64`), `cnt_before: 27`, `cnt_after: 27`, `PRAGMA foreign_key_check` clean (`[]`).
+- **Pipeline state**: `executeSyncAllPipeline` (`functions/api/sync/all.js`) and `runScheduledPullCron` (`src/worker.js`) run 5 steps in order: `listing_pull`, `operations_pull`, `reconcile`, `sold_reconciliation`, `attention`. `SOLD_RECONCILE: 'sold_reconcile'` added to `SYNC_OPERATIONS`.
+- **Dec 27 backfill**:
+  - `10-15615-18337` (TUBR, `sale-fff0813c-5d97-415d-8380-7c49e2072d23`): `gross_sale_price=40.00`, `listing_price_at_sale=54.99`, `sale_date='2026-12-27'`, `platform_fees_amt=6.10`, `actual_shipping_cost=13.42`, `sale_price_source='ebay_order'`, `net_proceeds=20.48`, `net_profit=20.48`.
+  - `09-15617-30945` (Simpsons, `sale-0063b994-036e-4295-9704-a201bcc50f3f`): `gross_sale_price=36.00`, `listing_price_at_sale=49.99`, `platform_fees_amt=6.81`, `actual_shipping_cost=8.40`, `sale_price_source='ebay_order'`, `net_proceeds=27.74`, `net_profit=11.40`.
+  - Attention resolved count: `109 -> 111` (`+2`).
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`307 files syntax-checked, 313 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1,608 / 1,608` passing across `316` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 29174.2939`, including `7/7` in `tests/migration-0033-sold-reconciliation.test.js`).
+  - `npm run build`: PASS (SSR `4.78s`, client `6.17s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3328.88 KiB / gzip: 708.14 KiB`, `3` modules).
+  - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`b81417d3-e141-456e-8b83-9ec19fd4f1c3`**, superseding `7e2933d3-9758-4392-beef-7a8fbcc92416`, URL `https://techtrekgt.com/outpost/`).

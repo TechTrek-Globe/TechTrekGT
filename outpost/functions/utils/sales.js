@@ -154,6 +154,28 @@ export function normalizeSaleInput(raw = {}, item = {}) {
     ? raw.fee_reconciled_at
     : (raw.fee_reconciled ? new Date().toISOString().replace('T', ' ').slice(0, 19) : null);
 
+  // Display-only asking price at time of sale (never used in computeSaleMetrics).
+  const rawListingPriceAtSale = firstDefined(raw.listing_price_at_sale, raw.listingPriceAtSale);
+  const listingPriceAtSale = rawListingPriceAtSale !== undefined && rawListingPriceAtSale !== null && rawListingPriceAtSale !== ''
+    ? (Number.isFinite(Number(rawListingPriceAtSale)) && Number(rawListingPriceAtSale) > 0 ? Number(rawListingPriceAtSale) : null)
+    : (raw.listing_price_at_sale === null
+      ? null
+      : (Number.isFinite(Number(item.current_list_price)) && Number(item.current_list_price) > 0 ? Number(item.current_list_price) : null));
+
+  const VALID_SALE_PRICE_SOURCES = new Set(['ebay_order', 'manual', 'legacy']);
+  const rawSource = firstDefined(raw.sale_price_source, raw.salePriceSource);
+  const resolvedOrderId = firstDefined(raw.ebay_order_id, raw.ebayOrderId, raw.order_id, raw.orderId) ?? null;
+  let salePriceSource = null;
+  if (rawSource && VALID_SALE_PRICE_SOURCES.has(String(rawSource).trim())) {
+    salePriceSource = String(rawSource).trim();
+  } else if (resolvedOrderId && feeReconciledAt) {
+    salePriceSource = 'ebay_order';
+  } else if (!resolvedOrderId) {
+    salePriceSource = 'manual';
+  } else {
+    salePriceSource = 'legacy';
+  }
+
   // net_proceeds may be supplied explicitly: POST /api/sales accepts a manual
   // net-earnings figure, and the eBay reconcile path computes net proceeds from
   // ACTUAL fee data rather than the estimate. platform_fees_amt may also be
@@ -206,7 +228,9 @@ return {
     // roi_pct is a FRACTION. fmtPct() multiplies by 100 for display.
     roi_pct: metrics.roi_pct,
     days_to_sell: daysToSell,
-    fee_reconciled_at: feeReconciledAt
+    fee_reconciled_at: feeReconciledAt,
+    listing_price_at_sale: listingPriceAtSale,
+    sale_price_source: salePriceSource
   };
 }
 
@@ -221,7 +245,8 @@ const INSERT_BINDINGS = [
   'actualShippingCost', 'platformFeePct', 'platformFlatFee', 'platformFeesAmt',
   'paymentProcessingAmt', 'promotedListingFee', 'netProceeds', 'trueTotalCost',
   'netProfit', 'roiPct', 'daysToSell', 'buyerHandle', 'ebayOrderId',
-  'ebayOrderIdLegacy', 'ebayOrderIdSource', 'feeReconciledAt'
+  'ebayOrderIdLegacy', 'ebayOrderIdSource', 'feeReconciledAt',
+  'listingPriceAtSale', 'salePriceSource'
 ];
 
 function bindArgs(r) {
@@ -245,7 +270,9 @@ function bindArgs(r) {
     ebayOrderId: r.ebay_order_id ?? null,
     ebayOrderIdLegacy: r.ebay_order_id_legacy ?? null,
     ebayOrderIdSource: r.ebay_order_id_source ?? null,
-    feeReconciledAt: r.fee_reconciled_at ?? null
+    feeReconciledAt: r.fee_reconciled_at ?? null,
+    listingPriceAtSale: r.listing_price_at_sale ?? null,
+    salePriceSource: r.sale_price_source ?? null
   };
 }
 
@@ -304,11 +331,13 @@ export async function upsertSale(env, userId, saleRecord, options = {}) {
             payment_processing_amt = ?, promoted_listing_fee = ?,
             net_proceeds = ?, true_total_cost = ?, net_profit = ?, roi_pct = ?,
             days_to_sell = ?,
-            buyer_handle         = ?,
-            ebay_order_id        = ?,
-            ebay_order_id_legacy = ?,
-            ebay_order_id_source = ?,
-            fee_reconciled_at    = ?
+            buyer_handle          = ?,
+            ebay_order_id         = ?,
+            ebay_order_id_legacy  = ?,
+            ebay_order_id_source  = ?,
+            fee_reconciled_at     = ?,
+            listing_price_at_sale = COALESCE(?, listing_price_at_sale),
+            sale_price_source     = COALESCE(?, sale_price_source)
           WHERE id = ? AND user_id = ?
         `
         : `
@@ -319,11 +348,13 @@ export async function upsertSale(env, userId, saleRecord, options = {}) {
             payment_processing_amt = ?, promoted_listing_fee = ?,
             net_proceeds = ?, true_total_cost = ?, net_profit = ?, roi_pct = ?,
             days_to_sell = ?,
-            buyer_handle         = COALESCE(?, buyer_handle),
-            ebay_order_id        = COALESCE(?, ebay_order_id),
-            ebay_order_id_legacy = COALESCE(?, ebay_order_id_legacy),
-            ebay_order_id_source = COALESCE(?, ebay_order_id_source),
-            fee_reconciled_at    = COALESCE(?, fee_reconciled_at)
+            buyer_handle          = COALESCE(?, buyer_handle),
+            ebay_order_id         = COALESCE(?, ebay_order_id),
+            ebay_order_id_legacy  = COALESCE(?, ebay_order_id_legacy),
+            ebay_order_id_source  = COALESCE(?, ebay_order_id_source),
+            fee_reconciled_at     = COALESCE(?, fee_reconciled_at),
+            listing_price_at_sale = COALESCE(?, listing_price_at_sale),
+            sale_price_source     = COALESCE(?, sale_price_source)
           WHERE id = ? AND user_id = ?
         `;
       await env.DB.prepare(updateSql).bind(
@@ -334,6 +365,7 @@ export async function upsertSale(env, userId, saleRecord, options = {}) {
         args.netProceeds, args.trueTotalCost, args.netProfit, args.roiPct,
         args.daysToSell, args.buyerHandle, args.ebayOrderId,
         args.ebayOrderIdLegacy, args.ebayOrderIdSource, args.feeReconciledAt,
+        args.listingPriceAtSale, args.salePriceSource,
         existingSale.id, userId
       ).run();
     } else {
@@ -346,7 +378,8 @@ export async function upsertSale(env, userId, saleRecord, options = {}) {
           payment_processing_amt, promoted_listing_fee,
           net_proceeds, true_total_cost, net_profit, roi_pct,
           days_to_sell, buyer_handle, ebay_order_id,
-          ebay_order_id_legacy, ebay_order_id_source, fee_reconciled_at
+          ebay_order_id_legacy, ebay_order_id_source, fee_reconciled_at,
+          listing_price_at_sale, sale_price_source
         ) VALUES (
           ?, ?, ?,
           ?, ?, ?,
@@ -355,7 +388,8 @@ export async function upsertSale(env, userId, saleRecord, options = {}) {
           ?, ?,
           ?, ?, ?, ?,
           ?, ?, ?,
-          ?, ?, ?
+          ?, ?, ?,
+          ?, ?
         )
         ON CONFLICT(item_id) DO UPDATE SET
           sale_date              = excluded.sale_date,
@@ -377,36 +411,69 @@ export async function upsertSale(env, userId, saleRecord, options = {}) {
           ebay_order_id          = COALESCE(excluded.ebay_order_id, auction_sales.ebay_order_id),
           ebay_order_id_legacy   = COALESCE(excluded.ebay_order_id_legacy, auction_sales.ebay_order_id_legacy),
           ebay_order_id_source   = COALESCE(excluded.ebay_order_id_source, auction_sales.ebay_order_id_source),
-          fee_reconciled_at      = COALESCE(excluded.fee_reconciled_at, auction_sales.fee_reconciled_at)
+          fee_reconciled_at      = COALESCE(excluded.fee_reconciled_at, auction_sales.fee_reconciled_at),
+          listing_price_at_sale  = COALESCE(excluded.listing_price_at_sale, auction_sales.listing_price_at_sale),
+          sale_price_source      = COALESCE(excluded.sale_price_source, auction_sales.sale_price_source)
         WHERE auction_sales.user_id = excluded.user_id
       `).bind(saleId, userId, r.item_id, ...binds).run();
     }
   } catch (saleErr) {
     console.warn('[sales] upsert conflict, falling back to UPDATE by item_id:', saleErr?.message || saleErr);
-    await env.DB.prepare(`
-      UPDATE auction_sales SET
-        sale_date = ?, platform = ?,
-        gross_sale_price = ?, buyer_shipping_paid = ?, actual_shipping_cost = ?,
-        platform_fee_pct = ?, platform_flat_fee = ?, platform_fees_amt = ?,
-        payment_processing_amt = ?, promoted_listing_fee = ?,
-        net_proceeds = ?, true_total_cost = ?, net_profit = ?, roi_pct = ?,
-        days_to_sell = ?,
-        buyer_handle         = COALESCE(?, buyer_handle),
-        ebay_order_id        = COALESCE(?, ebay_order_id),
-        ebay_order_id_legacy = COALESCE(?, ebay_order_id_legacy),
-        ebay_order_id_source = COALESCE(?, ebay_order_id_source),
-        fee_reconciled_at    = COALESCE(?, fee_reconciled_at)
-      WHERE item_id = ? AND user_id = ?
-    `).bind(
-      args.saleDate, args.platform,
-      args.grossSalePrice, args.buyerShippingPaid, args.actualShippingCost,
-      args.platformFeePct, args.platformFlatFee, args.platformFeesAmt,
-      args.paymentProcessingAmt, args.promotedListingFee,
-      args.netProceeds, args.trueTotalCost, args.netProfit, args.roiPct,
-      args.daysToSell, args.buyerHandle, args.ebayOrderId,
-      args.ebayOrderIdLegacy, args.ebayOrderIdSource, args.feeReconciledAt,
-      r.item_id, userId
-    ).run();
+    try {
+      await env.DB.prepare(`
+        UPDATE auction_sales SET
+          sale_date = ?, platform = ?,
+          gross_sale_price = ?, buyer_shipping_paid = ?, actual_shipping_cost = ?,
+          platform_fee_pct = ?, platform_flat_fee = ?, platform_fees_amt = ?,
+          payment_processing_amt = ?, promoted_listing_fee = ?,
+          net_proceeds = ?, true_total_cost = ?, net_profit = ?, roi_pct = ?,
+          days_to_sell = ?,
+          buyer_handle          = COALESCE(?, buyer_handle),
+          ebay_order_id         = COALESCE(?, ebay_order_id),
+          ebay_order_id_legacy  = COALESCE(?, ebay_order_id_legacy),
+          ebay_order_id_source  = COALESCE(?, ebay_order_id_source),
+          fee_reconciled_at     = COALESCE(?, fee_reconciled_at),
+          listing_price_at_sale = COALESCE(?, listing_price_at_sale),
+          sale_price_source     = COALESCE(?, sale_price_source)
+        WHERE item_id = ? AND user_id = ?
+      `).bind(
+        args.saleDate, args.platform,
+        args.grossSalePrice, args.buyerShippingPaid, args.actualShippingCost,
+        args.platformFeePct, args.platformFlatFee, args.platformFeesAmt,
+        args.paymentProcessingAmt, args.promotedListingFee,
+        args.netProceeds, args.trueTotalCost, args.netProfit, args.roiPct,
+        args.daysToSell, args.buyerHandle, args.ebayOrderId,
+        args.ebayOrderIdLegacy, args.ebayOrderIdSource, args.feeReconciledAt,
+        args.listingPriceAtSale, args.salePriceSource,
+        r.item_id, userId
+      ).run();
+    } catch (_) {
+      // Minimal test DB fallback without Migration 0033 columns.
+      await env.DB.prepare(`
+        UPDATE auction_sales SET
+          sale_date = ?, platform = ?,
+          gross_sale_price = ?, buyer_shipping_paid = ?, actual_shipping_cost = ?,
+          platform_fee_pct = ?, platform_flat_fee = ?, platform_fees_amt = ?,
+          payment_processing_amt = ?, promoted_listing_fee = ?,
+          net_proceeds = ?, true_total_cost = ?, net_profit = ?, roi_pct = ?,
+          days_to_sell = ?,
+          buyer_handle         = COALESCE(?, buyer_handle),
+          ebay_order_id        = COALESCE(?, ebay_order_id),
+          ebay_order_id_legacy = COALESCE(?, ebay_order_id_legacy),
+          ebay_order_id_source = COALESCE(?, ebay_order_id_source),
+          fee_reconciled_at    = COALESCE(?, fee_reconciled_at)
+        WHERE item_id = ? AND user_id = ?
+      `).bind(
+        args.saleDate, args.platform,
+        args.grossSalePrice, args.buyerShippingPaid, args.actualShippingCost,
+        args.platformFeePct, args.platformFlatFee, args.platformFeesAmt,
+        args.paymentProcessingAmt, args.promotedListingFee,
+        args.netProceeds, args.trueTotalCost, args.netProfit, args.roiPct,
+        args.daysToSell, args.buyerHandle, args.ebayOrderId,
+        args.ebayOrderIdLegacy, args.ebayOrderIdSource, args.feeReconciledAt,
+        r.item_id, userId
+      ).run();
+    }
   }
 
   // Post-insert re-read: resolves the persisted id when our INSERT lost to a

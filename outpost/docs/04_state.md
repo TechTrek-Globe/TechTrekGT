@@ -1577,3 +1577,16 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run build`: PASS (SSR `5.50s`, client `6.01s`; deploy build SSR `5.59s`, client `6.11s`).
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3122.18 KiB / gzip: 672.58 KiB`, `3` modules).
   - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`77b38d9c-1640-4ea1-9b49-7a9e01e562bc`**, superseding `f3e4af0b-e177-49d1-a7ce-f34651b8c5ab`, URL `https://techtrekgt.com/outpost/`).
+
+## Phase 2.0 Follow-Up: 18-Scope Production Alignment & EBAY_RECONSENT_READY
+
+- **Precondition verified**: Read-only inspection of `e:/TechTrekGT/landing/src/gateway/ebayOAuth.js` confirmed `EBAY_ACG_SCOPES` holds all 18 verified Production URIs including `sell.fulfillment`, `sell.marketing`, and `sell.payment.dispute` (with zero `sell.fulfillment.readonly`, zero `sell.marketing.readonly`, zero `sell.dispute`, and zero `marketplace.insights`).
+- **Scope alignment**: Removed `EBAY_SCOPE_SELL_DISPUTE` and `hasSellDisputeScope` from `functions/utils/ebayScopes.js` and `has_sell_dispute` from `functions/api/ebay/oauth-status.js`. `capability_flags.inbox` now uses `hasSellPaymentDisputeScope(scopes)`. Full `sell.fulfillment` and `sell.marketing` scopes satisfy both read and write checks while keeping `scope_flags` token-exact.
+- **Config & guardrails**: Set `"EBAY_RECONSENT_READY": "true"` in `wrangler.jsonc` vars. `EBAY_MARKETPLACE_INSIGHTS_SANDBOX_ENABLED` remains unset/false and `functions/utils/ebayInsightsGuard.js` Production 0-fetch block remains untouched. Zero D1 schema/row mutations and zero automatic OAuth triggers.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`293 files syntax-checked, 301 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1,530 / 1,530` passing across `306` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 26116.8665`).
+  - `Select-String` `sell\.dispute` count in `functions/utils/ebayScopes.js`, `functions/api/ebay/oauth-status.js`, and ADR-0001: `0`.
+  - `npm run build` & `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3121.95 KiB / gzip: 672.56 KiB`, `env.EBAY_RECONSENT_READY ("true")`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`44e103f2-a40b-4808-867d-32bb4c6f9046`**, superseding `77b38d9c-1640-4ea1-9b49-7a9e01e562bc`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.

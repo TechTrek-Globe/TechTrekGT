@@ -256,13 +256,39 @@ describe('Landing gateway eBay identity scope alignment', () => {
   const oauthSrc = fs.readFileSync(oauthPath, 'utf8');
   const webhookSrc = fs.readFileSync(webhookPath, 'utf8');
 
-  test('EBAY_ACG_SCOPES includes commerce.identity.readonly with the existing seven scopes', () => {
+  test('EBAY_ACG_SCOPES holds the exact 18 verified Production URIs', () => {
     const block = oauthSrc.match(/const EBAY_ACG_SCOPES = \[([\s\S]*?)\]\.join\(' '\);/);
     assert.ok(block, 'EBAY_ACG_SCOPES array literal must exist in landing/src/gateway/ebayOAuth.js');
     const scopes = (block[1].match(/'([^']+)'/g) || []).map(s => s.slice(1, -1));
-    assert.equal(scopes.length, 8);
-    assert.ok(scopes.includes('https://api.ebay.com/oauth/api_scope/commerce.identity.readonly'));
-    assert.ok(scopes.includes('https://api.ebay.com/oauth/api_scope/sell.inventory'));
+    const expected = [
+      'https://api.ebay.com/oauth/api_scope',
+      'https://api.ebay.com/oauth/api_scope/sell.finances',
+      'https://api.ebay.com/oauth/api_scope/sell.fulfillment',
+      'https://api.ebay.com/oauth/api_scope/sell.inventory',
+      'https://api.ebay.com/oauth/api_scope/sell.account.readonly',
+      'https://api.ebay.com/oauth/api_scope/commerce.identity.readonly',
+      'https://api.ebay.com/oauth/api_scope/sell.analytics.readonly',
+      'https://api.ebay.com/oauth/api_scope/sell.marketing',
+      'https://api.ebay.com/oauth/api_scope/sell.offer',
+      'https://api.ebay.com/oauth/api_scope/commerce.shipping',
+      'https://api.ebay.com/oauth/api_scope/commerce.notification.subscription',
+      'https://api.ebay.com/oauth/api_scope/sell.listing',
+      'https://api.ebay.com/oauth/api_scope/sell.return',
+      'https://api.ebay.com/oauth/api_scope/sell.cancellation',
+      'https://api.ebay.com/oauth/api_scope/sell.inquiry',
+      'https://api.ebay.com/oauth/api_scope/sell.payment.dispute',
+      'https://api.ebay.com/oauth/api_scope/commerce.catalog.readonly',
+      'https://api.ebay.com/oauth/api_scope/sell.inventory.mapping'
+    ];
+    assert.equal(scopes.length, 18);
+    assert.deepEqual([...scopes].sort(), [...expected].sort());
+    assert.ok(scopes.includes('https://api.ebay.com/oauth/api_scope/sell.fulfillment'));
+    assert.ok(scopes.includes('https://api.ebay.com/oauth/api_scope/sell.marketing'));
+    assert.ok(scopes.includes('https://api.ebay.com/oauth/api_scope/sell.payment.dispute'));
+    assert.equal(scopes.some(s => s.endsWith('/sell.fulfillment.readonly')), false);
+    assert.equal(scopes.some(s => s.endsWith('/sell.marketing.readonly')), false);
+    assert.equal(scopes.some(s => s.endsWith('/sell.dispute')), false);
+    assert.equal(scopes.some(s => s.includes('marketplace.insights')), false);
   });
 
   test('ebay_user_id identity fallback stays aligned with MARKETPLACE_ACCOUNT_DELETION matching', () => {

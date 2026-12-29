@@ -14,6 +14,7 @@ import {
   EBAY_SANDBOX_INSIGHTS_APP_TOKEN_KV_KEY
 } from '../functions/utils/ebayInsightsGuard.js';
 import {
+  EBAY_SCOPE_SELL_FULFILLMENT,
   EBAY_SCOPE_SELL_MARKETING,
   EBAY_SCOPE_SELL_MARKETING_READONLY,
   EBAY_SCOPE_SELL_OFFER,
@@ -23,11 +24,13 @@ import {
   EBAY_SCOPE_SELL_RETURN,
   EBAY_SCOPE_SELL_CANCELLATION,
   EBAY_SCOPE_SELL_INQUIRY,
-  EBAY_SCOPE_SELL_DISPUTE,
   EBAY_SCOPE_SELL_PAYMENT_DISPUTE,
   EBAY_SCOPE_COMMERCE_CATALOG_READONLY,
   EBAY_SCOPE_SELL_INVENTORY_MAPPING,
   EBAY_SCOPE_SELL_ANALYTICS_READONLY,
+  hasSellFulfillmentReadScope,
+  hasSellFulfillmentWriteScope,
+  hasSellMarketingReadScope,
   hasSellMarketingWriteScope,
   hasSellOfferScope,
   hasCommerceShippingScope,
@@ -36,7 +39,7 @@ import {
   hasSellReturnScope,
   hasSellCancellationScope,
   hasSellInquiryScope,
-  hasSellDisputeScope,
+  hasSellPaymentDisputeScope,
   hasCommerceCatalogReadScope,
   hasSellInventoryMappingScope,
   evaluateEbayConnectionCapabilities
@@ -248,11 +251,13 @@ describe('Phase 2.0: Marketplace Insights Hard Block & Sandbox Flag', () => {
 });
 
 describe('Phase 2.0: Token-Exact Scopes & oauth-status Additive Fields', () => {
-  it('enforces token-exact matching across new scopes and marketing write vs readonly', () => {
+  it('enforces token-exact matching across the 18-scope contract and full write scopes satisfy reads', () => {
+    assert.equal(hasSellFulfillmentReadScope(EBAY_SCOPE_SELL_FULFILLMENT), true);
+    assert.equal(hasSellFulfillmentWriteScope(EBAY_SCOPE_SELL_FULFILLMENT), true);
+    assert.equal(hasSellMarketingReadScope(EBAY_SCOPE_SELL_MARKETING), true);
     assert.equal(hasSellMarketingWriteScope(EBAY_SCOPE_SELL_MARKETING_READONLY), false);
     assert.equal(hasSellMarketingWriteScope(EBAY_SCOPE_SELL_MARKETING), true);
-    assert.equal(hasSellDisputeScope(EBAY_SCOPE_SELL_PAYMENT_DISPUTE), false);
-    assert.equal(hasSellDisputeScope(EBAY_SCOPE_SELL_DISPUTE), true);
+    assert.equal(hasSellPaymentDisputeScope(EBAY_SCOPE_SELL_PAYMENT_DISPUTE), true);
     assert.equal(hasSellOfferScope(EBAY_SCOPE_SELL_OFFER), true);
     assert.equal(hasCommerceShippingScope(EBAY_SCOPE_COMMERCE_SHIPPING), true);
     assert.equal(hasCommerceNotificationSubscriptionScope(EBAY_SCOPE_COMMERCE_NOTIFICATION_SUBSCRIPTION), true);
@@ -263,6 +268,16 @@ describe('Phase 2.0: Token-Exact Scopes & oauth-status Additive Fields', () => {
     assert.equal(hasCommerceCatalogReadScope(EBAY_SCOPE_COMMERCE_CATALOG_READONLY), true);
     assert.equal(hasSellInventoryMappingScope(EBAY_SCOPE_SELL_INVENTORY_MAPPING), true);
 
+    const inboxMissingDispute = evaluateEbayConnectionCapabilities(
+      `${EBAY_SCOPE_SELL_RETURN} ${EBAY_SCOPE_SELL_CANCELLATION} ${EBAY_SCOPE_SELL_INQUIRY}`
+    );
+    assert.equal(inboxMissingDispute.capability_flags.inbox, false);
+
+    const inboxWithPaymentDispute = evaluateEbayConnectionCapabilities(
+      `${EBAY_SCOPE_SELL_RETURN} ${EBAY_SCOPE_SELL_CANCELLATION} ${EBAY_SCOPE_SELL_INQUIRY} ${EBAY_SCOPE_SELL_PAYMENT_DISPUTE}`
+    );
+    assert.equal(inboxWithPaymentDispute.capability_flags.inbox, true);
+
     const partial = evaluateEbayConnectionCapabilities(EBAY_SCOPE_SELL_ANALYTICS_READONLY);
     assert.equal(partial.capability_flags.traffic, true);
     assert.equal(partial.capability_flags.offers, false);
@@ -270,6 +285,62 @@ describe('Phase 2.0: Token-Exact Scopes & oauth-status Additive Fields', () => {
     for (const label of partial.missing_feature_labels) {
       assert.doesNotMatch(label, /sell\.|commerce\.|api_scope/i);
     }
+  });
+
+  it('GET /api/ebay/oauth-status returns full ready state on the 18 verified scopes when EBAY_RECONSENT_READY is true', async () => {
+    const db = createMockD1();
+    db._raw.prepare("INSERT INTO users (id, email, password_hash, name, token_version) VALUES (?, 'p20@test.com', 'h', 'Owner', 1)").run(USER_ID);
+    const encA = await encryptToken('a-tok', TEST_ENC_KEY);
+    const encR = await encryptToken('r-tok', TEST_ENC_KEY);
+    const future = new Date(Date.now() + 86400000 * 90).toISOString();
+    const all18Scopes = [
+      'https://api.ebay.com/oauth/api_scope',
+      'https://api.ebay.com/oauth/api_scope/sell.finances',
+      EBAY_SCOPE_SELL_FULFILLMENT,
+      'https://api.ebay.com/oauth/api_scope/sell.inventory',
+      'https://api.ebay.com/oauth/api_scope/sell.account.readonly',
+      'https://api.ebay.com/oauth/api_scope/commerce.identity.readonly',
+      EBAY_SCOPE_SELL_ANALYTICS_READONLY,
+      EBAY_SCOPE_SELL_MARKETING,
+      EBAY_SCOPE_SELL_OFFER,
+      EBAY_SCOPE_COMMERCE_SHIPPING,
+      EBAY_SCOPE_COMMERCE_NOTIFICATION_SUBSCRIPTION,
+      EBAY_SCOPE_SELL_LISTING,
+      EBAY_SCOPE_SELL_RETURN,
+      EBAY_SCOPE_SELL_CANCELLATION,
+      EBAY_SCOPE_SELL_INQUIRY,
+      EBAY_SCOPE_SELL_PAYMENT_DISPUTE,
+      EBAY_SCOPE_COMMERCE_CATALOG_READONLY,
+      EBAY_SCOPE_SELL_INVENTORY_MAPPING
+    ].join(' ');
+    db._raw.prepare(`
+      INSERT INTO ebay_oauth_tokens (id, user_id, access_token, refresh_token, access_token_exp, refresh_token_exp, scopes)
+      VALUES ('t18', ?, ?, ?, ?, ?, ?)
+    `).run(USER_ID, encA, encR, future, future, all18Scopes);
+
+    const jwt = await createToken({ userId: USER_ID, tv: 1 }, TEST_JWT_SECRET);
+    const req = new Request('https://techtrekgt.com/outpost/api/ebay/oauth-status', {
+      headers: { Cookie: `auth_token=${jwt}` }
+    });
+    const res = await getOauthStatus({
+      request: req,
+      env: { DB: db, JWT_SECRET: TEST_JWT_SECRET, EBAY_RECONSENT_READY: 'true' }
+    });
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.connected, true);
+    assert.equal(body.reconsent_ready, true);
+    assert.equal(body.reconsent_needed, false);
+    assert.equal(body.capability_flags.inbox, true);
+    assert.equal(body.capability_flags.promotions, true);
+    assert.equal(body.scope_flags.has_sell_fulfillment, true);
+    assert.equal(body.scope_flags.has_sell_fulfillment_read, true);
+    assert.equal(body.scope_flags.has_sell_fulfillment_write, true);
+    assert.equal(body.scope_flags.has_sell_marketing, true);
+    assert.equal(body.scope_flags.has_sell_marketing_write, true);
+    assert.equal(body.scope_flags.has_sell_payment_dispute, true);
+    assert.equal('has_sell_dispute' in body.scope_flags, false);
+    assert.deepEqual(body.missing_feature_labels, []);
   });
 
   it('GET /api/ebay/oauth-status preserves machine fields and adds capability_flags + plain missing_feature_labels', async () => {

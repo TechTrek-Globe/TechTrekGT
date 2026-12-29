@@ -2495,19 +2495,19 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
   - Enforced statically by `checkMarketplaceInsightsRestriction` in `scripts/lint-outpost.mjs`.
 - **Sandbox-Only Proof Helper**: `searchSandboxMarketplaceInsights` plus local dev script `scripts/prove-sandbox-insights.mjs` (zero Production route). Uses isolated KV key `ebay_app_token:v1:sbx_insights` and never writes to `outpost-db.ebay_oauth_tokens`, `market_comps`, or `item_comp_snapshots`.
 - **Scope Plumbing & Token Refresh Hygiene**:
-  - `functions/utils/ebayScopes.js`: Token-exact constants and predicate helpers for `sell.marketing` write (`hasSellMarketingWriteScope`) and all 10 Phase 2 2026-12-28 scope names (verify exact portal URIs, especially `sell.dispute` vs `sell.payment.dispute`, before `landing` enables them), plus `evaluateEbayConnectionCapabilities`.
-  - `functions/api/ebay/oauth-status.js`: Preserves raw `scopes` and existing `scope_flags` for machine callers while adding `capability_flags`, `reconsent_needed`, `missing_feature_labels` (plain English), and `reconsent_ready` (from `env.EBAY_RECONSENT_READY`, default `false`).
+  - `functions/utils/ebayScopes.js`: Token-exact constants and predicate helpers for the verified 18-scope Production contract (`api_scope`, `sell.finances`, `sell.fulfillment`, `sell.inventory`, `sell.account.readonly`, `commerce.identity.readonly`, `sell.analytics.readonly`, `sell.marketing`, `sell.offer`, `commerce.shipping`, `commerce.notification.subscription`, `sell.listing`, `sell.return`, `sell.cancellation`, `sell.inquiry`, `sell.payment.dispute`, `commerce.catalog.readonly`, `sell.inventory.mapping`). Uses `sell.payment.dispute` (replacing invalid `sell.dispute`) and full `sell.fulfillment` / `sell.marketing` write scopes (replacing `.readonly` variants, with full write scopes satisfying both read and write checks).
+  - `functions/api/ebay/oauth-status.js`: Preserves raw `scopes` and existing `scope_flags` for machine callers while adding `capability_flags` (`inbox` gated on `sell.payment.dispute`), `reconsent_needed`, `missing_feature_labels` (plain English), and `reconsent_ready` (from `env.EBAY_RECONSENT_READY`, set to `"true"` in `wrangler.jsonc` once the 18-scope `landing` deploy is live).
   - `functions/utils/ebayAuth.js`: Routes token refresh through exported `getEbayOAuthUrl(env)` from `tokenHelper.js` (removing hardcoded Production URL).
 - **Owner-Facing Plain-English UX**:
   - `src/components/EbayConnectBanner.jsx`: Replaces raw scope names, API names, HTTP statuses, and error codes with plain-English store feature readiness and one-line what/happens/costs ($0.00) copy; gates `Update Permissions` behind `isEbayReconsentReady` (default `false` until the `landing` handoff deploys).
   - `functions/utils/pricingComps.js`, `src/components/comps/MarketPositionCard.jsx`, and `src/components/edit/EditTabComps.jsx`: Label active comps honestly as current asking prices (not sold prices) plus own Outpost sold history, removing `"Browse API"`, `"Sold (Marketplace Insights)"`, and raw HTTP status leaks.
 - **Phase 2.1-2.7 Zero-New-Tab Merge Map**:
   - `2.1` Offers (`sell.offer`) -> replaces/upgrades **Sales Log > Offers** (`OffersWatchlistTab.jsx`).
-  - `2.2` Shipping (`commerce.shipping`) -> replaces/upgrades **Sales Log > Shipping** (`ShippingQueueTab.jsx`).
+  - `2.2` Shipping (`commerce.shipping`, `sell.fulfillment`) -> replaces/upgrades **Sales Log > Shipping** (`ShippingQueueTab.jsx`).
   - `2.3` Traffic (`sell.analytics.readonly`) -> merges into **EditItemModal > Activity** (`EditTabPerformance.jsx`).
   - `2.4` Promoted Listings (`sell.marketing`) -> merges into **EditItemModal > Listing**, Inventory bulk actions, and **Sales Log > Fees & Payouts**.
   - `2.5` Webhooks (`commerce.notification.subscription`) -> replaces/upgrades `WebhookStatusCard.jsx` inside **Settings > Integrations & API**.
-  - `2.6` Buyer Requests Inbox (`sell.return`, `sell.cancellation`, `sell.inquiry`, `sell.dispute`) -> replaces/upgrades **Sales Log > Returns & Cancels** (`ReturnsCasesTab.jsx`).
+  - `2.6` Buyer Requests Inbox (`sell.return`, `sell.cancellation`, `sell.inquiry`, `sell.payment.dispute`) -> replaces/upgrades **Sales Log > Returns & Cancels** (`ReturnsCasesTab.jsx`).
   - `2.7` Category 27261 Taxonomy / Metadata checklist (`sell.listing`, `commerce.catalog.readonly`, `sell.inventory.mapping`) -> merges into **EditItemModal > Readiness** and **EditItemModal > Listing**.
 
 ## MUSE Step 4 HOLD Remediation on f3e4af0b (Version 77b38d9c)

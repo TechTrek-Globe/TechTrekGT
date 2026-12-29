@@ -351,3 +351,94 @@ export function getColumnRecentTransactions({
 
   return results.slice(0, 10);
 }
+
+/**
+ * Gathers up to the last 10 recorded interest entries for an account (or 'all')
+ * from dailyMatrix (authoritative) and active interest transactions.
+ * Strictly limits results to dates on or before cutoff (today / viewed month-end).
+ * Never emits fake history or projected estimates.
+ *
+ * @param {Object} params
+ * @param {Array} [params.transactions=[]]
+ * @param {Object} [params.dailyMatrix={}]
+ * @param {string} [params.selectedAccountId='all']
+ * @param {string|Date|null} [params.asOfDate=null]
+ * @param {number} [params.limit=10]
+ * @returns {Array<{ id: string, date: string, amount: number, description: string }>}
+ */
+export function getInterestRecentTransactions({
+  transactions = [],
+  dailyMatrix = {},
+  selectedAccountId = 'all',
+  asOfDate = null,
+  limit = 10
+} = {}) {
+  const now = new Date();
+  const todayYmd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const cutoffYmd = asOfDate ? toYmd(asOfDate) : todayYmd;
+
+  const results = [];
+  const seenAccountDates = new Set();
+
+  // 1. Authoritative dailyMatrix interest_amount cells
+  if (dailyMatrix && typeof dailyMatrix === 'object') {
+    for (const [key, raw] of Object.entries(dailyMatrix)) {
+      if (!key.endsWith('_interest_amount')) continue;
+      if (raw === undefined || raw === null || raw === '') continue;
+      const prefix = key.slice(0, -'_interest_amount'.length);
+      const parts = prefix.split('_');
+      if (parts.length < 3) continue;
+      const day = parts.pop();
+      const monthKey = parts.pop();
+      const accId = parts.join('_');
+      if (selectedAccountId !== 'all' && accId !== selectedAccountId) continue;
+
+      const ymd = toYmd(`${monthKey}-${String(day).padStart(2, '0')}`);
+      if (!ymd || ymd > cutoffYmd) continue;
+
+      const amt = parseFloat(raw);
+      if (!Number.isFinite(amt) || amt === 0) continue;
+      const rounded = Math.round(amt * 100) / 100;
+      seenAccountDates.add(`${accId}_${ymd}`);
+      results.push({
+        id: `interest-matrix-${key}`,
+        date: ymd,
+        amount: Object.is(rounded, -0) ? 0 : rounded,
+        description: rounded < 0 ? 'Interest Charge' : 'Interest Paid'
+      });
+    }
+  }
+
+  // 2. Active transactions matching interest not already represented on the same account+date
+  if (Array.isArray(transactions)) {
+    for (const t of transactions) {
+      if (!t || t.status === 'voided') continue;
+      if (selectedAccountId !== 'all' && t.accountId && t.accountId !== selectedAccountId) continue;
+      const descLower = String(t.description || '').toLowerCase();
+      const notesLower = String(t.notes || '').toLowerCase();
+      const catLower = String(t.category || '').toLowerCase();
+      if (!descLower.includes('interest') && !notesLower.includes('interest') && !catLower.includes('interest')) {
+        continue;
+      }
+
+      const ymd = toYmd(t.date);
+      if (!ymd || ymd > cutoffYmd) continue;
+      const dedupKey = `${t.accountId || ''}_${ymd}`;
+      if (seenAccountDates.has(dedupKey)) continue;
+
+      const amt = parseFloat(t.amount);
+      if (!Number.isFinite(amt) || amt === 0) continue;
+      const rounded = Math.round(amt * 100) / 100;
+      seenAccountDates.add(dedupKey);
+      results.push({
+        id: t.id || `interest-txn-${dedupKey}`,
+        date: ymd,
+        amount: Object.is(rounded, -0) ? 0 : rounded,
+        description: t.description || (rounded < 0 ? 'Interest Charge' : 'Interest Paid')
+      });
+    }
+  }
+
+  results.sort((a, b) => toYmd(b.date).localeCompare(toYmd(a.date)));
+  return results.slice(0, Math.max(1, limit));
+}

@@ -2,7 +2,7 @@
 import { normalizeIsoDate, mergeBills, mergeTransactions, detectTransactionConflicts, matchCreditToEarner } from './importer.js';
 import { findMatchingBill } from './spreadsheetParser.js';
 import { logDebug, logWarn, logInfo } from './debugLogger.js';
-import { isPersonDepositDay, getPersonDepositAmountForAccount, getPersonExtraSavingsDepositAmountForAccount, getPersonTargetPayDaysForMonth, effectiveDueDay, isBillDueInMonth } from './paydayUtils.js';
+import { isPersonDepositDay, getPersonDepositAmountForAccount, getPersonExtraSavingsDepositAmountForAccount, getPersonTargetPayDaysForMonth, getPersonDepositDatesForMonth, effectiveDueDay, isBillDueInMonth } from './paydayUtils.js';
 import { allocateEarnerCredit, calculateRunningBalanceAsOf } from './ledgerEngine.js';
 import { round2, parseMoney } from './formatters.js';
 
@@ -498,7 +498,10 @@ export function processSpreadsheetImport({
             const txnMonthOneBased = parseInt(parts[1], 10); // 1-12
             const daysInTxnMonth = new Date(txnYear, txnMonthOneBased, 0).getDate();
 
-            const personPayDays = getPersonTargetPayDaysForMonth(matchedPerson, txnYear, txnMonthOneBased - 1);
+            const personDepositDates = getPersonDepositDatesForMonth(matchedPerson, txnYear, txnMonthOneBased - 1);
+            const personPayDays = personDepositDates.length > 0
+              ? personDepositDates
+              : getPersonTargetPayDaysForMonth(matchedPerson, txnYear, txnMonthOneBased - 1);
             let targetDayToSuppress = null;
 
             if (personPayDays.length > 0) {

@@ -1,6 +1,6 @@
 // @ts-nocheck
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { useBudgetMetadata, useLedgerDataDispatch } from '../../context/BudgetContext';
+import { useBudgetMetadata, useLedgerDataDispatch, useLedgerDataState } from '../../context/BudgetContext';
 import { 
   Plus, 
   Trash2, 
@@ -16,22 +16,36 @@ import {
   Target,
   PiggyBank,
   Sparkles,
-  Check
+  Check,
+  Percent,
+  Calendar
 } from 'lucide-react';
 import { parseSpreadsheetAsync, parseGenericFlatAsync, inspectWorkbookAsync } from '../../utils/spreadsheetWorkerClient';
 import { detectFileType, autoMatchColumns, applyTransactionMapping, MAX_SPREADSHEET_FILE_SIZE } from '../../utils/importer';
-import { fmtMoney, parseMoney, round2 } from '../../utils/formatters';
-import { buildAccountStartingBalancePatch } from '../../utils/ledgerEngine';
-import { 
-  getPersonBillMonthlyPortionForAccount, 
-  getPersonBillPerPaycheckPortionForAccount, 
-  getPersonDepositAmountForAccount, 
+import { fmtMoney, fmtSignedMoney, parseMoney, round2 } from '../../utils/formatters';
+import { buildAccountStartingBalancePatch, calculateRunningBalanceAsOf } from '../../utils/ledgerEngine';
+import {
+  getPersonBillMonthlyPortionForAccount,
+  getPersonBillPerPaycheckPortionForAccount,
+  getPersonDepositAmountForAccount,
   getPersonExtraSavingsDepositAmountForAccount,
+  getPersonNextOccurrences,
+  describeEarnerSchedule,
   goalPerPay,
   goalMonthlyDisplay,
   calculateDashboardTotalsForContributor,
   generatePaycheckTransactions
 } from '../../utils/paydayUtils';
+import {
+  resolveAccountInterestConfig,
+  getDefaultInterestSettingsForAccount,
+  describeInterestSchedule,
+  getNextInterestCreditDate,
+  getInterestAccrualPeriodForMonth,
+  computeEstimatedInterest,
+  DEFAULT_INTEREST_SETTINGS
+} from '../../utils/interestEngine';
+import { formatLocalIso } from '../../utils/businessDays';
 import { logTransaction } from '../../utils/logger';
 import { ConfirmDialog } from '../ConfirmDialog';
 
@@ -52,14 +66,24 @@ export function AccountsPeoplePanel() {
   } = useBudgetMetadata();
 
   const {
+    transactions,
+    lineItems
+  } = useLedgerDataState();
+
+  const {
     importSpreadsheetSelective,
-    clearAccountTransactions
+    clearAccountTransactions,
+    getDailyMatrix
   } = useLedgerDataDispatch();
 
   // Modals & form state
   const [isAddAccountModalOpen, setIsAddAccountModalOpen] = useState(false);
   const [isAddPersonModalOpen, setIsAddPersonModalOpen] = useState(false);
   const [allocEditingPerson, setAllocEditingPerson] = useState(null);
+  const [scheduleEditingPerson, setScheduleEditingPerson] = useState(null);
+  const [scheduleDraft, setScheduleDraft] = useState(null);
+  const [interestEditingAccount, setInterestEditingAccount] = useState(null);
+  const [interestDraft, setInterestDraft] = useState(null);
   const [clearAccId, setClearAccId] = useState('');
   const [isClearAccConfirmOpen, setIsClearAccConfirmOpen] = useState(false);
   const [clearAccStatus, setClearAccStatus] = useState(null);
@@ -537,14 +561,15 @@ export function AccountsPeoplePanel() {
               <th className="sticky top-0 z-20 bg-slate-900 px-2 py-2 min-w-[115px] w-[11%] border-t-2 border-b-2 border-amber-400">Start Date</th>
               <th className="sticky top-0 z-20 bg-slate-900 px-2 py-2 min-w-[130px] w-[13%] border-t-2 border-b-2 border-amber-400">Total Starting Bal</th>
               <th className="sticky top-0 z-20 bg-slate-900 px-2 py-2 min-w-[145px] w-[15%] border-t-2 border-b-2 border-amber-400">Extra Savings Goal</th>
-              <th className="sticky top-0 z-20 bg-slate-900 px-2 py-2 min-w-[230px] w-[22%] border-t-2 border-b-2 border-amber-400">Active Earners &amp; Overflow Split</th>
+              <th className="sticky top-0 z-20 bg-slate-900 px-2 py-2 min-w-[125px] w-[12%] border-t-2 border-b-2 border-amber-400">Auto Interest</th>
+              <th className="sticky top-0 z-20 bg-slate-900 px-2 py-2 min-w-[230px] w-[20%] border-t-2 border-b-2 border-amber-400">Active Earners &amp; Overflow Split</th>
               <th className="sticky top-0 z-20 bg-slate-900 px-3 py-2 min-w-[50px] w-[4%] text-right border-t-2 border-b-2 border-r-2 border-amber-400 rounded-r-lg">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800/80">
             {budget.accounts.length === 0 ? (
               <tr>
-                <td colSpan={7} className="p-4 text-center text-slate-500 italic text-xs">No accounts found.</td>
+                <td colSpan={8} className="p-4 text-center text-slate-500 italic text-xs">No accounts found.</td>
               </tr>
             ) : (
               budget.accounts.map(acc => {
@@ -633,6 +658,40 @@ export function AccountsPeoplePanel() {
                           <span className="text-[10px] text-slate-500 italic">Off</span>
                         )}
                       </div>
+                    </td>
+                    <td className="px-2 py-1.5">
+                      {(() => {
+                        const cfg = resolveAccountInterestConfig(acc);
+                        const nextIso = cfg.enabled ? getNextInterestCreditDate(cfg, new Date()) : null;
+                        return (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const initial = acc.interestSettings
+                                ? resolveAccountInterestConfig(acc)
+                                : getDefaultInterestSettingsForAccount(acc);
+                              setInterestEditingAccount(acc);
+                              setInterestDraft({ ...initial });
+                            }}
+                            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium border transition-all cursor-pointer ${
+                              cfg.enabled
+                                ? 'bg-emerald-950/50 border-emerald-800/60 text-emerald-300 hover:bg-emerald-900/50'
+                                : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
+                            }`}
+                            title={cfg.enabled ? `${Number(cfg.apyPercent).toFixed(2)}% APY - ${describeInterestSchedule(cfg)}` : 'Click to configure automatic interest'}
+                          >
+                            <Percent className="w-3 h-3 shrink-0" />
+                            <span className="font-mono">
+                              {cfg.enabled ? `${Number(cfg.apyPercent).toFixed(2)}%` : 'Off'}
+                            </span>
+                            {nextIso && (
+                              <span className="text-[9.5px] text-emerald-400/80 font-mono hidden xl:inline">
+                                {nextIso.slice(5)}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })()}
                     </td>
                     <td className="px-2 py-1.5">
                       <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto py-0.5">
@@ -911,18 +970,19 @@ export function AccountsPeoplePanel() {
           <table className="w-full min-w-[880px] text-left text-xs text-slate-300 border-separate border-spacing-0">
             <thead className="sticky top-0 z-30 bg-slate-900 text-slate-200 uppercase font-medium text-[9px] shadow-md">
               <tr>
-                <th className="sticky top-0 z-20 bg-slate-900 px-3 py-2 min-w-[200px] w-[24%] border-t-2 border-b-2 border-l-2 border-amber-400 rounded-l-lg">Member Name</th>
-                <th className="sticky top-0 z-20 bg-slate-900 px-3 py-2 min-w-[160px] w-[18%] border-t-2 border-b-2 border-amber-400">Pay Frequency</th>
-                <th className="sticky top-0 z-20 bg-slate-900 px-3 py-2 min-w-[120px] w-[15%] border-t-2 border-b-2 border-amber-400">Gross / Pay ($)</th>
-                <th className="sticky top-0 z-20 bg-slate-900 px-3 py-2 min-w-[120px] w-[15%] border-t-2 border-b-2 border-amber-400">Net / Pay ($)</th>
-                <th className="sticky top-0 z-20 bg-slate-900 px-3 py-2 min-w-[200px] w-[22%] border-t-2 border-b-2 border-amber-400">Account Goals / Allocations</th>
+                <th className="sticky top-0 z-20 bg-slate-900 px-3 py-2 min-w-[200px] w-[20%] border-t-2 border-b-2 border-l-2 border-amber-400 rounded-l-lg">Member Name</th>
+                <th className="sticky top-0 z-20 bg-slate-900 px-3 py-2 min-w-[160px] w-[16%] border-t-2 border-b-2 border-amber-400">Pay Frequency</th>
+                <th className="sticky top-0 z-20 bg-slate-900 px-3 py-2 min-w-[180px] w-[18%] border-t-2 border-b-2 border-amber-400">Schedule &amp; Next Date</th>
+                <th className="sticky top-0 z-20 bg-slate-900 px-3 py-2 min-w-[110px] w-[11%] border-t-2 border-b-2 border-amber-400">Gross / Pay ($)</th>
+                <th className="sticky top-0 z-20 bg-slate-900 px-3 py-2 min-w-[110px] w-[11%] border-t-2 border-b-2 border-amber-400">Net / Pay ($)</th>
+                <th className="sticky top-0 z-20 bg-slate-900 px-3 py-2 min-w-[180px] w-[18%] border-t-2 border-b-2 border-amber-400">Account Goals / Allocations</th>
                 <th className="sticky top-0 z-20 bg-slate-900 px-3 py-2 min-w-[50px] w-[6%] text-right border-t-2 border-b-2 border-r-2 border-amber-400 rounded-r-lg">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/80">
               {budget.people.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="p-4 text-center text-slate-500 italic text-xs">No earners found.</td>
+                  <td colSpan={7} className="p-4 text-center text-slate-500 italic text-xs">No earners found.</td>
                 </tr>
               ) : (
                 budget.people.map(person => {
@@ -952,6 +1012,40 @@ export function AccountsPeoplePanel() {
                           <option value="monthly">Monthly (12/yr)</option>
                           <option value="weekly">Weekly (52/yr)</option>
                         </select>
+                      </td>
+                      <td className="px-3 py-1.5">
+                        {(() => {
+                          const nextDates = getPersonNextOccurrences(person, new Date(), 1);
+                          const nextIso = nextDates[0] || null;
+                          return (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setScheduleEditingPerson(person);
+                                setScheduleDraft({
+                                  payFrequency: person.payFrequency || 'bi-weekly',
+                                  payDay1: person.payDay1 ?? 15,
+                                  payDay2: person.payDay2 ?? 'last',
+                                  anchorDate: person.anchorDate || person.payAnchorDate || '',
+                                  payWeekday: person.payWeekday ?? 5,
+                                  businessDayAdjustment: person.businessDayAdjustment || 'none',
+                                  postingOffsetBusinessDays: parseInt(person.postingOffsetBusinessDays, 10) || 0,
+                                  isActive: person.isActive !== false
+                                });
+                              }}
+                              className="w-full text-left px-2 py-1 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-800 hover:border-purple-600/60 transition-colors cursor-pointer"
+                              title={describeEarnerSchedule(person)}
+                            >
+                              <span className="flex items-center gap-1 text-[10.5px] text-purple-300 font-medium truncate">
+                                <Calendar className="w-3 h-3 shrink-0" />
+                                <span className="truncate">{nextIso ? `Next: ${nextIso}` : 'Configure'}</span>
+                              </span>
+                              <span className="block text-[9.5px] text-slate-500 truncate mt-0.5">
+                                {describeEarnerSchedule(person)}
+                              </span>
+                            </button>
+                          );
+                        })()}
                       </td>
                       <td className="px-3 py-1.5 font-mono">
                         <div className="flex items-center gap-1">
@@ -1271,6 +1365,429 @@ export function AccountsPeoplePanel() {
           );
         })()}
       </div>
+
+      {/* Earner Schedule Editor Modal */}
+      {scheduleEditingPerson && scheduleDraft && (() => {
+        const previewPerson = { ...scheduleEditingPerson, ...scheduleDraft };
+        const next6 = getPersonNextOccurrences(previewPerson, new Date(), 6);
+        const monthlyIncomePreview = scheduleDraft.payFrequency === 'semi-monthly'
+          ? round2((parseMoney(scheduleEditingPerson.netPerPay, 0)) * 2)
+          : scheduleDraft.payFrequency === 'bi-weekly'
+            ? round2((parseMoney(scheduleEditingPerson.netPerPay, 0) * 26) / 12)
+            : scheduleDraft.payFrequency === 'weekly'
+              ? round2((parseMoney(scheduleEditingPerson.netPerPay, 0) * 52) / 12)
+              : round2(parseMoney(scheduleEditingPerson.netPerPay, 0));
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 overflow-y-auto"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setScheduleEditingPerson(null);
+                setScheduleDraft(null);
+              }
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="earner-schedule-modal-title"
+              className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-lg shadow-2xl p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div>
+                  <h3 id="earner-schedule-modal-title" className="text-base font-bold text-slate-100 flex items-center gap-2">
+                    <Calendar className="w-4 h-4 text-purple-400" />
+                    <span>Schedule: {scheduleEditingPerson.name}</span>
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Configure nominal pay dates, bank holiday adjustment, and posting offset.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScheduleEditingPerson(null);
+                    setScheduleDraft(null);
+                  }}
+                  className="p-1.5 text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-lg cursor-pointer"
+                  aria-label="Close schedule editor"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">Frequency</label>
+                  <select
+                    value={scheduleDraft.payFrequency}
+                    onChange={e => setScheduleDraft({ ...scheduleDraft, payFrequency: e.target.value })}
+                    className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-purple-500"
+                  >
+                    <option value="weekly">Weekly</option>
+                    <option value="bi-weekly">Bi-Weekly</option>
+                    <option value="semi-monthly">Semi-Monthly</option>
+                    <option value="monthly">Monthly</option>
+                  </select>
+                </div>
+
+                <div className="flex items-end pb-1">
+                  <label className="inline-flex items-center gap-2 text-slate-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={scheduleDraft.isActive !== false}
+                      onChange={e => setScheduleDraft({ ...scheduleDraft, isActive: e.target.checked })}
+                      className="rounded bg-slate-950 border-slate-700 text-purple-500 focus:ring-0"
+                    />
+                    <span>Active schedule</span>
+                  </label>
+                </div>
+
+                {(scheduleDraft.payFrequency === 'bi-weekly' || scheduleDraft.payFrequency === 'weekly') && (
+                  <div className="col-span-2">
+                    <label className="block text-slate-300 font-medium mb-1">Anchor Date (known pay date)</label>
+                    <input
+                      type="date"
+                      value={scheduleDraft.anchorDate || ''}
+                      onChange={e => setScheduleDraft({ ...scheduleDraft, anchorDate: e.target.value })}
+                      className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 font-mono focus:outline-none focus:border-purple-500"
+                    />
+                  </div>
+                )}
+
+                {(scheduleDraft.payFrequency === 'semi-monthly' || scheduleDraft.payFrequency === 'monthly') && (
+                  <div>
+                    <label className="block text-slate-300 font-medium mb-1">Nominal Day 1</label>
+                    <input
+                      type="text"
+                      value={scheduleDraft.payDay1}
+                      onChange={e => setScheduleDraft({ ...scheduleDraft, payDay1: e.target.value })}
+                      placeholder="15 or last"
+                      className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 font-mono focus:outline-none focus:border-purple-500"
+                    />
+                  </div>
+                )}
+
+                {scheduleDraft.payFrequency === 'semi-monthly' && (
+                  <div>
+                    <label className="block text-slate-300 font-medium mb-1">Nominal Day 2</label>
+                    <input
+                      type="text"
+                      value={scheduleDraft.payDay2}
+                      onChange={e => setScheduleDraft({ ...scheduleDraft, payDay2: e.target.value })}
+                      placeholder="last"
+                      className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 font-mono focus:outline-none focus:border-purple-500"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">Business-Day Adjustment</label>
+                  <select
+                    value={scheduleDraft.businessDayAdjustment}
+                    onChange={e => setScheduleDraft({ ...scheduleDraft, businessDayAdjustment: e.target.value })}
+                    className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-purple-500"
+                  >
+                    <option value="none">None</option>
+                    <option value="prior">Prior Business Day</option>
+                    <option value="next">Next Business Day</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">Posting Offset (biz days)</label>
+                  <input
+                    type="number"
+                    min={-10}
+                    max={10}
+                    step={1}
+                    value={scheduleDraft.postingOffsetBusinessDays}
+                    onChange={e => setScheduleDraft({ ...scheduleDraft, postingOffsetBusinessDays: parseInt(e.target.value, 10) || 0 })}
+                    className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 font-mono focus:outline-none focus:border-purple-500"
+                  />
+                  <span className="text-[10px] text-slate-500 block mt-0.5">-1 = 1 business day prior</span>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2 text-xs">
+                <div className="flex items-center justify-between font-mono">
+                  <span className="text-slate-400 font-sans">Net / Pay: <strong className="text-emerald-400 font-mono">{fmtMoney(scheduleEditingPerson.netPerPay || 0)}</strong></span>
+                  <span className="text-slate-400 font-sans">Monthly Income: <strong className="text-emerald-400 font-mono">{fmtMoney(monthlyIncomePreview)}</strong></span>
+                </div>
+                <div className="pt-2 border-t border-slate-800/80">
+                  <span className="text-[10px] uppercase font-bold text-slate-400 block mb-1.5">Preview: Next 6 Occurrence Dates (US Federal Holidays)</span>
+                  {next6.length > 0 ? (
+                    <div className="flex flex-wrap gap-1.5">
+                      {next6.map(iso => (
+                        <span key={iso} className="px-2 py-0.5 rounded bg-purple-950/60 border border-purple-800/60 text-purple-200 font-mono text-[11px]">
+                          {iso}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="text-[11px] text-slate-500 italic">No future dates (schedule inactive).</span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setScheduleEditingPerson(null);
+                    setScheduleDraft(null);
+                  }}
+                  className="px-4 py-1.5 rounded-lg text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const p1 = String(scheduleDraft.payDay1).trim().toLowerCase() === 'last'
+                      ? 'last'
+                      : (parseInt(scheduleDraft.payDay1, 10) || 15);
+                    const p2 = String(scheduleDraft.payDay2).trim().toLowerCase() === 'last'
+                      ? 'last'
+                      : (parseInt(scheduleDraft.payDay2, 10) || 'last');
+                    updatePerson(scheduleEditingPerson.id, {
+                      payFrequency: scheduleDraft.payFrequency,
+                      payDay1: p1,
+                      payDay2: p2,
+                      anchorDate: scheduleDraft.anchorDate || '',
+                      payWeekday: scheduleDraft.payWeekday,
+                      businessDayAdjustment: scheduleDraft.businessDayAdjustment,
+                      postingOffsetBusinessDays: parseInt(scheduleDraft.postingOffsetBusinessDays, 10) || 0,
+                      payOffsetDays: 0,
+                      isActive: scheduleDraft.isActive !== false
+                    });
+                    setScheduleEditingPerson(null);
+                    setScheduleDraft(null);
+                  }}
+                  className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-purple-600 hover:bg-purple-500 text-white cursor-pointer"
+                >
+                  Save Schedule
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* Account Auto-Interest Settings Modal */}
+      {interestEditingAccount && interestDraft && (() => {
+        const todayIso = formatLocalIso(new Date());
+        const nextCreditIso = interestDraft.enabled ? getNextInterestCreditDate(interestDraft, todayIso) : null;
+        let previewEst = 0;
+        let previewPeriod = null;
+        if (nextCreditIso && interestDraft.enabled && Number(interestDraft.apyPercent) > 0) {
+          const y = parseInt(nextCreditIso.slice(0, 4), 10);
+          const m = parseInt(nextCreditIso.slice(5, 7), 10) - 1;
+          previewPeriod = getInterestAccrualPeriodForMonth(interestDraft, y, m);
+          const bal = calculateRunningBalanceAsOf({
+            targetAccountId: interestEditingAccount.id,
+            targetDate: nextCreditIso,
+            metadataState: {
+              ...budget,
+              accounts: (budget.accounts || []).map(a =>
+                a.id === interestEditingAccount.id
+                  ? { ...a, interestSettings: { ...DEFAULT_INTEREST_SETTINGS, enabled: false } }
+                  : a
+              )
+            },
+            dailyMatrix: getDailyMatrix ? getDailyMatrix() : {},
+            transactions: transactions || [],
+            lineItems: lineItems || [],
+            detailed: true,
+            todayStr: todayIso
+          });
+          previewEst = computeEstimatedInterest({
+            avgDailyBalance: bal?.totalEnd ?? 0,
+            apyPercent: Number(interestDraft.apyPercent) || 0,
+            accrualDays: previewPeriod.days,
+            roundingMode: interestDraft.roundingMode || 'half_up'
+          });
+        }
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 backdrop-blur-xs p-4 overflow-y-auto"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') {
+                setInterestEditingAccount(null);
+                setInterestDraft(null);
+              }
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="interest-settings-modal-title"
+              className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-lg shadow-2xl p-5 space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3">
+                <div>
+                  <h3 id="interest-settings-modal-title" className="text-base font-bold text-slate-100 flex items-center gap-2">
+                    <Percent className="w-4 h-4 text-emerald-400" />
+                    <span>Auto-Interest: {interestEditingAccount.name}</span>
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Projects estimated interest on Reg only. Past locked actuals are never overwritten.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInterestEditingAccount(null);
+                    setInterestDraft(null);
+                  }}
+                  className="p-1.5 text-slate-400 hover:text-slate-200 hover:bg-slate-800 rounded-lg cursor-pointer"
+                  aria-label="Close interest settings"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 text-xs">
+                <div className="col-span-2 flex items-center justify-between p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
+                  <label htmlFor="chk-interest-enabled" className="text-slate-200 font-medium cursor-pointer">
+                    Enable Automatic Interest Projection
+                  </label>
+                  <input
+                    id="chk-interest-enabled"
+                    type="checkbox"
+                    checked={Boolean(interestDraft.enabled)}
+                    onChange={e => setInterestDraft({ ...interestDraft, enabled: e.target.checked })}
+                    className="rounded bg-slate-900 border-slate-700 text-emerald-500 focus:ring-0 cursor-pointer"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">APY Percent (%)</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0"
+                    value={interestDraft.apyPercent}
+                    onChange={e => setInterestDraft({ ...interestDraft, apyPercent: parseFloat(e.target.value) || 0 })}
+                    className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-emerald-400 font-mono font-bold focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">Schedule Rule</label>
+                  <select
+                    value={interestDraft.scheduleType}
+                    onChange={e => setInterestDraft({
+                      ...interestDraft,
+                      scheduleType: e.target.value,
+                      nominalDay: e.target.value === 'last_business_day' ? 'last' : (interestDraft.nominalDay === 'last' ? 15 : interestDraft.nominalDay)
+                    })}
+                    className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="monthly_day">Monthly Nominal Day</option>
+                    <option value="last_business_day">Last Business Day of Month</option>
+                  </select>
+                </div>
+
+                {interestDraft.scheduleType === 'monthly_day' && (
+                  <div>
+                    <label className="block text-slate-300 font-medium mb-1">Nominal Day (1-31)</label>
+                    <input
+                      type="number"
+                      min="1"
+                      max="31"
+                      value={interestDraft.nominalDay === 'last' ? 15 : interestDraft.nominalDay}
+                      onChange={e => setInterestDraft({ ...interestDraft, nominalDay: Math.min(31, Math.max(1, parseInt(e.target.value, 10) || 15)) })}
+                      className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 font-mono focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">Business-Day Adjustment</label>
+                  <select
+                    value={interestDraft.businessDayAdjustment}
+                    onChange={e => setInterestDraft({ ...interestDraft, businessDayAdjustment: e.target.value })}
+                    className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-emerald-500"
+                  >
+                    <option value="prior">Prior Business Day</option>
+                    <option value="next">Next Business Day</option>
+                    <option value="none">None</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-slate-300 font-medium mb-1">Actual Match Window (days)</label>
+                  <input
+                    type="number"
+                    min="0"
+                    max="20"
+                    value={interestDraft.actualMatchWindowDays ?? 10}
+                    onChange={e => setInterestDraft({ ...interestDraft, actualMatchWindowDays: Math.min(20, Math.max(0, parseInt(e.target.value, 10) || 0)) })}
+                    className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 font-mono focus:outline-none focus:border-emerald-500"
+                  />
+                </div>
+
+                <div className="col-span-2 p-2.5 rounded-lg bg-slate-950/60 border border-slate-800 text-[10.5px] text-slate-400 space-y-1">
+                  <div><strong className="text-slate-300">Balance Basis:</strong> Ledger Total End (Reg + Extra, pre-interest on credit date)</div>
+                  <div><strong className="text-slate-300">Accrual Period:</strong> Day after prior scheduled credit date through current credit date (actual/365)</div>
+                  <div><strong className="text-slate-300">Rounding:</strong> Nearest cent, half up</div>
+                </div>
+              </div>
+
+              <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between text-xs font-mono">
+                <div>
+                  <span className="text-[10px] text-slate-400 font-sans uppercase block">Next Credit Date</span>
+                  <span className="text-slate-100 font-bold">{nextCreditIso || 'Disabled'}</span>
+                </div>
+                <div className="text-right">
+                  <span className="text-[10px] text-slate-400 font-sans uppercase block">Estimated Amount</span>
+                  <span className={interestDraft.enabled ? 'text-amber-300 font-bold' : 'text-slate-500'}>
+                    {interestDraft.enabled ? fmtSignedMoney(previewEst, { showPlus: true, zeroText: '$0.00' }) : '$0.00'}
+                  </span>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setInterestEditingAccount(null);
+                    setInterestDraft(null);
+                  }}
+                  className="px-4 py-1.5 rounded-lg text-xs text-slate-400 hover:text-slate-200 hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    updateAccount(interestEditingAccount.id, {
+                      interestSettings: {
+                        enabled: Boolean(interestDraft.enabled),
+                        apyPercent: Math.max(0, Number(interestDraft.apyPercent) || 0),
+                        scheduleType: interestDraft.scheduleType,
+                        nominalDay: interestDraft.scheduleType === 'last_business_day' ? 'last' : (parseInt(interestDraft.nominalDay, 10) || 15),
+                        businessDayAdjustment: interestDraft.businessDayAdjustment || 'prior',
+                        balanceBasis: 'ledger_total_end',
+                        roundingMode: 'half_up',
+                        actualMatchWindowDays: Math.min(20, Math.max(0, parseInt(interestDraft.actualMatchWindowDays, 10) || 10))
+                      }
+                    });
+                    setInterestEditingAccount(null);
+                    setInterestDraft(null);
+                  }}
+                  className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-500 text-white cursor-pointer"
+                >
+                  Save Interest Settings
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       <ConfirmDialog
         isOpen={Boolean(deleteConfirm)}

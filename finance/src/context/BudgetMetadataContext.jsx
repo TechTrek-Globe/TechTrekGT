@@ -464,7 +464,8 @@ export function BudgetMetadataProvider({ children }) {
       color: accountData.color || 'blue',
       notes: accountData.notes || '',
       ledgerMode: accountData.ledgerMode || (accountData.importedLedgerRows && Object.keys(accountData.importedLedgerRows).length > 0 ? 'import' : 'manual'),
-      importedLedgerRows: accountData.importedLedgerRows || {}
+      importedLedgerRows: accountData.importedLedgerRows || {},
+      ...(accountData.interestSettings ? { interestSettings: accountData.interestSettings } : {})
     };
     logLedger('ADD_ACCOUNT', `Added new account: "${newAcc.name}" (${newAcc.type})`, { account: newAcc });
     setMetadataState(prev => ({
@@ -517,6 +518,11 @@ export function BudgetMetadataProvider({ children }) {
       payDay1: personData.payDay1 || 15,
       payDay2: personData.payDay2 || 'last',
       payOffsetDays: personData.payOffsetDays ?? 0,
+      anchorDate: personData.anchorDate || '',
+      payWeekday: personData.payWeekday ?? 5,
+      businessDayAdjustment: personData.businessDayAdjustment || 'none',
+      postingOffsetBusinessDays: parseInt(personData.postingOffsetBusinessDays, 10) || 0,
+      isActive: personData.isActive !== false,
       accountAllocations: personData.accountAllocations || {},
       grossPerPay: parseMoney(personData.grossPerPay, 0),
       netPerPay: parseMoney(personData.netPerPay, 0),

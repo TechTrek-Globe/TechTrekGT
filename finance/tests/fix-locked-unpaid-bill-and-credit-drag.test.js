@@ -312,7 +312,10 @@ describe('Credit drag selection, clear safety, undo banner, and DOM count reduct
     assert.ok(ledgerSrc.includes("const unpaidPlannedTitle = 'Unpaid (Planned): awaiting actual payment. Drag to move or click to edit.';"));
     assert.ok(ledgerSrc.includes('aria-label={cellAriaLabel}'));
     assert.ok(ledgerSrc.includes("isUnpaidPlanned ? ', Unpaid (Planned)' : ''"));
-    assert.ok(ledgerSrc.includes('title={isUnpaidPlanned ? unpaidPlannedTitle : undefined}'));
+    assert.ok(
+      ledgerSrc.includes('title={isUnpaidPlanned ? unpaidPlannedTitle : undefined}') ||
+      ledgerSrc.includes('title={isUnpaidPlanned ? unpaidPlannedTitle : (isInterestEst ? interestEstTitle : undefined)}')
+    );
   });
 
   it('breaks down actual vs unpaid planned vs planned in Ledger Monthly Totals without changing net sum', () => {

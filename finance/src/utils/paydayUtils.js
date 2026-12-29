@@ -3,6 +3,13 @@
  * target paydays, early deposit offsets, and per-account allocations.
  */
 import { round2, parseMoney } from './formatters.js';
+import {
+  adjustToBusinessDay,
+  addBusinessDays,
+  formatLocalIso,
+  formatBusinessDayAdjustment,
+  normalizeBusinessDayAdjustment
+} from './businessDays.js';
 
 /**
  * Parses a payday string or number into a target day of month (1 to daysInMonth).
@@ -55,7 +62,7 @@ export function effectiveDueDay(bill, year, month) {
  * @returns {Date[]} Array of target payday Date objects
  */
 export function getPersonTargetPayDaysForMonth(person, year, month) {
-  if (!person) return [];
+  if (!person || person.isActive === false) return [];
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   const freq = (person.payFrequency || 'bi-weekly').toLowerCase();
   const payDays = [];
@@ -103,10 +110,32 @@ export function getPersonTargetPayDaysForMonth(person, year, month) {
       }
     }
   } else if (freq === 'weekly') {
-    for (let day = 1; day <= daysInMonth; day++) {
-      const d = new Date(year, month, day);
-      if (d.getDay() === 5) {
-        payDays.push(d);
+    const rawAnchor = person.anchorDate || person.payAnchorDate;
+    let handledByAnchor = false;
+    if (rawAnchor) {
+      const anchor = new Date(typeof rawAnchor === 'string' && rawAnchor.length === 10 ? `${rawAnchor}T00:00:00` : rawAnchor);
+      if (!isNaN(anchor.getTime())) {
+        const anchorMidnight = new Date(anchor.getFullYear(), anchor.getMonth(), anchor.getDate()).getTime();
+        const MS_IN_DAY = 86400000;
+        for (let day = 1; day <= daysInMonth; day++) {
+          const d = new Date(year, month, day);
+          const diffDays = Math.round((d.getTime() - anchorMidnight) / MS_IN_DAY);
+          if (diffDays % 7 === 0) {
+            payDays.push(d);
+          }
+        }
+        if (payDays.length > 0) handledByAnchor = true;
+      }
+    }
+    if (!handledByAnchor) {
+      const targetWeekday = Number.isInteger(Number(person.payWeekday)) && person.payWeekday !== '' && person.payWeekday !== null && person.payWeekday !== undefined
+        ? Math.min(6, Math.max(0, Number(person.payWeekday)))
+        : 5;
+      for (let day = 1; day <= daysInMonth; day++) {
+        const d = new Date(year, month, day);
+        if (d.getDay() === targetWeekday) {
+          payDays.push(d);
+        }
       }
     }
   } else {
@@ -118,15 +147,20 @@ export function getPersonTargetPayDaysForMonth(person, year, month) {
 }
 
 /**
- * Calculates actual deposit Date objects for a person taking into account early pay offset (payOffsetDays).
+ * Calculates actual deposit Date objects for a person taking into account:
+ *   1. businessDayAdjustment ('none' | 'prior' | 'next') against US Federal bank holidays
+ *   2. postingOffsetBusinessDays (e.g. -1 business day prior to adjusted nominal date)
+ *   3. legacy payOffsetDays (calendar days) when postingOffsetBusinessDays is 0/unset
  * @param {Object} person
  * @param {number} year - 4-digit year
  * @param {number} month - 0-indexed month
- * @returns {Date[]} Array of actual deposit Date objects
+ * @returns {Date[]} Array of actual deposit Date objects sorted ascending
  */
 export function getPersonDepositDatesForMonth(person, year, month) {
-  if (!person) return [];
-  const offset = parseInt(person.payOffsetDays, 10) || 0;
+  if (!person || person.isActive === false) return [];
+  const bizAdj = normalizeBusinessDayAdjustment(person.businessDayAdjustment || 'none');
+  const bizOffset = parseInt(person.postingOffsetBusinessDays, 10) || 0;
+  const calOffset = parseInt(person.payOffsetDays, 10) || 0;
 
   const targetDays = [
     ...getPersonTargetPayDaysForMonth(person, year, month - 1),
@@ -134,13 +168,121 @@ export function getPersonDepositDatesForMonth(person, year, month) {
     ...getPersonTargetPayDaysForMonth(person, year, month + 1)
   ];
 
-  const depositDates = targetDays.map(tDate => {
-    const depDate = new Date(tDate.getFullYear(), tDate.getMonth(), tDate.getDate());
-    depDate.setDate(depDate.getDate() + offset);
-    return depDate;
-  });
+  const seenDays = new Set();
+  const depositDates = [];
 
-  return depositDates.filter(d => d.getFullYear() === year && d.getMonth() === month);
+  for (const tDate of targetDays) {
+    let depDate = bizAdj !== 'none'
+      ? adjustToBusinessDay(tDate, bizAdj)
+      : new Date(tDate.getFullYear(), tDate.getMonth(), tDate.getDate());
+
+    if (bizOffset !== 0) {
+      depDate = addBusinessDays(depDate, bizOffset);
+    } else if (calOffset !== 0) {
+      depDate = new Date(depDate.getFullYear(), depDate.getMonth(), depDate.getDate() + calOffset);
+    }
+
+    if (depDate.getFullYear() === year && depDate.getMonth() === month) {
+      const dayNum = depDate.getDate();
+      if (!seenDays.has(dayNum)) {
+        seenDays.add(dayNum);
+        depositDates.push(depDate);
+      }
+    }
+  }
+
+  depositDates.sort((a, b) => a.getDate() - b.getDate());
+  return depositDates;
+}
+
+/**
+ * Returns the next `count` deposit occurrence ISO dates (YYYY-MM-DD) on or after `refDate`.
+ * @param {Object} person
+ * @param {string|Date} [refDate=new Date()]
+ * @param {number} [count=6]
+ * @returns {string[]}
+ */
+export function getPersonNextOccurrences(person, refDate = new Date(), count = 6) {
+  if (!person || person.isActive === false || count <= 0) return [];
+  const ref = (refDate instanceof Date)
+    ? new Date(refDate.getFullYear(), refDate.getMonth(), refDate.getDate())
+    : new Date(`${String(refDate).slice(0, 10)}T00:00:00`);
+  if (isNaN(ref.getTime())) return [];
+  const refIso = formatLocalIso(ref);
+
+  const out = [];
+  const seen = new Set();
+  for (let mOff = 0; mOff <= 18 && out.length < count; mOff++) {
+    const cursor = new Date(ref.getFullYear(), ref.getMonth() + mOff, 1);
+    const dates = getPersonDepositDatesForMonth(person, cursor.getFullYear(), cursor.getMonth());
+    for (const d of dates) {
+      const iso = formatLocalIso(d);
+      if (iso >= refIso && !seen.has(iso)) {
+        seen.add(iso);
+        out.push(iso);
+        if (out.length >= count) break;
+      }
+    }
+  }
+  return out;
+}
+
+function formatNominalDayLabel(val) {
+  if (val === undefined || val === null || val === '') return '15th';
+  const s = String(val).trim().toLowerCase();
+  if (s.includes('last') || s.includes('end')) return 'Month-End';
+  const n = parseInt(s, 10);
+  if (!Number.isFinite(n)) return String(val);
+  const mod100 = n % 100;
+  let suf = 'th';
+  if (mod100 < 11 || mod100 > 13) {
+    if (n % 10 === 1) suf = 'st';
+    else if (n % 10 === 2) suf = 'nd';
+    else if (n % 10 === 3) suf = 'rd';
+  }
+  return `${n}${suf}`;
+}
+
+/**
+ * Formats an earner's deposit schedule into concise plain English.
+ * @param {Object} person
+ * @returns {string}
+ */
+export function describeEarnerSchedule(person) {
+  if (!person) return 'Unscheduled';
+  if (person.isActive === false) return 'Inactive';
+  const freq = String(person.payFrequency || 'bi-weekly').toLowerCase();
+  const parts = [];
+
+  if (freq === 'semi-monthly') {
+    parts.push(`Semi-Monthly (${formatNominalDayLabel(person.payDay1 || 15)} & ${formatNominalDayLabel(person.payDay2 || 'last')})`);
+  } else if (freq === 'bi-weekly') {
+    const anchor = person.anchorDate || person.payAnchorDate;
+    parts.push(anchor ? `Bi-Weekly (anchor ${anchor})` : 'Bi-Weekly');
+  } else if (freq === 'weekly') {
+    const anchor = person.anchorDate || person.payAnchorDate;
+    parts.push(anchor ? `Weekly (anchor ${anchor})` : 'Weekly');
+  } else if (freq === 'monthly') {
+    parts.push(`Monthly (${formatNominalDayLabel(person.payDay1 || 1)})`);
+  } else {
+    parts.push(person.payFrequency || 'Scheduled');
+  }
+
+  const adj = normalizeBusinessDayAdjustment(person.businessDayAdjustment || 'none');
+  if (adj !== 'none') {
+    parts.push(formatBusinessDayAdjustment(adj));
+  }
+  const bizOffset = parseInt(person.postingOffsetBusinessDays, 10) || 0;
+  if (bizOffset !== 0) {
+    parts.push(`${bizOffset > 0 ? '+' : ''}${bizOffset} biz day${Math.abs(bizOffset) === 1 ? '' : 's'}`);
+  } else {
+    const calOffset = parseInt(person.payOffsetDays, 10) || 0;
+    if (calOffset !== 0) {
+      parts.push(`${calOffset > 0 ? '+' : ''}${calOffset} day${Math.abs(calOffset) === 1 ? '' : 's'}`);
+    }
+  }
+
+  return parts.join(', ');
 }
 
 /**

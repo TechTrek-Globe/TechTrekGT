@@ -31,6 +31,15 @@ import { ColumnHeaderHoverTooltip } from './ColumnHeaderHoverTooltip';
 import { fmtMoney, fmtNum, fmtGrid, fmtDebit, fmtSignedMoney, round2, parseMoney, formatSafeLabel } from '../utils/formatters';
 import { isBillDueInMonth, isPersonDepositDay, effectiveDueDay, getPersonDepositAmountForAccount, getPersonExtraSavingsDepositAmountForAccount } from '../utils/paydayUtils';
 import { allocateEarnerCredit, computeEffectiveLockBoundary, applyBucketRoutingAndSpillover, buildAccountStartingBalancePatch, resolveBillMonthState, resolveBillDayValue } from '../utils/ledgerEngine';
+import {
+  resolveAccountInterestConfig,
+  resolveAccountInterestForDate,
+  getNextInterestCreditDate,
+  getAccountInterestYtd,
+  describeInterestSchedule,
+  DEFAULT_INTEREST_ALIASES
+} from '../utils/interestEngine';
+import { formatLocalIso } from '../utils/businessDays';
 import { logTransaction, logMatrix, logLedger } from '../utils/logger';
 
 import {
@@ -151,6 +160,7 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
   isTotal = false,
   isNegative = false,
   billStatus = null,
+  interestStatus = null,
   dragLabel = '',
   selectedAccountId
 }) {
@@ -180,18 +190,26 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
   }
 
   const isUnpaidPlanned = isBill && billStatus === 'unpaid_planned';
+  const isInterestEst = isInterest && (interestStatus === 'estimated' || interestStatus === 'unpaid_planned');
   const cellTitle = isUnpaidPlanned
     ? 'Unpaid (Planned): awaiting actual payment'
-    : undefined;
+    : isInterestEst
+      ? (interestStatus === 'unpaid_planned'
+          ? 'Estimated interest (unpaid/awaiting actual). Click to enter actual.'
+          : 'Estimated interest (projected). Replaced automatically by actual.')
+      : undefined;
   const cellAriaLabel = isUnpaidPlanned
     ? `${dragLabel || field}, ${fmtGrid(value, { isDebit: true })}, Unpaid (Planned)`
-    : undefined;
+    : isInterestEst
+      ? `Interest, ${fmtGrid(value)}, ${interestStatus === 'unpaid_planned' ? 'Estimated (awaiting actual)' : 'Estimated (projected)'}`
+      : undefined;
 
   return (
     <div
       data-matrix-cell="true"
       data-matrix-field={field}
       data-bill-status={isBill && billStatus ? billStatus : undefined}
+      data-interest-status={isInterest && interestStatus ? interestStatus : undefined}
       title={cellTitle}
       aria-label={cellAriaLabel}
       className="group/matrix relative flex items-center justify-end w-full"
@@ -206,7 +224,7 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
           <span
             title={cellTitle}
             className={`font-mono tabular-nums text-[10px] ${
-              isUnpaidPlanned
+              isUnpaidPlanned || isInterestEst
                 ? 'text-amber-300 italic underline decoration-dashed underline-offset-2'
                 : isTotal
                   ? isNegative ? 'text-rose-400 font-bold' : 'text-slate-100 font-bold'
@@ -246,6 +264,7 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
   isTotal = false,
   isNegative = false,
   billStatus = null,
+  interestStatus = null,
   draggable = false,
   dragLabel = '',
   otherDesc = '',
@@ -294,10 +313,16 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
   }, [isDragging]);
 
   const isUnpaidPlanned = isBill && billStatus === 'unpaid_planned';
+  const isInterestEst = isInterest && (interestStatus === 'estimated' || interestStatus === 'unpaid_planned');
   const unpaidPlannedTitle = 'Unpaid (Planned): awaiting actual payment. Drag to move or click to edit.';
+  const interestEstTitle = interestStatus === 'unpaid_planned'
+    ? 'Estimated interest (unpaid/awaiting actual). Click to enter actual.'
+    : 'Estimated interest (projected). Replaced automatically by actual.';
   const cellAriaLabel = isUnpaidPlanned
     ? `${dragLabel || field}, ${fmtGrid(value, { isDebit: true })}, Unpaid (Planned)`
-    : undefined;
+    : isInterestEst
+      ? `Interest, ${fmtGrid(value)}, ${interestStatus === 'unpaid_planned' ? 'Estimated (awaiting actual)' : 'Estimated (projected)'}`
+      : undefined;
 
   return (
     <div
@@ -305,6 +330,7 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
       data-matrix-cell="true"
       data-matrix-field={field}
       data-bill-status={isBill && billStatus ? billStatus : undefined}
+      data-interest-status={isInterest && interestStatus ? interestStatus : undefined}
       {...(draggable ? attributes : {})}
       {...(draggable ? listeners : {})}
       aria-label={cellAriaLabel}
@@ -320,9 +346,11 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
       title={
         isUnpaidPlanned
           ? unpaidPlannedTitle
-          : draggable
-            ? 'Drag to move to a different date line, or click to edit'
-            : undefined
+          : isInterestEst
+            ? interestEstTitle
+            : draggable
+              ? 'Drag to move to a different date line, or click to edit'
+              : undefined
       }
     >
       {draggable && (
@@ -343,9 +371,9 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
         onCommit={commitHandler}
         displayFn={() => (
           <span
-            title={isUnpaidPlanned ? unpaidPlannedTitle : undefined}
+            title={isUnpaidPlanned ? unpaidPlannedTitle : (isInterestEst ? interestEstTitle : undefined)}
             className={`font-mono tabular-nums text-[10px] ${
-              isUnpaidPlanned
+              isUnpaidPlanned || isInterestEst
                 ? 'text-amber-300 italic underline decoration-dashed underline-offset-2'
                 : isTotal
                   ? isNegative ? 'text-rose-400 font-bold' : 'text-slate-100 font-bold'
@@ -390,6 +418,7 @@ const MatrixCell = React.memo(function MatrixCell(props) {
     prevProps.isTotal === nextProps.isTotal &&
     prevProps.isNegative === nextProps.isNegative &&
     prevProps.billStatus === nextProps.billStatus &&
+    prevProps.interestStatus === nextProps.interestStatus &&
     prevProps.draggable === nextProps.draggable &&
     prevProps.dragLabel === nextProps.dragLabel &&
     prevProps.otherDesc === nextProps.otherDesc &&
@@ -691,6 +720,9 @@ function DailySpreadsheetMatrix() {
   // Keep hoveredHeader column reference current with latest state from budget
   const activeHoveredColumn = useMemo(() => {
     if (!hoveredHeader || !hoveredHeader.column) return null;
+    if (hoveredHeader.type === 'interest') {
+      return hoveredHeader.column;
+    }
     const colId = hoveredHeader.column.id;
     if (hoveredHeader.type === 'bill') {
       return budget.bills.find(b => b.id === colId) || hoveredHeader.column;
@@ -1102,6 +1134,23 @@ function DailySpreadsheetMatrix() {
 
     let runningRegBeg = initialRegBeg;
     let runningExtraBeg = initialExtraBeg;
+    const singleAccBalanceHistory = new Map();
+    const singleAccFallbackStart = selectedAccount
+      ? round2(parseMoney(selectedAccount.startingBalance, 0) + (showExtraColumns ? parseMoney(selectedAccount.extraStartingBalance, 0) : 0))
+      : 0;
+    const perAccBalanceHistory = new Map();
+    const perAccLockBoundaries = new Map();
+    if (selectedAccountId === 'all') {
+      (budget.accounts || []).forEach(a => {
+        perAccBalanceHistory.set(a.id, new Map());
+        perAccLockBoundaries.set(a.id, computeEffectiveLockBoundary({
+          account: a,
+          transactions,
+          dailyMatrix: matrixObj,
+          todayStr
+        }));
+      });
+    }
 
     const earnerPlanCache = new Map();
     accountPeople.forEach(p => {
@@ -1186,20 +1235,72 @@ function DailySpreadsheetMatrix() {
           totalDayBills = round2(totalDayBills + resolved.amount);
         });
 
-        // 3. Interest (routes to Reg; signed by entry type)
+        // 3. Interest (routes to Reg; signed by entry type; auto-estimated when enabled and no actual in window)
         let interestAmt = 0;
+        let interestStatus = 'none';
+        let interestIsEstimated = false;
         if (selectedAccountId === 'all') {
+          let anyEst = false;
+          let anyUnpaid = false;
+          let anyActual = false;
           budget.accounts.forEach(a => {
-            const customInterest = getDailyMatrixCell(a.id, monthKey, day, 'interest_amount');
-            if (customInterest !== undefined && customInterest !== null && customInterest !== '') {
-              interestAmt += parseMoney(customInterest, 0);
-            }
+            const accLock = perAccLockBoundaries.get(a.id);
+            const isAccLocked = Boolean(accLock?.isImportMode && accLock?.effectiveLockEnd && isoDate <= accLock.effectiveLockEnd);
+            const accFallback = round2(parseMoney(a.startingBalance, 0) + (a.enableExtraSavings !== false ? parseMoney(a.extraStartingBalance, 0) : 0));
+            const accHist = perAccBalanceHistory.get(a.id);
+            const res = resolveAccountInterestForDate({
+              account: a,
+              year,
+              month,
+              day,
+              dailyMatrix: matrixObj,
+              transactions,
+              isLockedDay: isAccLocked,
+              todayStr,
+              balanceHistory: accHist,
+              currentDayPreInterestBalance: round2(runningRegBeg + (showExtraColumns ? runningExtraBeg : 0) + totalRegCredits + dayExtraAdd - totalDayBills),
+              fallbackBalance: accFallback
+            });
+            interestAmt = round2(interestAmt + res.amount);
+            if (res.status === 'actual' && res.amount !== 0) anyActual = true;
+            if (res.status === 'unpaid_planned' && res.amount !== 0) anyUnpaid = true;
+            if (res.status === 'estimated' && res.amount !== 0) anyEst = true;
           });
-        } else {
-          const customInterest = getDailyMatrixCell(selectedAccountId, monthKey, day, 'interest_amount');
-          if (customInterest !== undefined && customInterest !== null && customInterest !== '') {
-            interestAmt += parseMoney(customInterest, 0);
-          }
+          if (anyActual) interestStatus = 'actual';
+          else if (anyUnpaid) { interestStatus = 'unpaid_planned'; interestIsEstimated = true; }
+          else if (anyEst) { interestStatus = 'estimated'; interestIsEstimated = true; }
+        } else if (selectedAccount) {
+          // Pre-interest ending total balance avoids circularity
+          const preOther = round2(
+            parseMoney(getDailyMatrixCell(selectedAccountId, monthKey, day, 'other_amount'), 0) +
+            parseMoney(getDailyMatrixCell(selectedAccountId, monthKey, day, 'other_credit_amount'), 0)
+          );
+          const preInt = applyBucketRoutingAndSpillover({
+            runningReg: runningRegBeg,
+            runningExtra: runningExtraBeg,
+            regCredits: totalRegCredits,
+            dayBills: totalDayBills,
+            interestAmt: 0,
+            extraAdd: dayExtraAdd,
+            otherAmt: preOther,
+            showExtra: showExtraColumns
+          });
+          const res = resolveAccountInterestForDate({
+            account: selectedAccount,
+            year,
+            month,
+            day,
+            dailyMatrix: matrixObj,
+            transactions,
+            isLockedDay,
+            todayStr,
+            balanceHistory: singleAccBalanceHistory,
+            currentDayPreInterestBalance: preInt.totalEnd,
+            fallbackBalance: singleAccFallbackStart
+          });
+          interestAmt = res.amount;
+          interestStatus = res.status;
+          interestIsEstimated = res.isEstimated;
         }
         interestAmt = round2(interestAmt);
 
@@ -1283,6 +1384,8 @@ function DailySpreadsheetMatrix() {
           personCredits,
           totalRegCredits,
           interestAmt: round2(interestAmt),
+          interestStatus,
+          interestIsEstimated,
           billValues,
           billStatuses,
           otherAmt: round2(otherAmt),
@@ -1300,6 +1403,7 @@ function DailySpreadsheetMatrix() {
         });
 
         // Carry ending balances forward as the next day's opening
+        singleAccBalanceHistory.set(isoDate, totalEnd);
         runningRegBeg = regEnding;
         runningExtraBeg = extraEnding;
       }
@@ -1809,6 +1913,8 @@ function DailySpreadsheetMatrix() {
       billsUnpaidPlanned: {},
       billsPlanned: {},
       interest: 0,
+      interestActual: 0,
+      interestEstimated: 0,
       interestInflows: 0,
       interestOutflows: 0,
       other: 0,
@@ -1854,6 +1960,11 @@ function DailySpreadsheetMatrix() {
 
       const rowInt = round2(r.interestAmt || 0);
       totals.interest += rowInt;
+      if (r.interestIsEstimated) {
+        totals.interestEstimated = round2(totals.interestEstimated + rowInt);
+      } else if (rowInt !== 0) {
+        totals.interestActual = round2(totals.interestActual + rowInt);
+      }
       if (rowInt > 0) totals.interestInflows = round2(totals.interestInflows + rowInt);
       if (rowInt < 0) totals.interestOutflows = round2(totals.interestOutflows + Math.abs(rowInt));
 
@@ -1881,6 +1992,73 @@ function DailySpreadsheetMatrix() {
     }
     return matrixData[matrixData.length - 1]?.totalEnd || 0;
   }, [matrixData, selectedMonth, selectedYear]);
+
+  // Interest header tooltip metadata for selected account (or combined summary)
+  const interestHeaderMeta = useMemo(() => {
+    const matrixObj = getDailyMatrix ? getDailyMatrix() : {};
+    const todayIso = formatLocalIso(todayObj);
+    const cutoffIso = formatLocalIso(tooltipCutoffDate);
+    const ytdYear = tooltipCutoffDate.getFullYear();
+    const ytdTotal = getAccountInterestYtd({
+      accountId: selectedAccountId,
+      year: ytdYear,
+      dailyMatrix: matrixObj,
+      transactions: transactions || budget.transactions || [],
+      asOfIso: cutoffIso
+    });
+
+    if (selectedAccountId === 'all' || !selectedAccount) {
+      const enabledCount = (budget.accounts || []).filter(a => resolveAccountInterestConfig(a).enabled).length;
+      return {
+        enabled: enabledCount > 0,
+        apyPercent: 0,
+        scheduleLabel: enabledCount > 0 ? `${enabledCount} account(s) auto-interest` : 'Auto-interest disabled',
+        nextCreditDate: null,
+        nextEstimatedAmount: 0,
+        ytdTotal,
+        ytdYear,
+        aliases: DEFAULT_INTEREST_ALIASES
+      };
+    }
+
+    const cfg = resolveAccountInterestConfig(selectedAccount);
+    const nextCreditDate = cfg.enabled ? getNextInterestCreditDate(cfg, todayIso) : null;
+    let nextEstimatedAmount = 0;
+    if (nextCreditDate) {
+      const nextRow = matrixData.find(r => `${r.monthKey}-${String(r.day).padStart(2, '0')}` === nextCreditDate);
+      if (nextRow) {
+        nextEstimatedAmount = round2(nextRow.interestAmt || 0);
+      } else {
+        const bal = getCalculatedBalanceAsOf(selectedAccountId, nextCreditDate);
+        const estRes = resolveAccountInterestForDate({
+          account: selectedAccount,
+          year: parseInt(nextCreditDate.slice(0, 4), 10),
+          month: parseInt(nextCreditDate.slice(5, 7), 10) - 1,
+          day: parseInt(nextCreditDate.slice(8, 10), 10),
+          dailyMatrix: matrixObj,
+          transactions: transactions || budget.transactions || [],
+          isLockedDay: false,
+          todayStr: todayIso,
+          currentDayPreInterestBalance: bal?.totalEnd ?? 0,
+          fallbackBalance: bal?.totalEnd ?? 0
+        });
+        nextEstimatedAmount = round2(estRes.amount || 0);
+      }
+    }
+
+    return {
+      enabled: cfg.enabled,
+      apyPercent: cfg.apyPercent,
+      scheduleLabel: describeInterestSchedule(cfg),
+      nextCreditDate,
+      nextEstimatedAmount,
+      ytdTotal,
+      ytdYear,
+      aliases: Array.isArray(selectedAccount.interestAliases) && selectedAccount.interestAliases.length > 0
+        ? selectedAccount.interestAliases
+        : DEFAULT_INTEREST_ALIASES
+    };
+  }, [selectedAccountId, selectedAccount, budget.accounts, budget.transactions, transactions, getDailyMatrix, tooltipCutoffDate, todayObj, matrixData, matrixVersion, getCalculatedBalanceAsOf]);
 
   return (
     <DndContext
@@ -2270,10 +2448,54 @@ function DailySpreadsheetMatrix() {
 
               {/* Interest Column (Fixed to Reg) */}
               <th
-                className="px-1.5 h-10 text-right min-w-[68px] text-emerald-300 bg-slate-900 border-r border-slate-800 align-middle sticky top-[24px] z-20 border-b border-slate-700 font-bold"
-                title="Interest (routes to Reg). Positive = credit, negative = charge."
+                className="px-1.5 h-10 text-right min-w-[68px] text-emerald-300 bg-slate-900 border-r border-slate-800 align-middle sticky top-[24px] z-20 border-b border-slate-700 font-bold cursor-help"
+                onMouseEnter={(e) => {
+                  if (hoverTimeoutRef.current) {
+                    clearTimeout(hoverTimeoutRef.current);
+                    hoverTimeoutRef.current = null;
+                  }
+                  const rect = e.currentTarget.getBoundingClientRect();
+                  setHoveredHeader({
+                    column: { id: 'interest', name: 'Interest' },
+                    type: 'interest',
+                    rect
+                  });
+                }}
+                onMouseLeave={() => {
+                  hoverTimeoutRef.current = setTimeout(() => {
+                    setHoveredHeader(null);
+                  }, 120);
+                }}
               >
-                <span className="block text-[11px] leading-tight">Interest</span>
+                <button
+                  type="button"
+                  aria-label={`Interest history, ${interestHeaderMeta.enabled ? `${Number(interestHeaderMeta.apyPercent || 0).toFixed(2)}% APY, ${interestHeaderMeta.scheduleLabel}` : 'auto-interest disabled'}, routes to Reg`}
+                  aria-describedby={hoveredHeader?.type === 'interest' ? 'interest-header-tooltip' : undefined}
+                  aria-expanded={hoveredHeader?.type === 'interest'}
+                  onFocus={(e) => {
+                    if (hoverTimeoutRef.current) {
+                      clearTimeout(hoverTimeoutRef.current);
+                      hoverTimeoutRef.current = null;
+                    }
+                    const th = e.currentTarget.closest('th') || e.currentTarget;
+                    setHoveredHeader({
+                      column: { id: 'interest', name: 'Interest' },
+                      type: 'interest',
+                      rect: th.getBoundingClientRect()
+                    });
+                  }}
+                  onBlur={() => {
+                    setHoveredHeader(prev => (prev?.type === 'interest' ? null : prev));
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Escape') {
+                      setHoveredHeader(null);
+                    }
+                  }}
+                  className="w-full text-right text-[11px] leading-tight font-bold text-emerald-300 focus:outline-none focus:underline decoration-emerald-400 cursor-help"
+                >
+                  Interest
+                </button>
               </th>
 
               {/* Bill Columns with Direct Inline Editing and 2nd Confirmation Archive */}
@@ -2632,11 +2854,12 @@ function DailySpreadsheetMatrix() {
                         <MatrixCell
                           value={row.interestAmt}
                           isInterest
+                          interestStatus={row.interestStatus || null}
                           monthKey={row.monthKey}
                           day={row.day}
                           field="interest_amount"
                           onCommit={handleCellCommit}
-                          draggable={Boolean(row.interestAmt && row.interestAmt !== 0)}
+                          draggable={Boolean(row.interestAmt && row.interestAmt !== 0 && !row.interestIsEstimated)}
                           dragLabel="Interest"
                           selectedAccountId={selectedAccountId}
                         />
@@ -2808,10 +3031,28 @@ function DailySpreadsheetMatrix() {
               })}
 
               {/* Interest Subtotal */}
-              <td className={`p-1 text-right font-mono tabular-nums bg-slate-900 min-w-[68px] border-r border-slate-800 ${
-                columnTotals.interest > 0 ? 'text-emerald-400' : columnTotals.interest < 0 ? 'text-rose-400 font-bold' : 'text-slate-400'
-              }`}>
-                {fmtSignedMoney(columnTotals.interest, { showPlus: true, zeroText: '$0.00' })}
+              <td
+                className={`p-1 text-right font-mono tabular-nums bg-slate-900 min-w-[68px] border-r border-slate-800 ${
+                  columnTotals.interest > 0
+                    ? (columnTotals.interestEstimated !== 0 && columnTotals.interestActual === 0 ? 'text-amber-300 italic' : 'text-emerald-400')
+                    : columnTotals.interest < 0
+                      ? 'text-rose-400 font-bold'
+                      : 'text-slate-400'
+                }`}
+                title={
+                  columnTotals.interestEstimated !== 0
+                    ? `Interest total ${fmtSignedMoney(columnTotals.interest, { showPlus: true, zeroText: '$0.00' })} (Actual: ${fmtSignedMoney(columnTotals.interestActual, { showPlus: true, zeroText: '$0.00' })} | Est: ${fmtSignedMoney(columnTotals.interestEstimated, { showPlus: true, zeroText: '$0.00' })})`
+                    : `Interest total ${fmtSignedMoney(columnTotals.interest, { showPlus: true, zeroText: '$0.00' })} (routes to Reg)`
+                }
+                data-interest-total-actual={columnTotals.interestActual}
+                data-interest-total-estimated={columnTotals.interestEstimated}
+              >
+                <div>{fmtSignedMoney(columnTotals.interest, { showPlus: true, zeroText: '$0.00' })}</div>
+                {columnTotals.interestEstimated !== 0 && (
+                  <div className="text-[9px] font-normal leading-tight text-amber-300/90 whitespace-nowrap">
+                    Est {fmtSignedMoney(columnTotals.interestEstimated, { showPlus: true, zeroText: '$0.00' })}
+                  </div>
+                )}
               </td>
 
               {/* Bill Subtotals */}
@@ -2936,6 +3177,7 @@ function DailySpreadsheetMatrix() {
       {/* Interactive Column Header Hover Tooltip (Portal) */}
       {hoveredHeader && activeHoveredColumn && (
         <ColumnHeaderHoverTooltip
+          id={hoveredHeader.type === 'interest' ? 'interest-header-tooltip' : undefined}
           column={activeHoveredColumn}
           type={hoveredHeader.type}
           rect={hoveredHeader.rect}
@@ -2945,8 +3187,10 @@ function DailySpreadsheetMatrix() {
           asOfDate={tooltipCutoffDate}
           people={budget.people || []}
           accounts={budget.accounts || []}
+          interestMeta={hoveredHeader.type === 'interest' ? interestHeaderMeta : null}
           onUpdateAliases={handleUpdateAliases}
           onUpdateName={handleUpdateColumnName}
+          onClose={() => setHoveredHeader(null)}
           onMouseEnter={() => {
             if (hoverTimeoutRef.current) {
               clearTimeout(hoverTimeoutRef.current);

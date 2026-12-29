@@ -1,17 +1,30 @@
 import React, { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
-import { ReceiptText, Users, Tag, History, Calendar, Pencil, Plus, X } from 'lucide-react';
-import { fmtMoney } from '../utils/formatters';
-import { matchCreditToEarner } from '../utils/importerHelpers';
-export { formatTxnDate, getColumnAliases, toYmd, getColumnRecentTransactions } from '../utils/columnTooltipUtils';
-import { formatTxnDate, getColumnAliases, toYmd, getColumnRecentTransactions } from '../utils/columnTooltipUtils';
+import { ReceiptText, Users, Tag, History, Calendar, Pencil, Plus, X, Percent } from 'lucide-react';
+import { fmtMoney, fmtSignedMoney } from '../utils/formatters';
+export {
+  formatTxnDate,
+  getColumnAliases,
+  toYmd,
+  getColumnRecentTransactions,
+  getInterestRecentTransactions
+} from '../utils/columnTooltipUtils';
+import {
+  formatTxnDate,
+  getColumnAliases,
+  getColumnRecentTransactions,
+  getInterestRecentTransactions
+} from '../utils/columnTooltipUtils';
 
+const DEFAULT_INTEREST_HEADER_ALIASES = ['Interest Paid', 'Interest Earned', 'Interest Credit'];
 
 /**
  * Floating dark-mode tooltip rendered via React Portal directly into document.body.
- * Provides interactive inline editing for statement aliases and column names.
+ * Provides interactive inline editing for statement aliases and column names on
+ * bill/earner headers, plus full read-only history and schedule parity for Interest.
  */
 export function ColumnHeaderHoverTooltip({
+  id,
   column,
   type = 'bill',
   rect,
@@ -21,8 +34,10 @@ export function ColumnHeaderHoverTooltip({
   asOfDate = null,
   people = [],
   accounts = [],
+  interestMeta = null,
   onUpdateAliases,
   onUpdateName,
+  onClose,
   onMouseEnter,
   onMouseLeave
 }) {
@@ -36,31 +51,55 @@ export function ColumnHeaderHoverTooltip({
   const [isEditingName, setIsEditingName] = useState(false);
   const [draftNameValue, setDraftNameValue] = useState('');
 
+  const isInterest = type === 'interest';
+
+  useEffect(() => {
+    if (!onClose) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
   if (!column || !rect) return null;
 
-  const aliases = getColumnAliases(column, type);
-  const recentTxns = getColumnRecentTransactions({
-    column,
-    type,
-    transactions,
-    dailyMatrix,
-    selectedAccountId,
-    asOfDate,
-    people,
-    accounts
-  });
+  const aliases = isInterest
+    ? (Array.isArray(interestMeta?.aliases) && interestMeta.aliases.length > 0
+        ? interestMeta.aliases
+        : DEFAULT_INTEREST_HEADER_ALIASES)
+    : getColumnAliases(column, type);
 
-  const isAnyInputActive = editingAliasIdx !== null || isAddingAlias || isEditingName;
+  const recentTxns = isInterest
+    ? getInterestRecentTransactions({
+        transactions,
+        dailyMatrix,
+        selectedAccountId,
+        asOfDate,
+        limit: 10
+      })
+    : getColumnRecentTransactions({
+        column,
+        type,
+        transactions,
+        dailyMatrix,
+        selectedAccountId,
+        asOfDate,
+        people,
+        accounts
+      });
+
+  const isAnyInputActive = !isInterest && (editingAliasIdx !== null || isAddingAlias || isEditingName);
 
   // Handle saving an existing alias edit
   const handleCommitAlias = (idx) => {
     const trimmed = draftAliasValue.trim();
     const updated = [...aliases];
     if (!trimmed) {
-      // If user cleared the alias, remove it
       updated.splice(idx, 1);
     } else if (trimmed.includes(',')) {
-      // Split multiple comma-separated values if pasted
       const parts = trimmed.split(',').map(s => s.trim()).filter(Boolean);
       updated.splice(idx, 1, ...parts);
     } else {
@@ -110,8 +149,8 @@ export function ColumnHeaderHoverTooltip({
   };
 
   // Tooltip geometry calculations
-  const tooltipWidth = 316;
-  const estimatedHeight = 310;
+  const tooltipWidth = 324;
+  const estimatedHeight = isInterest ? 380 : 310;
 
   // Horizontal centering with screen edge clamping
   let left = rect.left + (rect.width / 2) - (tooltipWidth / 2);
@@ -139,12 +178,24 @@ export function ColumnHeaderHoverTooltip({
     transform = 'translateY(-100%)';
   }
 
+  const isInterestEnabled = Boolean(interestMeta?.enabled);
+  const apyLabel = isInterestEnabled
+    ? `${Number(interestMeta?.apyPercent || 0).toFixed(2)}%`
+    : '0.00% (Off)';
+
   return createPortal(
     <div
+      id={id}
+      role="tooltip"
+      aria-label={
+        isInterest
+          ? `Interest history: ${interestMeta?.scheduleLabel || 'Auto-interest disabled'}, routes to Reg`
+          : `${column.name} history`
+      }
       onMouseEnter={onMouseEnter}
       onMouseLeave={handleWrapperMouseLeave}
       style={{ top, left, transform }}
-      className="fixed z-50 w-[316px] p-3.5 rounded-2xl bg-slate-950/95 border border-slate-700/80 shadow-[0_20px_45px_rgba(0,0,0,0.85)] backdrop-blur-md text-slate-200 pointer-events-auto animate-in fade-in zoom-in-95 duration-100 font-sans"
+      className="fixed z-50 w-[324px] p-3.5 rounded-2xl bg-slate-950/95 border border-slate-700/80 shadow-[0_20px_45px_rgba(0,0,0,0.85)] backdrop-blur-md text-slate-200 pointer-events-auto animate-in fade-in zoom-in-95 duration-100 font-sans"
     >
       {/* Popover Header: Column Title & Category Badge */}
       <div className="flex items-start justify-between gap-2 mb-3 pb-2 border-b border-slate-800/80">
@@ -156,13 +207,15 @@ export function ColumnHeaderHoverTooltip({
           }`}>
             {type === 'bill' ? (
               <ReceiptText className="w-4 h-4" />
+            ) : isInterest ? (
+              <Percent className="w-4 h-4" />
             ) : (
               <Users className="w-4 h-4" />
             )}
           </div>
 
           <div className="min-w-0 flex-1">
-            {isEditingName ? (
+            {!isInterest && isEditingName ? (
               <input
                 type="text"
                 autoFocus
@@ -175,7 +228,7 @@ export function ColumnHeaderHoverTooltip({
                 }}
                 className="bg-slate-900 text-slate-100 border border-blue-400 rounded px-1.5 py-0.5 text-xs font-bold outline-none w-full shadow-inner"
               />
-            ) : (
+            ) : !isInterest ? (
               <div
                 onClick={() => {
                   setIsEditingName(true);
@@ -189,9 +242,17 @@ export function ColumnHeaderHoverTooltip({
                 </h4>
                 <Pencil className="w-2.5 h-2.5 text-slate-500 group-hover/name:text-blue-400 opacity-0 group-hover/name:opacity-100 transition-opacity flex-shrink-0" />
               </div>
+            ) : (
+              <h4 className="text-xs font-bold text-slate-100 truncate">
+                Interest
+              </h4>
             )}
-            <p className="text-[10px] text-slate-400 capitalize">
-              {type === 'bill' ? 'Recurring Bill' : 'Household Earner'}
+            <p className="text-[10px] text-slate-400">
+              {type === 'bill'
+                ? 'Recurring Bill'
+                : isInterest
+                  ? 'Routes to Reg (positive = credit, negative = charge)'
+                  : 'Household Earner'}
             </p>
           </div>
         </div>
@@ -204,9 +265,65 @@ export function ColumnHeaderHoverTooltip({
             <span className="block text-[9px] text-slate-500 font-medium">budgeted</span>
           </div>
         )}
+
+        {isInterest && interestMeta && (
+          <div className="text-right flex-shrink-0">
+            <span className={`text-[11px] font-mono font-bold ${isInterestEnabled ? 'text-emerald-300' : 'text-slate-400'}`}>
+              {apyLabel}
+            </span>
+            <span className="block text-[9px] text-slate-500 font-medium">APY</span>
+          </div>
+        )}
       </div>
 
-      {/* Top Header Section: Statement Aliases (Click to Update) */}
+      {/* Interest-Specific Schedule & Totals Summary */}
+      {isInterest && interestMeta && (
+        <div className="mb-2.5 p-2 rounded-lg bg-slate-900/70 border border-slate-800/80 space-y-1.5 text-[10.5px]">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-400">Schedule</span>
+            <span className="text-slate-200 font-medium text-right">
+              {interestMeta.scheduleLabel || 'Auto-interest disabled'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-400">Next Expected</span>
+            <span className="font-mono text-slate-200 font-semibold">
+              {isInterestEnabled && interestMeta.nextCreditDate
+                ? formatTxnDate(interestMeta.nextCreditDate)
+                : 'Disabled'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-slate-400">Next Estimate</span>
+            <span className={`font-mono font-bold ${isInterestEnabled ? 'text-amber-300' : 'text-slate-500'}`}>
+              {isInterestEnabled
+                ? fmtSignedMoney(interestMeta.nextEstimatedAmount || 0, { showPlus: true, zeroText: '$0.00' })
+                : '$0.00'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-800/80">
+            <span className="text-slate-400">
+              {interestMeta.ytdYear ? `${interestMeta.ytdYear} YTD Total` : 'YTD Total'}
+            </span>
+            <span className={`font-mono font-bold ${
+              (interestMeta.ytdTotal || 0) > 0
+                ? 'text-emerald-400'
+                : (interestMeta.ytdTotal || 0) < 0
+                  ? 'text-rose-400'
+                  : 'text-slate-400'
+            }`}>
+              {fmtSignedMoney(interestMeta.ytdTotal || 0, { showPlus: true, zeroText: '$0.00' })}
+            </span>
+          </div>
+          {!isInterestEnabled && (
+            <p className="text-[9.5px] text-slate-500 italic pt-0.5">
+              Auto-interest is turned off for this account. Enable it in Settings to project interest.
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Statement Aliases Section */}
       <div className="space-y-1.5 mb-2.5">
         <div className="flex items-center justify-between text-[10px] uppercase font-extrabold tracking-wider text-slate-400">
           <span className="flex items-center gap-1.5">
@@ -214,7 +331,9 @@ export function ColumnHeaderHoverTooltip({
             Statement Aliases
           </span>
           <div className="flex items-center gap-2">
-            <span className="text-[9px] text-slate-400 font-sans lowercase font-normal">click alias to edit</span>
+            {!isInterest && (
+              <span className="text-[9px] text-slate-400 font-sans lowercase font-normal">click alias to edit</span>
+            )}
             {aliases.length > 0 && (
               <span className="text-[9px] text-blue-400 font-mono font-semibold">
                 {aliases.length}
@@ -226,7 +345,7 @@ export function ColumnHeaderHoverTooltip({
         <div className="p-1.5 rounded-lg bg-slate-900/60 border border-slate-800/60 max-h-24 overflow-y-auto matrix-scrollbar">
           <div className="flex flex-wrap items-center gap-1.5">
             {aliases.map((alias, idx) => {
-              if (editingAliasIdx === idx) {
+              if (!isInterest && editingAliasIdx === idx) {
                 return (
                   <input
                     key={`editing-alias-${idx}`}
@@ -241,6 +360,17 @@ export function ColumnHeaderHoverTooltip({
                     }}
                     className="bg-slate-950 text-blue-200 border border-blue-400 rounded px-1.5 py-0.5 text-[10px] font-mono font-semibold outline-none shadow-inner w-28"
                   />
+                );
+              }
+
+              if (isInterest) {
+                return (
+                  <span
+                    key={`interest-alias-${idx}`}
+                    className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-slate-900 text-blue-300 border border-blue-900/60"
+                  >
+                    {alias}
+                  </span>
                 );
               }
 
@@ -272,42 +402,43 @@ export function ColumnHeaderHoverTooltip({
               );
             })}
 
-            {/* Inline Add Alias Input or Button */}
-            {isAddingAlias ? (
-              <input
-                type="text"
-                autoFocus
-                placeholder="New alias..."
-                value={newAliasValue}
-                onChange={e => setNewAliasValue(e.target.value)}
-                onBlur={handleCommitNewAlias}
-                onKeyDown={e => {
-                  if (e.key === 'Enter') handleCommitNewAlias();
-                  if (e.key === 'Escape') {
-                    setIsAddingAlias(false);
+            {!isInterest && (
+              isAddingAlias ? (
+                <input
+                  type="text"
+                  autoFocus
+                  placeholder="New alias..."
+                  value={newAliasValue}
+                  onChange={e => setNewAliasValue(e.target.value)}
+                  onBlur={handleCommitNewAlias}
+                  onKeyDown={e => {
+                    if (e.key === 'Enter') handleCommitNewAlias();
+                    if (e.key === 'Escape') {
+                      setIsAddingAlias(false);
+                      setNewAliasValue('');
+                    }
+                  }}
+                  className="bg-slate-950 text-blue-200 border border-blue-400 rounded px-1.5 py-0.5 text-[10px] font-mono font-semibold outline-none shadow-inner w-28 placeholder:text-slate-500"
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsAddingAlias(true);
                     setNewAliasValue('');
-                  }
-                }}
-                className="bg-slate-950 text-blue-200 border border-blue-400 rounded px-1.5 py-0.5 text-[10px] font-mono font-semibold outline-none shadow-inner w-28 placeholder:text-slate-500"
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  setIsAddingAlias(true);
-                  setNewAliasValue('');
-                  setEditingAliasIdx(null);
-                }}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-medium text-slate-400 hover:text-blue-300 hover:bg-slate-800/80 border border-dashed border-slate-700 hover:border-blue-500/50 transition-colors cursor-pointer"
-                title="Add new statement alias"
-              >
-                <Plus className="w-2.5 h-2.5" />
-                <span>Add</span>
-              </button>
+                    setEditingAliasIdx(null);
+                  }}
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-mono font-medium text-slate-400 hover:text-blue-300 hover:bg-slate-800/80 border border-dashed border-slate-700 hover:border-blue-500/50 transition-colors cursor-pointer"
+                  title="Add new statement alias"
+                >
+                  <Plus className="w-2.5 h-2.5" />
+                  <span>Add</span>
+                </button>
+              )
             )}
           </div>
 
-          {aliases.length === 0 && !isAddingAlias && (
+          {!isInterest && aliases.length === 0 && !isAddingAlias && (
             <p className="text-[10px] text-slate-500 italic text-center py-1">
               No aliases defined. Click <span className="text-blue-400 font-semibold cursor-pointer" onClick={() => setIsAddingAlias(true)}>+ Add</span> to create one.
             </p>
@@ -352,24 +483,40 @@ export function ColumnHeaderHoverTooltip({
                 </div>
 
                 <span className={`text-xs font-mono font-bold flex-shrink-0 ${
-                  type === 'bill' ? 'text-rose-400' : 'text-emerald-400'
+                  type === 'bill'
+                    ? 'text-rose-400'
+                    : (isInterest && txn.amount < 0)
+                      ? 'text-rose-400'
+                      : 'text-emerald-400'
                 }`}>
-                  {fmtMoney(txn.amount)}
+                  {isInterest
+                    ? fmtSignedMoney(txn.amount, { showPlus: true, zeroText: '$0.00' })
+                    : fmtMoney(txn.amount)}
                 </span>
               </div>
             ))}
           </div>
         ) : (
           <div className="p-2.5 rounded-lg bg-slate-900/40 border border-slate-800/40 text-center">
-            <p className="text-[10.5px] text-slate-500 italic">No recent transactions recorded</p>
-            <p className="text-[9px] text-slate-600 mt-0.5">Recorded items will appear here automatically</p>
+            <p className="text-[10.5px] text-slate-500 italic">
+              {isInterest ? 'No interest recorded' : 'No recent transactions recorded'}
+            </p>
+            <p className="text-[9px] text-slate-600 mt-0.5">
+              {isInterest
+                ? (isInterestEnabled ? 'Actual interest entries will appear here' : 'Auto-interest disabled for this account')
+                : 'Recorded items will appear here automatically'}
+            </p>
           </div>
         )}
       </div>
 
       {/* Subtle Bottom Tip */}
       <div className="mt-2.5 pt-2 border-t border-slate-900/90 text-center">
-        <p className="text-[9px] text-slate-500 font-medium">Click any alias or name above to edit inline</p>
+        <p className="text-[9px] text-slate-500 font-medium">
+          {isInterest
+            ? 'Press Escape to close. Edit APY and schedule in Settings.'
+            : 'Click any alias or name above to edit inline'}
+        </p>
       </div>
     </div>,
     document.body

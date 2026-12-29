@@ -8,6 +8,7 @@ import {
   isBillDueInMonth
 } from './paydayUtils.js';
 import { round2, parseMoney } from './formatters.js';
+import { resolveAccountInterestForDate } from './interestEngine.js';
 
 export const LEDGER_SOURCE = {
   PROJECTED: 'projected',
@@ -825,6 +826,8 @@ export function calculateRunningBalanceAsOf({
 
   let runningReg = startReg;
   let runningExtra = startExtra;
+  const fallbackStartTotal = round2(startReg + (showExtra ? startExtra : 0));
+  const balanceHistory = new Map();
 
   let cur = new Date(simulationStartDate);
   let iterations = 0;
@@ -862,9 +865,6 @@ export function calculateRunningBalanceAsOf({
       dayBills = round2(dayBills + resolved.amount);
     });
 
-    const iVal = dailyMatrix[`${targetAccountId}_${mKey}_${d}_interest_amount`];
-    const dayInterest = (iVal !== undefined && iVal !== null && iVal !== '') ? parseMoney(iVal, 0) : 0;
-
     const oVal = dailyMatrix[`${targetAccountId}_${mKey}_${d}_other_amount`];
     const dayOther = (oVal !== undefined && oVal !== null && oVal !== '') ? parseMoney(oVal, 0) : 0;
 
@@ -872,7 +872,34 @@ export function calculateRunningBalanceAsOf({
     const dayOtherCredit = (ocVal !== undefined && ocVal !== null && ocVal !== '') ? parseMoney(ocVal, 0) : 0;
 
     const netOther = round2(dayOther + dayOtherCredit);
-    const { regEnding, extraEnding } = applyBucketRoutingAndSpillover({
+
+    // Compute pre-interest totalEnd to avoid circularity on interest credit dates
+    const preInterest = applyBucketRoutingAndSpillover({
+      runningReg,
+      runningExtra,
+      regCredits: dayCredits,
+      dayBills,
+      interestAmt: 0,
+      extraAdd: dayExtraCredits,
+      otherAmt: netOther,
+      showExtra
+    });
+    const resolvedInterest = resolveAccountInterestForDate({
+      account: targetAcc,
+      year: y,
+      month: m,
+      day: d,
+      dailyMatrix,
+      transactions: activeTransactions,
+      isLockedDay,
+      todayStr: customTodayStr,
+      balanceHistory,
+      currentDayPreInterestBalance: preInterest.totalEnd,
+      fallbackBalance: fallbackStartTotal
+    });
+    const dayInterest = resolvedInterest.amount;
+
+    const { regEnding, extraEnding, totalEnd: dayTotalEnd } = applyBucketRoutingAndSpillover({
       runningReg,
       runningExtra,
       regCredits: dayCredits,
@@ -885,6 +912,7 @@ export function calculateRunningBalanceAsOf({
 
     runningReg = regEnding;
     runningExtra = extraEnding;
+    balanceHistory.set(isoDate, dayTotalEnd);
 
     cur.setDate(cur.getDate() + 1);
   }

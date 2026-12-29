@@ -23,6 +23,7 @@ import {
 } from './paydayUtils.js';
 import { round2, parseMoney } from './formatters.js';
 import { dollarsToCents } from './interestClassifier.js';
+import { resolveAccountInterestForDate } from './interestEngine.js';
 
 const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_KEY_RE = /^\d{4}-\d{2}$/;
@@ -171,6 +172,29 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
   let prevReg = initial.reg || 0;
   let prevExtra = showExtra ? (initial.extra || 0) : 0;
   let prevTotal = initial.total || 0;
+  const fallbackStartTotal = round2(
+    parseMoney(targetAcc.startingBalance, 0) + (showExtra ? parseMoney(targetAcc.extraStartingBalance, 0) : 0)
+  );
+  const balanceHistory = new Map();
+
+  // Seed up to 65 prior days into balanceHistory so the first month's accrual period has exact balances
+  const seedStart = new Date(from.getFullYear(), from.getMonth(), from.getDate() - 65);
+  const seedCursor = new Date(seedStart < simulationStartDate ? simulationStartDate : seedStart);
+  while (seedCursor < from) {
+    const sIso = fmtIso(seedCursor);
+    const sBal = calculateRunningBalanceAsOf({
+      targetAccountId: accountId,
+      targetDate: sIso,
+      metadataState: budget,
+      dailyMatrix,
+      transactions,
+      lineItems,
+      detailed: true,
+      todayStr: today
+    });
+    balanceHistory.set(sIso, round2(sBal.total || 0));
+    seedCursor.setDate(seedCursor.getDate() + 1);
+  }
 
   const rows = [];
   const maxDays = 3700;
@@ -193,10 +217,15 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
     const otherDesc = dailyMatrix[buildEntryId(accountId, mKey, d, 'other_desc')] || '';
     const otherCreditDesc = dailyMatrix[buildEntryId(accountId, mKey, d, 'other_credit_desc')] || '';
 
-    const dayInterest = (interestVal !== undefined && interestVal !== null && interestVal !== '') ? parseMoney(interestVal, 0) : 0;
     const dayOther = (otherVal !== undefined && otherVal !== null && otherVal !== '') ? parseMoney(otherVal, 0) : 0;
     const dayOtherCredit = (otherCreditVal !== undefined && otherCreditVal !== null && otherCreditVal !== '') ? parseMoney(otherCreditVal, 0) : 0;
     const netOther = round2(dayOther + dayOtherCredit);
+
+    let dayInterest = (interestVal !== undefined && interestVal !== null && interestVal !== '') ? parseMoney(interestVal, 0) : 0;
+    let interestStatus = (interestVal !== undefined && interestVal !== null && interestVal !== '')
+      ? (dayInterest !== 0 ? 'actual' : 'suppressed')
+      : 'none';
+    let interestIsEstimated = false;
 
     let regEnd;
     let extraEnd;
@@ -250,6 +279,33 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
         dayBills = round2(dayBills + resolved.amount);
       });
 
+      const preInterest = applyBucketRoutingAndSpillover({
+        runningReg: prevReg,
+        runningExtra: prevExtra,
+        regCredits: dayCredits,
+        dayBills,
+        interestAmt: 0,
+        extraAdd: dayExtraCredits,
+        otherAmt: netOther,
+        showExtra
+      });
+      const resolvedInterest = resolveAccountInterestForDate({
+        account: targetAcc,
+        year: y,
+        month: m,
+        day: d,
+        dailyMatrix,
+        transactions,
+        isLockedDay: isLocked,
+        todayStr: today,
+        balanceHistory,
+        currentDayPreInterestBalance: preInterest.totalEnd,
+        fallbackBalance: fallbackStartTotal
+      });
+      dayInterest = resolvedInterest.amount;
+      interestStatus = resolvedInterest.status;
+      interestIsEstimated = resolvedInterest.isEstimated;
+
       const routed = applyBucketRoutingAndSpillover({
         runningReg: prevReg,
         runningExtra: prevExtra,
@@ -267,7 +323,9 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
       spilloverToExtra = routed.spilloverToExtra || 0;
     }
 
-    const interestCents = dollarsToCents(interestVal);
+    balanceHistory.set(iso, totalEnd);
+
+    const interestCents = dollarsToCents(dayInterest);
     const otherCents = dollarsToCents(netOther);
     const sumEnd = round2(regEnd + extraEnd);
     const centDiff = Math.round((totalEnd - sumEnd) * 100);
@@ -295,6 +353,8 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
       reg_beg_cents: dollarsToCents(prevReg),
       extra_beg_cents: showExtra ? dollarsToCents(prevExtra) : 0,
       interest_cents: interestCents,
+      interest_status: interestStatus,
+      interest_is_estimated: interestIsEstimated,
       other_cents: otherCents,
       spillover_to_reg_cents: dollarsToCents(spilloverToReg),
       spillover_to_extra_cents: dollarsToCents(spilloverToExtra),

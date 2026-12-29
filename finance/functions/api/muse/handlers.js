@@ -13,6 +13,11 @@ import { buildAccountLedgerRows, sumMonthlyTotals, parseEntryId, buildEntryId } 
 import { classifyInterestVsOther, centsToDollars, dollarsToCents } from '../../../src/utils/interestClassifier.js';
 import { round2 } from '../../../src/utils/formatters.js';
 import { calculateRunningBalanceAsOf, computeEffectiveLockBoundary } from '../../../src/utils/ledgerEngine.js';
+import {
+  resolveAccountInterestConfig,
+  getNextInterestCreditDate,
+  describeInterestSchedule
+} from '../../../src/utils/interestEngine.js';
 import { buildAuditStatement, findIdempotentAudit, hashPayload, extractIdempotencyKey } from './audit.js';
 
 const SCHEMA_VERSION = 'V11';
@@ -41,7 +46,8 @@ function redactAccountNumber(acc) {
   return str.slice(-4);
 }
 
-function accountPublicShape(acc, balanceCents = null) {
+function accountPublicShape(acc, balanceCents = null, interestPreview = null) {
+  const cfg = resolveAccountInterestConfig(acc);
   return {
     id: acc.id,
     name: acc.name,
@@ -50,8 +56,42 @@ function accountPublicShape(acc, balanceCents = null) {
     active: !acc.isArchived,
     sort_order: acc.sortOrder != null ? Number(acc.sortOrder) : 0,
     last4: redactAccountNumber(acc),
+    interest_settings: {
+      enabled: Boolean(cfg.enabled),
+      apy_percent: cfg.apyPercent,
+      schedule_type: cfg.scheduleType,
+      nominal_day: cfg.nominalDay,
+      business_day_adjustment: cfg.businessDayAdjustment,
+      balance_basis: cfg.balanceBasis,
+      rounding_mode: cfg.roundingMode,
+      actual_match_window_days: cfg.actualMatchWindowDays,
+      schedule_label: describeInterestSchedule(cfg),
+      next_credit_date: interestPreview?.nextCreditDate ?? null,
+      next_estimated_cents: interestPreview?.nextEstimatedCents ?? null
+    },
     ...(balanceCents != null ? { balance_cents: balanceCents } : {})
   };
+}
+
+function buildAccountInterestPreview(acc, budget, todayStr) {
+  const cfg = resolveAccountInterestConfig(acc);
+  if (!cfg.enabled || cfg.apyPercent <= 0) {
+    return { nextCreditDate: null, nextEstimatedCents: 0 };
+  }
+  const nextCreditDate = getNextInterestCreditDate(cfg, todayStr);
+  if (!nextCreditDate) {
+    return { nextCreditDate: null, nextEstimatedCents: 0 };
+  }
+  const rows = buildAccountLedgerRows({
+    accountId: acc.id,
+    fromIso: nextCreditDate,
+    toIso: nextCreditDate,
+    todayStr,
+    budget,
+    dailyMatrix: budget.dailyMatrix || {}
+  });
+  const estCents = rows[0] ? Number(rows[0].interest_cents) || 0 : 0;
+  return { nextCreditDate, nextEstimatedCents: estCents };
 }
 
 /** Loads the owner ledger budget from structured tables (JSON blob fallback). */
@@ -135,14 +175,20 @@ export async function handleDashboard(ctx) {
       detailed: true,
       todayStr
     });
-    return accountPublicShape(acc, dollarsToCents(bal.total));
+    const preview = buildAccountInterestPreview(acc, budget, todayStr);
+    return accountPublicShape(acc, dollarsToCents(bal.total), preview);
   });
   return json({ schema_version: SCHEMA_VERSION, month: monthKey, accounts });
 }
 
 export async function handleAccounts(ctx) {
   const { budget } = ctx;
-  const accounts = (budget.accounts || []).map(acc => accountPublicShape(acc));
+  const today = new Date();
+  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const accounts = (budget.accounts || []).map(acc => {
+    const preview = buildAccountInterestPreview(acc, budget, todayStr);
+    return accountPublicShape(acc, null, preview);
+  });
   return json({ schema_version: SCHEMA_VERSION, accounts });
 }
 

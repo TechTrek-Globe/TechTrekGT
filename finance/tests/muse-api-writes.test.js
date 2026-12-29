@@ -138,7 +138,7 @@ test('soft-void excludes voided transactions from lock boundary and totals', asy
 });
 
 test('V11 interest migration still migrates pure interest entries (parity regression)', () => {
-  assert.equal(CURRENT_BUDGET_SCHEMA_VERSION, 11);
+  assert.ok(CURRENT_BUDGET_SCHEMA_VERSION >= 11);
   const budget = { dailyMatrix: { 'acc-1_2026-12_21_other_amount': 0.03, 'acc-1_2026-12_21_other_desc': 'Interest Earned' } };
   const { budget: migrated, modifiedCount } = migratePureInterestEntries(budget);
   assert.equal(modifiedCount, 1);

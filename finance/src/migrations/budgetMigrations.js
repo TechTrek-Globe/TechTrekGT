@@ -8,8 +8,9 @@ import { isPureInterestDescription } from '../utils/interestClassifier.js';
 import { processSpreadsheetImport, getLedgerRunningBalanceAsOfDate } from '../utils/spreadsheet.js';
 import { findMatchingBill } from '../utils/spreadsheetParser.js';
 import { computeEffectiveLockBoundary } from '../utils/ledgerEngine.js';
+import { getDefaultInterestSettingsForAccount } from '../utils/interestEngine.js';
 
-export const CURRENT_BUDGET_SCHEMA_VERSION = 11;
+export const CURRENT_BUDGET_SCHEMA_VERSION = 12;
 
 /**
  * Returns proposed legacy bill corrections for owner approval without mutating real data.
@@ -615,6 +616,32 @@ export function runBudgetMigrations(budget, options = {}) {
     };
 
     migrated.schemaVersion = 11;
+    wasMigrated = true;
+    currentVersion = 11;
+  }
+
+  // Migration V11 -> V12: Gym Credit semi-monthly business-day schedule migration
+  // (preserving locked actuals, removing only unlocked wrong 2nd/16th projections)
+  // and per-account automatic Interest default settings.
+  if (currentVersion < 12) {
+    const {
+      budget: v12Budget,
+      gymUpdated,
+      removedProjectionsCount,
+      accountsWithInterestDefaults
+    } = migrateGymCreditAndInterestDefaults(migrated, options);
+
+    if (gymUpdated || removedProjectionsCount > 0 || accountsWithInterestDefaults > 0) {
+      migrated = v12Budget;
+    }
+
+    migrationDetails.v12 = {
+      gymUpdated,
+      removedProjectionsCount,
+      accountsWithInterestDefaults
+    };
+
+    migrated.schemaVersion = 12;
     wasMigrated = true;
   }
 
@@ -1222,6 +1249,145 @@ export function migratePureInterestEntries(budget) {
       dailyMatrix: nextMatrix
     },
     modifiedCount
+  };
+}
+
+/**
+ * Migration V12:
+ *   1. Migrates the Gym Credit earner (matched by name === 'gym credit' or id containing 'gym-credit')
+ *      from Bi-Weekly to Semi-Monthly (nominal 15th & month-end, prior business day adjustment,
+ *      posting offset -1 business day, active true). Preserves netPerPay, fundingGoals, and
+ *      accountAllocations unchanged. Removes only unlocked future wrong 2nd/16th credit projections
+ *      for that earner without touching any locked actual entries.
+ *   2. Initializes explicit `account.interestSettings` on accounts missing it:
+ *      Mortgage Checking (enabled, 0.01% APY, monthly nominal day 15, prior business day),
+ *      HOA Savings (enabled, 0.01% APY, last business day of month),
+ *      and all other accounts including Bills Checking (disabled, 0% APY).
+ *
+ * @param {Object} budget
+ * @param {Object} [options]
+ * @returns {{ budget: Object, gymUpdated: boolean, removedProjectionsCount: number, accountsWithInterestDefaults: number }}
+ */
+export function migrateGymCreditAndInterestDefaults(budget, options = {}) {
+  if (!budget || typeof budget !== 'object') {
+    return { budget, gymUpdated: false, removedProjectionsCount: 0, accountsWithInterestDefaults: 0 };
+  }
+
+  const now = new Date();
+  const todayStr = (typeof options?.todayStr === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(options.todayStr))
+    ? options.todayStr
+    : `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+
+  const transactions = Array.isArray(budget.transactions) ? budget.transactions : [];
+  const rawAccounts = Array.isArray(budget.accounts) ? budget.accounts : [];
+  const rawPeople = Array.isArray(budget.people) ? budget.people : [];
+
+  // 1. Update Gym Credit earner schedule fields (generic safe matching)
+  let gymUpdated = false;
+  const gymEarnerIds = new Set();
+  const updatedPeople = rawPeople.map(p => {
+    if (!p || typeof p !== 'object') return p;
+    const nameLower = String(p.name || '').trim().toLowerCase();
+    const idLower = String(p.id || '').trim().toLowerCase();
+    const isGym = nameLower === 'gym credit' || idLower.includes('gym-credit') || idLower.includes('gym_credit');
+    if (!isGym) return p;
+
+    gymEarnerIds.add(p.id);
+    const alreadyCorrect =
+      p.payFrequency === 'semi-monthly' &&
+      String(p.payDay1) === '15' &&
+      String(p.payDay2).toLowerCase() === 'last' &&
+      p.businessDayAdjustment === 'prior' &&
+      Number(p.postingOffsetBusinessDays) === -1 &&
+      Number(p.payOffsetDays || 0) === 0 &&
+      p.isActive !== false;
+
+    if (alreadyCorrect) return p;
+
+    gymUpdated = true;
+    return {
+      ...p,
+      payFrequency: 'semi-monthly',
+      payDay1: 15,
+      payDay2: 'last',
+      businessDayAdjustment: 'prior',
+      postingOffsetBusinessDays: -1,
+      payOffsetDays: 0,
+      isActive: true
+    };
+  });
+
+  // 2. Remove ONLY unlocked future wrong 2nd/16th credit projections for Gym Credit
+  let nextMatrix = budget.dailyMatrix;
+  let removedProjectionsCount = 0;
+  if (gymEarnerIds.size > 0 && budget.dailyMatrix && typeof budget.dailyMatrix === 'object') {
+    const lockBoundaryByAcc = new Map();
+    rawAccounts.forEach(acc => {
+      if (!acc || !acc.id) return;
+      lockBoundaryByAcc.set(acc.id, computeEffectiveLockBoundary({
+        account: acc,
+        transactions,
+        todayStr
+      }));
+    });
+
+    const activeTxnDates = new Set(
+      transactions
+        .filter(t => t && t.status !== 'voided' && typeof t.date === 'string')
+        .map(t => `${t.accountId || ''}_${t.date}`)
+    );
+
+    const creditRe = /^(.+?)_(\d{4}-\d{2})_(\d{1,2})_(?:extra_)?credit_(.+)$/;
+    for (const key of Object.keys(budget.dailyMatrix)) {
+      const m = key.match(creditRe);
+      if (!m) continue;
+      const [, accId, monthKey, dayStr, personId] = m;
+      if (!gymEarnerIds.has(personId)) continue;
+      const dayNum = parseInt(dayStr, 10);
+      if (dayNum !== 2 && dayNum !== 16) continue;
+
+      const iso = `${monthKey}-${String(dayNum).padStart(2, '0')}`;
+      const boundary = lockBoundaryByAcc.get(accId);
+      const isLocked = Boolean(boundary?.isImportMode && boundary?.effectiveLockEnd && iso <= boundary.effectiveLockEnd);
+      // Never remove locked actuals or dates backed by real bank transactions
+      if (isLocked || iso <= todayStr || activeTxnDates.has(`${accId}_${iso}`)) {
+        continue;
+      }
+
+      if (nextMatrix === budget.dailyMatrix) {
+        nextMatrix = { ...budget.dailyMatrix };
+      }
+      delete nextMatrix[key];
+      removedProjectionsCount += 1;
+    }
+  }
+
+  // 3. Ensure explicit interestSettings defaults on every account missing them
+  let accountsWithInterestDefaults = 0;
+  const updatedAccounts = rawAccounts.map(acc => {
+    if (!acc || typeof acc !== 'object') return acc;
+    if (acc.interestSettings && typeof acc.interestSettings === 'object') return acc;
+    accountsWithInterestDefaults += 1;
+    return {
+      ...acc,
+      interestSettings: getDefaultInterestSettingsForAccount(acc)
+    };
+  });
+
+  if (!gymUpdated && removedProjectionsCount === 0 && accountsWithInterestDefaults === 0) {
+    return { budget, gymUpdated: false, removedProjectionsCount: 0, accountsWithInterestDefaults: 0 };
+  }
+
+  return {
+    budget: {
+      ...budget,
+      people: gymUpdated ? updatedPeople : rawPeople,
+      accounts: accountsWithInterestDefaults > 0 ? updatedAccounts : rawAccounts,
+      dailyMatrix: nextMatrix
+    },
+    gymUpdated,
+    removedProjectionsCount,
+    accountsWithInterestDefaults
   };
 }
 

@@ -34,7 +34,9 @@ import {
   findMissingRequiredAspects,
   mergeAspectPrefill,
   normalizeAspectsForPayload,
-  buildPushAspectsPatch
+  buildPushAspectsPatch,
+  cleanAspectKeyDisplay,
+  dedupeAspectMapKeys
 } from '../../utils/ebayAspectsForm';
 import { resolveOutpostComparableAspects } from '../../../functions/utils/ebayAspects.js';
 import { resolveCategoryPathForId, roundTargetNet } from '../../utils/ebayEnrichment';
@@ -123,14 +125,7 @@ function parseKvLines(text) {
 }
 
 function hydrateAspectMap(rawAspects) {
-  if (!rawAspects || typeof rawAspects !== 'object' || Array.isArray(rawAspects)) return {};
-  const out = {};
-  for (const [name, raw] of Object.entries(rawAspects)) {
-    const list = (Array.isArray(raw) ? raw : [raw]).map(v => String(v == null ? '' : v).trim()).filter(Boolean);
-    if (list.length === 0) continue;
-    out[name] = list.length === 1 ? list[0] : list;
-  }
-  return out;
+  return dedupeAspectMapKeys(rawAspects);
 }
 
 export function EditTabListing({
@@ -493,7 +488,7 @@ export function EditTabListing({
   // Generation options & copy output across all 5 channels
   const parsedSpecs = useMemo(() => parseKvLines(form?.specs), [form?.specs]);
   const parsedCompatibility = useMemo(() => parseKvLines(form?.compatibility), [form?.compatibility]);
-  const effectiveDescription = form?.condition_notes || form?.condition_subheader || form?.notes || '';
+  const effectiveDescription = form?.condition_notes || form?.condition_subheader || '';
 
   const generationOptions = useMemo(() => {
     if (!item) return {};
@@ -538,12 +533,14 @@ export function EditTabListing({
 
   const generated = useMemo(() => {
     if (!item) return {};
+    // Never leak private internal notes into buyer-facing channel copy
+    const publicItem = { ...item, notes: '' };
     return {
-      ebay: generateEbayCopy(item, generationOptions),
-      facebook: generateFacebookCopy(item, generationOptions),
-      whatnot: generateWhatnotCopy(item, generationOptions),
-      mercari: generateMercariCopy(item, generationOptions),
-      reverb: generateReverbCopy(item, generationOptions)
+      ebay: generateEbayCopy(publicItem, generationOptions),
+      facebook: generateFacebookCopy(publicItem, generationOptions),
+      whatnot: generateWhatnotCopy(publicItem, generationOptions),
+      mercari: generateMercariCopy(publicItem, generationOptions),
+      reverb: generateReverbCopy(publicItem, generationOptions)
     };
   }, [item, generationOptions]);
 
@@ -954,9 +951,10 @@ export function EditTabListing({
   };
 
   const handleChangeAspect = (name, rawValue) => {
-    const cleanName = String(name || '').trim();
-    if (!cleanName) return;
-    const def = aspectDefs.find(d => d.name === cleanName) || null;
+    const rawClean = cleanAspectKeyDisplay(name);
+    if (!rawClean) return;
+    const def = aspectDefs.find(d => d.name === rawClean || cleanAspectKeyDisplay(d.name).toLowerCase() === rawClean.toLowerCase()) || null;
+    const cleanName = def?.name || rawClean;
     const coerced = def ? coerceAspectValue(def, rawValue) : rawValue;
     const empty = Array.isArray(coerced)
       ? coerced.length === 0
@@ -964,20 +962,24 @@ export function EditTabListing({
     aspectTouchedRef.current.add(cleanName);
     if (empty) aspectClearedRef.current.add(cleanName);
     else aspectClearedRef.current.delete(cleanName);
-    const nextAspects = { ...aspectValues };
-    if (empty) delete nextAspects[cleanName];
-    else nextAspects[cleanName] = coerced;
+    const nextAspects = dedupeAspectMapKeys(aspectValues);
+    for (const existingKey of Object.keys(nextAspects)) {
+      if (cleanAspectKeyDisplay(existingKey).toLowerCase() === cleanName.toLowerCase()) {
+        delete nextAspects[existingKey];
+      }
+    }
+    if (!empty) nextAspects[cleanName] = coerced;
     const normalized = normalizeAspectsForPayload(
       aspectDefs.length > 0 ? sanitizeAspectValues(aspectDefs, nextAspects) : nextAspects,
       aspectDefs.filter(d => d.required).map(d => d.name)
     );
     if (onApplyFields) {
       onApplyFields({
-        ebay_aspects: normalized.ebay_aspects || nextAspects,
+        ebay_aspects: normalized.ebay_aspects || (Object.keys(nextAspects).length > 0 ? nextAspects : null),
         ebay_aspects_cleared: Array.from(aspectClearedRef.current)
       });
     } else {
-      updateField('ebay_aspects', normalized.ebay_aspects || nextAspects);
+      updateField('ebay_aspects', normalized.ebay_aspects || (Object.keys(nextAspects).length > 0 ? nextAspects : null));
     }
   };
 
@@ -1513,26 +1515,31 @@ export function EditTabListing({
                       />
                     </div>
                     <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-[11px] font-semibold text-slate-300">Condition Description (Buyer-Facing)</label>
-                        <span className={`text-[10px] font-mono ${String(form?.condition_subheader || form?.condition_notes || '').length > EBAY_FIELD_LIMITS.conditionDescription ? 'text-rose-400 font-bold' : 'text-slate-400'}`}>
-                          {String(form?.condition_subheader || form?.condition_notes || '').length}/{EBAY_FIELD_LIMITS.conditionDescription}
-                        </span>
+                      <div className="flex items-center justify-between mb-1 gap-2 flex-wrap">
+                        <span className="text-[11px] font-semibold text-slate-300">Condition Description (read-only)</span>
+                        <div className="flex items-center gap-2">
+                          <span className={`text-[10px] font-mono ${String(form?.condition_notes || form?.condition_subheader || '').length > EBAY_FIELD_LIMITS.conditionDescription ? 'text-rose-400 font-bold' : 'text-slate-400'}`}>
+                            {String(form?.condition_notes || form?.condition_subheader || '').length}/{EBAY_FIELD_LIMITS.conditionDescription}
+                          </span>
+                          {onSwitchTab && (
+                            <button
+                              type="button"
+                              onClick={() => onSwitchTab('details')}
+                              className="text-[10px] font-bold text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                            >
+                              Edit on Details
+                            </button>
+                          )}
+                        </div>
                       </div>
-                      <input
-                        type="text"
-                        value={form?.condition_subheader || form?.condition_notes || ''}
-                        onChange={e => {
-                          if (onApplyFields) {
-                            onApplyFields({ condition_subheader: e.target.value, condition_notes: e.target.value });
-                          } else {
-                            updateField('condition_subheader', e.target.value);
-                            updateField('condition_notes', e.target.value);
-                          }
-                        }}
-                        className="input-field text-xs"
-                        placeholder="Clean display condition, exact item pictured"
-                      />
+                      <div
+                        data-testid="listing-condition-notes-readonly"
+                        className="px-3 py-2 rounded-lg bg-slate-900/70 border border-slate-800 text-xs text-slate-200 min-h-[34px] flex items-center"
+                      >
+                        {(form?.condition_notes || form?.condition_subheader)
+                          ? (form?.condition_notes || form?.condition_subheader)
+                          : <span className="text-slate-500">No condition notes set. Edit on the Details tab.</span>}
+                      </div>
                     </div>
                   </div>
 

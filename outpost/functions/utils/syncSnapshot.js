@@ -10,7 +10,7 @@
 
 import { canonicalizeJson, sha256Hex, canonicalizeSyncFieldName, valuesEqual } from './syncModel.js';
 import { resolveInventoryConditionEnum } from './ebayConditionPolicy.js';
-import { resolveOutpostComparableAspects } from './ebayAspects.js';
+import { resolveOutpostComparableAspects, cleanAspectKeyDisplay } from './ebayAspects.js';
 
 /**
  * Shared + eBay-authoritative fields tracked inside ebay_sync_snapshots.
@@ -224,7 +224,7 @@ const ASPECT_KEY_ALIASES = Object.freeze({
 
 /** Normalizes aspect key aliases (strictly equivalent synonyms only). */
 export function normalizeAspectKeyAlias(rawKey) {
-  const lower = String(rawKey || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const lower = cleanAspectKeyDisplay(rawKey).toLowerCase();
   if (!lower) return '';
   return ASPECT_KEY_ALIASES[lower] || lower;
 }

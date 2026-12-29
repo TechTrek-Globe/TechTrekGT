@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   Tag, Hash, Trophy, User, Layers, Calendar,
-  Shield, ShieldCheck, ExternalLink, Award, CheckCircle2, Receipt, ShoppingBag,
+  Shield, ShieldCheck, ExternalLink, Award, CheckCircle2, Receipt,
   Sparkles, Upload, Loader2, Image as ImageIcon, ImageOff,
   Wrench, Frame, MapPin, ChevronDown, ChevronUp, FileText, SlidersHorizontal,
   Camera, X, Star
@@ -229,7 +229,6 @@ export function EditTabDetails({
   const showAuthSection = showMemorabiliaSections;
   const showFrameDims = isFramedStatus(form.framing_status);
   const isAutomotive = activeItemType === ITEM_TYPES.RETAIL_AUTOMOTIVE;
-  const isVineLinked = Boolean(form.is_vinescout || form.asin || form.order_id);
   const isNonNumberedAuth = isNonNumberedAuthenticator(form.authenticator);
 
   const ebayCategoryId = String(parsedItemAttrs?.category_id || item?.category_id || '').trim();
@@ -518,26 +517,6 @@ export function EditTabDetails({
                 <span>Add Photo / Import via Link</span>
                 {showExtractor ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
               </button>
-              {onSwitchTab && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    if (!form.is_vinescout) {
-                      if (onToggleVine) onToggleVine(true);
-                      else updateField('is_vinescout', true);
-                    }
-                    onSwitchTab('vine');
-                  }}
-                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] sm:min-h-0 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                    isVineLinked
-                      ? 'bg-teal-500/15 hover:bg-teal-500/25 text-teal-300 border-teal-500/35'
-                      : 'bg-slate-800/70 hover:bg-slate-800 text-slate-400 hover:text-teal-300 border-slate-700/80'
-                  }`}
-                >
-                  <ShoppingBag className="w-3 h-3" />
-                  <span>{isVineLinked ? `VineScout${form.asin ? ` (${form.asin})` : ''}` : 'Link VineScout'}</span>
-                </button>
-              )}
             </div>
           </div>
         </div>
@@ -657,28 +636,51 @@ export function EditTabDetails({
               anchorId="fix-anchor-ebay-title"
               onDismiss={onDismissFixGuide}
               onBackToReadiness={onBackToReadiness}
+              actionButton={onSwitchTab ? (
+                <button
+                  type="button"
+                  onClick={() => onSwitchTab('listing')}
+                  className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+                >
+                  Edit on Listing tab
+                </button>
+              ) : null}
             />
-            <label className="flex items-center justify-between text-[11px] font-bold text-slate-200 mb-1">
-              <span>eBay Title</span>
-              <span className={`text-[10px] font-mono font-bold ${
-                (form.ebay_title || '').length > 80 ? 'text-amber-300' : 'text-slate-300'
-              }`}>
-                {(form.ebay_title || '').length}/80 chars
-              </span>
-            </label>
-            <input
-              type="text"
-              data-fix-focus="true"
-              value={form.ebay_title || ''}
-              onChange={e => handleFieldEdit('ebay_title', e.target.value)}
-              className={`input-field text-xs font-medium text-cyan-100 ${
-                (form.ebay_title || '').length > 80 ? 'border-amber-500/60' : ''
-              } ${ringClass('ebay_title')}`}
-              placeholder="Seeded from live eBay title at baseline (max 80 chars for eBay)"
-            />
+            <div className="flex items-center justify-between text-[11px] font-bold text-slate-200 mb-1 gap-2 flex-wrap">
+              <span>eBay Title (read-only)</span>
+              <div className="flex items-center gap-2">
+                <span className={`text-[10px] font-mono font-bold ${
+                  (form.ebay_title || '').length > 80 ? 'text-amber-300' : 'text-slate-300'
+                }`}>
+                  {(form.ebay_title || '').length}/80 chars
+                </span>
+                {onSwitchTab && (
+                  <button
+                    type="button"
+                    data-fix-focus="true"
+                    onClick={() => onSwitchTab('listing')}
+                    className="text-[10.5px] font-bold text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                  >
+                    Edit on Listing tab
+                  </button>
+                )}
+              </div>
+            </div>
+            <div
+              data-testid="details-ebay-title-readonly"
+              className={`px-3 py-2 rounded-lg bg-slate-950/70 border text-xs font-medium min-h-[34px] flex items-center ${
+                (form.ebay_title || '').length > 80
+                  ? 'border-amber-500/60 text-amber-100'
+                  : 'border-slate-800 text-cyan-100'
+              }`}
+            >
+              {form.ebay_title ? form.ebay_title : (
+                <span className="text-slate-500 font-normal">Not set yet. Edit on the Listing tab.</span>
+              )}
+            </div>
             {(form.ebay_title || '').length > 80 && (
               <p className="text-[10px] text-amber-300 mt-1">
-                Over eBay's 80-character limit. Shorten to 80 characters or fewer before pushing to eBay.
+                Over eBay's 80-character limit. Shorten on the Listing tab before pushing to eBay.
               </p>
             )}
           </div>
@@ -883,8 +885,8 @@ export function EditTabDetails({
               </div>
             </div>
             {!form.is_vinescout && (form.asin || form.order_id) && (
-              <span className="text-[10.5px] text-teal-300/90 bg-teal-950/40 border border-teal-500/30 px-2 py-1 rounded-lg font-mono">
-                Vine data retained ({form.asin ? `ASIN ${form.asin}` : `Order ${form.order_id}`}). Hidden while Vine Item is off.
+              <span className="text-[10.5px] text-teal-300/90 bg-teal-950/40 border border-teal-500/30 px-2 py-1 rounded-lg">
+                Saved Vine details retained while hidden.
               </span>
             )}
           </div>
@@ -985,14 +987,24 @@ export function EditTabDetails({
             <div className="mt-2.5 pt-2.5 border-t border-slate-800/60 space-y-3">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-[11px] font-semibold text-slate-300 mb-1">Included in Sale</label>
-                  <input
-                    type="text"
-                    value={form.included_in_sale || ''}
-                    onChange={e => handleFieldEdit('included_in_sale', e.target.value)}
-                    className={`input-field text-xs ${ringClass('included_in_sale')}`}
-                    placeholder="e.g. Signed Jersey + JSA COA Card"
-                  />
+                  <div className="flex items-center justify-between text-[11px] font-semibold text-slate-300 mb-1 gap-2">
+                    <span>Included in Sale (read-only)</span>
+                    {onSwitchTab && (
+                      <button
+                        type="button"
+                        onClick={() => onSwitchTab('listing')}
+                        className="text-[10px] font-bold text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                      >
+                        Edit on Listing tab
+                      </button>
+                    )}
+                  </div>
+                  <div
+                    data-testid="details-included-readonly"
+                    className="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800 text-xs text-slate-200 min-h-[34px] flex items-center"
+                  >
+                    {form.included_in_sale || <span className="text-slate-500">Not set. Edit on Listing tab.</span>}
+                  </div>
                 </div>
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-300 mb-1">Target Net Payout ($)</label>
@@ -1258,7 +1270,7 @@ export function EditTabDetails({
           <div className="flex items-center gap-2">
             <Wrench className="w-4 h-4 text-cyan-400" />
             <span className="text-xs font-bold text-white uppercase tracking-wider">
-              Condition, Prep, Framing &amp; Listing Specs
+              Condition, Prep &amp; Framing
             </span>
           </div>
           {showMemorabiliaSections && (
@@ -1385,10 +1397,13 @@ export function EditTabDetails({
         </div>
 
         <div>
-          <label className="block text-[11px] font-semibold text-slate-300 mb-1">
-            Buyer-Facing Condition Notes
+          <label htmlFor="details-condition-notes" className="flex items-center justify-between text-[11px] font-semibold text-slate-300 mb-1 gap-2 flex-wrap">
+            <span>Buyer-Facing Condition Notes</span>
+            <span className="text-[10px] font-normal text-slate-400">Single editable source (shown read-only on Listing)</span>
           </label>
           <textarea
+            id="details-condition-notes"
+            data-testid="details-condition-notes-input"
             rows={2}
             value={form.condition_notes || ''}
             onChange={e => handleFieldEdit('condition_notes', e.target.value)}

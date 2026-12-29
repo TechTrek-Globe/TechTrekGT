@@ -1,6 +1,9 @@
 import { normalizeAspectKeyAlias } from '../../functions/utils/syncSnapshot.js';
+import { cleanAspectKeyDisplay, dedupeAspectMapKeys } from '../../functions/utils/ebayAspects.js';
 import { cleanBrandValue } from './ebayTemplate.js';
 import { cleanGenreValue } from './aiGuardrails.js';
+
+export { cleanAspectKeyDisplay, dedupeAspectMapKeys };
 
 /**
  * Pure helpers for the category-driven eBay Item Specifics (aspects) block in the
@@ -30,7 +33,7 @@ export const ASPECT_TO_ITEM_FIELD = Object.freeze([
 ]);
 
 export function normalizeAspectKey(name) {
-  return String(name == null ? '' : name).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  return cleanAspectKeyDisplay(name).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
 export function resolveAspectFieldForName(name) {
@@ -440,23 +443,14 @@ export function mergeAspectPrefill(defs = [], options = {}) {
 
 /** Builds the three attributes keys persisted inside auction_items.attributes. */
 export function normalizeAspectsForPayload(values = {}, requiredNames = []) {
-  const clean = {};
-  for (const [name, raw] of Object.entries(values || {})) {
-    const cleanName = String(name || '').trim();
-    if (!cleanName) continue;
-    const list = (Array.isArray(raw) ? raw : [raw])
-      .map(v => String(v == null ? '' : v).trim())
-      .filter(Boolean);
-    if (list.length === 0) continue;
-    clean[cleanName] = list.length === 1 ? list[0] : list;
-  }
+  const clean = dedupeAspectMapKeys(values || {});
   const required = (Array.isArray(requiredNames) ? requiredNames : [])
-    .map(n => String(n == null ? '' : n).trim())
+    .map(n => cleanAspectKeyDisplay(n))
     .filter(Boolean);
   return {
     ebay_aspects: Object.keys(clean).length > 0 ? clean : null,
     ebay_aspects_schema_v: 1,
-    ebay_aspects_required: required.length > 0 ? required : null
+    ebay_aspects_required: required.length > 0 ? Array.from(new Set(required)) : null
   };
 }
 
@@ -489,7 +483,7 @@ export function buildPushAspectsPatch(storedAspects = {}, formAspects = {}, touc
   };
 
   const upsert = (rawName, rawVal) => {
-    const name = String(rawName || '').trim();
+    const name = cleanAspectKeyDisplay(rawName);
     if (!name) return;
     let vals = normalizeVals(rawVal);
     if (name.toLowerCase() === 'brand') {

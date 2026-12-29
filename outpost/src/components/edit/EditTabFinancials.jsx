@@ -1662,17 +1662,6 @@ export function EditTabFinancials({
             )}
           </div>
         </div>
-
-        {/* Amazon Vine ETV notice if applicable */}
-        {form.is_vinescout && (
-          <div className="p-2.5 rounded-xl bg-teal-950/30 border border-teal-500/30 text-xs flex items-center justify-between flex-wrap gap-2 text-teal-300">
-            <div className="flex items-center gap-1.5">
-              <Sparkles className="w-3.5 h-3.5 text-teal-400" />
-              <span>Amazon Vine Item: Estimated Tax Value (ETV): <strong>{fmtCurrency(form.etv)}</strong></span>
-            </div>
-            <span>Estimated Income Tax Liability: <strong>{fmtCurrency(form.tax_cost || landedCost)}</strong></span>
-          </div>
-        )}
       </div>
       )}
 

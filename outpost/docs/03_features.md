@@ -2429,3 +2429,28 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
 - **(4f) Dynamic `days_on_market` computation**:
   - `computeDaysOnMarket(item, referenceDate)` computes UTC calendar-day elapsed duration from `date_listed` for Listed items (never returning stale stored `0`; for Fred McGriff bat `OP-260727-PBHM` listed `2026-11-15`, `43` days on `2026-12-28`).
   - Wired into `GET /api/items/enriched` (including live SQL sorting for `days_on_market` / `days_in_inventory`), `GET /api/items`, `GET /api/items/:id`, `PUT /api/items/:id` (for `Listed` updates), `GET /api/dashboard` (`stagnant_listings`), `computeAgingDecaySuggestion()`, and `InventoryGridRow.jsx`.
+
+## Overlap and Correctness Sweep (Tranche 4B: 4b, 4g)
+
+### Single Owner Surfaces
+
+- **(4b) Details vs Listing canonical fields and aspect key normalization**:
+  - Record identity, condition, auth, and private internal notes owner surface: `src/components/edit/EditTabDetails.jsx` (`form.item_name`, `form.item_condition`, `form.condition_notes`, `form.notes`, auth/cert, storage, package specs).
+  - Buyer-facing listing copy, title, specs, features, included-in-sale, and eBay item specifics owner surface: `src/components/edit/EditTabListing.jsx` (`form.ebay_title`, `form.specs`, `form.features`, `form.included_in_sale`, `form.ebay_aspects`, `form.condition_header`).
+  - Aspect key normalization owner surface: `functions/utils/ebayAspects.js` (`cleanAspectKeyDisplay`, `dedupeAspectMapKeys`), re-exported by `src/utils/ebayAspectsForm.js` and reused across `functions/utils/syncSnapshot.js`, `src/utils/itemFormMapper.js`, `src/components/edit/EditTabListing.jsx`, `functions/api/items/[id].js`, and `functions/api/items/index.js`.
+- **(4g) Vine tab and VineScout linking**: Single owner surface is `src/components/edit/EditTabVineScout.jsx`, rendered conditionally via `src/components/edit/EditTabNav.jsx` with a single enable/disable toggle (`form.is_vinescout`) on `src/components/edit/EditTabDetails.jsx`.
+
+### Details
+
+- **(4b) Canonical editable fields and lossless compatibility**:
+  - `form.condition_notes` (`Buyer-Facing Condition Notes`) is editable only on `EditTabDetails.jsx`; `EditTabListing.jsx` renders it read-only (`data-testid="listing-condition-notes-readonly"`) with an `Edit on Details` jump.
+  - `form.ebay_title` and `form.included_in_sale` are editable only on `EditTabListing.jsx`; `EditTabDetails.jsx` renders both read-only (`data-testid="details-ebay-title-readonly"`, `data-testid="details-included-readonly"`) with `Edit on Listing tab` jumps while keeping `data-fix-anchor="fix-anchor-ebay-title"` intact.
+  - `buildFormFromItem` no longer copies `item.condition_notes` into `form.condition_subheader`, and `buildItemPayloadFromForm` preserves both fields on write without silent data loss.
+  - `EditTabListing.jsx` removes the `|| form?.notes` fallback from `effectiveDescription` so Private Internal Notes never leak into buyer-facing copy.
+- **(4b) Aspect key normalization**:
+  - `cleanAspectKeyDisplay` trims/collapses whitespace and strips trailing colons (`"Brand:"` -> `"Brand"`).
+  - `dedupeAspectMapKeys` merges case, whitespace, and trailing-colon variants into one canonical key on load (`buildFormFromItem`, `GET /api/items`, `GET /api/items/:id`), edit (`hydrateAspectMap`, `handleChangeAspect`), save (`normalizeAspectsForPayload`, `buildItemPayloadFromForm`, `POST /api/items`, `PUT /api/items/:id`), and sync/push (`buildPushAspectsPatch`, `normalizeExplicitAspects`, `resolveOutpostComparableAspects`, `normalizeAspectKeyAlias`).
+- **(4g) Conditional Vine tab with single entry point**:
+  - Removed the duplicate `Link VineScout` / `VineScout (ASIN)` button from `EditTabDetails.jsx` Card 1.
+  - Removed stray Vine `ASIN` / `Order ID` text from the `EditTabDetails.jsx` toggle retention badge (replaced with generic `Saved Vine details retained while hidden.`).
+  - Removed the stray Amazon Vine ETV / tax liability strip from `EditTabFinancials.jsx` Pillar 2.

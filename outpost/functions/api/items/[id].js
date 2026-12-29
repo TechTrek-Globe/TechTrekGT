@@ -31,7 +31,7 @@ import {
   enforceWriteTimeAspectSemantics,
   isInkChangeCaseOnly
 } from '../../../src/utils/aiGuardrails.js';
-import { isBrandRequiredByCategory } from '../../utils/ebayAspects.js';
+import { isBrandRequiredByCategory, dedupeAspectMapKeys } from '../../utils/ebayAspects.js';
 import { cleanBrandValue } from '../../../src/utils/ebayTemplate.js';
 
 export { CLIENT_SETTABLE_ATTR_KEYS };
@@ -129,7 +129,12 @@ export async function onRequestGet(context) {
             cert_verified_at: unpackedItem.cert_verified_at || parsed.cert_verified_at || null,
             ebay_title: unpackedItem.ebay_title ?? parsed.ebay_title ?? null,
             ebay_description: unpackedItem.ebay_description ?? parsed.ebay_description ?? null,
-            ebay_aspects: unpackedItem.ebay_aspects ?? parsed.ebay_aspects ?? null,
+            ebay_aspects: (() => {
+              const raw = unpackedItem.ebay_aspects ?? parsed.ebay_aspects ?? null;
+              if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+              const deduped = dedupeAspectMapKeys(raw, { preserveArrayShape: true });
+              return Object.keys(deduped).length > 0 ? deduped : null;
+            })(),
             category_id: unpackedItem.category_id ?? parsed.category_id ?? null,
             category_path: unpackedItem.category_path ?? parsed.category_path ?? null,
             ebay_aspects_required: unpackedItem.ebay_aspects_required ?? parsed.ebay_aspects_required ?? null,
@@ -958,6 +963,7 @@ export async function onRequestPut(context) {
     }
     const aspectsUpdated = body.ebay_aspects !== undefined || (body.attributes && typeof body.attributes === 'object' && body.attributes.ebay_aspects !== undefined);
     if (aspectsUpdated && nextAttrs.ebay_aspects && typeof nextAttrs.ebay_aspects === 'object' && !Array.isArray(nextAttrs.ebay_aspects)) {
+      nextAttrs.ebay_aspects = dedupeAspectMapKeys(nextAttrs.ebay_aspects, { preserveArrayShape: true });
       const semCheck = enforceWriteTimeAspectSemantics({
         item: updated,
         attrs: nextAttrs,

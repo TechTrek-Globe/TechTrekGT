@@ -29,7 +29,7 @@ import { generateUniqueSku } from '../utils/sku.js';
 import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
 import { resolveActor, createOperationId, buildAuditStatement, extractIdempotencyKey } from '../../utils/syncAudit.js';
 import { enforceWriteTimeAspectSemantics } from '../../../src/utils/aiGuardrails.js';
-import { isBrandRequiredByCategory } from '../../utils/ebayAspects.js';
+import { isBrandRequiredByCategory, dedupeAspectMapKeys } from '../../utils/ebayAspects.js';
 
 // ============================================================
 // GET /api/items  - list all items for authenticated user
@@ -116,7 +116,12 @@ export async function onRequestGet(context) {
         ...parseJsonSafe(_recon_json),
         ebay_title: row.ebay_title ?? parsedAttrs.ebay_title ?? null,
         ebay_description: row.ebay_description ?? parsedAttrs.ebay_description ?? null,
-        ebay_aspects: row.ebay_aspects ?? parsedAttrs.ebay_aspects ?? null,
+        ebay_aspects: (() => {
+          const raw = row.ebay_aspects ?? parsedAttrs.ebay_aspects ?? null;
+          if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return raw;
+          const deduped = dedupeAspectMapKeys(raw, { preserveArrayShape: true });
+          return Object.keys(deduped).length > 0 ? deduped : null;
+        })(),
         category_id: row.category_id ?? parsedAttrs.category_id ?? null,
         category_path: row.category_path ?? parsedAttrs.category_path ?? null,
         ebay_aspects_required: row.ebay_aspects_required ?? parsedAttrs.ebay_aspects_required ?? null,
@@ -342,6 +347,7 @@ export async function onRequestPost(context) {
     }
     // AI-008 Issue 9: write-time semantic pollution & placeholder Genre/Brand guard on POST /api/items
     if (nextAttrs.ebay_aspects && typeof nextAttrs.ebay_aspects === 'object' && !Array.isArray(nextAttrs.ebay_aspects)) {
+      nextAttrs.ebay_aspects = dedupeAspectMapKeys(nextAttrs.ebay_aspects, { preserveArrayShape: true });
       const semCheck = enforceWriteTimeAspectSemantics({
         item: {
           item_name: body.item_name || '',

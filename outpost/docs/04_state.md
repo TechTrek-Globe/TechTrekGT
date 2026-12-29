@@ -1507,3 +1507,23 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3094.88 KiB / gzip: 666.28 KiB`, `3` Worker modules).
   - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`dfb06eb7-757d-45ef-a4dd-97e5b1a4cb69`**, superseding `e6c0382f-8e93-47ff-a933-5870a6fef652`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.
+
+## Overlap and Correctness Sweep State (Tranche 4B: 4b, 4g)
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies / zero live data edits**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **Single owner surfaces**:
+  - `4b` (Details vs Listing canonical fields & aspect key normalization): `EditTabDetails.jsx` (identity/condition/auth/internal notes), `EditTabListing.jsx` (title/copy/specs/features/included-in-sale/aspects), `functions/utils/ebayAspects.js` (`cleanAspectKeyDisplay`, `dedupeAspectMapKeys`).
+  - `4g` (Vine tab & VineScout linking): `EditTabVineScout.jsx` (conditional via `EditTabNav.jsx`, toggled solely via `form.is_vinescout` on `EditTabDetails.jsx`).
+- **State changes**:
+  - `buildFormFromItem` and `buildItemPayloadFromForm` (`src/utils/itemFormMapper.js`) dedupe `ebay_aspects` via `dedupeAspectMapKeys` and keep `condition_notes` and `condition_subheader` decoupled on read (preserving both on write).
+  - `EditTabDetails.jsx` renders `ebay_title` and `included_in_sale` read-only; removes duplicate `Link VineScout` button and raw hidden `ASIN`/`Order ID` text.
+  - `EditTabListing.jsx` renders `condition_notes` read-only, removes `|| form?.notes` fallback from `effectiveDescription`, and normalizes aspect keys on hydrate/edit.
+  - `EditTabFinancials.jsx` removes stray Vine ETV / tax liability strip outside the Vine tab.
+  - `functions/api/items/[id].js` and `functions/api/items/index.js` normalize `ebay_aspects` keys on read and write via `dedupeAspectMapKeys(..., { preserveArrayShape: true })`.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`288 files syntax-checked, 298 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1509 / 1509` passing across `299` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 24204.2768`, including `tests/tranche4b-overlap-correctness.test.js`).
+  - `npm run build`: PASS (SSR `5.55s`, client `5.84s`; deploy build SSR `5.74s`, client `12.01s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3099.26 KiB / gzip: 667.41 KiB`, `3` Worker modules).
+  - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`acd72e67-c964-48c9-8fc9-b96cfe880ce0`**, superseding `dfb06eb7-757d-45ef-a4dd-97e5b1a4cb69`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.

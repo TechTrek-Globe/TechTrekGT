@@ -157,6 +157,100 @@ export function getStructuredAspectFieldValue(field, item = {}, attrs = {}) {
 }
 
 /**
+ * Strips trailing colons/whitespace and collapses internal spaces on an aspect key
+ * so display/storage variants like "Brand:" or " brand  " normalize to "Brand".
+ */
+export function cleanAspectKeyDisplay(rawKey) {
+  return String(rawKey == null ? '' : rawKey)
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\s*:+\s*$/, '')
+    .trim();
+}
+
+const CANONICAL_DISPLAY_BY_ALIAS = new Map(
+  Object.values(CANONICAL_ASPECT_NAME_BY_FIELD).map(label => [label.toLowerCase(), label])
+);
+
+function pickPreferredAspectDisplayKey(candidates = []) {
+  if (candidates.length === 0) return '';
+  if (candidates.length === 1) {
+    const only = candidates[0];
+    const clean = cleanAspectKeyDisplay(only.rawKey);
+    if (!clean) return '';
+    // If the sole variant was all-lowercase or had a trailing colon, upgrade known canonical keys (e.g. "brand:" -> "Brand")
+    if (clean === clean.toLowerCase() || only.rawKey.trim() !== clean) {
+      const canonical = CANONICAL_DISPLAY_BY_ALIAS.get(clean.toLowerCase());
+      if (canonical) return canonical;
+    }
+    return clean;
+  }
+  const scored = candidates.map(c => {
+    const trimmed = String(c.rawKey || '').trim();
+    const clean = cleanAspectKeyDisplay(trimmed);
+    const hasTrailingColon = trimmed !== clean;
+    const isMixedOrTitle = clean !== clean.toLowerCase();
+    const matchesCanonical = CANONICAL_DISPLAY_BY_ALIAS.get(clean.toLowerCase()) === clean;
+    const score = (hasTrailingColon ? 0 : 4) + (matchesCanonical ? 2 : 0) + (isMixedOrTitle ? 1 : 0);
+    return { clean, score, order: c.order };
+  });
+  scored.sort((a, b) => b.score - a.score || a.order - b.order);
+  const best = scored[0]?.clean || '';
+  if (best && best === best.toLowerCase()) {
+    return CANONICAL_DISPLAY_BY_ALIAS.get(best.toLowerCase()) || best;
+  }
+  return best;
+}
+
+/**
+ * Dedupes aspect map keys that differ only by trailing colons, whitespace, or casing
+ * (for example "Brand:" + "Brand" -> single "Brand" key).
+ * Values are trimmed and deduped case-insensitively while preserving order.
+ * @param {object|null|undefined} raw
+ * @param {{ alwaysArray?: boolean, preserveArrayShape?: boolean }} [options]
+ * @returns {object}
+ */
+export function dedupeAspectMapKeys(raw, { alwaysArray = false, preserveArrayShape = false } = {}) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const groups = new Map();
+  let order = 0;
+  for (const [rawKey, rawVal] of Object.entries(raw)) {
+    const cleanKey = cleanAspectKeyDisplay(rawKey);
+    if (!cleanKey) continue;
+    const groupKey = normalizeAspectKey(cleanKey) || cleanKey.toLowerCase();
+    if (!groups.has(groupKey)) {
+      groups.set(groupKey, { candidates: [], values: [], seenLower: new Set(), hadArray: false });
+    }
+    const group = groups.get(groupKey);
+    group.candidates.push({ rawKey: String(rawKey), order: order++ });
+    if (Array.isArray(rawVal)) group.hadArray = true;
+    const list = Array.isArray(rawVal) ? rawVal : [rawVal];
+    for (const entry of list) {
+      if (entry === null || entry === undefined) continue;
+      const cleanVal = String(entry).replace(/\s+/g, ' ').trim();
+      if (!cleanVal) continue;
+      const lower = cleanVal.toLowerCase();
+      if (!group.seenLower.has(lower)) {
+        group.seenLower.add(lower);
+        group.values.push(cleanVal);
+      }
+    }
+  }
+  const out = {};
+  for (const group of groups.values()) {
+    if (group.values.length === 0) continue;
+    const displayKey = pickPreferredAspectDisplayKey(group.candidates);
+    if (!displayKey) continue;
+    if (alwaysArray || (preserveArrayShape && group.hadArray)) {
+      out[displayKey] = group.values;
+    } else {
+      out[displayKey] = group.values.length === 1 ? group.values[0] : group.values;
+    }
+  }
+  return out;
+}
+
+/**
  * Builds the canonical Outpost aspects map by merging explicit attrs.ebay_aspects
  * over structured Outpost profile fields (inscription, player/signer, team, sport, etc.).
  * Explicit ebay_aspects keys always win (including alias matches like Player -> Player/Athlete),
@@ -165,7 +259,7 @@ export function getStructuredAspectFieldValue(field, item = {}, attrs = {}) {
 export function resolveOutpostComparableAspects(item = {}, attrs = {}) {
   const safeAttrs = attrs && typeof attrs === 'object' ? attrs : {};
   const explicit = safeAttrs.ebay_aspects && typeof safeAttrs.ebay_aspects === 'object' && !Array.isArray(safeAttrs.ebay_aspects)
-    ? safeAttrs.ebay_aspects
+    ? dedupeAspectMapKeys(safeAttrs.ebay_aspects, { alwaysArray: true })
     : {};
 
   const out = {};
@@ -230,7 +324,7 @@ export function resolveOutpostComparableAspects(item = {}, attrs = {}) {
 
 /** Normalizes an aspect or field name for alias comparison. */
 export function normalizeAspectKey(name) {
-  return String(name == null ? '' : name).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  return cleanAspectKeyDisplay(name).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
 /** Resolves the Outpost item field for an eBay aspect name, or '' when unmapped. */
@@ -268,8 +362,25 @@ export function normalizeExplicitAspects(raw, options = {}) {
   }
 
   const stripPlaceholders = options?.stripPlaceholders !== false;
-  for (const [rawName, rawValue] of entries) {
-    const name = String(rawName == null ? '' : rawName).trim();
+  const dedupedEntries = Object.entries(
+    dedupeAspectMapKeys(
+      entries.reduce((acc, [rawName, rawValue]) => {
+        const key = String(rawName == null ? '' : rawName);
+        if (!key.trim()) return acc;
+        if (acc[key] === undefined) {
+          acc[key] = rawValue;
+        } else {
+          const prevList = Array.isArray(acc[key]) ? acc[key] : [acc[key]];
+          const nextList = Array.isArray(rawValue) ? rawValue : [rawValue];
+          acc[key] = [...prevList, ...nextList];
+        }
+        return acc;
+      }, {}),
+      { alwaysArray: true }
+    )
+  );
+  for (const [rawName, rawValue] of dedupedEntries) {
+    const name = cleanAspectKeyDisplay(rawName);
     if (!name || name.length > MAX_ASPECT_NAME_LENGTH) continue;
     if (Object.keys(out).length >= MAX_ASPECT_NAMES && !out[name]) continue;
     const keyLower = name.toLowerCase();

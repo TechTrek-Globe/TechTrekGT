@@ -43,6 +43,7 @@ import {
   detectUnsupportedContainerOrPropClaims
 } from './aiGuardrails.js';
 import { mergeAspectsIntoSpecs as defaultMergeAspectsIntoSpecs } from './ebayEnrichment.js';
+import { dedupeAspectMapKeys } from './ebayAspectsForm.js';
 
 export const EMPTY_FORM = {
   item_name: '',
@@ -299,14 +300,17 @@ export function buildFormFromItem(item = {}) {
       : (parsedAttrs.specs || ''),
     features: Array.isArray(parsedAttrs.features) ? parsedAttrs.features.join('\n') : (parsedAttrs.features || ''),
     condition_header: parsedAttrs.condition_header || '',
-    condition_subheader: item.condition_notes || parsedAttrs.condition_subheader || '',
+    condition_subheader: parsedAttrs.condition_subheader || '',
     compatibility: parsedAttrs.compatibility || '',
     ebay_description: item.ebay_description || parsedAttrs.ebay_description || '',
     ai_middle_section: parsedAttrs.ai_middle_section || '',
     category_id: String(item.category_id || parsedAttrs.category_id || ''),
     category_path: String(item.category_path || parsedAttrs.category_path || ''),
     ebay_aspects: (parsedAttrs.ebay_aspects && typeof parsedAttrs.ebay_aspects === 'object' && !Array.isArray(parsedAttrs.ebay_aspects))
-      ? parsedAttrs.ebay_aspects
+      ? (() => {
+          const deduped = dedupeAspectMapKeys(parsedAttrs.ebay_aspects);
+          return Object.keys(deduped).length > 0 ? deduped : null;
+        })()
       : null,
     ebay_aspects_required: Array.isArray(parsedAttrs.ebay_aspects_required)
       ? parsedAttrs.ebay_aspects_required
@@ -480,7 +484,12 @@ export function buildItemPayloadFromForm(form) {
     ai_middle_section: form.ai_middle_section?.trim() || null,
     category_id: form.category_id?.trim() || null,
     category_path: form.category_path?.trim() || null,
-    ebay_aspects: form.ebay_aspects && typeof form.ebay_aspects === 'object' ? form.ebay_aspects : undefined,
+    ebay_aspects: form.ebay_aspects && typeof form.ebay_aspects === 'object' && !Array.isArray(form.ebay_aspects)
+      ? (() => {
+          const deduped = dedupeAspectMapKeys(form.ebay_aspects);
+          return Object.keys(deduped).length > 0 ? deduped : null;
+        })()
+      : undefined,
     ebay_aspects_required: Array.isArray(form.ebay_aspects_required) ? form.ebay_aspects_required : undefined,
     ebay_aspects_cleared: Array.isArray(form.ebay_aspects_cleared) && form.ebay_aspects_cleared.length > 0
       ? form.ebay_aspects_cleared

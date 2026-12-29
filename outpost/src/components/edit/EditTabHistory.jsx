@@ -1,12 +1,17 @@
 import React, { useState, useEffect, useCallback, useMemo } from 'react';
 import {
   History, RotateCcw, Loader2, AlertTriangle, CheckCircle2, Filter, Lock,
-  ChevronDown, ChevronRight
+  ChevronDown, ChevronRight, TrendingUp
 } from 'lucide-react';
 import { getItemAuditHistory, previewSyncUndo, applySyncUndo } from '../../utils/auctionApi';
 import { OPERATION_LABELS, DIRECTION_LABELS, ACTOR_LABELS } from '../../../functions/utils/syncModel.js';
 import { formatEasternDateTime } from '../../utils/dateFormat';
-import { groupAuditOperations } from '../../utils/auditDisplay';
+import { fmtCurrency } from '../../utils/formulaPreview';
+import {
+  TIMELINE_SOURCES,
+  TIMELINE_SOURCE_LABELS,
+  buildUnifiedItemTimeline
+} from '../../utils/itemTimeline';
 import { ConfirmModal } from '../ui/ConfirmModal';
 import { ExpandableText } from '../sync/DiffFieldView';
 
@@ -20,6 +25,8 @@ function formatShort(val) {
 
 const RESULT_BADGE = {
   applied: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
+  success: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
+  empty: 'bg-slate-700/70 text-slate-200 border-slate-500',
   no_changes: 'bg-slate-700/70 text-slate-100 border-slate-500',
   conflict: 'bg-amber-500/15 text-amber-200 border-amber-500/35',
   failed: 'bg-red-500/15 text-red-200 border-red-500/35',
@@ -28,15 +35,33 @@ const RESULT_BADGE = {
   stuck: 'bg-rose-500/20 text-rose-200 border-rose-500/50'
 };
 
+const SOURCE_BADGE = {
+  activity: 'bg-cyan-500/15 text-cyan-200 border-cyan-500/35',
+  sync_audit: 'bg-blue-500/15 text-blue-200 border-blue-500/35',
+  price_comp: 'bg-purple-500/15 text-purple-200 border-purple-500/35'
+};
+
+const SOURCE_FILTER_OPTIONS = [
+  { id: '', label: 'All', countKey: 'all' },
+  { id: TIMELINE_SOURCES.ACTIVITY, label: TIMELINE_SOURCE_LABELS.activity, countKey: 'activity' },
+  { id: TIMELINE_SOURCES.SYNC_AUDIT, label: TIMELINE_SOURCE_LABELS.sync_audit, countKey: 'sync_audit' },
+  { id: TIMELINE_SOURCES.PRICE_COMP, label: TIMELINE_SOURCE_LABELS.price_comp, countKey: 'price_comp' }
+];
+
 /**
- * EditTabHistory - Append-only per-item audit history tab with collapsed intent/outcome rows,
- * stuck-operation detection (>60s), Eastern timezone labels, WCAG AA metadata contrast,
- * and guarded undo. Readable at 375px width.
+ * EditTabHistory - Single owner surface for the unified per-item chronological timeline (4d).
+ * Merges Activity, Sync Audit (with intent/outcome grouping, stuck detection, and guarded undo),
+ * and Price/Comp history (item_comp_snapshots, market comp logs, reprice applies, price edits).
+ * Readable at 375px width.
  */
-export function EditTabHistory({ item, onAfterUndo }) {
+export function EditTabHistory({ item, onAfterUndo, initialEntries = null, initialSourceCounts = null }) {
   const [records, setRecords] = useState([]);
+  const [compSnapshots, setCompSnapshots] = useState([]);
+  const [serverTimeline, setServerTimeline] = useState(initialEntries);
+  const [serverSourceCounts, setServerSourceCounts] = useState(initialSourceCounts);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
+  const [sourceFilter, setSourceFilter] = useState('');
   const [actorFilter, setActorFilter] = useState('');
   const [directionFilter, setDirectionFilter] = useState('');
   const [expandedOps, setExpandedOps] = useState({});
@@ -53,21 +78,35 @@ export function EditTabHistory({ item, onAfterUndo }) {
       const res = await getItemAuditHistory(item.id, {
         actor: actorFilter,
         direction: directionFilter,
+        source: sourceFilter,
         limit: 100
       });
       setRecords(Array.isArray(res.records) ? res.records : []);
+      setCompSnapshots(Array.isArray(res.comp_snapshots) ? res.comp_snapshots : []);
+      setServerTimeline(Array.isArray(res.timeline) ? res.timeline : null);
+      setServerSourceCounts(res.source_counts && typeof res.source_counts === 'object' ? res.source_counts : null);
     } catch (e) {
-      setError(e?.message || 'Failed to load item history.');
+      setError(e?.message || 'Failed to load item timeline.');
     } finally {
       setLoading(false);
     }
-  }, [item?.id, actorFilter, directionFilter]);
+  }, [item?.id, actorFilter, directionFilter, sourceFilter]);
 
   useEffect(() => {
     loadHistory();
   }, [loadHistory]);
 
-  const operations = useMemo(() => groupAuditOperations(records), [records]);
+  const fallbackTimeline = useMemo(
+    () => buildUnifiedItemTimeline({
+      auditRecords: records,
+      compSnapshots,
+      source: sourceFilter
+    }),
+    [records, compSnapshots, sourceFilter]
+  );
+
+  const timelineEntries = serverTimeline !== null ? serverTimeline : fallbackTimeline.entries;
+  const sourceCounts = serverSourceCounts || fallbackTimeline.source_counts;
 
   const toggleExpand = (opId) => {
     setExpandedOps(prev => ({ ...prev, [opId]: !prev[opId] }));
@@ -111,38 +150,78 @@ export function EditTabHistory({ item, onAfterUndo }) {
   };
 
   return (
-    <div className="space-y-3 text-xs">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-slate-950/60 border border-slate-800 rounded-xl p-3">
-        <div className="flex items-center gap-2 text-white font-bold">
-          <History className="w-4 h-4 text-amber-400" />
-          <span>Immutable Audit History ({operations.length})</span>
+    <div className="space-y-3 text-xs" data-testid="item-timeline-owner">
+      <div className="flex flex-col gap-2.5 bg-slate-950/60 border border-slate-800 rounded-xl p-3">
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-white font-bold">
+              <History className="w-4 h-4 text-amber-400 shrink-0" />
+              <span>Item Timeline ({timelineEntries.length})</span>
+            </div>
+            <p className="text-[11px] text-slate-400 mt-0.5">
+              Unified Activity, Sync Audit, and Price/Comp history in chronological order.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Filter className="w-3.5 h-3.5 text-slate-300 hidden sm:block" />
+            <select
+              value={actorFilter}
+              onChange={(e) => setActorFilter(e.target.value)}
+              aria-label="Filter by actor"
+              className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"
+            >
+              <option value="">All actors</option>
+              <option value="jon_ui">Jon (UI)</option>
+              <option value="muse_api">Muse API</option>
+              <option value="system_job">System Job</option>
+              <option value="ebay_webhook">eBay Webhook</option>
+            </select>
+            <select
+              value={directionFilter}
+              onChange={(e) => setDirectionFilter(e.target.value)}
+              aria-label="Filter by direction"
+              className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"
+            >
+              <option value="">All directions</option>
+              <option value="ebay_to_outpost">eBay -&gt; Outpost</option>
+              <option value="outpost_to_ebay">Outpost -&gt; eBay</option>
+              <option value="read_only">Read-only compare</option>
+              <option value="local_only">Outpost only</option>
+            </select>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Filter className="w-3.5 h-3.5 text-slate-300 hidden sm:block" />
-          <select
-            value={actorFilter}
-            onChange={(e) => setActorFilter(e.target.value)}
-            aria-label="Filter by actor"
-            className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"
-          >
-            <option value="">All actors</option>
-            <option value="jon_ui">Jon (UI)</option>
-            <option value="muse_api">Muse API</option>
-            <option value="system_job">System Job</option>
-            <option value="ebay_webhook">eBay Webhook</option>
-          </select>
-          <select
-            value={directionFilter}
-            onChange={(e) => setDirectionFilter(e.target.value)}
-            aria-label="Filter by direction"
-            className="bg-slate-900 border border-slate-700 rounded-lg px-2 py-1.5 text-xs text-slate-100"
-          >
-            <option value="">All directions</option>
-            <option value="ebay_to_outpost">eBay -&gt; Outpost</option>
-            <option value="outpost_to_ebay">Outpost -&gt; eBay</option>
-            <option value="read_only">Read-only compare</option>
-            <option value="local_only">Outpost only</option>
-          </select>
+
+        {/* Source filter pills */}
+        <div
+          className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-slate-800/80"
+          data-testid="timeline-source-filters"
+          role="group"
+          aria-label="Filter timeline by source"
+        >
+          {SOURCE_FILTER_OPTIONS.map(opt => {
+            const active = sourceFilter === opt.id;
+            const count = Number(sourceCounts?.[opt.countKey] ?? 0);
+            return (
+              <button
+                key={opt.countKey}
+                type="button"
+                aria-pressed={active}
+                onClick={() => setSourceFilter(opt.id)}
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold border transition-colors cursor-pointer ${
+                  active
+                    ? 'bg-amber-500/20 text-amber-200 border-amber-400/60'
+                    : 'bg-slate-900 text-slate-300 border-slate-700 hover:border-slate-500 hover:text-white'
+                }`}
+              >
+                {opt.label} ({count})
+              </button>
+            );
+          })}
+          {directionFilter && (
+            <span className="text-[10.5px] text-slate-400 ml-1">
+              Direction filter scopes to audit entries.
+            </span>
+          )}
         </div>
       </div>
 
@@ -177,15 +256,99 @@ export function EditTabHistory({ item, onAfterUndo }) {
       {loading ? (
         <div className="py-8 flex items-center justify-center gap-2 text-slate-200">
           <Loader2 className="w-4 h-4 animate-spin text-amber-400" />
-          <span>Loading history...</span>
+          <span>Loading timeline...</span>
         </div>
-      ) : operations.length === 0 ? (
+      ) : timelineEntries.length === 0 ? (
         <div className="p-6 text-center rounded-xl bg-slate-950/40 border border-slate-800 text-slate-200">
-          No audit records yet for this item.
+          No timeline entries yet for this filter.
         </div>
       ) : (
         <div className="space-y-2.5">
-          {operations.map(rec => {
+          {timelineEntries.map(entry => {
+            const sourceKey = entry.source || TIMELINE_SOURCES.ACTIVITY;
+            const sourceLabel = entry.source_label || TIMELINE_SOURCE_LABELS[sourceKey] || 'Activity';
+            const sourceCls = SOURCE_BADGE[sourceKey] || SOURCE_BADGE.activity;
+
+            if (entry.entry_type === 'comp_snapshot') {
+              return (
+                <div
+                  key={entry.id}
+                  data-testid="timeline-entry-row"
+                  data-timeline-source={sourceKey}
+                  className="p-3 rounded-xl bg-slate-950/75 border border-purple-500/25 space-y-2"
+                >
+                  <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                    <div className="flex items-start gap-2 min-w-0">
+                      <TrendingUp className="w-4 h-4 text-purple-300 mt-0.5 flex-shrink-0" />
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            data-testid={`timeline-source-badge-${sourceKey}`}
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${sourceCls}`}
+                          >
+                            {sourceLabel}
+                          </span>
+                          <span className="font-bold text-white">{entry.title}</span>
+                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-200 border border-amber-500/30">
+                            {ACTOR_LABELS[entry.actor] || entry.actor}
+                          </span>
+                          <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${RESULT_BADGE[entry.status] || RESULT_BADGE.no_changes}`}>
+                            {entry.status}
+                          </span>
+                        </div>
+                        {entry.query_text && (
+                          <div className="text-[11px] text-slate-300 font-mono break-words">
+                            Query: {entry.query_text}
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    <div className="text-[11px] text-slate-300 font-mono sm:text-right flex-shrink-0 pl-6 sm:pl-0">
+                      {formatEasternDateTime(entry.display_at)}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px] pl-0 sm:pl-6">
+                    <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
+                      <span className="text-slate-400 block text-[10px]">Median (landed)</span>
+                      <span className="font-mono font-bold text-purple-200">
+                        {entry.median_landed != null ? fmtCurrency(entry.median_landed) : '--'}
+                      </span>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
+                      <span className="text-slate-400 block text-[10px]">Range (p25 / p75)</span>
+                      <span className="font-mono text-slate-200">
+                        {entry.p25_landed != null || entry.p75_landed != null
+                          ? `${entry.p25_landed != null ? fmtCurrency(entry.p25_landed) : '--'} / ${entry.p75_landed != null ? fmtCurrency(entry.p75_landed) : '--'}`
+                          : '--'}
+                      </span>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
+                      <span className="text-slate-400 block text-[10px]">Item Price / Floor</span>
+                      <span className="font-mono text-slate-200">
+                        {entry.item_price_at_fetch != null ? fmtCurrency(entry.item_price_at_fetch) : '--'}
+                        {' / '}
+                        {entry.item_floor_at_fetch != null ? fmtCurrency(entry.item_floor_at_fetch) : '--'}
+                      </span>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-900 border border-slate-800">
+                      <span className="text-slate-400 block text-[10px]">Valid Comps</span>
+                      <span className="font-mono font-bold text-slate-100">
+                        {entry.valid_count}/{entry.entries_count}
+                      </span>
+                    </div>
+                  </div>
+
+                  {entry.error_message && (
+                    <div className="p-2 rounded-lg bg-red-950/50 border border-red-500/30 text-red-100 text-[11px] font-mono break-words sm:ml-6">
+                      HTTP {entry.http_status || '?'}: {entry.error_message}
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            const rec = entry;
             const isExpanded = Boolean(expandedOps[rec.operation_id]);
             const canUndo = rec.reversible && !rec.needs_attention && rec.display_result === 'applied' && !rec.already_undone;
             const badgeLabel = rec.needs_attention
@@ -195,7 +358,9 @@ export function EditTabHistory({ item, onAfterUndo }) {
                 : rec.display_result);
             return (
               <div
-                key={rec.operation_id}
+                key={rec.id || rec.operation_id}
+                data-testid="timeline-entry-row"
+                data-timeline-source={sourceKey}
                 className={`p-3 rounded-xl bg-slate-950/75 border space-y-2 ${
                   rec.needs_attention ? 'border-rose-500/50' : 'border-slate-800'
                 }`}
@@ -213,8 +378,14 @@ export function EditTabHistory({ item, onAfterUndo }) {
                     </button>
                     <div className="min-w-0 space-y-1">
                       <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          data-testid={`timeline-source-badge-${sourceKey}`}
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${sourceCls}`}
+                        >
+                          {sourceLabel}
+                        </span>
                         <span className="font-bold text-white">
-                          {OPERATION_LABELS[rec.operation] || rec.operation}
+                          {OPERATION_LABELS[rec.operation] || rec.title || rec.operation}
                         </span>
                         <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-800 text-slate-100 border border-slate-600">
                           {DIRECTION_LABELS[rec.direction] || rec.direction}

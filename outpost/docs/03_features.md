@@ -2454,3 +2454,34 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
   - Removed the duplicate `Link VineScout` / `VineScout (ASIN)` button from `EditTabDetails.jsx` Card 1.
   - Removed stray Vine `ASIN` / `Order ID` text from the `EditTabDetails.jsx` toggle retention badge (replaced with generic `Saved Vine details retained while hidden.`).
   - Removed the stray Amazon Vine ETV / tax liability strip from `EditTabFinancials.jsx` Pillar 2.
+
+
+## Overlap and Correctness Sweep (Tranche 4C: 4c, 4d)
+
+### Single Owner Surfaces (completes 4a-4g ownership map)
+
+- **(4c) One photo manager per item**: Single owner surface is the unified `Item Photo Manager` card (`data-testid="item-photo-manager"`) in `src/components/edit/EditTabDetails.jsx`, wrapping gallery upload (`PhotoDropExtractor`), photo reordering/promotion/deletion (`GalleryThumbTile`), AI photo interpret (`PhotoDropExtractor`), and eBay photo sync state/health/hologram review (`PhotoVerificationPanel`).
+- **(4d) One item timeline (Activity + Sync Audit + Price/Comp History)**: Single owner surface is `src/components/edit/EditTabHistory.jsx` (`data-testid="item-timeline-owner"`) rendered inside the `Activity` tab of `src/components/EditItemModal.jsx`, fed by `GET /api/items/:id/history` (`functions/api/items/[id]/history.js`) and the shared pure helper `src/utils/itemTimeline.js` (`classifyAuditTimelineSource`, `buildCompSnapshotTimelineEntry`, `buildUnifiedItemTimeline`).
+
+### Complete 4a-4g Single Owner Map
+
+- **4a (One health story per item)**: `functions/utils/listingCompleteness.js`
+- **4b (Details vs Listing canonical fields & aspect key normalization)**: `EditTabDetails.jsx` (identity/condition/auth/internal notes), `EditTabListing.jsx` (title/copy/specs/features/included-in-sale/aspects), `functions/utils/ebayAspects.js` (`cleanAspectKeyDisplay`, `dedupeAspectMapKeys`)
+- **4c (One photo manager per item)**: `EditTabDetails.jsx` (`#item-photo-manager`, mounting `PhotoDropExtractor` and `PhotoVerificationPanel`)
+- **4d (One item timeline)**: `EditTabHistory.jsx` on the `Activity` tab + `functions/api/items/[id]/history.js` + `src/utils/itemTimeline.js`
+- **4e (Dashboard vs Reports vs Attention counts parity)**: `functions/api/ebay/reconcile-inventory.js` (`getListedCountsBreakdown`) + `src/components/ui/ListedCountsBadge.jsx`
+- **4f (`days_on_market` calculation)**: `functions/utils/auction.js` (`computeDaysOnMarket`)
+- **4g (Vine tab & VineScout linking)**: `EditTabVineScout.jsx` (conditional via `EditTabNav.jsx`, toggled solely via `form.is_vinescout` on `EditTabDetails.jsx`)
+
+### Details
+
+- **(4c) Unified photo manager & read-only secondary previews**:
+  - Added `Move Left` / `Move Right` reordering controls (`handleReorderGalleryImage`) and primary-to-front ordering (`handlePromotePrimaryImage`) in `EditTabDetails.jsx` alongside photo upload, delete, AI interpret, and eBay photo sync state (`PhotoVerificationPanel` via `onStatusChange`).
+  - Lifted `photoSyncStatus` into `EditItemModal.jsx` so `EditTabListing.jsx` renders a compact read-only preview (`data-testid="listing-photo-preview-readonly"`) showing primary thumbnail, photo count, eBay parity status, and a `Manage Photos` jump link (`data-testid="listing-jump-to-photo-manager"`).
+  - Added a read-only `View Photos` jump link (`data-testid="sold-view-jump-to-photos"`) on the Sold view in `EditTabFinancials.jsx`.
+  - Zero `PhotoDropExtractor`, `PhotoVerificationPanel`, `interpretListingPhotosApi`, or `verifyItemPhotos` controls exist on any secondary tab.
+- **(4d) Unified chronological item timeline**:
+  - Extended `GET /api/items/:id/history` additively (preserving legacy `records` and `total`) to read `item_comp_snapshots` with positional `.bind()` parameters and return `comp_snapshots`, `timeline`, `timeline_total`, and `source_counts`.
+  - `src/utils/itemTimeline.js` classifies every operation into `Activity`, `Sync Audit`, or `Price/Comp` (including price-field `local_edit` / `bulk_update` rows), deduplicates bare `pull_ebay_comps` audit stubs within 10s of a matching `item_comp_snapshots` row without dropping errors or field changes, and sorts chronologically newest-first.
+  - `EditTabHistory.jsx` renders source filter pills (`All`, `Activity`, `Sync Audit`, `Price/Comp`), clear source badges on every entry, rich `Price/Comp` snapshot cards (`Median (landed)`, `Range (p25 / p75)`, `Item Price / Floor`, `Valid Comps`, `Query`), and keeps intent/outcome expansion, stuck-operation detection, and guarded undo intact.
+  - `MarketPositionCard.jsx` exposes a read-only `View Price/Comp History` jump button (`data-testid="comps-jump-to-timeline"`) linking directly to the `Activity` tab.

@@ -37,7 +37,8 @@ export function MarketPositionCard({
   error,
   onRefreshComps,
   onEntryToggled,
-  onPriceApplied
+  onPriceApplied,
+  onViewTimeline
 }) {
   const [reviewOpen, setReviewOpen] = useState(false);
   const [togglingId, setTogglingId] = useState(null);
@@ -97,15 +98,27 @@ export function MarketPositionCard({
           )}
         </div>
 
-        <button
-          type="button"
-          disabled={refreshing || loading}
-          onClick={() => onRefreshComps?.(true)}
-          className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 disabled:opacity-50 flex items-center gap-1.5 transition-colors"
-        >
-          {refreshing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
-          <span>Refresh Market Comps</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          {onViewTimeline && (
+            <button
+              type="button"
+              data-testid="comps-jump-to-timeline"
+              onClick={onViewTimeline}
+              className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-purple-500/15 hover:bg-purple-500/25 text-purple-200 border border-purple-500/35 flex items-center gap-1.5 transition-colors cursor-pointer"
+            >
+              View Price/Comp History
+            </button>
+          )}
+          <button
+            type="button"
+            disabled={refreshing || loading}
+            onClick={() => onRefreshComps?.(true)}
+            className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 disabled:opacity-50 flex items-center gap-1.5 transition-colors"
+          >
+            {refreshing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RefreshCw className="w-3.5 h-3.5" />}
+            <span>Refresh Market Comps</span>
+          </button>
+        </div>
       </div>
 
       {error && (

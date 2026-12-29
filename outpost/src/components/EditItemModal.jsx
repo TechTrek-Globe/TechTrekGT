@@ -179,6 +179,7 @@ export function EditItemModal({
   const [snapshotData, setSnapshotData] = useState(null);
   const [snapshotLoading, setSnapshotLoading] = useState(false);
   const [snapshotError, setSnapshotError] = useState('');
+  const [photoSyncStatus, setPhotoSyncStatus] = useState(null);
   const snapReqIdRef = useRef(0);
 
   const loadSnapshotData = useCallback(async () => {
@@ -200,6 +201,7 @@ export function EditItemModal({
     if (!isOpen || !item?.id) return;
     setSnapshotData(null);
     setSnapshotError('');
+    setPhotoSyncStatus(null);
     loadSnapshotData();
   }, [isOpen, item?.id, loadSnapshotData]);
 
@@ -1199,6 +1201,7 @@ export function EditItemModal({
               trackStorageLocation={trackStorageLocation}
               isVineLocked={isVineLocked}
               onToggleVine={handleToggleVine}
+              onPhotoStatusChange={setPhotoSyncStatus}
             />
           )}
 
@@ -1339,6 +1342,16 @@ export function EditItemModal({
               onBackToReadiness={handleBackToReadiness}
               activeItemType={activeItemType}
               isAutomotive={isAutomotive}
+              photoSyncStatus={photoSyncStatus}
+              onManagePhotos={() => {
+                selectTab('details');
+                setTimeout(() => {
+                  const el = document.getElementById('item-photo-manager');
+                  if (el && typeof el.scrollIntoView === 'function') {
+                    el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                  }
+                }, 80);
+              }}
             />
           )}
 

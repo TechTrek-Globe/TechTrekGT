@@ -1527,3 +1527,23 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3099.26 KiB / gzip: 667.41 KiB`, `3` Worker modules).
   - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`acd72e67-c964-48c9-8fc9-b96cfe880ce0`**, superseding `dfb06eb7-757d-45ef-a4dd-97e5b1a4cb69`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.
+
+
+## Overlap and Correctness Sweep State (Tranche 4C: 4c, 4d)
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies / zero live data edits**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **Single owner surfaces (completes 4a-4g ownership map)**:
+  - `4c` (One photo manager per item): `src/components/edit/EditTabDetails.jsx` (`#item-photo-manager`, mounting `PhotoDropExtractor` and `PhotoVerificationPanel`).
+  - `4d` (One item timeline): `src/components/edit/EditTabHistory.jsx` (`data-testid="item-timeline-owner"`) on the `Activity` tab + `functions/api/items/[id]/history.js` + `src/utils/itemTimeline.js`.
+- **State changes**:
+  - `EditTabDetails.jsx` consolidates gallery upload, `Move Left` / `Move Right` reordering (`handleReorderGalleryImage`), primary-to-front promotion (`handlePromotePrimaryImage`), delete, AI photo interpret, and eBay photo sync state (`PhotoVerificationPanel` via `onStatusChange`) into one unified `Item Photo Manager` card.
+  - `EditItemModal.jsx` lifts `photoSyncStatus` (reset on item switch/open) and passes it to `EditTabListing.jsx`, which renders a read-only preview (`listing-photo-preview-readonly`) with a `Manage Photos` jump link (`listing-jump-to-photo-manager`). `EditTabFinancials.jsx` Sold view adds a read-only `View Photos` jump link (`sold-view-jump-to-photos`).
+  - `GET /api/items/:id/history` (`functions/api/items/[id]/history.js`) additively queries `item_comp_snapshots` (positional `.bind()` only, graceful `no such table` fallback) and returns `comp_snapshots`, `timeline`, `timeline_total`, and `source_counts` alongside legacy `records` and `total`.
+  - `EditTabHistory.jsx` renders the unified `Item Timeline` with `All` / `Activity` / `Sync Audit` / `Price/Comp` source filter pills, per-entry source badges, rich `Price/Comp` snapshot cards, and guarded undo / stuck-operation detection. `MarketPositionCard.jsx` adds a read-only `View Price/Comp History` jump button (`comps-jump-to-timeline`).
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`289 files syntax-checked, 299 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1515 / 1515` passing across `302` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 27744.3058`, including `tests/tranche4c-overlap-correctness.test.js`).
+  - `npm run build`: PASS (SSR `5.46s`, client `5.74s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3108.86 KiB / gzip: 669.97 KiB`, `3` Worker modules).
+  - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`2b2f21a6-7b82-43ff-81cb-16041e49c512`**, superseding `acd72e67-c964-48c9-8fc9-b96cfe880ce0`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `GET https://techtrekgt.com/outpost/api/items/item-mcgriff-pbhm/history` -> `401`.

@@ -4,7 +4,7 @@ import {
   Shield, ShieldCheck, ExternalLink, Award, CheckCircle2, Receipt,
   Sparkles, Upload, Loader2, Image as ImageIcon, ImageOff,
   Wrench, Frame, MapPin, ChevronDown, ChevronUp, FileText, SlidersHorizontal,
-  Camera, X, Star
+  Camera, X, Star, ChevronLeft, ChevronRight
 } from 'lucide-react';
 import { AUTHENTICATORS, getCertVerificationUrl, getAuthenticatorMeta } from '../../utils/certLookup';
 import { fmtCurrency, formatCurrencyInput, sanitizeNumericInputDisplay } from '../../utils/formulaPreview';
@@ -48,7 +48,7 @@ function normalizeHttps(url) {
 const MEMORABILIA_PROFILE_LIST = Object.values(ITEM_TYPE_PROFILES).filter(p => p.group === 'memorabilia');
 const RETAIL_PROFILE_LIST = Object.values(ITEM_TYPE_PROFILES).filter(p => p.group !== 'memorabilia');
 
-function GalleryThumbTile({ url, idx, isPrimary, onPromote, onRemove }) {
+function GalleryThumbTile({ url, idx, total, isPrimary, onPromote, onRemove, onMove }) {
   const candidates = useMemo(() => buildEbayImageFallbackUrls(url), [url]);
   const [candidateIdx, setCandidateIdx] = useState(0);
   const [failed, setFailed] = useState(false);
@@ -68,44 +68,71 @@ function GalleryThumbTile({ url, idx, isPrimary, onPromote, onRemove }) {
   };
 
   return (
-    <div className="relative group shrink-0">
-      <button
-        type="button"
-        onClick={() => onPromote(url)}
-        title={isPrimary ? 'Primary photo' : 'Click to set as primary photo'}
-        className={`w-12 h-12 rounded-lg overflow-hidden border block cursor-pointer bg-slate-950 ${
-          isPrimary ? 'border-amber-400 ring-1 ring-amber-400/60' : 'border-slate-700 hover:border-slate-500'
-        }`}
-      >
-        {activeUrl && !failed ? (
-          <img
-            src={activeUrl}
-            alt={`Gallery ${idx + 1}`}
-            onError={advanceFallback}
-            onLoad={(e) => {
-              if (e.currentTarget.naturalWidth === 0) advanceFallback();
-            }}
-            className="w-full h-full object-cover"
-          />
-        ) : (
-          <div className="w-full h-full flex items-center justify-center text-slate-600">
-            <ImageOff className="w-4 h-4" />
-          </div>
+    <div className="relative group shrink-0 flex flex-col items-center gap-1">
+      <div className="relative">
+        <button
+          type="button"
+          onClick={() => onPromote(url)}
+          title={isPrimary ? 'Primary photo' : 'Click to set as primary photo'}
+          className={`w-12 h-12 rounded-lg overflow-hidden border block cursor-pointer bg-slate-950 ${
+            isPrimary ? 'border-amber-400 ring-1 ring-amber-400/60' : 'border-slate-700 hover:border-slate-500'
+          }`}
+        >
+          {activeUrl && !failed ? (
+            <img
+              src={activeUrl}
+              alt={`Gallery ${idx + 1}`}
+              onError={advanceFallback}
+              onLoad={(e) => {
+                if (e.currentTarget.naturalWidth === 0) advanceFallback();
+              }}
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <div className="w-full h-full flex items-center justify-center text-slate-600">
+              <ImageOff className="w-4 h-4" />
+            </div>
+          )}
+        </button>
+        {isPrimary && (
+          <span className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center">
+            <Star className="w-2.5 h-2.5 fill-current" />
+          </span>
         )}
-      </button>
-      {isPrimary && (
-        <span className="absolute -top-1 -left-1 w-4 h-4 rounded-full bg-amber-400 text-slate-950 flex items-center justify-center">
-          <Star className="w-2.5 h-2.5 fill-current" />
-        </span>
+        <button
+          type="button"
+          onClick={() => onRemove(url)}
+          title="Remove photo"
+          aria-label={`Remove gallery photo ${idx + 1}`}
+          className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-slate-900 text-slate-300 hover:bg-rose-500 hover:text-white border border-slate-700 flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer"
+        >
+          <X className="w-2.5 h-2.5" />
+        </button>
+      </div>
+      {total > 1 && onMove && (
+        <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            disabled={idx === 0}
+            onClick={() => onMove(idx, idx - 1)}
+            aria-label={`Move photo ${idx + 1} left`}
+            title="Move left"
+            className="p-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300 hover:text-white disabled:opacity-30 cursor-pointer"
+          >
+            <ChevronLeft className="w-2.5 h-2.5" />
+          </button>
+          <button
+            type="button"
+            disabled={idx >= total - 1}
+            onClick={() => onMove(idx, idx + 1)}
+            aria-label={`Move photo ${idx + 1} right`}
+            title="Move right"
+            className="p-0.5 rounded bg-slate-900 border border-slate-700 text-slate-300 hover:text-white disabled:opacity-30 cursor-pointer"
+          >
+            <ChevronRight className="w-2.5 h-2.5" />
+          </button>
+        </div>
       )}
-      <button
-        type="button"
-        onClick={() => onRemove(url)}
-        title="Remove photo"
-        className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-slate-900 text-slate-300 hover:bg-rose-500 hover:text-white border border-slate-700 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-      >
-        <X className="w-2.5 h-2.5" />
-      </button>
     </div>
   );
 }
@@ -127,10 +154,12 @@ export function EditTabDetails({
   trackShippingPackage = true,
   trackStorageLocation = true,
   isVineLocked = false,
-  onToggleVine
+  onToggleVine,
+  onPhotoStatusChange
 }) {
   const [imgError, setImgError] = useState(false);
   const [imgCandidateIdx, setImgCandidateIdx] = useState(0);
+  const [photoSyncStatus, setPhotoSyncStatus] = useState(null);
   const [pushingSku, setPushingSku] = useState(false);
   const [skuFeedback, setSkuFeedback] = useState(null);
   const [loadingRequiredAspects, setLoadingRequiredAspects] = useState(false);
@@ -412,7 +441,30 @@ export function EditTabDetails({
 
   const handlePromotePrimaryImage = (url) => {
     updateField('image_url', url);
+    if (galleryImages.includes(url)) {
+      const reordered = [url, ...galleryImages.filter(u => u !== url)];
+      updateField('image_urls', reordered);
+    }
     setImgError(false);
+  };
+
+  const handleReorderGalleryImage = (fromIdx, toIdx) => {
+    if (fromIdx === toIdx || fromIdx < 0 || toIdx < 0 || fromIdx >= galleryImages.length || toIdx >= galleryImages.length) {
+      return;
+    }
+    const next = [...galleryImages];
+    const [moved] = next.splice(fromIdx, 1);
+    next.splice(toIdx, 0, moved);
+    updateField('image_urls', next);
+    if (fromIdx === 0 || toIdx === 0) {
+      updateField('image_url', next[0] || '');
+      setImgError(false);
+    }
+  };
+
+  const handlePhotoStatusUpdate = (status) => {
+    setPhotoSyncStatus(status);
+    onPhotoStatusChange?.(status);
   };
 
   const handleRemoveGalleryImage = (url) => {
@@ -421,6 +473,15 @@ export function EditTabDetails({
     if (form.image_url === url) {
       updateField('image_url', next[0] || '');
     }
+  };
+
+  const parityLabelMap = {
+    matched: 'Matched eBay',
+    cover_mismatch: 'Cover Mismatch',
+    count_mismatch: 'Count Mismatch',
+    set_mismatch: 'Set Mismatch',
+    outpost_primary_only: 'Primary Only Locally',
+    unknown: 'No eBay Baseline'
   };
 
   const handlePushSku = async () => {
@@ -439,135 +500,154 @@ export function EditTabDetails({
 
   return (
     <div className="space-y-4">
-      {/* CARD 1: Product Media, Gallery & Smart Photo / Pristine Intake */}
+      {/* CARD 1: Single Unified Item Photo Manager (upload, reorder, delete, AI interpret, eBay photo sync state) */}
       <div
-        data-fix-anchor="fix-anchor-photos"
-        className={`rounded-xl bg-slate-900/70 border border-slate-800 overflow-hidden space-y-0 ${anchorHighlightCls('fix-anchor-photos')}`}
+        id="item-photo-manager"
+        data-testid="item-photo-manager"
+        className="rounded-xl bg-slate-900/70 border border-slate-800 overflow-hidden"
       >
-        {isAnchorActive('fix-anchor-photos') && (
-          <div className="p-3 pb-0">
-            <GuidedFixBanner
-              guide={activeFixGuide}
-              anchorId="fix-anchor-photos"
-              onDismiss={onDismissFixGuide}
-              onBackToReadiness={onBackToReadiness}
-            />
-          </div>
-        )}
-        <div className="flex flex-col sm:flex-row gap-4 p-3.5">
-          <div className="w-full sm:w-28 h-28 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center overflow-hidden flex-shrink-0 relative">
-            {activePrimaryImageUrl && !imgError ? (
-              <img
-                src={activePrimaryImageUrl}
-                alt="Item Media"
-                className="w-full h-full object-contain p-1 rounded-lg"
-                onError={advancePrimaryImageFallback}
-                onLoad={(e) => {
-                  if (e.currentTarget.naturalWidth === 0) advancePrimaryImageFallback();
-                }}
+        <div
+          data-fix-anchor="fix-anchor-photos"
+          className={`space-y-0 ${anchorHighlightCls('fix-anchor-photos')}`}
+        >
+          {isAnchorActive('fix-anchor-photos') && (
+            <div className="p-3 pb-0">
+              <GuidedFixBanner
+                guide={activeFixGuide}
+                anchorId="fix-anchor-photos"
+                onDismiss={onDismissFixGuide}
+                onBackToReadiness={onBackToReadiness}
               />
-            ) : (
-              <div className="flex flex-col items-center justify-center text-slate-600 gap-1 text-center p-2">
-                <ImageOff className="w-6 h-6" />
-                <span className="text-[10px]">No photo</span>
-              </div>
-            )}
-          </div>
-
-          <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
-            <div>
-              <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
-                <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
-                  <ImageIcon className="w-3.5 h-3.5 text-amber-400" />
-                  <span>Product Media &amp; Smart Auto-Fill</span>
-                </span>
-                {imageSource && (
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                    {imageSource}
-                  </span>
-                )}
-              </div>
-              <p className="text-xs text-slate-400">
-                Add item photos (JPG, PNG, WebP, HEIC) or paste a Pristine Auction URL to import details.
-              </p>
             </div>
-
-            <div className="mt-2 flex items-center gap-2 flex-wrap">
-              {imageUrl && !imgError && (
-                <a
-                  href={imageUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] sm:min-h-0 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg border border-slate-700 transition-colors"
-                >
-                  <ExternalLink className="w-3 h-3 text-amber-400" />
-                  <span>Open Full-Res</span>
-                </a>
+          )}
+          <div className="flex flex-col sm:flex-row gap-4 p-3.5">
+            <div className="w-full sm:w-28 h-28 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center overflow-hidden flex-shrink-0 relative">
+              {activePrimaryImageUrl && !imgError ? (
+                <img
+                  src={activePrimaryImageUrl}
+                  alt="Item Media"
+                  className="w-full h-full object-contain p-1 rounded-lg"
+                  onError={advancePrimaryImageFallback}
+                  onLoad={(e) => {
+                    if (e.currentTarget.naturalWidth === 0) advancePrimaryImageFallback();
+                  }}
+                />
+              ) : (
+                <div className="flex flex-col items-center justify-center text-slate-600 gap-1 text-center p-2">
+                  <ImageOff className="w-6 h-6" />
+                  <span className="text-[10px]">No photo</span>
+                </div>
               )}
-              <button
-                type="button"
-                onClick={() => setShowExtractor(v => !v)}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] sm:min-h-0 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
-                  showExtractor
-                    ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
-                    : 'bg-slate-800/80 hover:bg-slate-800 text-slate-300 border-slate-700'
-                }`}
-              >
-                <Camera className="w-3.5 h-3.5 text-amber-400" />
-                <span>Add Photo / Import via Link</span>
-                {showExtractor ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-              </button>
+            </div>
+
+            <div className="flex-1 min-w-0 flex flex-col justify-between py-0.5">
+              <div>
+                <div className="flex items-center justify-between gap-2 flex-wrap mb-1">
+                  <span className="text-xs font-bold text-slate-200 flex items-center gap-1.5">
+                    <ImageIcon className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Item Photo Manager</span>
+                  </span>
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    {imageSource && (
+                      <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/10 text-amber-400 border border-amber-500/20">
+                        {imageSource}
+                      </span>
+                    )}
+                    {photoSyncStatus?.parity_status && (
+                      <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${
+                        photoSyncStatus.parity_status === 'matched'
+                          ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                          : 'bg-slate-800 text-slate-300 border-slate-700'
+                      }`}>
+                        {parityLabelMap[photoSyncStatus.parity_status] || 'No eBay Baseline'}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <p className="text-xs text-slate-400">
+                  Single photo surface: add, reorder, delete, interpret with AI, and review eBay photo sync state. Add item photos (JPG, PNG, WebP, HEIC) or paste a Pristine Auction URL to import details.
+                </p>
+              </div>
+
+              <div className="mt-2 flex items-center gap-2 flex-wrap">
+                {imageUrl && !imgError && (
+                  <a
+                    href={imageUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] sm:min-h-0 text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-lg border border-slate-700 transition-colors"
+                  >
+                    <ExternalLink className="w-3 h-3 text-amber-400" />
+                    <span>Open Full-Res</span>
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setShowExtractor(v => !v)}
+                  className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 min-h-[36px] sm:min-h-0 text-xs font-semibold rounded-lg border transition-colors cursor-pointer ${
+                    showExtractor
+                      ? 'bg-amber-500/15 text-amber-300 border-amber-500/40'
+                      : 'bg-slate-800/80 hover:bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  <Camera className="w-3.5 h-3.5 text-amber-400" />
+                  <span>Add Photo / Import via Link</span>
+                  {showExtractor ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                </button>
+              </div>
             </div>
           </div>
+
+          {/* Asset Gallery Strip (Promote Primary, Reorder, Delete) */}
+          {galleryImages.length > 0 && (
+            <div className="px-3.5 pb-3 flex items-center gap-2 overflow-x-auto border-t border-slate-800/60 pt-2.5">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 shrink-0">
+                Gallery ({galleryImages.length})
+              </span>
+              {galleryImages.map((u, idx) => (
+                <GalleryThumbTile
+                  key={`${u}-${idx}`}
+                  url={u}
+                  idx={idx}
+                  total={galleryImages.length}
+                  isPrimary={normalizeHttps(u) === imageUrl}
+                  onPromote={handlePromotePrimaryImage}
+                  onRemove={handleRemoveGalleryImage}
+                  onMove={handleReorderGalleryImage}
+                />
+              ))}
+            </div>
+          )}
+
+          {/* Collapsible PhotoDropExtractor */}
+          {showExtractor && (
+            <div className="px-3.5 pb-3.5 pt-1 border-t border-slate-800/70">
+              <PhotoDropExtractor
+                itemId={item?.id}
+                title={form.item_name}
+                productType={form.category}
+                itemCategory={form.category}
+                currentForm={form}
+                attachedImageUrls={imageUrl ? [imageUrl, ...galleryImages] : galleryImages}
+                onApplyExtracted={handleApplyPhotoExtraction}
+              />
+            </div>
+          )}
         </div>
 
-        {/* Asset Gallery Strip */}
-        {galleryImages.length > 0 && (
-          <div className="px-3.5 pb-3 flex items-center gap-2 overflow-x-auto border-t border-slate-800/60 pt-2.5">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-500 shrink-0">
-              Gallery ({galleryImages.length})
-            </span>
-            {galleryImages.map((u, idx) => (
-              <GalleryThumbTile
-                key={`${u}-${idx}`}
-                url={u}
-                idx={idx}
-                isPrimary={normalizeHttps(u) === imageUrl}
-                onPromote={handlePromotePrimaryImage}
-                onRemove={handleRemoveGalleryImage}
-              />
-            ))}
-          </div>
-        )}
-
-        {/* Collapsible PhotoDropExtractor */}
-        {showExtractor && (
-          <div className="px-3.5 pb-3.5 pt-1 border-t border-slate-800/70">
-            <PhotoDropExtractor
-              itemId={item?.id}
-              title={form.item_name}
-              productType={form.category}
-              itemCategory={form.category}
-              currentForm={form}
-              attachedImageUrls={imageUrl ? [imageUrl, ...galleryImages] : galleryImages}
-              onApplyExtracted={handleApplyPhotoExtraction}
-            />
-          </div>
-        )}
-      </div>
-
-      {/* Recommendation #5: Photo Health, eBay Parity & Memorabilia Hologram Review */}
-      <div
-        data-fix-anchor="fix-anchor-photo-verification"
-        className={`rounded-xl space-y-2 ${anchorHighlightCls('fix-anchor-photo-verification')}`}
-      >
-        <GuidedFixBanner
-          guide={activeFixGuide}
-          anchorId="fix-anchor-photo-verification"
-          onDismiss={onDismissFixGuide}
-          onBackToReadiness={onBackToReadiness}
-        />
-        <PhotoVerificationPanel item={item} form={form} />
+        {/* eBay Photo Sync State, Health Check & Memorabilia Hologram Review */}
+        <div
+          data-fix-anchor="fix-anchor-photo-verification"
+          className={`p-3.5 pt-2.5 border-t border-slate-800/80 space-y-2 ${anchorHighlightCls('fix-anchor-photo-verification')}`}
+        >
+          <GuidedFixBanner
+            guide={activeFixGuide}
+            anchorId="fix-anchor-photo-verification"
+            onDismiss={onDismissFixGuide}
+            onBackToReadiness={onBackToReadiness}
+          />
+          <PhotoVerificationPanel item={item} form={form} onStatusChange={handlePhotoStatusUpdate} />
+        </div>
       </div>
 
       {/* Auto-fill banner when fields were recently populated */}

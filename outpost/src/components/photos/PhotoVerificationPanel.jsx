@@ -106,7 +106,7 @@ function ThumbTile({ url, label, badge }) {
   );
 }
 
-export function PhotoVerificationPanel({ item, form }) {
+export function PhotoVerificationPanel({ item, form, onStatusChange }) {
   const itemId = item?.id;
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -141,6 +141,16 @@ export function PhotoVerificationPanel({ item, form }) {
       if (reqId !== reqIdRef.current) return;
       setDetail(res);
       hydrateReview(res?.verification || null);
+      if (onStatusChange) {
+        const verifRow = res?.verification || null;
+        onStatusChange({
+          health_status: verifRow?.health_status || 'unchecked',
+          parity_status: verifRow?.parity_status || res?.live_parity?.parity_status || 'unknown',
+          outpost_photo_count: Array.isArray(res?.outpost_photos) ? res.outpost_photos.length : 0,
+          ebay_photo_count: Array.isArray(res?.ebay_photos) ? res.ebay_photos.length : 0,
+          visual_status: verifRow?.visual_status || 'unverified'
+        });
+      }
     } catch (e) {
       if (reqId !== reqIdRef.current) return;
       setBanner({ type: 'error', text: e?.message || 'Failed to load photo verification status.' });

@@ -775,6 +775,7 @@ export const getItemAuditHistory = (itemId, filters = {}) => {
   if (filters.actor) params.set('actor', filters.actor);
   if (filters.direction) params.set('direction', filters.direction);
   if (filters.operation) params.set('operation', filters.operation);
+  if (filters.source) params.set('source', filters.source);
   if (filters.limit) params.set('limit', String(filters.limit));
   const qs = params.toString();
   return apiFetch(`/api/items/${encodeURIComponent(itemId)}/history${qs ? `?${qs}` : ''}`);

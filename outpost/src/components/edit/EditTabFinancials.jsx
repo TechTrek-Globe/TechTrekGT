@@ -610,6 +610,16 @@ export function EditTabFinancials({
                         <ExternalLink className="w-3 h-3" /> View listing on eBay.com ↗
                       </a>
                     )}
+                    {onSwitchTab && (
+                      <button
+                        type="button"
+                        data-testid="sold-view-jump-to-photos"
+                        onClick={() => onSwitchTab('details')}
+                        className="inline-flex items-center gap-1 text-amber-300 hover:text-amber-200 underline cursor-pointer"
+                      >
+                        View Photos
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

@@ -3,7 +3,8 @@ import {
   Sparkles, Loader2, CheckCircle2, AlertCircle, Globe, ExternalLink,
   DollarSign, ShieldAlert, TrendingUp, ShoppingBag, RefreshCw, Search,
   X, Calendar, Unlink, Link2, Edit2, Zap, ChevronDown, ChevronUp,
-  FileText, ArrowUpRight, AlertTriangle, Check, RotateCcw, Info, ShieldCheck
+  FileText, ArrowUpRight, AlertTriangle, Check, RotateCcw, Info, ShieldCheck,
+  Image as ImageIcon
 } from 'lucide-react';
 import {
   generateEbayCopy,
@@ -167,7 +168,9 @@ export function EditTabListing({
   onBackToReadiness,
   activeItemType,
   isAutomotive = false,
-  snapshotData = null
+  snapshotData = null,
+  photoSyncStatus = null,
+  onManagePhotos
 }) {
   // All hooks must stay above every early return (React Error #310 guard)
   const [platform, setPlatform] = useState('ebay');
@@ -1328,6 +1331,64 @@ export function EditTabListing({
             </button>
           )}
         </div>
+
+        {/* Read-only Photo Preview & Jump Link (single photo manager lives on Details tab) */}
+        {(() => {
+          const rawPreviewUrl = form?.image_url || item?.image_url || (Array.isArray(form?.image_urls) ? form.image_urls[0] : '') || '';
+          const previewUrl = rawPreviewUrl && /^http:\/\//i.test(rawPreviewUrl) ? rawPreviewUrl.replace(/^http:\/\//i, 'https://') : rawPreviewUrl;
+          const localCount = Array.isArray(form?.image_urls) && form.image_urls.length > 0
+            ? form.image_urls.filter(Boolean).length
+            : (previewUrl ? 1 : 0);
+          const parityMap = {
+            matched: 'Matched eBay',
+            cover_mismatch: 'Cover Mismatch',
+            count_mismatch: 'Count Mismatch',
+            set_mismatch: 'Set Mismatch',
+            outpost_primary_only: 'Primary Only Locally',
+            unknown: 'No eBay Baseline'
+          };
+          const parityKey = photoSyncStatus?.parity_status || '';
+          const parityLabel = parityKey ? (parityMap[parityKey] || 'No eBay Baseline') : '';
+          return (
+            <div
+              data-testid="listing-photo-preview-readonly"
+              className="px-3 py-2 rounded-xl bg-slate-950/70 border border-slate-800/90 flex flex-wrap items-center justify-between gap-2 text-[11px]"
+            >
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+                  {previewUrl ? (
+                    <img src={previewUrl} alt="Primary item preview" className="w-full h-full object-cover" />
+                  ) : (
+                    <ImageIcon className="w-4 h-4 text-slate-500" />
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2 min-w-0">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Photos (read-only):</span>
+                  <span className="font-semibold text-slate-200">{localCount} {localCount === 1 ? 'photo' : 'photos'}</span>
+                  {parityLabel && (
+                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                      parityKey === 'matched'
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : 'bg-slate-800 text-slate-300 border-slate-700'
+                    }`}>
+                      {parityLabel}
+                    </span>
+                  )}
+                </div>
+              </div>
+              {(onManagePhotos || onSwitchTab) && (
+                <button
+                  type="button"
+                  data-testid="listing-jump-to-photo-manager"
+                  onClick={() => (onManagePhotos ? onManagePhotos() : onSwitchTab('details'))}
+                  className="text-[11px] font-bold text-amber-300 hover:text-amber-200 underline shrink-0 cursor-pointer"
+                >
+                  Manage Photos
+                </button>
+              )}
+            </div>
+          );
+        })()}
 
         {aiAppliedNotice && (
           <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/35 text-emerald-200 text-xs flex items-center gap-2">

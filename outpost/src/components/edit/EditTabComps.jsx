@@ -327,6 +327,7 @@ export function EditTabComps({
             onPriceApplied?.(row);
             loadSnapshotData();
           }}
+          onViewTimeline={onSwitchTab ? () => onSwitchTab('activity') : undefined}
         />
       )}
 

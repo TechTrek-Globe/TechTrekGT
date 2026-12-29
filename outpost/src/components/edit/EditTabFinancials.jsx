@@ -9,6 +9,7 @@ import {
 import { ALL_STATUSES, LISTING_FORMATS, LISTING_STATUSES } from '../../utils/constants';
 import { fmtCurrency, formatPercent, formatCurrencyInput, formatDecimalInput, sanitizeNumericInputDisplay } from '../../utils/formulaPreview';
 import { getItemFloorMetrics } from '../../utils/pricingMetrics';
+import { resolveSingleSuggestedPrice, extractMarketPriceContext } from '../../utils/listingPrice';
 import { computeItemSummaryMetrics } from '../../utils/itemSummaryMetrics';
 import { computeTargetPriceFromMargin, compareChannelEconomics } from '../../utils/feeEngine';
 import {
@@ -59,7 +60,8 @@ export function EditTabFinancials({
   activeFixGuide = null,
   onDismissFixGuide,
   onBackToReadiness,
-  onSwitchTab
+  onSwitchTab,
+  snapshotData = null
 }) {
   const isPricingSection = section === 'pricing';
   const isListingSection = section === 'listing';
@@ -233,7 +235,7 @@ export function EditTabFinancials({
   const promotedRate = parseFloat(form.ebay_promoted_rate) || 0;
   const platformFlatFee = parseFloat(form.platform_flat_fee) || DEFAULT_PLATFORM_FLAT_FEE;
 
-  // Suggested Target Pricing (Cost-Plus Model)
+  // Cost-plus target model (target margin)
   const targetAskingPrice = computeTargetPriceFromMargin(
     landedCost,
     targetMarginPct,
@@ -251,8 +253,26 @@ export function EditTabFinancials({
     .map(Number);
   const soldAvg = soldVals.length > 0 ? soldVals.reduce((a, b) => a + b, 0) / soldVals.length : null;
 
-  // Primary Suggested List Price
-  const effectiveSuggestedPrice = compsRecommended || targetAskingPrice || parseFloat(item?.suggested_list_price) || 0;
+  // Primary Suggested List Price via the single canonical resolver
+  const activeCompVals = [compsDraft?.active_comp_1, compsDraft?.active_comp_2, compsDraft?.active_comp_3]
+    .filter(v => v !== '' && v != null && !isNaN(Number(v)) && Number(v) > 0)
+    .map(Number);
+  const marketPriceCtx = extractMarketPriceContext({
+    compsDraft,
+    snapshotData,
+    soldSlots: soldVals,
+    activeSlots: activeCompVals
+  });
+  const singleSuggested = resolveSingleSuggestedPrice({
+    compsRecommended: marketPriceCtx.compsRecommended,
+    targetAskingPrice,
+    storedSuggestedPrice: item?.suggested_list_price,
+    soldCount: marketPriceCtx.soldCount,
+    activeCount: marketPriceCtx.activeCount,
+    landedMedian: marketPriceCtx.landedMedian,
+    targetMarginPct: parseFloat(form.target_margin_pct) || 15
+  });
+  const effectiveSuggestedPrice = singleSuggested.price;
   const suggestedVariance = sellPrice > 0 && effectiveSuggestedPrice > 0 ? sellPrice - effectiveSuggestedPrice : null;
 
   const soldFilteredForGuard = filterCompOutliers(soldVals, { anchorPrice: item?.current_list_price, dedupe: true });
@@ -1413,6 +1433,15 @@ export function EditTabFinancials({
               <span className="block text-[10px] font-sans uppercase text-slate-400">Landed COGS</span>
               <strong className="text-blue-300 font-bold">{fmtCurrency(landedCost)}</strong>
             </div>
+          </div>
+          <div className="p-2.5 rounded-xl bg-slate-950/70 border border-amber-500/30 flex flex-wrap items-baseline justify-between gap-2" data-testid="financials-suggested-snapshot">
+            <div className="flex items-baseline gap-2">
+              <span className="text-[10px] font-sans font-bold uppercase text-amber-300">Suggested Price</span>
+              <strong className="text-sm font-mono font-black text-amber-300">
+                {singleSuggested.price > 0 ? fmtCurrency(singleSuggested.price) : '--'}
+              </strong>
+            </div>
+            <span className="text-[11px] text-slate-300">{singleSuggested.basis}</span>
           </div>
           <p className="text-[11px] text-slate-400">
             Price controls, suggested price, shipping assumptions, and market comps moved to the merged Listing tab so no field is editable in two places.

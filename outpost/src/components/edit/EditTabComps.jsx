@@ -10,6 +10,7 @@ import { fmtCurrency, formatCurrencyInput, sanitizeNumericInputDisplay } from '.
 import { buildEbayImageFallbackUrls } from '../../utils/imageFallback';
 import { getItemCompSnapshots, refreshItemComps } from '../../utils/auctionApi';
 import { filterCompOutliers, evaluateApplyPriceGuard } from '../../../functions/utils/pricingComps.js';
+import { resolveSingleSuggestedPrice, extractMarketPriceContext } from '../../utils/listingPrice';
 import { MarketPositionCard } from '../comps/MarketPositionCard';
 
 function CompThumbImage({ url, alt, className, fallback }) {
@@ -180,7 +181,20 @@ export function EditTabComps({
   const hasAnyCompData = soldValsRaw.length > 0 || activeValsRaw.length > 0 || Boolean(compsDraft.recommended_list_price);
 
   const effectiveFloor = parseFloat(form.floor_price) || parseFloat(minSellPrice) || null;
-  const targetPriceForApply = Number(compsDraft.recommended_list_price || soldAvg || activeAvg || 0);
+  const marketPriceCtx = extractMarketPriceContext({
+    compsDraft,
+    snapshotData,
+    soldSlots: soldValsRaw,
+    activeSlots: activeValsRaw
+  });
+  const singleSuggested = resolveSingleSuggestedPrice({
+    compsRecommended: marketPriceCtx.compsRecommended,
+    storedSuggestedPrice: item?.suggested_list_price,
+    soldCount: marketPriceCtx.soldCount,
+    activeCount: marketPriceCtx.activeCount,
+    landedMedian: marketPriceCtx.landedMedian
+  });
+  const targetPriceForApply = Number(singleSuggested.price || soldAvg || activeAvg || 0);
   const applyGuard = evaluateApplyPriceGuard({
     targetPrice: targetPriceForApply,
     item: { ...item, ...form },
@@ -661,19 +675,19 @@ export function EditTabComps({
       <div className="space-y-2.5">
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-3.5 rounded-xl bg-slate-900/60 border border-slate-800 items-center">
           <div>
-            <span className="text-[10px] uppercase font-bold text-slate-400 block">Sold Average</span>
+            <span className="text-[10px] uppercase font-bold text-slate-400 block">Sold Average (landed)</span>
             <p className="text-sm font-black text-amber-400 mt-0.5 font-mono">
               {soldAvg ? fmtCurrency(soldAvg) : '--'}
             </p>
           </div>
           <div>
-            <span className="text-[10px] uppercase font-bold text-slate-400 block">Sold Median</span>
+            <span className="text-[10px] uppercase font-bold text-slate-400 block">Sold Median (landed)</span>
             <p className="text-sm font-black text-amber-300 mt-0.5 font-mono">
               {soldMedian ? fmtCurrency(soldMedian) : '--'}
             </p>
           </div>
           <div>
-            <span className="text-[10px] uppercase font-bold text-slate-400 block">Active Average</span>
+            <span className="text-[10px] uppercase font-bold text-slate-400 block">Active Average (price-only)</span>
             <p className="text-sm font-black text-cyan-400 mt-0.5 font-mono">
               {activeAvg ? fmtCurrency(activeAvg) : '--'}
             </p>
@@ -689,6 +703,15 @@ export function EditTabComps({
             </button>
           </div>
         </div>
+
+        {singleSuggested.price > 0 && (
+          <div className="px-3.5 py-2 rounded-lg bg-slate-900/60 border border-amber-500/25 flex flex-wrap items-baseline justify-between gap-2 text-xs" data-testid="comps-suggested-basis">
+            <span className="font-bold text-amber-300 font-mono">
+              Suggested {fmtCurrency(singleSuggested.price)}
+            </span>
+            <span className="text-[11px] text-slate-300">{singleSuggested.basis}</span>
+          </div>
+        )}
 
         {excludedOutliers.length > 0 && (
           <div className="p-2.5 rounded-lg bg-amber-950/40 border border-amber-500/35 text-amber-200 text-xs">

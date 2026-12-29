@@ -13,7 +13,7 @@ export const DEFAULT_COLUMNS = [
   { key: 'status',               label: 'Status',           defaultVisible: true, minWidth: 100, defaultWidth: 120 },
   { key: 'current_list_price',   label: 'List Price',       defaultVisible: true, minWidth: 95,  defaultWidth: 110 },
   { key: 'landed_floor',         label: 'Landed & Floor',   defaultVisible: true, minWidth: 130, defaultWidth: 150 },
-  { key: 'suggested_list_price', label: 'Suggested List',   defaultVisible: false, minWidth: 95, defaultWidth: 110 },
+  { key: 'suggested_list_price', label: 'Stored Target List', defaultVisible: false, minWidth: 95, defaultWidth: 110 },
   { key: 'listing_format',       label: 'Format',           defaultVisible: false, minWidth: 90, defaultWidth: 110 },
   { key: 'athlete_person',       label: 'Athlete / Signer', defaultVisible: false, minWidth: 110, defaultWidth: 140 },
   { key: 'category',             label: 'Category',         defaultVisible: false, minWidth: 100, defaultWidth: 120 },

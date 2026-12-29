@@ -18,6 +18,7 @@ import {
 } from '../utils/auctionApi';
 import { formatEasternDateTime } from '../utils/dateFormat';
 import { fmtCurrency } from '../utils/formulaPreview';
+import { resolveSingleSuggestedPrice } from '../utils/listingPrice';
 import { formatEvidenceEntries, getEbayItemUrl, resolveAttentionOpenTarget, runCompRefreshFlow } from '../utils/attentionHelpers';
 import { useInventory } from '../context/InventoryContext';
 import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
@@ -717,12 +718,21 @@ export function AttentionView({ onNavigate }) {
                     {ev?.deep_link?.type === 'review_price_change' && !ev.reprice_locked && ev.suggested_price > 0 && (
                       <button
                         type="button"
-                        onClick={() => setReviewPriceTarget({
-                          item_id: ev.deep_link.item_id || item.item_id,
-                          sku: ev.sku || item.sku,
-                          item_name: ev.item_name || item.title,
-                          suggested_price: ev.deep_link.suggested_price
-                        })}
+                        onClick={() => {
+                          const resolvedSuggested = resolveSingleSuggestedPrice({
+                            compsRecommended: ev.deep_link.suggested_price ?? ev.suggested_price,
+                            storedSuggestedPrice: ev.suggested_price,
+                            activeCount: ev.valid_count ?? ev.active_count,
+                            soldCount: ev.sold_count,
+                            landedMedian: ev.landed_median ?? ev.median_landed
+                          });
+                          setReviewPriceTarget({
+                            item_id: ev.deep_link.item_id || item.item_id,
+                            sku: ev.sku || item.sku,
+                            item_name: ev.item_name || item.title,
+                            suggested_price: resolvedSuggested.price > 0 ? resolvedSuggested.price : ev.deep_link.suggested_price
+                          });
+                        }}
                         className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 border border-emerald-500/35 flex items-center gap-1 cursor-pointer"
                       >
                         <CheckCircle2 className="w-3 h-3" /> Review price change

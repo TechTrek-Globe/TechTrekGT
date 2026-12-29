@@ -7,6 +7,7 @@ import { formatEasternDateTime } from '../../utils/dateFormat';
 import { updateMarketComp } from '../../utils/auctionApi';
 import { evaluateApplyPriceGuard } from '../../../functions/utils/pricingComps.js';
 import { getItemFloorMetrics } from '../../utils/pricingMetrics';
+import { resolveSingleSuggestedPrice, extractMarketPriceContext } from '../../utils/listingPrice';
 import { ReviewPriceChangeModal } from './ReviewPriceChangeModal';
 
 function fmtMoney(val) {
@@ -50,8 +51,17 @@ export function MarketPositionCard({
   const posMeta = POSITION_STYLES[g?.position || 'insufficient_data'] || POSITION_STYLES.insufficient_data;
   const floorMetrics = getItemFloorMetrics(item);
   const effectiveFloor = floorMetrics.breakEvenFloor > 0 ? floorMetrics.breakEvenFloor : g?.floor_price;
-  const suggestedGuard = g?.suggested_price != null
-    ? evaluateApplyPriceGuard({ targetPrice: g.suggested_price, item, minSellPrice: effectiveFloor })
+  const marketPriceCtx = extractMarketPriceContext({ snapshotData });
+  const singleSuggested = resolveSingleSuggestedPrice({
+    compsRecommended: marketPriceCtx.compsRecommended,
+    storedSuggestedPrice: item?.suggested_list_price,
+    soldCount: marketPriceCtx.soldCount,
+    activeCount: marketPriceCtx.activeCount,
+    landedMedian: marketPriceCtx.landedMedian
+  });
+  const guardTargetPrice = singleSuggested.price > 0 ? singleSuggested.price : g?.suggested_price;
+  const suggestedGuard = guardTargetPrice != null
+    ? evaluateApplyPriceGuard({ targetPrice: guardTargetPrice, item, minSellPrice: effectiveFloor })
     : null;
 
   const handleToggleValidity = async (entry) => {
@@ -137,7 +147,7 @@ export function MarketPositionCard({
               </div>
             </div>
             <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
-              <div className="text-[10px] text-slate-400 uppercase">Range (p25 / p75)</div>
+              <div className="text-[10px] text-slate-400 uppercase">Market range (landed, p25 / p75)</div>
               <div className="text-xs font-mono font-semibold text-slate-200 mt-1">
                 {fmtMoney(g.p25_landed)} / {fmtMoney(g.p75_landed)}
               </div>
@@ -146,13 +156,19 @@ export function MarketPositionCard({
               </div>
             </div>
             <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
-              <div className="text-[10px] text-slate-400 uppercase">Suggested / Floor</div>
-              <div className="text-sm font-mono font-bold text-amber-300 mt-0.5">{fmtMoney(g.suggested_price)}</div>
+              <div className="text-[10px] text-slate-400 uppercase">Suggested Price</div>
+              <div className="text-sm font-mono font-bold text-amber-300 mt-0.5">{singleSuggested.price > 0 ? fmtMoney(singleSuggested.price) : '-'}</div>
               <div className="text-[10px] font-mono text-slate-400 mt-0.5">
                 Floor: {fmtMoney(effectiveFloor)}
               </div>
             </div>
           </div>
+
+          {singleSuggested.price > 0 && (
+            <div className="text-[10.5px] text-slate-400 px-1" data-testid="market-position-suggested-basis">
+              {singleSuggested.basis}
+            </div>
+          )}
 
           {g.net_profit_now != null && (
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-slate-300 px-1">
@@ -161,7 +177,7 @@ export function MarketPositionCard({
               </span>
               {g.net_profit_at_suggested != null && (
                 <span>
-                  At suggested: <strong className="font-mono text-emerald-300">{fmtMoney(g.net_profit_at_suggested)}</strong>
+                  At target: <strong className="font-mono text-emerald-300">{fmtMoney(g.net_profit_at_suggested)}</strong>
                 </span>
               )}
               {g.fetched_at && (

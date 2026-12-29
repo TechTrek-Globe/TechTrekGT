@@ -562,7 +562,7 @@ export function FacebookListingPanel({
               onClick={() => onChangeCustomLocalPrice('')}
               className="text-[11px] text-slate-400 hover:text-slate-200 cursor-pointer"
             >
-              Use Suggested (${pricing.suggestedLocalPrice})
+              Use Local Target (${pricing.suggestedLocalPrice})
             </button>
           )}
           <span className="text-[11px] text-slate-400 ml-auto font-mono">

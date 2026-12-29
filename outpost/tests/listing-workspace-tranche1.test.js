@@ -25,7 +25,6 @@ describe('Tranche 1: One Listing Surface entry and labeling consolidation', () =
       'src/components/edit/EditModalFooter.jsx',
       'src/components/inventory/InventoryGridRow.jsx',
       'src/components/edit/EditTabDetails.jsx',
-      'src/components/edit/ListingCopySections.jsx',
       'src/utils/completenessFixMap.js'
     ];
 

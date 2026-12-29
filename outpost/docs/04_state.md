@@ -1141,7 +1141,7 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
 - **Offending hook site resolved (`src/components/EditItemModal.jsx`)**: `handleToggleVine = useCallback(...)` moved above `if (!isOpen || !item) return null;` so hook call order and count remain invariant across closed-to-open and open-to-closed transitions.
 - **Keyed `EditTabFinancials` instances**: Both `<EditTabFinancials>` mount sites now carry explicit distinct keys (`key="pricing"` and `key="listing"`), isolating hook state between section modes.
-- **Subcomponent audit**: Confirmed zero conditional hooks or hooks-after-early-return in `EditTabFinancials.jsx`, `EditTabDetails.jsx`, `EditTabComps.jsx`, `EditModalSummaryBar.jsx`, `AcquisitionCostCard.jsx`, and `ListingCopySections.jsx`; preserved `isSold` before `isRelistEligible`.
+- **Subcomponent audit**: Confirmed zero conditional hooks or hooks-after-early-return in `EditTabFinancials.jsx`, `EditTabDetails.jsx`, `EditTabComps.jsx`, `EditModalSummaryBar.jsx`, and `AcquisitionCostCard.jsx`; preserved `isSold` before `isRelistEligible`.
 - **Local gates & deploy**:
   - `npm test`: PASS (`1,336 / 1,336` passing across `267` suites, `0` failures, `0` skipped, `duration_ms 16560.9979`, including `React Error #310 hook-order regression guards` in `tests/item-modal-tab-consolidation.test.js`).
   - `npm run lint`: PASS (`264 files syntax-checked, 287 files em-dash scanned, 0 errors`).
@@ -1457,9 +1457,9 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 
 - **Frontend-only change**: Zero `functions/*`, `src/worker.js`, D1 schema, migration, route, or dependency changes. `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
 - **State ownership**:
-  - `src/utils/listingPrice.js`: Pure `resolveListingPriceWithSource` (empty-string safe fallback to `current_list_price` when `platform_listings` is empty and `buy_it_now_price` / `original_list_price` are null) and `resolveSingleSuggestedPrice` (comps -> cost-plus -> stored).
+  - `src/utils/listingPrice.js`: Pure `resolveListingPriceWithSource` (empty-string safe fallback to `current_list_price` when `platform_listings` is empty and `buy_it_now_price` / `original_list_price` are null) and `resolveSingleSuggestedPrice` (comps -> cost-plus -> stored) with a plain-language basis (active comp count, landed median, sold comp count) and owner-friendly source labels.
   - `src/utils/itemFormMapper.js`: Extended `EMPTY_FORM`, `buildFormFromItem`, `buildItemPayloadFromForm`, and `isItemFormDirty` (deep normalized object compare) to carry `original_list_price`, `ebay_description`, `ai_middle_section`, `category_id`, `category_path`, `ebay_aspects*`, `condition_descriptors*`, `shipping_policy`, `return_policy`, and `channel_meta` cleanly inside `EditItemModal`.
-  - `src/components/EditItemModal.jsx`: Holds `platformListings`, `pushDiffPatch`, `latestEbayHtmlRef`, and `buildMergedItemWritePayload` (persisting allowlisted `attributes` on `Save to Outpost` and auto-saving before `SyncDiffModal` Push preview). Removed `onOpenCopyModal` prop and `ListingCopySections` import.
+  - `src/components/EditItemModal.jsx`: Holds `platformListings`, `pushDiffPatch`, `latestEbayHtmlRef`, and `buildMergedItemWritePayload` (persisting allowlisted `attributes` on `Save to Outpost` and auto-saving before `SyncDiffModal` Push preview). Removed `onOpenCopyModal` prop; `src/components/edit/ListingCopySections.jsx` was deleted in Tranche 2.
   - `src/components/edit/EditTabListing.jsx`: Unified `Copy`, `Price`, and `Channels & Push` tab; delegates `isSold` items to `EditTabFinancials` (`section="listing"`). All hooks declared before early returns.
   - `src/components/edit/EditTabFinancials.jsx`: Replaced editable pricing strategy block and Pillar 4 on `pricing` section with read-only `pricing-readonly-snapshot` linking to `Listing`.
   - `src/components/edit/EditModalFooter.jsx`: Sole `Save to Outpost` button (removed `Open Listing Workspace`).
@@ -1472,3 +1472,13 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run build`: PASS (SSR `5.20s`, client `6.00s`).
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3080.85 KiB / gzip: 662.72 KiB`, `3` Worker modules).
   - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`4fe26ecf-ccc3-4b5a-9b51-45c6c88416cd`**, superseding `b2b156d2-32f0-4122-811e-074eb67ec49c`, URL `https://techtrekgt.com/outpost/`).
+
+## One Price Story (Tranche 2)
+
+- **Frontend-only change**: Zero `functions/*`, `src/worker.js`, D1 schema, migration, route, or dependency changes.
+- **Single Suggested Price source of truth (`src/utils/listingPrice.js`)**: `resolveSingleSuggestedPrice` and `extractMarketPriceContext` resolve the single Suggested price and plain-language basis (without duplicating `based on`) across `EditTabListing.jsx`, `EditTabFinancials.jsx` (`financials-suggested-snapshot`), `EditTabComps.jsx` (`comps-suggested-basis`), `MarketPositionCard.jsx` (`market-position-suggested-basis`), `AttentionView.jsx` (`review_price_change`), and `InventoryGridRow.jsx`.
+- **Collapsed price story & non-competing labels**: `EditTabListing.jsx` renders `Suggested Price` with plain-language basis plus `Floor ($)`, `Cost-plus target`, `Market median (landed)`, and `Market range`. `MarketPositionCard.jsx` uses `Market range (landed, p25 / p75)` and `At target:`. `FacebookListingPanel.jsx` uses `Use Local Target`. `userSettings.js` labels the stored column `Stored Target List`.
+- **Strict basis separation**: `LiveCompsMarginDrawer.jsx` derives `medianBasisKind` (`landed` when `soldCount > 0`, else `price-only`) and uses it identically in both the median readout and `Use Median` button.
+- **Sold vs active separation**: sold comps and active comps are counted separately, and zero sold comps is stated plainly (`no sold comps`).
+- **Source labels are owner-friendly** (for example `Source: Current listing price`) instead of raw field names.
+- **Deleted `src/components/edit/ListingCopySections.jsx`** and removed its stale imports from `tests/item-modal-tab-consolidation.test.js` and `tests/listing-workspace-tranche1.test.js`. Deployed on `techtrek-outpost` Version ID **`d5cf5381-a4bf-425d-8a6f-a808bc2f816f`** (`https://techtrekgt.com/outpost/`).

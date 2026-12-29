@@ -44,6 +44,8 @@ export function LiveCompsMarginDrawer({
 
   const metrics = useMemo(() => getItemFloorMetrics(item), [item]);
 
+  const medianBasisKind = compsSummary && compsSummary.soldCount > 0 ? 'landed' : 'price-only';
+
   const handleFetchComps = async () => {
     const cleanQ = (query || defaultQuery || '').trim();
     if (!cleanQ) {
@@ -182,19 +184,19 @@ export function LiveCompsMarginDrawer({
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs font-mono tabular-nums">
                 <div className="p-2 rounded-lg bg-slate-900/90 border border-slate-800">
-                  <div className="text-[10px] text-slate-500 uppercase">Sold Avg ({compsSummary.soldCount})</div>
+                  <div className="text-[10px] text-slate-500 uppercase">Sold Avg ({compsSummary.soldCount}) (landed)</div>
                   <div className="font-bold text-emerald-400">
                     {compsSummary.soldAvg != null ? `$${compsSummary.soldAvg.toFixed(2)}` : '--'}
                   </div>
                 </div>
                 <div className="p-2 rounded-lg bg-slate-900/90 border border-slate-800">
-                  <div className="text-[10px] text-slate-500 uppercase">Market Median</div>
+                  <div className="text-[10px] text-slate-500 uppercase">Market median ({medianBasisKind})</div>
                   <div className="font-bold text-cyan-300">
                     {compsSummary.median != null ? `$${compsSummary.median.toFixed(2)}` : '--'}
                   </div>
                 </div>
                 <div className="p-2 rounded-lg bg-slate-900/90 border border-slate-800">
-                  <div className="text-[10px] text-slate-500 uppercase">Range (Min - Max)</div>
+                  <div className="text-[10px] text-slate-500 uppercase">Market range</div>
                   <div className="font-bold text-slate-200">
                     {(compsSummary.minPrice != null && compsSummary.maxPrice != null)
                       ? `$${compsSummary.minPrice.toFixed(0)} - $${compsSummary.maxPrice.toFixed(0)}`
@@ -222,7 +224,7 @@ export function LiveCompsMarginDrawer({
                       className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer"
                     >
                       {appliedLabel === 'median' ? <Check className="w-3 h-3 text-emerald-400" /> : <DollarSign className="w-3 h-3" />}
-                      <span>Use Median (${compsSummary.median.toFixed(2)})</span>
+                      <span>Use Median ({medianBasisKind}) (${compsSummary.median.toFixed(2)})</span>
                     </button>
                   )}
                   {compsSummary.soldAvg != null && (
@@ -234,7 +236,7 @@ export function LiveCompsMarginDrawer({
                       className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer"
                     >
                       {appliedLabel === 'avg' ? <Check className="w-3 h-3" /> : <DollarSign className="w-3 h-3" />}
-                      <span>Use Sold Avg (${compsSummary.soldAvg.toFixed(2)})</span>
+                      <span>Use Sold Avg (landed) (${compsSummary.soldAvg.toFixed(2)})</span>
                     </button>
                   )}
                 </div>

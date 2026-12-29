@@ -9,6 +9,7 @@ import { cleanItemDescription, cleanAthleteName } from '../../utils/spreadsheetP
 import { LISTING_FORMATS } from '../../utils/constants';
 import { fmtCurrency } from '../../utils/formulaPreview';
 import { getItemFloorMetrics } from '../../utils/pricingMetrics';
+import { resolveSingleSuggestedPrice } from '../../utils/listingPrice';
 import { AUTHENTICATORS, getCertVerificationUrl } from '../../utils/certLookup';
 import { ITEM_CONDITIONS, PREP_STATUSES, FRAMING_STATUSES, SOURCE_VENDORS } from '../../utils/itemCategories';
 import { resolvePlatformSaleDefaults } from '../../utils/platformSaleDefaults';
@@ -618,20 +619,29 @@ export function InventoryGridRow({
           })()}
         </td>
       )}
-      {/* 10. Suggested List Price (with Hover Calculation) */}
-      {columnVisibility.suggested_list_price !== false && (
+      {/* 10. Stored Target List (canonical single Suggested resolver tooltip) */}
+      {columnVisibility.suggested_list_price !== false && (() => {
+        const rowSuggested = resolveSingleSuggestedPrice({
+          compsRecommended: item?.recommended_list_price,
+          storedSuggestedPrice: item?.suggested_list_price,
+          activeCount: item?.active_comp_count,
+          soldCount: item?.sold_comp_count,
+          landedMedian: item?.landed_median
+        });
+        return (
         <td
           style={{
             width: `${columnWidths.suggested_list_price || 110}px`,
             minWidth: `${DEFAULT_COLUMNS.find(c => c.key === 'suggested_list_price')?.minWidth || 95}px`,
             maxWidth: `${columnWidths.suggested_list_price || 110}px`
           }}
+          title={rowSuggested.basis}
           onMouseEnter={(e) => onShowTooltip && onShowTooltip('suggested', item, e)}
           onMouseLeave={onHideTooltip}
           className="px-3 py-1.5 whitespace-nowrap overflow-hidden text-xs font-mono cursor-help"
         >
           <InlineEditCell
-            value={item.suggested_list_price}
+            value={rowSuggested.price > 0 ? rowSuggested.price : item.suggested_list_price}
             itemId={item.id}
             field="suggested_list_price"
             type="number"
@@ -640,7 +650,8 @@ export function InventoryGridRow({
             onUpdated={onUpdateItem}
           />
         </td>
-      )}
+        );
+      })()}
 
       {/* 11. Listing Format */}
       {columnVisibility.listing_format !== false && (

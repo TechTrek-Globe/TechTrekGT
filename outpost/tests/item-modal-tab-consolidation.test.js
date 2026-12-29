@@ -88,8 +88,7 @@ describe('DEDUCTION_FIX_MAP and Attention routing integrity', () => {
       ],
       listing: [
         'src/components/edit/EditTabListing.jsx',
-        'src/components/edit/EditTabFinancials.jsx',
-        'src/components/edit/ListingCopySections.jsx'
+        'src/components/edit/EditTabFinancials.jsx'
       ]
     };
 
@@ -293,7 +292,6 @@ describe('Item Edit Modal SSR smoke matrix and em-dash guard', () => {
       'src/components/edit/EditTabPerformance.jsx',
       'src/components/edit/EditTabVineScout.jsx',
       'src/components/edit/AcquisitionCostCard.jsx',
-      'src/components/edit/ListingCopySections.jsx',
       'src/components/forms/DynamicItemFields.jsx',
       'src/components/InventoryHubView.jsx',
       'src/components/SalesLogView.jsx',
@@ -499,7 +497,6 @@ describe('React Error #310 hook-order regression guards', () => {
       const { EditTabComps } = await vite.ssrLoadModule('/src/components/edit/EditTabComps.jsx');
       const { EditModalSummaryBar } = await vite.ssrLoadModule('/src/components/edit/EditModalSummaryBar.jsx');
       const { AcquisitionCostCard } = await vite.ssrLoadModule('/src/components/edit/AcquisitionCostCard.jsx');
-      const { ListingCopySpecsCard, ListingWindowCard } = await vite.ssrLoadModule('/src/components/edit/ListingCopySections.jsx');
 
       const availItem = {
         id: 'item-hook-avail',
@@ -689,19 +686,6 @@ describe('React Error #310 hook-order regression guards', () => {
       const acqHarness = createHookOrderHarness(React);
       acqHarness.render(AcquisitionCostCard, { form: makeForm(availItem), item: availItem, updateField: () => {} }, 'AcquisitionCostCard avail');
       acqHarness.render(AcquisitionCostCard, { form: makeForm(soldItem), item: soldItem, updateField: () => {}, showMemorabiliaSections: true }, 'AcquisitionCostCard sold');
-
-      const copySpecsHarness = createHookOrderHarness(React);
-      copySpecsHarness.render(ListingCopySpecsCard, { form: makeForm(availItem), updateField: () => {} }, 'ListingCopySpecsCard default');
-      copySpecsHarness.render(ListingCopySpecsCard, {
-        form: { ...makeForm(soldItem), specs: 'Brand: Test', compatibility: 'Make: Ford' },
-        updateField: () => {},
-        isAutomotive: true,
-        activeFixGuide: { anchorId: 'fix-anchor-listing-specs', tab: 'listing', title: 'Specs', instructions: 'Fill specs' }
-      }, 'ListingCopySpecsCard expanded');
-
-      const windowHarness = createHookOrderHarness(React);
-      windowHarness.render(ListingWindowCard, { form: makeForm(availItem), updateField: () => {} }, 'ListingWindowCard avail');
-      windowHarness.render(ListingWindowCard, { form: makeForm(soldItem), updateField: () => {} }, 'ListingWindowCard sold');
     } finally {
       await vite.close();
     }

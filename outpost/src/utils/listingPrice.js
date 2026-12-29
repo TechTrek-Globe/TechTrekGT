@@ -66,7 +66,7 @@ export function resolveListingPriceWithSource({
         price: channelPrice,
         formatted: channelPrice.toFixed(2),
         source: LISTING_PRICE_SOURCES.PLATFORM_LISTING,
-        sourceLabel: `platform_listings (${displayChannel})`,
+        sourceLabel: `Platform listing (${displayChannel})`,
         isFallback: false
       };
     }
@@ -78,7 +78,7 @@ export function resolveListingPriceWithSource({
       price: binPrice,
       formatted: binPrice.toFixed(2),
       source: LISTING_PRICE_SOURCES.BUY_IT_NOW_PRICE,
-      sourceLabel: 'buy_it_now_price',
+      sourceLabel: 'Buy It Now price',
       isFallback: false
     };
   }
@@ -89,7 +89,7 @@ export function resolveListingPriceWithSource({
       price: originalPrice,
       formatted: originalPrice.toFixed(2),
       source: LISTING_PRICE_SOURCES.ORIGINAL_LIST_PRICE,
-      sourceLabel: 'original_list_price',
+      sourceLabel: 'Original listing price',
       isFallback: true
     };
   }
@@ -100,7 +100,7 @@ export function resolveListingPriceWithSource({
       price: currentPrice,
       formatted: currentPrice.toFixed(2),
       source: LISTING_PRICE_SOURCES.CURRENT_LIST_PRICE,
-      sourceLabel: 'current_list_price',
+      sourceLabel: 'Current listing price',
       isFallback: true
     };
   }
@@ -111,7 +111,7 @@ export function resolveListingPriceWithSource({
       price: suggestedPrice,
       formatted: suggestedPrice.toFixed(2),
       source: LISTING_PRICE_SOURCES.SUGGESTED_LIST_PRICE,
-      sourceLabel: 'suggested_list_price',
+      sourceLabel: 'Suggested list price',
       isFallback: true
     };
   }
@@ -125,16 +125,124 @@ export function resolveListingPriceWithSource({
   };
 }
 
+function toCompTotal(value, fallback = 0) {
+  if (Array.isArray(value)) return value.length;
+  if (value !== null && value !== undefined && value !== '') {
+    const num = Number(value);
+    if (Number.isFinite(num) && num >= 0) return Math.floor(num);
+  }
+  return fallback;
+}
+
+function pluralizeCompCount(count, noun) {
+  return `${count} ${noun}${count === 1 ? '' : 's'}`;
+}
+
+function toPositiveOrNull(value) {
+  if (value === null || value === undefined || value === '') return null;
+  const num = Number(value);
+  return Number.isFinite(num) && num > 0 ? num : null;
+}
+
+function buildCompsBasis({ price, activeCount, soldCount, landedMedian }) {
+  const parts = [];
+  if (activeCount > 0 && soldCount > 0) {
+    parts.push(`based on ${pluralizeCompCount(activeCount, 'active comp')} and ${pluralizeCompCount(soldCount, 'sold comp')}`);
+  } else if (activeCount > 0) {
+    parts.push(`based on ${pluralizeCompCount(activeCount, 'active comp')}`);
+  } else if (soldCount > 0) {
+    parts.push(`based on ${pluralizeCompCount(soldCount, 'sold comp')}`);
+  } else {
+    parts.push('based on market comps recommendation');
+  }
+  if (landedMedian != null && Number.isFinite(Number(landedMedian)) && Number(landedMedian) > 0) {
+    parts.push(`landed median $${Number(landedMedian).toFixed(2)}`);
+  }
+  if (soldCount === 0) {
+    parts.push('no sold comps');
+  } else if (activeCount === 0) {
+    parts.push('no active comps');
+  }
+  return `Suggested $${Number(price).toFixed(2)}, ${parts.join(', ')}`;
+}
+
+/**
+ * Extracts normalized fetched comp counts, landed median, and market range
+ * from compsDraft / snapshotData, falling back to manual comp slots only when
+ * fetched comp lists are absent.
+ */
+export function extractMarketPriceContext({
+  compsDraft = null,
+  snapshotData = null,
+  soldSlots = [],
+  activeSlots = []
+} = {}) {
+  const g = snapshotData?.guidance || null;
+  const fetchedActiveArr = Array.isArray(snapshotData?.entries) && snapshotData.entries.length > 0
+    ? snapshotData.entries
+    : (Array.isArray(compsDraft?.active_comps) ? compsDraft.active_comps : null);
+  const fetchedSoldArr = Array.isArray(snapshotData?.sold_comps) && snapshotData.sold_comps.length > 0
+    ? snapshotData.sold_comps
+    : (Array.isArray(compsDraft?.sold_comps) ? compsDraft.sold_comps : null);
+
+  const activeCount = fetchedActiveArr !== null
+    ? fetchedActiveArr.length
+    : (toCompTotal(compsDraft?.active_count, null) ?? toCompTotal(g?.valid_count, null) ?? toCompTotal(activeSlots));
+  const soldCount = fetchedSoldArr !== null
+    ? fetchedSoldArr.length
+    : (toCompTotal(compsDraft?.sold_count, null) ?? toCompTotal(soldSlots));
+
+  const landedMedian =
+    toPositiveOrNull(g?.median_landed) ??
+    toPositiveOrNull(g?.landed_median) ??
+    toPositiveOrNull(g?.benchmark) ??
+    toPositiveOrNull(compsDraft?.landed_median) ??
+    toPositiveOrNull(compsDraft?.median_landed) ??
+    null;
+
+  const p25Landed = toPositiveOrNull(g?.p25_landed);
+  const p75Landed = toPositiveOrNull(g?.p75_landed);
+  const minComp = toPositiveOrNull(compsDraft?.min_comp);
+  const maxComp = toPositiveOrNull(compsDraft?.max_comp);
+
+  const marketRange = (p25Landed != null && p75Landed != null)
+    ? { min: p25Landed, max: p75Landed, basis: 'landed' }
+    : (minComp != null && maxComp != null)
+      ? { min: minComp, max: maxComp, basis: soldCount > 0 ? 'landed' : 'price-only' }
+      : null;
+
+  const compsRecommended =
+    toPositiveOrNull(compsDraft?.recommended_list_price) ??
+    toPositiveOrNull(g?.suggested_price) ??
+    null;
+
+  return {
+    activeCount,
+    soldCount,
+    landedMedian,
+    marketRange,
+    compsRecommended
+  };
+}
+
 /**
  * Computes one canonical suggested price with a plain-language basis label.
  * Precedence: Market comps recommendation -> Cost-plus target margin -> Stored suggested price.
+ *
+ * The basis is plain language and is rendered next to the Suggested price on
+ * every surface. Comp counts (active and sold) and the landed median are part
+ * of the basis so price-only and landed figures are never mixed.
  *
  * @param {{
  *   compsRecommended?: number|string|null,
  *   targetAskingPrice?: number|string|null,
  *   storedSuggestedPrice?: number|string|null,
  *   soldCount?: number,
- *   targetMarginPct?: number
+ *   targetMarginPct?: number,
+ *   soldComps?: Array<number>|number|null,
+ *   activeComps?: Array<number>|number|null,
+ *   activeCount?: number|null,
+ *   landedMedian?: number|null
  * }} params
  * @returns {{
  *   price: number,
@@ -147,16 +255,20 @@ export function resolveSingleSuggestedPrice({
   targetAskingPrice = null,
   storedSuggestedPrice = null,
   soldCount = 0,
-  targetMarginPct = 15
+  targetMarginPct = 15,
+  soldComps = null,
+  activeComps = null,
+  activeCount = null,
+  landedMedian = null
 } = {}) {
   const compsVal = toPositiveMoney(compsRecommended);
   if (compsVal !== null) {
+    const soldTotal = toCompTotal(soldComps, toCompTotal(soldCount));
+    const activeTotal = toCompTotal(activeComps, toCompTotal(activeCount));
     return {
       price: compsVal,
       source: 'comps',
-      basis: soldCount > 0
-        ? `Based on ${soldCount} sold comp${soldCount === 1 ? '' : 's'}`
-        : 'Based on market comps recommendation'
+      basis: buildCompsBasis({ price: compsVal, activeCount: activeTotal, soldCount: soldTotal, landedMedian })
     };
   }
 
@@ -166,7 +278,7 @@ export function resolveSingleSuggestedPrice({
     return {
       price: costPlusVal,
       source: 'cost_plus',
-      basis: `Cost-plus model (${pctLabel}% target net margin)`
+      basis: `Suggested $${costPlusVal.toFixed(2)}, based on Cost-plus target (${pctLabel}% target net margin)`
     };
   }
 
@@ -175,7 +287,7 @@ export function resolveSingleSuggestedPrice({
     return {
       price: storedVal,
       source: 'stored',
-      basis: 'Stored suggested_list_price'
+      basis: `Suggested $${storedVal.toFixed(2)}, based on stored suggested list price`
     };
   }
 

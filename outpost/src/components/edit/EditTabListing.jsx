@@ -76,7 +76,7 @@ import { computeItemSummaryMetrics } from '../../utils/itemSummaryMetrics';
 import { computeTargetPriceFromMargin, compareChannelEconomics } from '../../utils/feeEngine';
 import { filterCompOutliers, evaluateApplyPriceGuard } from '../../../functions/utils/pricingComps.js';
 import { getEbayPublishAction } from '../../../functions/utils/syncModel.js';
-import { resolveListingPriceWithSource, resolveSingleSuggestedPrice } from '../../utils/listingPrice';
+import { resolveListingPriceWithSource, resolveSingleSuggestedPrice, extractMarketPriceContext } from '../../utils/listingPrice';
 import { WorkspaceAiPanel } from '../listing/WorkspaceAiPanel';
 import { EbayTitleBuilder } from '../listing/EbayTitleBuilder';
 import { EbayCategoryPicker } from '../listing/EbayCategoryPicker';
@@ -171,7 +171,8 @@ export function EditTabListing({
   onDismissFixGuide,
   onBackToReadiness,
   activeItemType,
-  isAutomotive = false
+  isAutomotive = false,
+  snapshotData = null
 }) {
   // All hooks must stay above every early return (React Error #310 guard)
   const [platform, setPlatform] = useState('ebay');
@@ -447,7 +448,16 @@ export function EditTabListing({
   const soldVals = [compsDraft?.comp_1, compsDraft?.comp_2, compsDraft?.comp_3]
     .filter(v => v !== '' && v != null && !isNaN(Number(v)) && Number(v) > 0)
     .map(Number);
-  const compsRecommended = compsDraft?.recommended_list_price ? parseFloat(compsDraft.recommended_list_price) : null;
+  const activeCompVals = [compsDraft?.active_comp_1, compsDraft?.active_comp_2, compsDraft?.active_comp_3]
+    .filter(v => v !== '' && v != null && !isNaN(Number(v)) && Number(v) > 0)
+    .map(Number);
+  const marketPriceCtx = useMemo(() => extractMarketPriceContext({
+    compsDraft,
+    snapshotData,
+    soldSlots: soldVals,
+    activeSlots: activeCompVals
+  }), [compsDraft, snapshotData, soldVals, activeCompVals]);
+  const compsRecommended = marketPriceCtx.compsRecommended;
   const soldFilteredForGuard = filterCompOutliers(soldVals, { anchorPrice: resolvedListingPrice.price || item?.current_list_price, dedupe: true });
 
   // Single suggested price with plain-language basis
@@ -455,9 +465,11 @@ export function EditTabListing({
     compsRecommended,
     targetAskingPrice,
     storedSuggestedPrice: item?.suggested_list_price,
-    soldCount: soldVals.length,
+    soldCount: marketPriceCtx.soldCount,
+    activeCount: marketPriceCtx.activeCount,
+    landedMedian: marketPriceCtx.landedMedian,
     targetMarginPct: targetMarginPctNum
-  }), [compsRecommended, targetAskingPrice, item?.suggested_list_price, soldVals.length, targetMarginPctNum]);
+  }), [compsRecommended, targetAskingPrice, item?.suggested_list_price, marketPriceCtx.soldCount, marketPriceCtx.activeCount, marketPriceCtx.landedMedian, targetMarginPctNum]);
 
   const suggestedApplyGuard = evaluateApplyPriceGuard({
     targetPrice: singleSuggested.price,
@@ -1867,7 +1879,7 @@ export function EditTabListing({
             )}
           </div>
 
-          {/* Floor Price (Hard Floor + Break-Even Readout) */}
+          {/* Floor (Hard Floor + Break-Even Readout) */}
           <div
             data-fix-anchor="fix-anchor-floor-price"
             className={`p-3 rounded-xl bg-slate-950/80 border border-cyan-500/35 space-y-1.5 ${anchorRing('fix-anchor-floor-price')}`}
@@ -1880,7 +1892,7 @@ export function EditTabListing({
             />
             <div className="flex items-center justify-between gap-1">
               <label htmlFor="listing-floor-price" className="text-[11px] font-bold text-cyan-300">
-                Floor Price ($)
+                Floor ($)
               </label>
               <span className="text-[10px] font-mono text-slate-400">
                 Break-even: {breakEvenFloor > 0 ? fmtCurrency(breakEvenFloor) : '--'}
@@ -1942,6 +1954,36 @@ export function EditTabListing({
             {suggestedApplyGuard.warningMessage}
           </div>
         )}
+
+        {/* Secondary price story reference strip (explicitly non-Suggested) */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs font-mono" data-testid="listing-price-story-strip">
+          <div className="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
+            <span className="text-[10.5px] font-sans font-semibold text-slate-400">
+              Cost-plus target ({Math.round(targetMarginPctNum)}% margin)
+            </span>
+            <strong className="text-slate-100">
+              {targetAskingPrice > 0 ? fmtCurrency(targetAskingPrice) : '--'}
+            </strong>
+          </div>
+          <div className="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
+            <span className="text-[10.5px] font-sans font-semibold text-slate-400">
+              Market median (landed)
+            </span>
+            <strong className="text-cyan-300">
+              {marketPriceCtx.landedMedian != null ? fmtCurrency(marketPriceCtx.landedMedian) : '--'}
+            </strong>
+          </div>
+          <div className="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
+            <span className="text-[10.5px] font-sans font-semibold text-slate-400">
+              Market range{marketPriceCtx.marketRange ? ` (${marketPriceCtx.marketRange.basis})` : ''}
+            </span>
+            <strong className="text-slate-200">
+              {marketPriceCtx.marketRange
+                ? `${fmtCurrency(marketPriceCtx.marketRange.min)} - ${fmtCurrency(marketPriceCtx.marketRange.max)}`
+                : '--'}
+            </strong>
+          </div>
+        </div>
 
         {/* Shipping, Margin & Promoted Ad Rate Controls (single editable home) */}
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-800/80">

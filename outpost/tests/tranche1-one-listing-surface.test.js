@@ -96,7 +96,7 @@ describe('Tranche 1: One Listing Surface', () => {
     assert.equal(resolved.price, 114.99);
     assert.equal(resolved.formatted, '114.99');
     assert.equal(resolved.source, 'current_list_price');
-    assert.equal(resolved.sourceLabel, 'current_list_price');
+    assert.equal(resolved.sourceLabel, 'Current listing price');
     assert.equal(resolved.isFallback, true);
 
     const fromChannel = resolveListingPriceWithSource({
@@ -164,7 +164,7 @@ describe('Tranche 1: One Listing Surface', () => {
 
       // McGriff listing price never blank: 114.99 sourced from current_list_price, floor 112.23, landed 79.82
       assert.ok(html.includes('value="114.99"'), 'McGriff listing price input must display 114.99');
-      assert.ok(html.includes('Source: current_list_price'), 'McGriff listing price source must be labeled current_list_price');
+      assert.ok(html.includes('Source: Current listing price'), 'McGriff listing price source must be labeled Current listing price');
       assert.ok(html.includes('$112.23'), 'McGriff floor 112.23 must display');
       assert.ok(html.includes('$79.82'), 'McGriff landed cost 79.82 must display');
 

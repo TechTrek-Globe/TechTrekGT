@@ -64,7 +64,11 @@ export const SYNC_OPERATIONS = Object.freeze({
   WEBHOOK_PAUSE_UPDATED: 'webhook_pause_updated',
   WEBHOOK_SUBSCRIPTION_UPDATED: 'webhook_subscription_updated',
   BUYER_REQUEST_SYNCED: 'buyer_request_synced',
-  BUYER_REQUEST_RESPONDED: 'buyer_request_responded'
+  BUYER_REQUEST_RESPONDED: 'buyer_request_responded',
+  SHIPPING_TRACKING_SYNCED: 'shipping_tracking_synced',
+  SHIPPING_TRACKING_UPLOADED: 'shipping_tracking_uploaded',
+  SHIPPING_LABEL_QUOTED: 'shipping_label_quoted',
+  SHIPPING_LABEL_PURCHASED: 'shipping_label_purchased'
 });
 
 export const OPERATION_LABELS = Object.freeze({
@@ -120,7 +124,11 @@ export const OPERATION_LABELS = Object.freeze({
   [SYNC_OPERATIONS.WEBHOOK_PAUSE_UPDATED]: 'Automatic store updates pause changed',
   [SYNC_OPERATIONS.WEBHOOK_SUBSCRIPTION_UPDATED]: 'Update topic changed',
   [SYNC_OPERATIONS.BUYER_REQUEST_SYNCED]: 'Buyer requests refreshed from eBay',
-  [SYNC_OPERATIONS.BUYER_REQUEST_RESPONDED]: 'Buyer request response sent'
+  [SYNC_OPERATIONS.BUYER_REQUEST_RESPONDED]: 'Buyer request response sent',
+  [SYNC_OPERATIONS.SHIPPING_TRACKING_SYNCED]: 'Order tracking refreshed from eBay',
+  [SYNC_OPERATIONS.SHIPPING_TRACKING_UPLOADED]: 'Order tracking sent to eBay',
+  [SYNC_OPERATIONS.SHIPPING_LABEL_QUOTED]: 'Shipping label quote checked',
+  [SYNC_OPERATIONS.SHIPPING_LABEL_PURCHASED]: 'Shipping label purchased'
 });
 
 export const DIRECTION_LABELS = Object.freeze({

@@ -1723,3 +1723,20 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3268.31 KiB / gzip: 699.08 KiB`, `3` modules, `env.EBAY_BUYER_REQUESTS_ACTIONS_ENABLED ("false")`).
   - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`cd412782-8142-4690-8ea0-d5fc902444b1`**, superseding `743f25ba-ae8b-4a22-b999-72b6922907ad`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.
+
+## Phase 2.2A State: Shipping & Fulfillment Guardrails & Plain-English UI
+
+- **Zero D1 migration / zero new tabs / default kill switch**: `outpost-db` remains at `43` tables, `SalesLogView.jsx` `OPS_TABS` remains at `5` (net tab change: `0`), `wrangler.jsonc` adds `"EBAY_SHIPPING_ACTIONS_ENABLED": "false"` (`EBAY_RECONSENT_READY` remains `"true"`, `EBAY_OFFERS_ACTIONS_ENABLED` and `EBAY_BUYER_REQUESTS_ACTIONS_ENABLED` remain `"false"`, Production Marketplace Insights remains hard-blocked with `0` outbound fetch calls).
+- **Route & audit op updates**:
+  - `src/worker.js` & `functions/utils/v1RouteCatalog.js`: `160 -> 163` routes (`docs/v1-api-reference.md` regenerated via `npm run docs:api`). Added `POST /api/ebay/operations/shipping/sync`, `POST /api/ebay/operations/shipping/preview`, and `POST /api/ebay/operations/shipping/apply` (all `auth: 'session'`, auto-normalized under `/api/v1/...`).
+  - `functions/utils/syncModel.js`: added `SHIPPING_TRACKING_SYNCED`, `SHIPPING_TRACKING_UPLOADED`, `SHIPPING_LABEL_QUOTED`, and `SHIPPING_LABEL_PURCHASED`.
+  - `functions/utils/attentionEngine.js`: removed `buyer_handle` from `ORDER_SHIP_BY_OVERDUE` and `ORDER_SHIP_BY_SOON` `evidence_json`.
+- **Recovery & ADR**: Verified `functions/utils/offerControl.js` present and clean in git (`13,876` bytes); appended failure-log entry to `docs/agent-failures.md`; created `docs/adr/0005-shipping-scope-boundaries-and-tracking-guardrails.md`; deleted `docs/_plans/phase22-shipping-workflow.md`. Live label purchasing and optional Migration `0034` deferred to Tranche 2.2B post-probe.
+- **Local gates & deploy**:
+  - `npm run docs:api`: PASS (`Generated E:\TechTrekGT\outpost\docs\v1-api-reference.md (163 routes).`).
+  - `npm run lint`: PASS (`305 files syntax-checked, 313 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1,601 / 1,601` passing across `313` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 30447.6217`, including `9/9` in `tests/phase22-shipping-workflow.test.js`).
+  - `npm run build`: PASS (SSR `5.06s`, client `5.90s`; deploy build SSR `4.80s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3307.98 KiB / gzip: 704.24 KiB`, `3` modules, `env.EBAY_SHIPPING_ACTIONS_ENABLED ("false")`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`7e2933d3-9758-4392-beef-7a8fbcc92416`**, superseding `cd412782-8142-4690-8ea0-d5fc902444b1`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `GET https://techtrekgt.com/outpost/api/v1/ebay/operations/orders` -> `401`.

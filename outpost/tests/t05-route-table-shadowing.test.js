@@ -12,8 +12,8 @@ import {
 } from '../src/worker.js';
 
 describe('T-05: Route Table & Route Shadowing Elimination', () => {
-  it('defines exactly 160 routes in the route table with explicit auth descriptors', () => {
-    assert.equal(ROUTES.length, 160, `Expected exactly 160 routes, found ${ROUTES.length}`);
+  it('defines exactly 163 routes in the route table with explicit auth descriptors', () => {
+    assert.equal(ROUTES.length, 163, `Expected exactly 163 routes, found ${ROUTES.length}`);
     for (const r of ROUTES) {
       assert.ok(r.method, `Route ${r.pattern} must specify HTTP method`);
       assert.ok(r.pattern, `Route must specify pattern`);
@@ -25,8 +25,8 @@ describe('T-05: Route Table & Route Shadowing Elimination', () => {
     }
   });
 
-  it('exports ROUTE_MANIFEST with 160 entries', () => {
-    assert.equal(ROUTE_MANIFEST.length, 160);
+  it('exports ROUTE_MANIFEST with 163 entries', () => {
+    assert.equal(ROUTE_MANIFEST.length, 163);
     for (const item of ROUTE_MANIFEST) {
       assert.ok(item.method);
       assert.ok(item.pattern);
@@ -50,7 +50,10 @@ describe('T-05: Route Table & Route Shadowing Elimination', () => {
       ['PUT', '/api/ebay/operations/offers/ofr_123', '/api/ebay/operations/offers/:id'],
       ['POST', '/api/ebay/operations/offers/sync', '/api/ebay/operations/offers/sync'],
       ['POST', '/api/ebay/operations/offers/preview', '/api/ebay/operations/offers/preview'],
-      ['POST', '/api/ebay/operations/offers/apply', '/api/ebay/operations/offers/apply']
+      ['POST', '/api/ebay/operations/offers/apply', '/api/ebay/operations/offers/apply'],
+      ['POST', '/api/ebay/operations/shipping/sync', '/api/ebay/operations/shipping/sync'],
+      ['POST', '/api/ebay/operations/shipping/preview', '/api/ebay/operations/shipping/preview'],
+      ['POST', '/api/ebay/operations/shipping/apply', '/api/ebay/operations/shipping/apply']
     ]) {
       const m = matchRoute(method, path);
       assert.equal(m.methodNotAllowed, false, `${method} ${path} should match`);

@@ -4,7 +4,7 @@ Generated directly from `ROUTES` / `ROUTE_MANIFEST` in `outpost/src/worker.js` a
 
 - **Canonical Prefix**: `/outpost/api/v1/*` (emits `X-Outpost-Api-Version: 1`)
 - **Legacy Alias Prefix**: `/outpost/api/*` (emits `X-Outpost-Api-Version: 1` and `X-Outpost-Api-Alias: legacy`)
-- **Total Routes**: 160
+- **Total Routes**: 163
 - **Muse Auth Header**: `X-Muse-Api-Key: <key>` (owner-scoped across all `session` and `bearer_or_secret` routes; `session_admin` routes are cookie-only)
 - **Strict Validation**: Write endpoints (`POST /v1/items`, `PUT /v1/items/:id`, `POST /v1/items/:id/duplicate`, `POST /v1/sales`, `PUT /v1/sales/:id`, `POST /v1/items/:id/ebay/relist`) return HTTP `400` naming any unknown or disallowed field.
 - **End-Listing Note**: No standalone `end-listing` route exists in the Outpost route table; listings are ended in eBay Seller Hub or transitioned via Sale/Relist flows.
@@ -17,6 +17,9 @@ Generated directly from `ROUTES` / `ROUTE_MANIFEST` in `outpost/src/worker.js` a
 | eBay Operations | `POST` | `/outpost/api/v1/ebay/operations/offers/apply` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ preview_token, confirmed: true, idempotency_key, message? }` | sync_audit (offer_accepted/countered/declined) | Apply confirmed offer response with preview_token and idempotency_key |
 | eBay Operations | `POST` | `/outpost/api/v1/ebay/operations/offers/preview` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ offer_id, action, counter_price?, quantity?, message? }` | Read-only | Preview offer response fee/profit ledger and issue 5-min preview_token |
 | eBay Operations | `POST` | `/outpost/api/v1/ebay/operations/offers/sync` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `None` | Read-only | On-demand read-only eBay offers check (gated on sell.offer) |
+| eBay Operations | `POST` | `/outpost/api/v1/ebay/operations/shipping/apply` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ preview_token, confirmed: true, idempotency_key, carrier_code?, tracking_number? }` | sync_audit (shipping_tracking_uploaded) | Apply confirmed tracking upload with kill switch, scope, preview_token, and KV idempotency |
+| eBay Operations | `POST` | `/outpost/api/v1/ebay/operations/shipping/preview` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ order_id, action: "upload_tracking", carrier_code, tracking_number, shipped_date? }` | Read-only | Validate tracking upload and issue 5-min user-bound preview_token |
+| eBay Operations | `POST` | `/outpost/api/v1/ebay/operations/shipping/sync` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ order_ids? }` | sync_audit (shipping_tracking_synced) | On-demand bounded tracking refresh via Fulfillment API (0 outbound calls when ungranted) |
 | Channels | `POST` | `/outpost/api/v1/items/:id/channels/facebook/renew` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{}` | sync_audit (facebook_channel_renewed) | Mark Facebook Marketplace listing renewed today |
 | Channels | `GET` | `/outpost/api/v1/channels/facebook/summary` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `None` | Read-only | Read Facebook Marketplace portfolio summary |
 | eBay | `POST` | `/outpost/api/v1/ebay/analytics/ingest-traffic` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ days? }` | sync_audit (pull_ebay_analytics) | Ingest store-wide eBay traffic metrics |

@@ -1,7 +1,7 @@
 /**
  * functions/api/ebay/operations.js - Recommendation #3 (Phase 3A) Worker Route Handlers.
  *
- * 12 session-authenticated routes (cookie SSO + X-Muse-Api-Key):
+ * 21 session-authenticated routes (cookie SSO + X-Muse-Api-Key):
  *   GET  /api/ebay/operations/summary
  *   POST /api/ebay/operations/pull
  *   GET  /api/ebay/operations/orders
@@ -20,13 +20,39 @@
  *   POST /api/ebay/operations/buyer-requests/sync
  *   POST /api/ebay/operations/buyer-requests/preview
  *   POST /api/ebay/operations/buyer-requests/apply
+ *   POST /api/ebay/operations/shipping/sync
+ *   POST /api/ebay/operations/shipping/preview
+ *   POST /api/ebay/operations/shipping/apply
  */
 
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { resolveActor, createOperationId, buildAuditStatement, writeSyncAuditSafe } from '../../utils/syncAudit.js';
 import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
-import { getStoredEbayScopes, hasSellOfferScope } from '../../utils/ebayScopes.js';
+import { getStoredEbayScopes, hasSellOfferScope, hasSellFulfillmentWriteScope } from '../../utils/ebayScopes.js';
 import { getEbayUserToken } from '../../utils/ebayAuth.js';
+import { fetchEbayOrderShippingFulfillments } from './tokenHelper.js';
+import {
+  MAX_SHIPPING_SYNC_ORDERS,
+  SHIPPING_PERMISSION_REQUIRED_MSG,
+  SHIPPING_ACTIONS_DISABLED_MSG,
+  SHIPPING_ADAPTER_PENDING_MSG,
+  SHIPPING_LABELS_SELLER_HUB_MSG,
+  CANCELLED_ORDER_STATES,
+  CANCEL_PENDING_ORDER_STATES,
+  isShippingActionsEnabled,
+  evaluateShippingCapabilities,
+  buildShippingDegradedMessages,
+  normalizeCarrierCode,
+  validateTrackingNumber,
+  maskTrackingNumber,
+  hashTrackingNumber,
+  hashShippingOrderState,
+  createShippingPreviewToken,
+  verifyShippingPreviewToken,
+  readShippingIdempotency,
+  writeShippingIdempotency,
+  logShippingEvent
+} from '../../utils/shippingControl.js';
 import {
   REQUEST_FAMILIES,
   CLOSED_CASE_STATUSES,
@@ -95,7 +121,7 @@ export async function onRequestSummary({ request, env }) {
   return withAuth(async () => {
     const auth = await requireAuth(request, env);
     if (!env.DB) return err('Database not available', 500);
-    const summary = await getOperationsSummary(env.DB, auth.userId);
+    const summary = await getOperationsSummary(env.DB, auth.userId, Date.now(), env);
     return ok(summary);
   });
 }
@@ -135,11 +161,15 @@ export async function onRequestOrders({ request, env }) {
     const forceBackfill = refreshParam === 'true' || refreshParam === '1' || backfillParam === 'true' || backfillParam === '1';
     const hasValidFrom = ISO_DATE_ONLY_RE.test(fromParam);
 
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    const shippingCaps = evaluateShippingCapabilities(scopes, env);
+    const shippingMessages = buildShippingDegradedMessages(shippingCaps);
+
     let backfillRan = false;
     let backfilledCount = 0;
     let backfillError = null;
 
-    if (forceBackfill || hasValidFrom) {
+    if (shippingCaps.fulfillment_read && (forceBackfill || hasValidFrom)) {
       const oldest = await getOldestCachedOrderDate(env.DB, auth.userId);
       const fromPredatesCache = hasValidFrom && (oldest.count === 0 || !oldest.oldest_date || fromParam < oldest.oldest_date);
       if (forceBackfill || fromPredatesCache) {
@@ -171,6 +201,12 @@ export async function onRequestOrders({ request, env }) {
     });
     return ok({
       ...data,
+      capabilities: {
+        shipping: shippingCaps
+      },
+      shipping_messages: shippingMessages,
+      degraded: !shippingCaps.fulfillment_read,
+      degraded_message: shippingCaps.fulfillment_read ? null : SHIPPING_PERMISSION_REQUIRED_MSG,
       backfill_ran: backfillRan,
       backfilled_count: backfilledCount,
       ...(backfillError ? { backfill_error: backfillError } : {})
@@ -1550,6 +1586,756 @@ export async function onRequestBuyerRequestsApply(context) {
       correlation_id: correlationId,
       request_family: claims.request_family,
       action: claims.action,
+      outcome: 'applied',
+      ebay_http_status: adapterRes?.http_status ?? 200,
+      duration_ms: Date.now() - startedMs
+    });
+
+    return ok(resultPayload);
+  });
+}
+
+// =========================================================================
+// PHASE 2.2A: SHIPPING & FULFILLMENT TRACKING SYNC / PREVIEW / APPLY
+// Zero sell.logistics calls, zero Trading XML, zero silent ledger mutations.
+// =========================================================================
+
+function getShippingCorrelationId(request) {
+  const fromHeader = request?.headers?.get?.('X-Correlation-Id');
+  if (fromHeader && /^[a-zA-Z0-9_-]{4,64}$/.test(fromHeader.trim())) return fromHeader.trim();
+  return typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+    ? crypto.randomUUID()
+    : `shp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export async function onRequestShippingSync(context) {
+  const { request, env } = context;
+  const correlationId = getShippingCorrelationId(request);
+  const startedMs = Date.now();
+  return withAuth(async () => {
+    const auth = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+
+    const body = await request.json().catch(() => ({}));
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    const shippingCaps = evaluateShippingCapabilities(scopes, env);
+    const shippingMessages = buildShippingDegradedMessages(shippingCaps);
+
+    if (!shippingCaps.fulfillment_read) {
+      const localData = await listOperationsOrders(env.DB, auth.userId, { status: 'all', limit: 100 });
+      logShippingEvent('info', {
+        correlation_id: correlationId,
+        action: 'sync',
+        outcome: 'ungranted',
+        fetched_count: 0,
+        order_count: localData.orders.length,
+        duration_ms: Date.now() - startedMs
+      });
+      return ok({
+        synced: false,
+        available: false,
+        reason: 'missing_permission',
+        message: SHIPPING_PERMISSION_REQUIRED_MSG,
+        degraded: true,
+        degraded_message: SHIPPING_PERMISSION_REQUIRED_MSG,
+        capabilities: { shipping: shippingCaps },
+        shipping_messages: shippingMessages,
+        orders: localData.orders,
+        total: localData.total,
+        fetched_count: 0,
+        updated_count: 0,
+        correlation_id: correlationId
+      });
+    }
+
+    const requestedIds = Array.isArray(body?.order_ids)
+      ? [...new Set(body.order_ids.map(id => String(id || '').trim()).filter(Boolean))].slice(0, MAX_SHIPPING_SYNC_ORDERS)
+      : [];
+
+    const allOrdersData = await listOperationsOrders(env.DB, auth.userId, { status: 'all', limit: 100 });
+    const candidates = allOrdersData.orders
+      .filter(o => {
+        if (!o?.ebay_order_id) return false;
+        if (requestedIds.length > 0) {
+          return requestedIds.includes(o.id) || requestedIds.includes(o.ebay_order_id);
+        }
+        const cancelState = String(o.cancel_state || '').toUpperCase();
+        return !CANCELLED_ORDER_STATES.has(cancelState);
+      })
+      .sort((a, b) => {
+        const aMissing = !a.shipments?.some(s => s?.tracking_number);
+        const bMissing = !b.shipments?.some(s => s?.tracking_number);
+        if (aMissing !== bMissing) return aMissing ? -1 : 1;
+        return String(a.tracking_synced_at || '').localeCompare(String(b.tracking_synced_at || ''));
+      })
+      .slice(0, MAX_SHIPPING_SYNC_ORDERS);
+
+    let accessToken = null;
+    let tokenError = null;
+    const useCustomAdapter = typeof context?.syncAdapter === 'function';
+    if (!useCustomAdapter && candidates.length > 0) {
+      try {
+        accessToken = typeof context?.getAccessToken === 'function'
+          ? await context.getAccessToken(env, auth.userId)
+          : await getEbayUserToken(env, auth.userId);
+      } catch (e) {
+        tokenError = e;
+      }
+    }
+
+    if (!useCustomAdapter && candidates.length > 0 && (tokenError || !accessToken)) {
+      logShippingEvent('warn', {
+        correlation_id: correlationId,
+        action: 'sync',
+        outcome: 'error',
+        fetched_count: 0,
+        order_count: candidates.length,
+        duration_ms: Date.now() - startedMs
+      });
+      return ok({
+        synced: false,
+        available: true,
+        reason: 'auth_unavailable',
+        message: 'Could not connect to eBay right now. Showing your saved orders.',
+        degraded: true,
+        degraded_message: 'Could not connect to eBay right now. Showing your saved orders.',
+        capabilities: { shipping: shippingCaps },
+        shipping_messages: shippingMessages,
+        orders: allOrdersData.orders,
+        total: allOrdersData.total,
+        fetched_count: 0,
+        updated_count: 0,
+        correlation_id: correlationId
+      });
+    }
+
+    let fetchedCount = 0;
+    let updatedCount = 0;
+    let hadError = false;
+    let hadTimeout = false;
+    const writeStmts = [];
+
+    for (const order of candidates) {
+      const oid = String(order.ebay_order_id);
+      try {
+        const res = useCustomAdapter
+          ? await context.syncAdapter({
+              env,
+              userId: auth.userId,
+              order,
+              ebayOrderId: oid,
+              correlationId,
+              signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+                ? AbortSignal.timeout(15000)
+                : undefined
+            })
+          : await fetchEbayOrderShippingFulfillments(env, accessToken, oid, 15000);
+
+        fetchedCount++;
+        if (!res?.ok) {
+          hadError = true;
+          if (res?.status === 504) hadTimeout = true;
+          continue;
+        }
+        const fulfillments = Array.isArray(res.fulfillments) ? res.fulfillments : [];
+        for (const f of fulfillments) {
+          const fid = String(f?.fulfillmentId || `${oid}-f0`);
+          const trackingNum = f?.shipmentTrackingNumber || f?.trackingNumber || null;
+          const carrierCode = f?.shippingCarrierCode || null;
+          const shippedDate = f?.shippedDate || null;
+          writeStmts.push(
+            env.DB.prepare(`
+              INSERT INTO ebay_order_fulfillments (
+                id, user_id, ebay_order_id, fulfillment_id,
+                tracking_number, shipping_carrier_code, shipped_date,
+                line_items_json, synced_at, updated_at
+              ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+              ON CONFLICT(user_id, ebay_order_id, fulfillment_id) DO UPDATE SET
+                tracking_number       = excluded.tracking_number,
+                shipping_carrier_code = excluded.shipping_carrier_code,
+                shipped_date          = excluded.shipped_date,
+                line_items_json       = excluded.line_items_json,
+                synced_at             = datetime('now'),
+                updated_at            = datetime('now')
+            `).bind(
+              `ful_${oid.replace(/[^a-zA-Z0-9_-]/g, '')}_${fid.replace(/[^a-zA-Z0-9_-]/g, '')}`,
+              auth.userId,
+              oid,
+              fid,
+              trackingNum,
+              carrierCode,
+              shippedDate,
+              JSON.stringify(f?.lineItems || [])
+            )
+          );
+          updatedCount++;
+        }
+        writeStmts.push(
+          env.DB.prepare(
+            "UPDATE ebay_orders SET tracking_synced_at = datetime('now'), updated_at = datetime('now') WHERE user_id = ? AND ebay_order_id = ?"
+          ).bind(auth.userId, oid)
+        );
+      } catch (e) {
+        hadError = true;
+        if (e?.isTimeout || e?.name === 'TimeoutError' || e?.name === 'AbortError') hadTimeout = true;
+      }
+    }
+
+    if (writeStmts.length > 0) {
+      await env.DB.batch(writeStmts);
+    }
+
+    const actor = resolveActor(request);
+    const opId = createOperationId('shpsync');
+    await writeSyncAuditSafe(env, {
+      operation_id: opId,
+      phase: 'outcome',
+      user_id: auth.userId,
+      item_id: null,
+      actor,
+      operation: SYNC_OPERATIONS.SHIPPING_TRACKING_SYNCED,
+      direction: 'ebay_to_outpost',
+      route: '/api/ebay/operations/shipping/sync',
+      changes: [{
+        field: 'tracking_sync',
+        before: null,
+        after: { orders_checked: fetchedCount, shipments_updated: updatedCount }
+      }],
+      result: hadError ? (updatedCount > 0 ? 'partial' : 'failed') : 'applied',
+      reversible: false,
+      notes: `Tracking refresh checked ${fetchedCount} order(s) (correlation_id=${correlationId})`
+    });
+
+    const refreshed = await listOperationsOrders(env.DB, auth.userId, { status: 'all', limit: 100 });
+    const outcome = hadTimeout ? 'timeout' : (hadError && updatedCount === 0 && fetchedCount > 0 ? 'error' : 'ok');
+    logShippingEvent(outcome === 'ok' ? 'info' : 'warn', {
+      correlation_id: correlationId,
+      action: 'sync',
+      outcome,
+      fetched_count: fetchedCount,
+      order_count: candidates.length,
+      duration_ms: Date.now() - startedMs
+    });
+
+    return ok({
+      synced: !hadError || updatedCount > 0,
+      available: true,
+      message: hadTimeout
+        ? 'eBay took too long to respond for some orders. Showing your saved tracking.'
+        : hadError && updatedCount === 0 && fetchedCount > 0
+          ? 'Could not refresh tracking right now. Showing your saved orders.'
+          : 'Tracking checked on eBay.',
+      degraded: false,
+      degraded_message: null,
+      capabilities: { shipping: shippingCaps },
+      shipping_messages: shippingMessages,
+      orders: refreshed.orders,
+      total: refreshed.total,
+      fetched_count: fetchedCount,
+      updated_count: updatedCount,
+      correlation_id: correlationId
+    });
+  });
+}
+
+export async function onRequestShippingPreview(context) {
+  const { request, env } = context;
+  const correlationId = getShippingCorrelationId(request);
+  const startedMs = Date.now();
+  return withAuth(async () => {
+    const auth = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+
+    let body = null;
+    try {
+      body = await request.json();
+    } catch (_) {
+      return err('Invalid JSON request body.', 400);
+    }
+
+    const action = String(body?.action || 'upload_tracking').trim().toLowerCase();
+    if (action === 'quote_label' || action === 'purchase_label') {
+      return err(SHIPPING_LABELS_SELLER_HUB_MSG, 503, { code: 'SHIPPING_LABELS_NOT_ENABLED' });
+    }
+    if (action !== 'upload_tracking') {
+      return err('Unsupported shipping action.', 400);
+    }
+
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    if (!hasSellFulfillmentWriteScope(scopes)) {
+      logShippingEvent('info', {
+        correlation_id: correlationId,
+        action: 'preview',
+        outcome: 'ungranted',
+        duration_ms: Date.now() - startedMs
+      });
+      return err(SHIPPING_PERMISSION_REQUIRED_MSG, 403, { code: 'SHIPPING_SCOPE_REQUIRED' });
+    }
+
+    const orderKey = String(body?.order_id || body?.order_row_id || body?.ebay_order_id || '').trim();
+    if (!orderKey) {
+      return err('An order ID is required to preview tracking.', 400);
+    }
+
+    const orderRow = await env.DB.prepare(
+      'SELECT * FROM ebay_orders WHERE (id = ? OR ebay_order_id = ?) AND user_id = ? LIMIT 1'
+    ).bind(orderKey, orderKey, auth.userId).first();
+    if (!orderRow) {
+      return err('Order not found.', 404);
+    }
+
+    const cancelState = String(orderRow.cancel_state || '').trim().toUpperCase();
+    if (CANCELLED_ORDER_STATES.has(cancelState)) {
+      logShippingEvent('info', {
+        correlation_id: correlationId,
+        action: 'preview',
+        outcome: 'conflict',
+        duration_ms: Date.now() - startedMs
+      });
+      return err('This order is cancelled. Tracking cannot be added.', 409, { code: 'ORDER_CANCELLED' });
+    }
+    if (CANCEL_PENDING_ORDER_STATES.has(cancelState)) {
+      logShippingEvent('info', {
+        correlation_id: correlationId,
+        action: 'preview',
+        outcome: 'conflict',
+        duration_ms: Date.now() - startedMs
+      });
+      return err('This order has a pending cancellation request. Resolve it before adding tracking.', 409, {
+        code: 'ORDER_CANCEL_PENDING'
+      });
+    }
+
+    const carrierCheck = normalizeCarrierCode(body?.carrier_code);
+    if (!carrierCheck.ok) {
+      return err(carrierCheck.error, 400, { code: carrierCheck.code });
+    }
+
+    const trackingCheck = validateTrackingNumber(body?.tracking_number);
+    if (!trackingCheck.ok) {
+      return err(trackingCheck.error, 400, { code: trackingCheck.code });
+    }
+
+    let shippedDate = null;
+    if (body?.shipped_date !== undefined && body?.shipped_date !== null && String(body.shipped_date).trim() !== '') {
+      const rawDate = String(body.shipped_date).trim();
+      const parsed = new Date(rawDate);
+      if (!Number.isFinite(parsed.getTime())) {
+        return err('Enter a valid shipped date.', 400, { code: 'INVALID_SHIPPED_DATE' });
+      }
+      shippedDate = parsed.toISOString();
+    } else {
+      shippedDate = new Date().toISOString();
+    }
+
+    const fulfillRes = await env.DB.prepare(
+      'SELECT fulfillment_id, tracking_number, shipping_carrier_code FROM ebay_order_fulfillments WHERE user_id = ? AND ebay_order_id = ?'
+    ).bind(auth.userId, orderRow.ebay_order_id).all();
+    const existingShipments = fulfillRes?.results || [];
+    const isDuplicate = existingShipments.some(
+      s => String(s.shipping_carrier_code || '').trim().toUpperCase() === carrierCheck.carrier_code &&
+        String(s.tracking_number || '').trim().toUpperCase() === trackingCheck.tracking_number
+    );
+    if (isDuplicate) {
+      logShippingEvent('info', {
+        correlation_id: correlationId,
+        action: 'preview',
+        carrier_code: carrierCheck.carrier_code,
+        outcome: 'conflict',
+        duration_ms: Date.now() - startedMs
+      });
+      return err('That tracking number is already saved for this order.', 409, { code: 'DUPLICATE_TRACKING' });
+    }
+
+    const trackingHash = await hashTrackingNumber(trackingCheck.tracking_number);
+    const stateHash = await hashShippingOrderState(orderRow, existingShipments);
+
+    let signed;
+    try {
+      signed = await createShippingPreviewToken(env, {
+        userId: auth.userId,
+        orderRowId: orderRow.id,
+        ebayOrderId: orderRow.ebay_order_id,
+        action: 'upload_tracking',
+        carrierCode: carrierCheck.carrier_code,
+        trackingHash,
+        shippedDate,
+        estimatedCostUsd: 0,
+        stateHash
+      });
+    } catch (e) {
+      return err(e?.message || 'Could not create tracking preview.', 500);
+    }
+
+    const dueMs = orderRow.ship_by_date ? new Date(orderRow.ship_by_date).getTime() : NaN;
+    const isOverdue = Number.isFinite(dueMs) && dueMs < Date.now();
+
+    logShippingEvent('info', {
+      correlation_id: correlationId,
+      action: 'preview',
+      carrier_code: carrierCheck.carrier_code,
+      outcome: 'previewed',
+      duration_ms: Date.now() - startedMs
+    });
+
+    return ok({
+      preview_token: signed.token,
+      expires_at: signed.expires_at,
+      order_row_id: orderRow.id,
+      ebay_order_id: orderRow.ebay_order_id,
+      item_title: orderRow.title_snapshot || orderRow.sku || 'eBay Order',
+      action: 'upload_tracking',
+      carrier_code: carrierCheck.carrier_code,
+      carrier_label: carrierCheck.carrier_label,
+      tracking_number_masked: maskTrackingNumber(trackingCheck.tracking_number),
+      shipped_date: shippedDate,
+      estimated_cost_usd: 0,
+      is_overdue: isOverdue,
+      ship_by_date: orderRow.ship_by_date || null,
+      requires_confirmation: true,
+      actions_enabled: isShippingActionsEnabled(env),
+      local_ledger_policy: 'no_silent_ledger_mutation',
+      impact_summary: 'Cost to add tracking is $0.00. Your local sales record will not be changed automatically.',
+      correlation_id: correlationId
+    });
+  });
+}
+
+export async function onRequestShippingApply(context) {
+  const { request, env } = context;
+  const correlationId = getShippingCorrelationId(request);
+  const startedMs = Date.now();
+  return withAuth(async () => {
+    const auth = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+
+    if (!isShippingActionsEnabled(env)) {
+      logShippingEvent('warn', {
+        correlation_id: correlationId,
+        action: 'apply',
+        outcome: 'disabled',
+        duration_ms: Date.now() - startedMs
+      });
+      return err(SHIPPING_ACTIONS_DISABLED_MSG, 503, { code: 'SHIPPING_ACTIONS_DISABLED' });
+    }
+
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    if (!hasSellFulfillmentWriteScope(scopes)) {
+      logShippingEvent('info', {
+        correlation_id: correlationId,
+        action: 'apply',
+        outcome: 'ungranted',
+        duration_ms: Date.now() - startedMs
+      });
+      return err(SHIPPING_PERMISSION_REQUIRED_MSG, 403, { code: 'SHIPPING_SCOPE_REQUIRED' });
+    }
+
+    let body = null;
+    try {
+      body = await request.json();
+    } catch (_) {
+      return err('Invalid JSON request body.', 400);
+    }
+
+    if (body?.confirmed !== true) {
+      return err('Explicit confirmation is required before adding tracking.', 400, {
+        code: 'CONFIRMATION_REQUIRED'
+      });
+    }
+
+    const idempotencyKey = typeof body?.idempotency_key === 'string' ? body.idempotency_key.trim() : '';
+    if (!idempotencyKey || idempotencyKey.length > 128) {
+      return err('A valid idempotency_key is required.', 400, {
+        code: 'IDEMPOTENCY_KEY_REQUIRED'
+      });
+    }
+
+    const tokenCheck = await verifyShippingPreviewToken(env, body?.preview_token, { userId: auth.userId });
+    if (!tokenCheck.ok) {
+      const statusCode = tokenCheck.code === 'PREVIEW_TOKEN_EXPIRED'
+        ? 409
+        : (tokenCheck.code === 'SERVER_CONFIG_ERROR' ? 500 : 400);
+      return err(tokenCheck.error, statusCode, { code: tokenCheck.code });
+    }
+
+    const { claims } = tokenCheck;
+
+    let validatedCarrier = claims.carrier_code;
+    if (body?.carrier_code !== undefined) {
+      const carrierCheck = normalizeCarrierCode(body.carrier_code);
+      if (!carrierCheck.ok) return err(carrierCheck.error, 400, { code: carrierCheck.code });
+      if (carrierCheck.carrier_code !== claims.carrier_code) {
+        return err('Carrier changed after preview. Please preview again before confirming.', 400, {
+          code: 'PREVIEW_TOKEN_MISMATCH'
+        });
+      }
+      validatedCarrier = carrierCheck.carrier_code;
+    }
+
+    let validatedTracking = null;
+    if (body?.tracking_number !== undefined) {
+      const trackingCheck = validateTrackingNumber(body.tracking_number);
+      if (!trackingCheck.ok) return err(trackingCheck.error, 400, { code: trackingCheck.code });
+      const suppliedHash = await hashTrackingNumber(trackingCheck.tracking_number);
+      if (suppliedHash !== claims.tracking_hash) {
+        return err('Tracking number changed after preview. Please preview again before confirming.', 400, {
+          code: 'PREVIEW_TOKEN_MISMATCH'
+        });
+      }
+      validatedTracking = trackingCheck.tracking_number;
+    }
+
+    const cached = await readShippingIdempotency(env, auth.userId, idempotencyKey);
+    if (cached) {
+      logShippingEvent('info', {
+        correlation_id: correlationId,
+        action: claims.action,
+        carrier_code: validatedCarrier,
+        outcome: 'idempotent_replay',
+        duration_ms: Date.now() - startedMs
+      });
+      return ok({ ...cached, idempotent_replay: true });
+    }
+
+    const orderRow = await env.DB.prepare(
+      'SELECT * FROM ebay_orders WHERE id = ? AND user_id = ? LIMIT 1'
+    ).bind(claims.order_row_id, auth.userId).first();
+    if (!orderRow) {
+      return err('Order not found.', 404);
+    }
+
+    const cancelState = String(orderRow.cancel_state || '').trim().toUpperCase();
+    if (CANCELLED_ORDER_STATES.has(cancelState)) {
+      return err('This order is cancelled. Tracking cannot be added.', 409, { code: 'ORDER_CANCELLED' });
+    }
+    if (CANCEL_PENDING_ORDER_STATES.has(cancelState)) {
+      return err('This order has a pending cancellation request. Resolve it before adding tracking.', 409, {
+        code: 'ORDER_CANCEL_PENDING'
+      });
+    }
+
+    const fulfillRes = await env.DB.prepare(
+      'SELECT fulfillment_id, tracking_number, shipping_carrier_code FROM ebay_order_fulfillments WHERE user_id = ? AND ebay_order_id = ?'
+    ).bind(auth.userId, orderRow.ebay_order_id).all();
+    const existingShipments = fulfillRes?.results || [];
+
+    if (validatedTracking) {
+      const isDuplicate = existingShipments.some(
+        s => String(s.shipping_carrier_code || '').trim().toUpperCase() === validatedCarrier &&
+          String(s.tracking_number || '').trim().toUpperCase() === validatedTracking
+      );
+      if (isDuplicate) {
+        return err('That tracking number is already saved for this order.', 409, { code: 'DUPLICATE_TRACKING' });
+      }
+    }
+
+    const currentStateHash = await hashShippingOrderState(orderRow, existingShipments);
+    if (claims.state_hash && currentStateHash !== claims.state_hash) {
+      return err('This order changed since you opened the preview. Refresh and review again.', 409, {
+        code: 'PREVIEW_TOKEN_STALE'
+      });
+    }
+
+    const actor = resolveActor(request);
+    const opId = createOperationId('shpact');
+    const maskedTracking = validatedTracking ? maskTrackingNumber(validatedTracking) : 'masked';
+
+    await writeSyncAuditSafe(env, {
+      operation_id: opId,
+      phase: 'intent',
+      user_id: auth.userId,
+      item_id: orderRow.item_id || null,
+      actor,
+      operation: SYNC_OPERATIONS.SHIPPING_TRACKING_UPLOADED,
+      direction: 'outpost_to_ebay',
+      route: '/api/ebay/operations/shipping/apply',
+      preview_token: body.preview_token,
+      idempotency_key: idempotencyKey,
+      changes: [{
+        field: 'tracking_upload',
+        before: { status: orderRow.order_fulfillment_status },
+        after: { ebay_order_id: orderRow.ebay_order_id, carrier_code: validatedCarrier, tracking_masked: maskedTracking }
+      }],
+      result: 'pending',
+      reversible: false,
+      notes: `Tracking upload intent for ${orderRow.ebay_order_id} (${validatedCarrier} ${maskedTracking}, correlation_id=${correlationId})`
+    });
+
+    if (typeof context?.applyAdapter !== 'function') {
+      await writeSyncAuditSafe(env, {
+        operation_id: opId,
+        phase: 'outcome',
+        user_id: auth.userId,
+        item_id: orderRow.item_id || null,
+        actor,
+        operation: SYNC_OPERATIONS.SHIPPING_TRACKING_UPLOADED,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/operations/shipping/apply',
+        preview_token: body.preview_token,
+        idempotency_key: idempotencyKey,
+        changes: [],
+        result: 'failed',
+        reversible: false,
+        notes: 'Live eBay shipping tracking upload adapter not enabled yet.'
+      });
+      logShippingEvent('warn', {
+        correlation_id: correlationId,
+        action: claims.action,
+        carrier_code: validatedCarrier,
+        outcome: 'disabled',
+        duration_ms: Date.now() - startedMs
+      });
+      return err(SHIPPING_ADAPTER_PENDING_MSG, 503, { code: 'SHIPPING_ADAPTER_NOT_ENABLED' });
+    }
+
+    let adapterRes;
+    try {
+      adapterRes = await context.applyAdapter({
+        env,
+        userId: auth.userId,
+        orderRow,
+        claims,
+        carrierCode: validatedCarrier,
+        trackingNumber: validatedTracking,
+        correlationId,
+        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(15000)
+          : undefined
+      });
+    } catch (e) {
+      const isTimeout = Boolean(e?.isTimeout || e?.name === 'TimeoutError' || e?.name === 'AbortError');
+      await writeSyncAuditSafe(env, {
+        operation_id: opId,
+        phase: 'outcome',
+        user_id: auth.userId,
+        item_id: orderRow.item_id || null,
+        actor,
+        operation: SYNC_OPERATIONS.SHIPPING_TRACKING_UPLOADED,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/operations/shipping/apply',
+        preview_token: body.preview_token,
+        idempotency_key: idempotencyKey,
+        changes: [],
+        result: 'failed',
+        reversible: false,
+        notes: isTimeout ? 'Upstream tracking upload timed out.' : 'Upstream tracking upload failed.'
+      });
+      logShippingEvent('warn', {
+        correlation_id: correlationId,
+        action: claims.action,
+        carrier_code: validatedCarrier,
+        outcome: isTimeout ? 'timeout' : 'error',
+        duration_ms: Date.now() - startedMs
+      });
+      return err(
+        isTimeout
+          ? 'eBay took too long to respond. Refresh tracking before trying again.'
+          : 'eBay could not save this tracking number right now. Nothing was changed.',
+        isTimeout ? 504 : 502
+      );
+    }
+
+    if (adapterRes && adapterRes.ok === false) {
+      await writeSyncAuditSafe(env, {
+        operation_id: opId,
+        phase: 'outcome',
+        user_id: auth.userId,
+        item_id: orderRow.item_id || null,
+        actor,
+        operation: SYNC_OPERATIONS.SHIPPING_TRACKING_UPLOADED,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/operations/shipping/apply',
+        preview_token: body.preview_token,
+        idempotency_key: idempotencyKey,
+        changes: [],
+        result: 'failed',
+        reversible: false,
+        notes: 'Upstream rejected tracking upload.'
+      });
+      logShippingEvent('warn', {
+        correlation_id: correlationId,
+        action: claims.action,
+        carrier_code: validatedCarrier,
+        outcome: 'error',
+        ebay_http_status: adapterRes.http_status ?? 502,
+        duration_ms: Date.now() - startedMs
+      });
+      return err('eBay could not save this tracking number right now. Nothing was changed.', 502);
+    }
+
+    // Zero silent ledger mutation: update ONLY ebay_order_fulfillments and ebay_orders.
+    // Never modify auction_sales or auction_items.
+    const fid = String(adapterRes?.fulfillment_id || `${orderRow.ebay_order_id}-f1`);
+    const safeOid = String(orderRow.ebay_order_id).replace(/[^a-zA-Z0-9_-]/g, '');
+    const safeFid = fid.replace(/[^a-zA-Z0-9_-]/g, '');
+    const storedTracking = validatedTracking || adapterRes?.tracking_number || null;
+
+    await env.DB.batch([
+      env.DB.prepare(`
+        INSERT INTO ebay_order_fulfillments (
+          id, user_id, ebay_order_id, fulfillment_id,
+          tracking_number, shipping_carrier_code, shipped_date,
+          line_items_json, synced_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+        ON CONFLICT(user_id, ebay_order_id, fulfillment_id) DO UPDATE SET
+          tracking_number       = excluded.tracking_number,
+          shipping_carrier_code = excluded.shipping_carrier_code,
+          shipped_date          = excluded.shipped_date,
+          synced_at             = datetime('now'),
+          updated_at            = datetime('now')
+      `).bind(
+        `ful_${safeOid}_${safeFid}`,
+        auth.userId,
+        orderRow.ebay_order_id,
+        fid,
+        storedTracking,
+        validatedCarrier,
+        claims.shipped_date || new Date().toISOString(),
+        JSON.stringify(adapterRes?.line_items || [])
+      ),
+      env.DB.prepare(
+        "UPDATE ebay_orders SET order_fulfillment_status = 'FULFILLED', tracking_synced_at = datetime('now'), updated_at = datetime('now') WHERE id = ? AND user_id = ?"
+      ).bind(orderRow.id, auth.userId),
+      buildAuditStatement(env.DB, {
+        operation_id: opId,
+        phase: 'outcome',
+        user_id: auth.userId,
+        item_id: orderRow.item_id || null,
+        actor,
+        operation: SYNC_OPERATIONS.SHIPPING_TRACKING_UPLOADED,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/operations/shipping/apply',
+        preview_token: body.preview_token,
+        idempotency_key: idempotencyKey,
+        changes: [{
+          field: 'tracking_upload',
+          before: { status: orderRow.order_fulfillment_status },
+          after: { status: 'FULFILLED', carrier_code: validatedCarrier, tracking_masked: maskedTracking }
+        }],
+        result: 'applied',
+        reversible: false,
+        notes: `Tracking upload applied for ${orderRow.ebay_order_id} (${validatedCarrier} ${maskedTracking}, correlation_id=${correlationId})`
+      })
+    ]);
+
+    const resultPayload = {
+      applied: true,
+      order_row_id: orderRow.id,
+      ebay_order_id: orderRow.ebay_order_id,
+      carrier_code: validatedCarrier,
+      tracking_number_masked: maskedTracking,
+      order_fulfillment_status: 'FULFILLED',
+      local_ledger_policy: 'no_silent_ledger_mutation',
+      message: 'Tracking saved and sent to eBay. Your local sales record was not changed.',
+      correlation_id: correlationId
+    };
+
+    await writeShippingIdempotency(env, auth.userId, idempotencyKey, resultPayload);
+
+    logShippingEvent('info', {
+      correlation_id: correlationId,
+      action: claims.action,
+      carrier_code: validatedCarrier,
       outcome: 'applied',
       ebay_http_status: adapterRes?.http_status ?? 200,
       duration_ms: Date.now() - startedMs

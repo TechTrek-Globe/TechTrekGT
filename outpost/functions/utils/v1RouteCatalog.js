@@ -1,5 +1,5 @@
 /**
- * v1RouteCatalog.js - Route-table-driven metadata catalog for all 160 Outpost v1 API routes.
+ * v1RouteCatalog.js - Route-table-driven metadata catalog for all 163 Outpost v1 API routes.
  * Pure ESM: shared between scripts/generate-v1-api-reference.mjs and tests/v1-api-reference-parity.test.js.
  */
 
@@ -187,6 +187,9 @@ export const V1_ROUTE_CATALOG = Object.freeze({
   'POST /api/ebay/operations/buyer-requests/sync': { group: 'eBay Operations', summary: 'On-demand read-only buyer requests check (gated independently per family)', payload: '{ family? }', audit: 'sync_audit (buyer_request_synced)' },
   'POST /api/ebay/operations/buyer-requests/preview': { group: 'eBay Operations', summary: 'Preview buyer request response financial waterfall and issue 5-min preview_token', payload: '{ case_id, action, refund_amount?, shipping_loss?, message? }', audit: 'Read-only' },
   'POST /api/ebay/operations/buyer-requests/apply': { group: 'eBay Operations', summary: 'Apply confirmed buyer request response with preview_token, kill switch, and idempotency_key', payload: '{ preview_token, confirmed: true, idempotency_key, message? }', audit: 'sync_audit (buyer_request_responded)' },
+  'POST /api/ebay/operations/shipping/sync': { group: 'eBay Operations', summary: 'On-demand bounded tracking refresh via Fulfillment API (0 outbound calls when ungranted)', payload: '{ order_ids? }', audit: 'sync_audit (shipping_tracking_synced)' },
+  'POST /api/ebay/operations/shipping/preview': { group: 'eBay Operations', summary: 'Validate tracking upload and issue 5-min user-bound preview_token', payload: '{ order_id, action: "upload_tracking", carrier_code, tracking_number, shipped_date? }', audit: 'Read-only' },
+  'POST /api/ebay/operations/shipping/apply': { group: 'eBay Operations', summary: 'Apply confirmed tracking upload with kill switch, scope, preview_token, and KV idempotency', payload: '{ preview_token, confirmed: true, idempotency_key, carrier_code?, tracking_number? }', audit: 'sync_audit (shipping_tracking_uploaded)' },
 
   // Versioning & Webhooks Status
   'GET /api/version': { group: 'Platform', summary: 'Public API version discovery (X-Outpost-Api-Version: 1)', payload: 'None', audit: 'Read-only' },

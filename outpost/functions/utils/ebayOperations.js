@@ -22,6 +22,11 @@ import {
   resolveCaseFamily
 } from './buyerRequestControl.js';
 import {
+  evaluateShippingCapabilities,
+  buildShippingDegradedMessages,
+  SHIPPING_PERMISSION_REQUIRED_MSG
+} from './shippingControl.js';
+import {
   isOrderCancelled,
   isOrderCancelPending,
   isOrderFulfilled,
@@ -1351,7 +1356,7 @@ export function isSaleFeeDrifted(sale) {
   return feeDiff >= 1.00 || shipDiff >= 0.50;
 }
 
-export async function getOperationsSummary(db, userId, nowMs = Date.now()) {
+export async function getOperationsSummary(db, userId, nowMs = Date.now(), env = null) {
   const [ordersRes, fulfillRes, casesRes, fundsRes, salesReconRes, offersRes] = await db.batch([
     db.prepare('SELECT ebay_order_id, order_payment_status, order_fulfillment_status, ship_by_date, cancel_state, refund_total_amount, sale_id FROM ebay_orders WHERE user_id = ?').bind(userId),
     db.prepare("SELECT DISTINCT ebay_order_id FROM ebay_order_fulfillments WHERE user_id = ? AND tracking_number IS NOT NULL AND tracking_number != ''").bind(userId),
@@ -1442,7 +1447,9 @@ export async function getOperationsSummary(db, userId, nowMs = Date.now()) {
     summaryStoredScopes = null;
   }
   const summaryOfferCap = evaluateEbayConnectionCapabilities(summaryStoredScopes);
-  const summaryBuyerReqCap = evaluateBuyerRequestCapabilities(summaryStoredScopes, { DB: db });
+  const summaryBuyerReqCap = evaluateBuyerRequestCapabilities(summaryStoredScopes, env || { DB: db });
+  const summaryShippingCap = evaluateShippingCapabilities(summaryStoredScopes, env || { DB: db });
+  const summaryShippingMessages = buildShippingDegradedMessages(summaryShippingCap);
   const baseCapabilities = safeJsonParse(snap?.capabilities_json, {
     post_order_returns: 'not_probed'
   });
@@ -1451,6 +1458,8 @@ export async function getOperationsSummary(db, userId, nowMs = Date.now()) {
     buyer_best_offers: summaryOfferCap.capability_flags.offers ? 'scope_granted_probe_pending' : 'permission_required',
     negotiation_api: 'not_in_production_scope_contract',
     buyer_requests: summaryBuyerReqCap,
+    shipping: summaryShippingCap,
+    shipping_messages: summaryShippingMessages,
     capability_flags: {
       ...(baseCapabilities?.capability_flags || {}),
       offers: summaryOfferCap.capability_flags.offers,
@@ -1483,6 +1492,8 @@ export async function getOperationsSummary(db, userId, nowMs = Date.now()) {
       last_pull_subreqs: Number(snap.last_pull_subreqs || 0)
     } : null,
     capabilities,
+    degraded: !summaryShippingCap.fulfillment_read,
+    degraded_message: summaryShippingCap.fulfillment_read ? null : SHIPPING_PERMISSION_REQUIRED_MSG,
     last_synced_at: snap?.synced_at ? toIsoUtc(snap.synced_at) : null
   };
 }

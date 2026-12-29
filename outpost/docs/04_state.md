@@ -1547,3 +1547,9 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3108.86 KiB / gzip: 669.97 KiB`, `3` Worker modules).
   - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`2b2f21a6-7b82-43ff-81cb-16041e49c512`**, superseding `acd72e67-c964-48c9-8fc9-b96cfe880ce0`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `GET https://techtrekgt.com/outpost/api/items/item-mcgriff-pbhm/history` -> `401`.
+
+### Tranche 4C Dead-Code Cleanup (2026-12-29)
+
+- Deleted orphaned `src/components/listing/ListingDetailsForm.jsx` after verifying zero remaining `src/` or `functions/` imports.
+- Migrated all 4 legacy static test files (`tests/ebay-condition-policy-ui.test.js`, `tests/listing-workspace-tranche2-ai.test.js`, `tests/phase3c-aspects-prefill.test.js`, `tests/phase4-cross-channel-sync.test.js`) to live owning components (`EditTabListing.jsx`, `EditTabDetails.jsx`).
+- Appended the Tranche 4C cleanup entry to `docs/agent-failures.md`. Zero runtime, Worker, D1, or live data changes.

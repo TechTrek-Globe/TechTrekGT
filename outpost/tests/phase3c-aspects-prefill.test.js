@@ -430,12 +430,6 @@ describe('Phase 3c acceptance wiring (source-level)', () => {
     assert.ok(picker.includes('break-words">\r\n              {ebayCategoryPath') || picker.includes('break-words">\n              {ebayCategoryPath'));
   });
 
-  it('suppresses legacy Seller Hub descriptor warning when condition is disallowed', () => {
-    const details = readOutpostFile('src/components/listing/ListingDetailsForm.jsx');
-    assert.ok(details.includes('hasCategoryPolicyOptions && currentConditionAllowed && categoryConditions?.requires_descriptors && !hasConditionDescriptors'));
-    assert.ok(details.includes('eBay may require card or coin condition descriptors'));
-  });
-
   it('renders strict <select> only for SELECTION_ONLY and <input> with <datalist> for FREE_TEXT suggestions', () => {
     const aspects = readOutpostFile('src/components/listing/EbayAspectFields.jsx');
     assert.ok(aspects.includes("=== 'SELECTION_ONLY'"));
@@ -446,15 +440,10 @@ describe('Phase 3c acceptance wiring (source-level)', () => {
   });
 
   it('rounds Target Net and renders decimal text inputs without float32 spinbutton coercion', () => {
-    const details = readOutpostFile('src/components/listing/ListingDetailsForm.jsx');
     const editDetails = readOutpostFile('src/components/edit/EditTabDetails.jsx');
-    assert.ok(details.includes('value={formatTargetNetInput(targetNet)}'));
     assert.ok(editDetails.includes('value={formatTargetNetInput(form.target_net)}'));
     // Must use type="text" inputMode="decimal" so Chromium AXTree never converts 38.68/27.31 to float32 kValueForRange
-    const detailsInputMatch = details.match(/Target Net Payout \(\$\)[\s\S]{0,400}<input([\s\S]*?)\/>/);
     const editInputMatch = editDetails.match(/Target Net Payout \(\$\)[\s\S]{0,400}<input([\s\S]*?)\/>/);
-    assert.ok(detailsInputMatch && detailsInputMatch[1].includes('type="text"') && detailsInputMatch[1].includes('inputMode="decimal"'));
-    assert.equal(detailsInputMatch[1].includes('type="number"'), false);
     assert.ok(editInputMatch && editInputMatch[1].includes('type="text"') && editInputMatch[1].includes('inputMode="decimal"'));
     assert.equal(editInputMatch[1].includes('type="number"'), false);
     assert.equal(formatTargetNetInput(38.68), '38.68');
@@ -481,7 +470,6 @@ describe('Phase 3c acceptance wiring (source-level)', () => {
       'functions/api/ebay/taxonomy/aspects.js',
       'functions/api/ebay/tokenHelper.js',
       'src/components/edit/EditTabListing.jsx',
-      'src/components/listing/ListingDetailsForm.jsx',
       'src/components/edit/EditTabDetails.jsx',
       'src/components/listing/EbayCategoryPicker.jsx',
       'src/components/listing/EbayAspectFields.jsx',

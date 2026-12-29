@@ -1,4 +1,4 @@
-﻿import { describe, it, test } from 'node:test';
+import { describe, it, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -73,7 +73,6 @@ describe('Tranche 2: Listing Workspace AI unification and scope isolation', () =
       'src/utils/aiScopes.js',
       'src/components/listing/WorkspaceAiPanel.jsx',
       'src/components/edit/EditTabListing.jsx',
-      'src/components/listing/ListingDetailsForm.jsx',
       'src/components/listing/EbayTitleBuilder.jsx',
       'src/components/listing/FacebookListingPanel.jsx',
       'src/components/listing/PlatformQuickCopyPanels.jsx',
@@ -91,9 +90,8 @@ describe('Tranche 2: Listing Workspace AI unification and scope isolation', () =
     assert.equal(modalSrc.includes('Auto-Generate AI Description'), false, 'Old eBay tab Auto-Generate button must be removed');
     assert.ok(modalSrc.includes('Regenerate with AI'), 'Merged Listing tab must expose single Regenerate with AI control');
 
-    const detailsSrc = readOutpostFile('src/components/listing/ListingDetailsForm.jsx');
-    assert.equal(detailsSrc.includes('AI Condition &amp; Details'), false, 'Old direct AI Condition & Details button must be converted');
-    assert.ok(detailsSrc.includes("onOpenAiScope('description_only')"), 'Shortcut must preselect description_only');
+    assert.equal(modalSrc.includes('AI Condition &amp; Details'), false, 'Old direct AI Condition & Details button must be removed');
+    assert.ok(modalSrc.includes('useState(AI_SCOPE_IDS.DESCRIPTION_ONLY)'), 'AI scope state must default to description_only');
   });
 
   test('server-side description_only enforcement strips title, price, specs, aspects, quantity, shipping, photos', async () => {

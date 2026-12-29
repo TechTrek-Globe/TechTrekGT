@@ -458,48 +458,37 @@ describe('Category condition policy frontend wiring (source-level)', () => {
     }
   });
 
-  test('ListingDetailsForm renders the compact descriptor sub-form with responsive safety', () => {
-    const source = readOutpostFile('src/components/listing/ListingDetailsForm.jsx');
+  test('EditTabListing renders the compact descriptor sub-form', () => {
+    const source = readOutpostFile('src/components/edit/EditTabListing.jsx');
     for (const token of [
-      'conditionDescriptorDefs = []',
+      'conditionDescriptorDefs',
       'conditionDescriptorValues',
       'conditionDescriptorInfo',
-      'onDescriptorValueChange',
-      'onDescriptorInfoChange',
-      'missingDescriptorNames = []',
-      'hasConditionDescriptors',
-      'bg-slate-950/70 border border-slate-800',
       'eBay Condition Details',
-      'mode === \'FREE_TEXT\'',
+      "mode === 'FREE_TEXT'",
       "cardinality === 'MULTI'",
       'maxLength={def?.max_length || 64}',
       'multiple={isMulti}',
-      'Required eBay condition details missing:',
-      'eBay condition details are ready and will be sent with the listing.',
-      '!hasConditionDescriptors',
-      'min-w-0 break-words'
+      'descriptorTouchedRef.current.add(defId)'
     ]) {
-      assert.ok(source.includes(token), `ListingDetailsForm.jsx must include ${token}`);
+      assert.ok(source.includes(token), `EditTabListing.jsx must include ${token}`);
     }
   });
 
-  test('ListingDetailsForm renders dynamic policy options and policy badges', () => {
-    const source = readOutpostFile('src/components/listing/ListingDetailsForm.jsx');
+  test('EditTabListing renders dynamic policy warning and one-click Use button', () => {
+    const source = readOutpostFile('src/components/edit/EditTabListing.jsx');
     for (const token of [
-      'conditionPolicyMessage',
-      'categoryConditions',
-      'onApplyPolicyCondition',
       'buildConditionPolicyOptions',
       'matchConditionOption',
       'pickAllowedConditionLabel',
-      'policy_not_required',
-      'has no condition restrictions. Using standard condition options.',
-      'min-w-0 break-words',
-      'eBay may require card or coin condition descriptors'
+      'hasPolicyOptions && !isConditionAllowed',
+      'allowedPolicyLabels',
+      'suggestedPolicyLabel',
+      'Use ${suggestedPolicyLabel}',
+      'is not allowed for category ${ebayCategoryId}'
     ]) {
-      assert.ok(source.includes(token), `ListingDetailsForm.jsx must include ${token}`);
+      assert.ok(source.includes(token), `EditTabListing.jsx must include ${token}`);
     }
-    assert.ok(source.includes('conditionOptionLabels.map(c => <option key={c} value={c}>{c}</option>)'));
   });
 
   test('tokenHelper trading-card fallback uses leaf category 261328, not non-leaf 213', () => {
@@ -513,7 +502,6 @@ describe('Category condition policy frontend wiring (source-level)', () => {
     const earlyReturnPattern = /^ {2}if\s*\(.*\)\s*return null;\s*$/;
     const files = [
       'src/components/edit/EditTabListing.jsx',
-      'src/components/listing/ListingDetailsForm.jsx',
       'src/components/listing/EbayIntelligenceDrawer.jsx'
     ];
     const offenders = [];
@@ -575,7 +563,6 @@ describe('Category condition policy frontend wiring (source-level)', () => {
       'src/utils/listingFormConfig.js',
       'src/utils/itemFormMapper.js',
       'src/components/edit/EditTabListing.jsx',
-      'src/components/listing/ListingDetailsForm.jsx',
       'src/components/listing/EbayCategoryPicker.jsx',
       'src/components/listing/EbayAspectFields.jsx',
       'src/components/edit/EditTabFinancials.jsx',
@@ -595,14 +582,12 @@ describe('Category condition policy frontend wiring (source-level)', () => {
 
   test('category-driven aspect wiring: one descriptor UI, non-destructive category switch, guarded aspects', () => {
     const tab = readOutpostFile('src/components/edit/EditTabListing.jsx');
-    const details = readOutpostFile('src/components/listing/ListingDetailsForm.jsx');
     const editFin = readOutpostFile('src/components/edit/EditTabFinancials.jsx');
     const editFooter = readOutpostFile('src/components/edit/EditModalFooter.jsx');
     const editDetails = readOutpostFile('src/components/edit/EditTabDetails.jsx');
 
     // Descriptor UI stays in one place on the merged Listing tab.
     assert.ok(tab.includes('conditionDescriptorDefs'));
-    assert.ok(details.includes('conditionDescriptorDefs'));
     assert.equal(editFin.includes('conditionDescriptorDefs'), false);
     assert.equal(editDetails.includes('conditionDescriptorDefs'), false);
 

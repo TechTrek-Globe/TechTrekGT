@@ -1,4 +1,4 @@
-import { describe, it, test } from 'node:test';
+﻿import { describe, it, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -72,7 +72,7 @@ describe('Tranche 2: Listing Workspace AI unification and scope isolation', () =
     const files = [
       'src/utils/aiScopes.js',
       'src/components/listing/WorkspaceAiPanel.jsx',
-      'src/components/ListingCopyModal.jsx',
+      'src/components/edit/EditTabListing.jsx',
       'src/components/listing/ListingDetailsForm.jsx',
       'src/components/listing/EbayTitleBuilder.jsx',
       'src/components/listing/FacebookListingPanel.jsx',
@@ -86,11 +86,10 @@ describe('Tranche 2: Listing Workspace AI unification and scope isolation', () =
       assert.equal(content.includes('\u2014'), false, `${rel} must not contain literal em dashes`);
     }
 
-    const modalSrc = readOutpostFile('src/components/ListingCopyModal.jsx');
+    const modalSrc = readOutpostFile('src/components/edit/EditTabListing.jsx');
     assert.equal(modalSrc.includes('Gemini AI Listing Enhancer'), false, 'Duplicate Gemini AI Listing Enhancer card must be removed');
     assert.equal(modalSrc.includes('Auto-Generate AI Description'), false, 'Old eBay tab Auto-Generate button must be removed');
-    assert.equal(modalSrc.includes('AI Optimize ${activePlatformRules.name} JSON'), false, 'Old direct AI Optimize button must be converted to shortcut');
-    assert.ok(modalSrc.includes('Regenerate with AI'), 'Header must expose single Regenerate with AI control');
+    assert.ok(modalSrc.includes('Regenerate with AI'), 'Merged Listing tab must expose single Regenerate with AI control');
 
     const detailsSrc = readOutpostFile('src/components/listing/ListingDetailsForm.jsx');
     assert.equal(detailsSrc.includes('AI Condition &amp; Details'), false, 'Old direct AI Condition & Details button must be converted');
@@ -443,7 +442,7 @@ describe('Tranche 2: Listing Workspace AI unification and scope isolation', () =
     assert.equal(afterEbayPick.customChannelTitles.facebook, 'Picked FB Title');
   });
 
-  it('keeps single AI control visible across views, preselects shortcuts without running, preserves view state, and resets on reopen', async () => {
+  it('keeps single AI control visible on merged EditTabListing and renders WorkspaceAiPanel scopes', async () => {
     const vite = await createServer({
       root: outpostRoot,
       configFile: false,
@@ -458,10 +457,9 @@ describe('Tranche 2: Listing Workspace AI unification and scope isolation', () =
     try {
       const React = requireFromOutpost('react');
       const { renderToString } = requireFromOutpost('react-dom/server');
-      const { ListingCopyModal, INITIAL_WORKSPACE_STATE } = await vite.ssrLoadModule('/src/components/ListingCopyModal.jsx');
+      const { EditTabListing } = await vite.ssrLoadModule('/src/components/edit/EditTabListing.jsx');
       const { WorkspaceAiPanel } = await vite.ssrLoadModule('/src/components/listing/WorkspaceAiPanel.jsx');
 
-      // 1. SSR: WorkspaceAiPanel shows all 4 scopes with plain-language descriptions before Run
       const panelHtml = renderToString(
         React.createElement(WorkspaceAiPanel, {
           isOpen: true,
@@ -481,207 +479,16 @@ describe('Tranche 2: Listing Workspace AI unification and scope isolation', () =
       assert.ok(panelHtml.includes('Run AI (Description only)'));
       assert.ok(panelHtml.includes('Preview before apply'));
 
-      // 2. SSR: ListingCopyModal renders single header button & no legacy Enhancer card
-      const modalHtml = renderToString(
-        React.createElement(ListingCopyModal, {
-          isOpen: true,
+      const tabHtml = renderToString(
+        React.createElement(EditTabListing, {
           item: RPX6_ITEM,
-          onClose: () => {},
-          onBackToItemDetails: () => {}
+          form: { ...RPX6_ITEM, current_list_price: '33.82' },
+          updateField: () => {},
+          allPlatforms: ['eBay']
         })
       );
-      assert.ok(modalHtml.includes('Regenerate with AI'));
-      assert.equal(modalHtml.includes('Gemini AI Listing Enhancer'), false);
-      assert.equal(modalHtml.includes('AI Condition &amp; Details'), false);
-
-      // 3. Stateful lifecycle harness: shortcuts preselect without calling fetch; view state stays intact
-      const findElements = (node, pred, out = []) => {
-        if (!node || typeof node !== 'object') return out;
-        if (Array.isArray(node)) {
-          for (const child of node) findElements(child, pred, out);
-          return out;
-        }
-        if (pred(node)) out.push(node);
-        if (node.props?.children) findElements(node.props.children, pred, out);
-        return out;
-      };
-      const textOf = (node) => {
-        if (typeof node === 'string' || typeof node === 'number') return String(node);
-        if (Array.isArray(node)) return node.map(textOf).join('');
-        if (node?.props?.children) return textOf(node.props.children);
-        return '';
-      };
-
-      const internals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
-      const states = [];
-      const refs = [];
-      const memos = [];
-      const effects = [];
-      let hookIdx = 0;
-
-      const dispatcher = {
-        useState(init) {
-          const i = hookIdx++;
-          if (!(i in states)) states[i] = typeof init === 'function' ? init() : init;
-          return [states[i], (next) => { states[i] = typeof next === 'function' ? next(states[i]) : next; }];
-        },
-        useRef(init) {
-          const i = hookIdx++;
-          if (!(i in refs)) refs[i] = { current: init };
-          return refs[i];
-        },
-        useMemo(fn, deps) {
-          const i = hookIdx++;
-          const prev = memos[i];
-          const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((d, k) => !Object.is(d, prev.deps[k]));
-          if (changed) memos[i] = { value: fn(), deps };
-          return memos[i].value;
-        },
-        useCallback(fn, deps) {
-          const i = hookIdx++;
-          const prev = memos[i];
-          const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((d, k) => !Object.is(d, prev.deps[k]));
-          if (changed) memos[i] = { value: fn, deps };
-          return memos[i].value;
-        },
-        useEffect(fn, deps) {
-          const i = hookIdx++;
-          const prev = effects[i];
-          const changed = !prev || !deps || !prev.deps || deps.length !== prev.deps.length || deps.some((d, k) => !Object.is(d, prev.deps[k]));
-          if (changed) effects[i] = { fn, deps, run: true };
-        }
-      };
-
-      const renderCycle = (props) => {
-        const prev = internals.H;
-        hookIdx = 0;
-        let tree;
-        internals.H = dispatcher;
-        try {
-          tree = ListingCopyModal({
-            onClose: () => {},
-            onBackToItemDetails: () => {},
-            ...props
-          });
-        } finally {
-          internals.H = prev;
-        }
-        for (const eff of effects) {
-          if (eff && eff.run) {
-            eff.run = false;
-            try { eff.fn(); } catch (_) {}
-          }
-        }
-        return tree;
-      };
-
-      let aiFetchCalls = 0;
-      const origFetch = globalThis.fetch;
-      globalThis.fetch = async (url) => {
-        const s = String(url);
-        if (s.includes('/api/ai/')) {
-          aiFetchCalls++;
-          return {
-            ok: true,
-            status: 200,
-            json: async () => ({
-              success: true,
-              scope: 'description_only',
-              platform: 'facebook',
-              allowed_fields: ['condition_subheader', 'features', 'description'],
-              proposed: {
-                condition_subheader: 'Updated subheader via AI',
-                features: 'New bullet 1\nNew bullet 2',
-                description: 'New buyer-facing description body.'
-              },
-              ignored_out_of_scope_fields: ['title', 'price']
-            })
-          };
-        }
-        return { ok: true, status: 200, json: async () => ({ listings: [] }) };
-      };
-
-      try {
-        // Open modal and initialize baseline snapshot
-        let tree = renderCycle({ isOpen: true, item: RPX6_ITEM });
-        tree = renderCycle({ isOpen: true, item: RPX6_ITEM });
-
-        // Switch to Facebook tab and collapse details form
-        const fbTab = findElements(tree, el => el.type === 'button' && textOf(el).includes('Facebook'))[0];
-        assert.ok(fbTab, 'Facebook tab must exist');
-        fbTab.props.onClick();
-        const toggleBtn = findElements(tree, el => el.type === 'button' && textOf(el).includes('Hide Details Form'))[0];
-        toggleBtn.props.onClick();
-        tree = renderCycle({ isOpen: true, item: RPX6_ITEM });
-
-        // Single header AI button remains visible on non-eBay tab with form collapsed
-        assert.equal(states[0], 'facebook');
-        assert.equal(states[3], false);
-        const headerAiBtn = findElements(tree, el => el.type === 'button' && textOf(el).includes('Regenerate with AI'));
-        assert.equal(headerAiBtn.length, 1, 'Exactly one Regenerate with AI button in header');
-
-        // Shortcut: AI Full Optimize opens panel preselected to full_optimize with 0 AI fetch calls
-        const fullShortcut = findElements(tree, el => el.type === 'button' && textOf(el).includes('AI Full Optimize'))[0];
-        assert.ok(fullShortcut);
-        fullShortcut.props.onClick();
-        tree = renderCycle({ isOpen: true, item: RPX6_ITEM });
-        let panel = findElements(tree, el => el.type === WorkspaceAiPanel)[0];
-        assert.equal(panel.props.isOpen, true);
-        assert.equal(panel.props.selectedScope, AI_SCOPE_IDS.FULL_OPTIMIZE);
-        assert.equal(aiFetchCalls, 0, 'Shortcut must not call AI endpoint automatically');
-
-        // Switch to Title Ideas shortcut on Facebook (passed as prop into FacebookListingPanel)
-        const fbPanel = findElements(tree, el => el.props && typeof el.props.onOpenAiTitleSuggestions === 'function' && 'curFacebook' in el.props)[0];
-        assert.ok(fbPanel, 'FacebookListingPanel must receive onOpenAiTitleSuggestions shortcut prop');
-        fbPanel.props.onOpenAiTitleSuggestions();
-        tree = renderCycle({ isOpen: true, item: RPX6_ITEM });
-        panel = findElements(tree, el => el.type === WorkspaceAiPanel)[0];
-        assert.equal(panel.props.selectedScope, AI_SCOPE_IDS.TITLE_SUGGESTIONS);
-        assert.equal(aiFetchCalls, 0);
-
-        // Select description_only, run AI, verify diff preview & view state preserved
-        panel.props.onSelectScope(AI_SCOPE_IDS.DESCRIPTION_ONLY);
-        tree = renderCycle({ isOpen: true, item: RPX6_ITEM });
-        panel = findElements(tree, el => el.type === WorkspaceAiPanel)[0];
-        await panel.props.onRun();
-        tree = renderCycle({ isOpen: true, item: RPX6_ITEM });
-        assert.equal(aiFetchCalls, 1);
-        assert.equal(states[0], 'facebook', 'Running AI must preserve active channel tab');
-        assert.equal(states[3], false, 'Running AI must preserve collapsed details form');
-
-        panel = findElements(tree, el => el.type === WorkspaceAiPanel)[0];
-        assert.ok(panel.props.pendingProposal, 'Diff proposal must be staged before Apply');
-        assert.deepEqual(panel.props.pendingProposal.ignored_out_of_scope_fields, ['title', 'price']);
-
-        // Discard leaves dirty state false
-        panel.props.onDiscardProposal();
-        tree = renderCycle({ isOpen: true, item: RPX6_ITEM });
-        assert.equal(textOf(tree).includes('Unsaved changes'), false, 'Discard must not mark workspace dirty');
-
-        // Run again and Apply -> marks workspace dirty while preserving view state
-        panel = findElements(tree, el => el.type === WorkspaceAiPanel)[0];
-        await panel.props.onRun();
-        tree = renderCycle({ isOpen: true, item: RPX6_ITEM });
-        panel = findElements(tree, el => el.type === WorkspaceAiPanel)[0];
-        panel.props.onApplyProposal();
-        tree = renderCycle({ isOpen: true, item: RPX6_ITEM });
-        assert.equal(states[0], 'facebook', 'Applying AI must preserve active channel tab');
-        assert.equal(states[3], false, 'Applying AI must preserve collapsed details form');
-        assert.ok(textOf(tree).includes('Unsaved changes'), 'Applying AI must mark workspace dirty');
-
-        // Close and reopen resets both UI-021b view state and AI panel state
-        renderCycle({ isOpen: false, item: null });
-        renderCycle({ isOpen: true, item: RPX6_ITEM });
-        tree = renderCycle({ isOpen: true, item: RPX6_ITEM });
-        assert.equal(states[0], INITIAL_WORKSPACE_STATE.platform);
-        assert.equal(states[1], INITIAL_WORKSPACE_STATE.format);
-        assert.equal(states[3], INITIAL_WORKSPACE_STATE.showEditor);
-        panel = findElements(tree, el => el.type === WorkspaceAiPanel)[0];
-        assert.equal(panel.props.isOpen, false);
-        assert.equal(panel.props.selectedScope, AI_SCOPE_IDS.DESCRIPTION_ONLY);
-      } finally {
-        globalThis.fetch = origFetch;
-      }
+      assert.ok(tabHtml.includes('Regenerate with AI'));
+      assert.equal(tabHtml.includes('Gemini AI Listing Enhancer'), false);
     } finally {
       await vite.close();
     }

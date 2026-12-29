@@ -1,20 +1,14 @@
 import React from 'react';
-import { Save, Loader2, CheckCircle2, AlertCircle, Sparkles } from 'lucide-react';
+import { Save, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
 
 export function EditModalFooter({
-  form,
-  item,
   isDirty,
   saving,
   saveSuccess,
   error,
   success,
-  onClose,
-  onOpenCopyModal
+  onClose
 }) {
-  const isSold = form?.status === 'Sold' || item?.status === 'Sold';
-  const showWorkspaceCta = !isSold && Boolean(onOpenCopyModal);
-
   return (
     <div className="border-t border-slate-800 bg-slate-950/95 backdrop-blur-md px-3 py-2.5 sm:px-6 sm:py-3.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] flex flex-wrap items-center justify-between gap-2 flex-shrink-0">
       {/* Left side actions */}
@@ -27,19 +21,6 @@ export function EditModalFooter({
         >
           Cancel
         </button>
-
-        {showWorkspaceCta && (
-          <button
-            type="button"
-            onClick={onOpenCopyModal}
-            className="inline-flex items-center gap-1.5 px-3 sm:px-4 min-h-[36px] py-1.5 text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 border border-amber-400/60 rounded-xl shadow-md shadow-amber-500/20 active:scale-95 transition-all cursor-pointer whitespace-nowrap"
-            title="Open Listing Workspace"
-          >
-            <Sparkles className="w-3.5 h-3.5 flex-shrink-0" />
-            <span className="hidden sm:inline">Open Listing Workspace</span>
-            <span className="sm:hidden">Workspace</span>
-          </button>
-        )}
       </div>
 
       {/* Center status / dirty warning indicator */}
@@ -57,25 +38,27 @@ export function EditModalFooter({
         ) : isDirty ? (
           <div className="text-[11px] text-amber-400/80 flex items-center justify-center gap-1">
             <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
-            <span>You have unsaved changes</span>
+            <span>Unsaved edits in Outpost (not pushed to eBay)</span>
           </div>
         ) : (
-          <span className="text-[11px] text-slate-500 hidden sm:inline">
-            All changes up to date
+          <span className="text-[11px] text-slate-400 hidden sm:inline">
+            Save to Outpost writes your edits to Outpost only. It never changes live eBay listings.
           </span>
         )}
       </div>
 
-      {/* Right side Save button */}
-      <div className="flex items-center gap-2 flex-shrink-0">
+      {/* Right side Save button (the ONE Save button across the entire modal) */}
+      <div className="flex flex-col items-end gap-0.5 flex-shrink-0">
         <button
           type="submit"
           form="edit-item-form"
           disabled={saving}
+          data-testid="single-save-to-outpost-btn"
+          title="Saves edits to Outpost database only. Does not push to eBay."
           className={`px-4 sm:px-5 min-h-[36px] py-1.5 text-xs font-bold rounded-xl transition-all flex items-center gap-1.5 shadow-lg disabled:opacity-50 cursor-pointer whitespace-nowrap ${
             saveSuccess
               ? 'bg-emerald-500 text-slate-950 shadow-emerald-500/20'
-              : 'bg-slate-800 hover:bg-slate-700 text-white border border-slate-600/80 active:scale-95'
+              : 'bg-amber-500 hover:bg-amber-400 text-slate-950 border border-amber-400/60 shadow-amber-500/20 active:scale-95'
           }`}
         >
           {saving ? (
@@ -91,11 +74,13 @@ export function EditModalFooter({
           ) : (
             <>
               <Save className="w-4 h-4" />
-              <span className="hidden sm:inline">Save Changes</span>
-              <span className="sm:hidden">Save</span>
+              <span>Save to Outpost</span>
             </>
           )}
         </button>
+        <span className="text-[10px] text-slate-400 sm:hidden">
+          Saves to Outpost only (no eBay push).
+        </span>
       </div>
     </div>
   );

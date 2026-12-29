@@ -22,7 +22,6 @@ import { AddInvoiceModal } from './AddInvoiceModal';
 import { ViewInvoiceModal } from './ViewInvoiceModal';
 import { AmazonItemModal } from './AmazonItemModal';
 import { SpreadsheetImporterModal } from './SpreadsheetImporterModal';
-import { ListingCopyModal } from './ListingCopyModal';
 import { EditItemModal } from './EditItemModal';
 import { DelistPendingAlert } from './DelistPendingAlert';
 import { SoldEbayVineMatcherModal } from './inventory/SoldEbayVineMatcherModal';
@@ -115,9 +114,6 @@ export function InventoryHubView({ onNavigate }) {
   const [editModalTab, setEditModalTab] = useState('financial');
   const [editModalFixGuide, setEditModalFixGuide] = useState(null);
   const [editModalHighlightCodes, setEditModalHighlightCodes] = useState([]);
-  const [copyModalItem, setCopyModalItem] = useState(null);
-  const [copyModalFromEdit, setCopyModalFromEdit] = useState(false);
-  const [copyModalHasDraft, setCopyModalHasDraft] = useState(false);
   const [editSyncVersion, setEditSyncVersion] = useState(0);
   const [queryEditModal, setQueryEditModal] = useState(null);
   const [deleting, setDeleting] = useState(null);
@@ -595,9 +591,11 @@ export function InventoryHubView({ onNavigate }) {
             onOpenEditModal={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
             onOpenQuickEdit={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
             onOpenCopyModal={(it) => {
-              setCopyModalFromEdit(false);
-              setCopyModalHasDraft(false);
-              setCopyModalItem(it);
+              deepLinkReqIdRef.current += 1;
+              setEditModalTab('listing');
+              setEditModalFixGuide(null);
+              setEditModalHighlightCodes([]);
+              setEditModalItem(it);
             }}
             onOpenSaleModal={handleMarkSold}
             onOpenListingIdModal={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('listing'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
@@ -621,9 +619,11 @@ export function InventoryHubView({ onNavigate }) {
             pagination={pagination}
             onPageChange={fetchItems}
             onOpenCopyModal={(it) => {
-              setCopyModalFromEdit(false);
-              setCopyModalHasDraft(false);
-              setCopyModalItem(it);
+              deepLinkReqIdRef.current += 1;
+              setEditModalTab('listing');
+              setEditModalFixGuide(null);
+              setEditModalHighlightCodes([]);
+              setEditModalItem(it);
             }}
             onOpenQueryEdit={handleOpenQueryEdit}
             onItemUpdated={handleItemLocalUpdate}
@@ -668,59 +668,13 @@ export function InventoryHubView({ onNavigate }) {
         categoryOptions={categoryOptions}
         platformOptions={platformOptions}
         externalSyncVersion={editSyncVersion}
-        suppressEscape={Boolean(copyModalItem)}
         onClose={() => {
           deepLinkReqIdRef.current += 1;
           setEditModalItem(null);
           setEditModalFixGuide(null);
           setEditModalHighlightCodes([]);
         }}
-        onOpenCopyModal={(draftItem, hasUnsaved) => {
-          setCopyModalFromEdit(true);
-          setCopyModalHasDraft(Boolean(hasUnsaved));
-          setCopyModalItem(draftItem || editModalItem);
-        }}
         onUpdated={handleModalItemUpdated}
-      />
-      <ListingCopyModal
-        isOpen={Boolean(copyModalItem)}
-        item={copyModalItem}
-        launchedFromEdit={copyModalFromEdit}
-        hasUnsavedDraft={copyModalHasDraft}
-        onClose={() => {
-          setCopyModalItem(null);
-          setCopyModalFromEdit(false);
-          setCopyModalHasDraft(false);
-        }}
-        onBackToItemDetails={() => {
-          const targetItem = copyModalItem;
-          const wasFromEdit = copyModalFromEdit || (editModalItem?.id && targetItem?.id && editModalItem.id === targetItem.id);
-          setCopyModalItem(null);
-          setCopyModalFromEdit(false);
-          setCopyModalHasDraft(false);
-          if (!wasFromEdit && targetItem) {
-            deepLinkReqIdRef.current += 1;
-            setEditModalTab('details');
-            setEditModalFixGuide(null);
-            setEditModalHighlightCodes([]);
-            setEditModalItem(targetItem);
-          }
-        }}
-        onListingCreated={(createdItem) => {
-          fetchItems();
-          if (createdItem?.id) {
-            handleModalItemUpdated(createdItem.id, createdItem);
-            setCopyModalItem(prev => (prev?.id === createdItem.id ? { ...prev, ...createdItem } : prev));
-            setCopyModalHasDraft(false);
-            setEditSyncVersion(v => v + 1);
-          }
-        }}
-        onItemUpdated={(updated) => {
-          handleModalItemUpdated(updated.id, updated);
-          setCopyModalItem(prev => (prev?.id === updated.id ? { ...prev, ...updated } : prev));
-          setCopyModalHasDraft(false);
-          setEditSyncVersion(v => v + 1);
-        }}
       />
       <QueryEditModal
         queryEditModal={queryEditModal}

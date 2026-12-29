@@ -44,10 +44,10 @@ export const DEDUCTION_FIX_MAP = Object.freeze({
     actionType: 'open_listing_builder'
   },
   missing_category_id: {
-    tab: 'details',
+    tab: 'listing',
     anchorId: 'fix-anchor-ebay-specifics',
     title: 'Assign eBay Category ID',
-    instructions: 'Assign an eBay leaf category ID in Listing Workspace so required item specifics can be validated.',
+    instructions: 'Assign an eBay leaf category ID in the Listing tab so required item specifics can be validated.',
     actionType: 'open_listing_builder'
   },
   required_aspects_unknown: {
@@ -58,17 +58,17 @@ export const DEDUCTION_FIX_MAP = Object.freeze({
     actionType: 'load_required_specifics'
   },
   missing_required_aspects: {
-    tab: 'details',
+    tab: 'listing',
     anchorId: 'fix-anchor-ebay-specifics',
     title: 'Fill Required Item Specifics',
-    instructions: 'Fill all missing required eBay item specifics using Listing Workspace.',
+    instructions: 'Fill all missing required eBay item specifics in the Listing tab.',
     actionType: 'open_listing_builder'
   },
   few_aspects_filled: {
-    tab: 'details',
+    tab: 'listing',
     anchorId: 'fix-anchor-ebay-specifics',
     title: 'Add More Item Specifics',
-    instructions: 'Fill additional item specifics (8+ recommended for eBay search filters).',
+    instructions: 'Fill additional item specifics (8+ recommended for eBay search filters) in the Listing tab.',
     actionType: 'open_listing_builder'
   },
   missing_condition: {
@@ -79,10 +79,10 @@ export const DEDUCTION_FIX_MAP = Object.freeze({
     actionType: 'focus_input'
   },
   missing_condition_descriptors: {
-    tab: 'details',
+    tab: 'listing',
     anchorId: 'fix-anchor-condition',
     title: 'Fill Condition Descriptors',
-    instructions: 'Fill required eBay condition descriptor(s) in Listing Workspace.',
+    instructions: 'Fill required eBay condition descriptor(s) in the Listing tab.',
     actionType: 'open_listing_builder'
   },
   missing_photos: {
@@ -142,28 +142,28 @@ export const DEDUCTION_FIX_MAP = Object.freeze({
     actionType: 'focus_input'
   },
   shipping_estimate_low: {
-    tab: 'pricing',
+    tab: 'listing',
     anchorId: 'fix-anchor-outbound-shipping',
     title: 'Update Outbound Shipping Estimate',
-    instructions: 'Set estimated outbound label cost to at least $6.95 (or pick a preset pill).',
+    instructions: 'Set estimated outbound label cost to at least $6.95 (or pick a preset pill) on the Listing tab.',
     actionType: 'focus_input'
   },
   price_zero_or_missing: {
-    tab: 'pricing',
+    tab: 'listing',
     anchorId: 'fix-anchor-pricing-controls',
     title: 'Set Active Asking Price',
-    instructions: 'Set an Active Asking Price greater than $0.00 (or check Market Position & Comps below for benchmarks).',
+    instructions: 'Set a Listing Price greater than $0.00 (or check Comps below in the Price section).',
     actionType: 'open_comps'
   },
   price_below_floor: {
-    tab: 'pricing',
+    tab: 'listing',
     anchorId: 'fix-anchor-pricing-controls',
     title: 'Asking Price Below Floor',
-    instructions: 'Raise Active Asking Price to meet the break-even floor, or review floor and COGS assumptions.',
+    instructions: 'Raise Listing Price to meet the break-even floor, or review floor and COGS assumptions.',
     actionType: 'open_comps'
   },
   missing_floor_price: {
-    tab: 'pricing',
+    tab: 'listing',
     anchorId: 'fix-anchor-floor-price',
     title: 'Set Hard Floor Price',
     instructions: 'Set a Hard Floor Price or ensure Total Landed COGS is populated so break-even floor is protected.',

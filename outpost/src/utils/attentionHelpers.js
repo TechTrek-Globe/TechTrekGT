@@ -218,7 +218,7 @@ export function resolveAttentionOpenTarget(rule, rowOrItem = {}) {
 
   if (COMPS_DIRECT_RULES.has(key)) {
     return {
-      tab: 'pricing',
+      tab: 'listing',
       highlightDeductionCodes: [],
       initialFixGuide: null
     };
@@ -226,7 +226,7 @@ export function resolveAttentionOpenTarget(rule, rowOrItem = {}) {
 
   if (FINANCIAL_GUIDED_FIX_RULES.has(key)) {
     return {
-      tab: 'pricing',
+      tab: 'listing',
       highlightDeductionCodes: [],
       initialFixGuide: resolveGuidedFixTarget(key)
     };

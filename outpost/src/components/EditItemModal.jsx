@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
-import { getItem, updateItem, saveComp, getComps, fetchLiveComps, getActiveEbayListings, fetchEbayItemAnalytics, fetchEbayItemDetail, getItemCompSnapshots } from '../utils/auctionApi';
+import { getItem, updateItem, saveComp, getComps, fetchLiveComps, getActiveEbayListings, fetchEbayItemAnalytics, fetchEbayItemDetail, getItemCompSnapshots, getItemPlatformListings } from '../utils/auctionApi';
+import { CLIENT_SETTABLE_ATTR_SET } from '../../functions/utils/itemTypeSchema';
+import { sanitizeListingHtml } from '../utils/listingCopyGenerator';
 import { computeFeeBreakdown } from '../utils/feeEngine';
 import { roundPrice, round2, formatCurrencyInput } from '../utils/formulaPreview';
 import {
@@ -33,7 +35,7 @@ import { EditTabPerformance } from './edit/EditTabPerformance';
 import { EditTabVineScout } from './edit/EditTabVineScout';
 import { EditTabHistory } from './edit/EditTabHistory';
 import { AcquisitionCostCard } from './edit/AcquisitionCostCard';
-import { ListingCopySpecsCard, ListingWindowCard } from './edit/ListingCopySections';
+import { EditTabListing } from './edit/EditTabListing';
 import { SyncDiffModal } from './sync/SyncDiffModal';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { resolvePlatformSaleDefaults } from '../utils/platformSaleDefaults';
@@ -69,7 +71,6 @@ export function EditItemModal({
   platformOptions = [],
   onClose,
   onUpdated,
-  onOpenCopyModal,
   initialTab = DEFAULT_ITEM_MODAL_TAB,
   initialFixGuide = null,
   highlightDeductionCodes = [],
@@ -202,6 +203,24 @@ export function EditItemModal({
     loadSnapshotData();
   }, [isOpen, item?.id, loadSnapshotData]);
 
+  useEffect(() => {
+    if (!isOpen || !item?.id) return;
+    const reqId = ++platformReqIdRef.current;
+    setLoadingPlatformListings(true);
+    getItemPlatformListings(item.id)
+      .then(res => {
+        if (reqId !== platformReqIdRef.current) return;
+        setPlatformListings(Array.isArray(res?.listings) ? res.listings : []);
+      })
+      .catch(() => {
+        if (reqId !== platformReqIdRef.current) return;
+        setPlatformListings([]);
+      })
+      .finally(() => {
+        if (reqId === platformReqIdRef.current) setLoadingPlatformListings(false);
+      });
+  }, [isOpen, item?.id]);
+
   // Guided fix scroll + focus handler
   const handleStartGuidedFix = useCallback((deduction) => {
     const rawTarget = resolveGuidedFixTarget(deduction);
@@ -256,6 +275,11 @@ export function EditItemModal({
   const [syncDiffOpen, setSyncDiffOpen] = useState(false);
   const [syncDiffDirection, setSyncDiffDirection] = useState('pull');
   const [syncDiffItem, setSyncDiffItem] = useState(null);
+  const [pushDiffPatch, setPushDiffPatch] = useState(null);
+  const [platformListings, setPlatformListings] = useState([]);
+  const [loadingPlatformListings, setLoadingPlatformListings] = useState(false);
+  const platformReqIdRef = useRef(0);
+  const latestEbayHtmlRef = useRef('');
   const [saleConfirmState, setSaleConfirmState] = useState(null);
 
   // Auto-saving state for immediate seller assumption synchronization
@@ -539,87 +563,59 @@ export function EditItemModal({
     return isItemFormDirty(form, initialForm);
   }, [form, initialForm]);
 
-  const handleOpenCopyModal = useCallback(() => {
-    if (!onOpenCopyModal || !item) return;
-    const draftPayload = buildItemPayloadFromForm(form);
+  const buildMergedItemWritePayload = useCallback((baseForm) => {
+    const rawPayload = buildItemPayloadFromForm(baseForm);
     let existingAttrs = {};
-    if (item.attributes) {
+    if (item?.attributes) {
       try {
         existingAttrs = typeof item.attributes === 'string'
           ? JSON.parse(item.attributes)
           : (item.attributes || {});
       } catch (_) {}
     }
-    const mergedAttributes = {
+    const sanitizedEbayHtml = latestEbayHtmlRef.current
+      ? sanitizeListingHtml(latestEbayHtmlRef.current)
+      : (baseForm?.ebay_description ? sanitizeListingHtml(baseForm.ebay_description) : '');
+    const mergedAttrs = {
       ...existingAttrs,
-      brand: draftPayload.brand,
-      model: draftPayload.model,
-      included_in_sale: draftPayload.included_in_sale,
-      team_or_band: draftPayload.team_or_band,
-      inscription: draftPayload.inscription,
-      size: draftPayload.size,
-      is_wearable: draftPayload.is_wearable,
-      is_custom_jersey: draftPayload.is_custom_jersey,
-      is_pickguard_guitar: draftPayload.is_pickguard_guitar,
-      target_net: draftPayload.target_net,
-      condition: draftPayload.item_condition,
-      auth_type: draftPayload.auth_type,
-      color: draftPayload.color,
-      ink_color: draftPayload.ink_color,
-      signed_surface: draftPayload.signed_surface,
-      signature_location: draftPayload.signature_location,
-      dimensions: draftPayload.dimensions,
-      frame_dimensions: draftPayload.frame_dimensions,
-      source_lot_ref: draftPayload.source_lot_ref,
-      jersey_style: draftPayload.jersey_style,
-      colorway: draftPayload.colorway,
-      jersey_number: draftPayload.jersey_number,
-      equipment_model: draftPayload.equipment_model,
-      case_included: draftPayload.case_included,
-      guitar_type: draftPayload.guitar_type,
-      instrument_finish: draftPayload.instrument_finish,
-      media_format: draftPayload.media_format,
-      album_title: draftPayload.album_title,
-      media_included: draftPayload.media_included,
-      photo_finish: draftPayload.photo_finish,
-      card_year: draftPayload.card_year,
-      card_set: draftPayload.card_set,
-      card_number: draftPayload.card_number,
-      parallel_serial: draftPayload.parallel_serial,
-      card_grade: draftPayload.card_grade,
-      auto_grade: draftPayload.auto_grade,
-      asin: draftPayload.asin,
-      order_id: draftPayload.order_id,
-      is_vinescout: draftPayload.is_vinescout,
-      etv: draftPayload.etv,
-      tax_cost: draftPayload.tax_cost,
-      cert_verified: draftPayload.cert_verified,
-      upc: draftPayload.upc,
-      weight_oz: draftPayload.weight_oz,
-      pkg_length_in: draftPayload.pkg_length_in,
-      pkg_width_in: draftPayload.pkg_width_in,
-      pkg_height_in: draftPayload.pkg_height_in,
-      addon_auth_cost: draftPayload.addon_auth_cost,
-      addon_framing_cost: draftPayload.addon_framing_cost,
-      addon_case_cost: draftPayload.addon_case_cost,
-      addon_notes: draftPayload.addon_notes,
-      ...(draftPayload.specs ? { specs: draftPayload.specs } : {}),
-      ...(draftPayload.features ? { features: draftPayload.features } : {}),
-      ...(draftPayload.condition_header ? { condition_header: draftPayload.condition_header } : {}),
-      ...(draftPayload.condition_subheader ? { condition_subheader: draftPayload.condition_subheader } : {}),
-      ...(draftPayload.compatibility ? { compatibility: draftPayload.compatibility } : {}),
-      ...(draftPayload.image_url ? { image_url: draftPayload.image_url } : {}),
-      ...(Array.isArray(draftPayload.image_urls) ? { image_urls: draftPayload.image_urls } : {})
+      brand: rawPayload.brand,
+      team_or_band: rawPayload.team_or_band,
+      inscription: rawPayload.inscription,
+      size: rawPayload.size,
+      is_wearable: rawPayload.is_wearable,
+      is_custom_jersey: rawPayload.is_custom_jersey,
+      is_pickguard_guitar: rawPayload.is_pickguard_guitar,
+      target_net: rawPayload.target_net,
+      condition_header: rawPayload.condition_header,
+      condition_subheader: rawPayload.condition_subheader,
+      features: rawPayload.features,
+      specs: rawPayload.specs,
+      compatibility: rawPayload.compatibility,
+      included_in_sale: rawPayload.included_in_sale,
+      ebay_title: rawPayload.ebay_title ?? null,
+      ...(sanitizedEbayHtml ? { ebay_description: sanitizedEbayHtml } : {}),
+      ai_middle_section: rawPayload.ai_middle_section ?? null,
+      category_id: rawPayload.category_id ?? null,
+      category_path: rawPayload.category_path ?? null,
+      ...(rawPayload.ebay_aspects !== undefined ? { ebay_aspects: rawPayload.ebay_aspects } : {}),
+      ...(rawPayload.ebay_aspects_required !== undefined ? { ebay_aspects_required: rawPayload.ebay_aspects_required } : {}),
+      ebay_aspects_cleared: rawPayload.ebay_aspects_cleared ?? null,
+      ...(rawPayload.condition_descriptors !== undefined ? { condition_descriptors: rawPayload.condition_descriptors } : {}),
+      ...(rawPayload.condition_descriptor_required_ids !== undefined ? { condition_descriptor_required_ids: rawPayload.condition_descriptor_required_ids } : {}),
+      shipping_policy: rawPayload.shipping_policy ?? null,
+      return_policy: rawPayload.return_policy ?? null,
+      channel_meta: rawPayload.channel_meta ?? null
     };
-    const cleanPayload = Object.fromEntries(
-      Object.entries(draftPayload).filter(([, v]) => v !== undefined)
-    );
-    onOpenCopyModal({
-      ...item,
-      ...cleanPayload,
-      attributes: mergedAttributes
-    }, isDirty);
-  }, [onOpenCopyModal, item, form, isDirty]);
+    const settableAttributes = {};
+    for (const [k, v] of Object.entries(mergedAttrs)) {
+      if (CLIENT_SETTABLE_ATTR_SET.has(k)) settableAttributes[k] = v;
+    }
+    return {
+      ...rawPayload,
+      ...(sanitizedEbayHtml ? { ebay_description: sanitizedEbayHtml } : {}),
+      attributes: settableAttributes
+    };
+  }, [item?.attributes]);
 
   // Handle escape key
   const handleClose = useCallback(() => {
@@ -677,7 +673,7 @@ export function EditItemModal({
     setSyncDiffOpen(true);
   };
 
-  const handleOpenPushPreview = useCallback(async () => {
+  const handleOpenPushPreview = useCallback(async (customPatch = null) => {
     if (!item?.id || !form.ebay_listing_id || form.status === 'Sold') return;
     await flushPendingAutoSaveAsync();
     let targetItem = item;
@@ -685,7 +681,7 @@ export function EditItemModal({
       setSaving(true);
       setError('');
       try {
-        const payload = buildItemPayloadFromForm(form);
+        const payload = buildMergedItemWritePayload(form);
         const res = await updateItem(item.id, payload);
         const merged = {
           ...item,
@@ -702,10 +698,11 @@ export function EditItemModal({
         setSaving(false);
       }
     }
+    setPushDiffPatch(customPatch && typeof customPatch === 'object' ? customPatch : null);
     setSyncDiffItem(targetItem);
     setSyncDiffDirection('push');
     setSyncDiffOpen(true);
-  }, [item, form, isDirty, flushPendingAutoSaveAsync, onUpdated]);
+  }, [item, form, isDirty, flushPendingAutoSaveAsync, buildMergedItemWritePayload, onUpdated]);
 
   const handlePairEbayListing = async (listingOrId) => {
     let id = '';
@@ -1078,7 +1075,7 @@ export function EditItemModal({
       setActiveTab('details');
       return;
     }
-    const payload = buildItemPayloadFromForm(form);
+    const payload = buildMergedItemWritePayload(form);
     const statusTransitionTouchesSold = (
       (item.status !== 'Sold' && payload.status === 'Sold') ||
       (item.status === 'Sold' && payload.status !== 'Sold')
@@ -1194,10 +1191,9 @@ export function EditItemModal({
               activeFixGuide={activeFixGuide}
               onDismissFixGuide={handleDismissFixGuide}
               onBackToReadiness={handleBackToReadiness}
-              onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
               onCompletenessRefresh={loadSnapshotData}
               descriptionSync={snapshotData?.description_sync || null}
-              onReviewPush={form.ebay_listing_id && form.status !== 'Sold' ? handleOpenPushPreview : undefined}
+              onReviewPush={form.ebay_listing_id && form.status !== 'Sold' ? () => handleOpenPushPreview(null) : undefined}
               trackShippingPackage={trackShippingPackage}
               trackStorageLocation={trackStorageLocation}
               isVineLocked={isVineLocked}
@@ -1237,35 +1233,10 @@ export function EditItemModal({
                   }
                 } catch (_) {}
               }}
-              onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
               activeFixGuide={activeFixGuide}
               onDismissFixGuide={handleDismissFixGuide}
               onBackToReadiness={handleBackToReadiness}
               onSwitchTab={selectTab}
-              compsSlot={
-                <EditTabComps
-                  item={item}
-                  form={form}
-                  compsDraft={compsDraft}
-                  updateCompDraft={updateCompDraft}
-                  handleFetchLiveComps={handleFetchLiveComps}
-                  handleSaveComps={handleSaveComps}
-                  handleLookupEbayItem={handleLookupEbayItem}
-                  minSellPrice={livePricing.breakEvenFloor || item.min_sell_price}
-                  onSwitchTab={selectTab}
-                  snapshotData={snapshotData}
-                  snapshotLoading={snapshotLoading}
-                  snapshotError={snapshotError}
-                  onReloadSnapshots={loadSnapshotData}
-                  onPriceApplied={(row) => {
-                    if (row?.new_price != null) {
-                      const roundedNew = round2(row.new_price);
-                      setForm(prev => ({ ...prev, current_list_price: formatCurrencyInput(roundedNew) }));
-                      onUpdated?.(item.id, { current_list_price: roundedNew });
-                    }
-                  }}
-                />
-              }
               acquisitionSlot={
                 <AcquisitionCostCard
                   form={form}
@@ -1293,17 +1264,41 @@ export function EditItemModal({
           )}
 
           {activeTab === 'listing' && (
-            <EditTabFinancials
+            <EditTabListing
               key="listing"
-              section="listing"
+              item={item}
               form={form}
               updateField={updateField}
-              item={item}
+              onApplyFields={(patch) => setForm(prev => ({ ...prev, ...patch }))}
               liveFees={liveFees}
               livePricing={livePricing}
               compsDraft={compsDraft}
               updateCompDraft={updateCompDraft}
               handleSaveComps={handleSaveComps}
+              compsSlot={
+                <EditTabComps
+                  item={item}
+                  form={form}
+                  compsDraft={compsDraft}
+                  updateCompDraft={updateCompDraft}
+                  handleFetchLiveComps={handleFetchLiveComps}
+                  handleSaveComps={handleSaveComps}
+                  handleLookupEbayItem={handleLookupEbayItem}
+                  minSellPrice={livePricing.breakEvenFloor || item.min_sell_price}
+                  onSwitchTab={selectTab}
+                  snapshotData={snapshotData}
+                  snapshotLoading={snapshotLoading}
+                  snapshotError={snapshotError}
+                  onReloadSnapshots={loadSnapshotData}
+                  onPriceApplied={(row) => {
+                    if (row?.new_price != null) {
+                      const roundedNew = round2(row.new_price);
+                      setForm(prev => ({ ...prev, current_list_price: formatCurrencyInput(roundedNew) }));
+                      onUpdated?.(item.id, { current_list_price: roundedNew });
+                    }
+                  }}
+                />
+              }
               sale={saleData || item.sale}
               reconciliation={reconData || item.reconciliation}
               allPlatforms={allPlatforms}
@@ -1316,6 +1311,9 @@ export function EditItemModal({
               setEbaySearch={setEbaySearch}
               fetchActiveListings={fetchActiveListings}
               handlePairEbayListing={handlePairEbayListing}
+              platformListings={platformListings}
+              setPlatformListings={setPlatformListings}
+              loadingPlatformListings={loadingPlatformListings}
               onBundleUpdated={async () => {
                 try {
                   const res = await getItem(item.id);
@@ -1324,33 +1322,22 @@ export function EditItemModal({
                   }
                 } catch (_) {}
               }}
-              onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
               descriptionSync={snapshotData?.description_sync || null}
               conditionDescriptionSync={snapshotData?.condition_description_sync || null}
               aspectsSync={snapshotData?.aspects_sync || null}
-              onReviewPush={form.ebay_listing_id && form.status !== 'Sold' ? handleOpenPushPreview : undefined}
+              onRequestPushPreview={handleOpenPushPreview}
+              onLatestEbayHtml={(html) => { latestEbayHtmlRef.current = html; }}
+              onListingCreated={(created) => {
+                if (created?.id && onUpdated) {
+                  onUpdated(created.id, created);
+                }
+              }}
+              onSwitchTab={selectTab}
               activeFixGuide={activeFixGuide}
               onDismissFixGuide={handleDismissFixGuide}
               onBackToReadiness={handleBackToReadiness}
-              onSwitchTab={selectTab}
-              listingCopySlot={
-                <ListingCopySpecsCard
-                  form={form}
-                  updateField={updateField}
-                  isAutomotive={isAutomotive}
-                  activeFixGuide={activeFixGuide}
-                  onDismissFixGuide={handleDismissFixGuide}
-                  onBackToReadiness={handleBackToReadiness}
-                  onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
-                />
-              }
-              listingWindowSlot={
-                <ListingWindowCard
-                  form={form}
-                  updateField={updateField}
-                  activeItemType={activeItemType}
-                />
-              }
+              activeItemType={activeItemType}
+              isAutomotive={isAutomotive}
             />
           )}
 
@@ -1402,7 +1389,6 @@ export function EditItemModal({
           error={error}
           success={success}
           onClose={handleClose}
-          onOpenCopyModal={onOpenCopyModal ? handleOpenCopyModal : undefined}
         />
       </div>
 
@@ -1410,9 +1396,11 @@ export function EditItemModal({
         isOpen={syncDiffOpen}
         item={syncDiffItem || item}
         direction={syncDiffDirection}
+        pushPatch={syncDiffDirection === 'push' ? pushDiffPatch : undefined}
         onClose={() => {
           setSyncDiffOpen(false);
           setSyncDiffItem(null);
+          setPushDiffPatch(null);
         }}
         onApplied={(res) => {
           if (res?.item) {

@@ -1066,13 +1066,13 @@ export function EditTabDetails({
                     {loadingRequiredAspects && <Loader2 className="w-3 h-3 animate-spin" />}
                     <span>Load Required Specifics</span>
                   </button>
-                ) : onOpenCopyModal ? (
+                ) : onSwitchTab ? (
                   <button
                     type="button"
-                    onClick={onOpenCopyModal}
+                    onClick={() => onSwitchTab('listing')}
                     className="px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 inline-flex items-center gap-1 cursor-pointer"
                   >
-                    <span>Open Listing Workspace</span>
+                    <span>Open Listing tab</span>
                   </button>
                 ) : null
               }
@@ -1106,13 +1106,13 @@ export function EditTabDetails({
                     <span>{hasLoadedRequiredList ? 'Reload Required Specifics' : 'Load Required Specifics'}</span>
                   </button>
                 )}
-                {onOpenCopyModal && (
+                {onSwitchTab && (
                   <button
                     type="button"
-                    onClick={onOpenCopyModal}
+                    onClick={() => onSwitchTab('listing')}
                     className="px-2.5 py-1 rounded-lg text-[10.5px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
                   >
-                    Open Listing Workspace
+                    Open Listing tab
                   </button>
                 )}
               </div>
@@ -1301,13 +1301,13 @@ export function EditTabDetails({
                 Review push
               </button>
             )}
-            {onOpenCopyModal && (
+            {onSwitchTab && (
               <button
                 type="button"
-                onClick={onOpenCopyModal}
+                onClick={() => onSwitchTab('listing')}
                 className="text-[10.5px] font-bold text-amber-300 hover:text-amber-200 cursor-pointer"
               >
-                Open Listing Workspace
+                Open Listing tab
               </button>
             )}
           </div>
@@ -1323,13 +1323,13 @@ export function EditTabDetails({
               anchorId="fix-anchor-condition"
               onDismiss={onDismissFixGuide}
               onBackToReadiness={onBackToReadiness}
-              actionButton={activeFixGuide?.actionType === 'open_listing_builder' && onOpenCopyModal ? (
+              actionButton={activeFixGuide?.actionType === 'open_listing_builder' && onSwitchTab ? (
                 <button
                   type="button"
-                  onClick={onOpenCopyModal}
+                  onClick={() => onSwitchTab('listing')}
                   className="px-2 py-1 rounded-lg text-[10px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
                 >
-                  Open Listing Workspace
+                  Open Listing tab
                 </button>
               ) : null}
             />

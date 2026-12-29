@@ -1372,314 +1372,53 @@ export function EditTabFinancials({
       )}
 
       {/* ========================================================================= */}
-      {/* 3. PRICING STRATEGY & POSITIONING (PRICING SECTION, ONLY WHEN NOT SOLD)   */}
+      {/* 3. READ-ONLY PRICE SNAPSHOT (PRICING SECTION - EDITS LIVE ON LISTING TAB) */}
       {/* ========================================================================= */}
       {isPricingSection && !isSold && (
-        <div className="p-4 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-4">
-          <div className="flex items-center justify-between pb-2 border-b border-slate-800 flex-wrap gap-2">
+        <div className="p-4 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-3" data-testid="pricing-readonly-snapshot">
+          <div className="flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-2">
-              <DollarSign className="w-4 h-4 text-amber-400" />
+              <DollarSign className="w-4 h-4 text-emerald-400" />
               <span className="text-xs font-bold text-white uppercase tracking-wider">
-                Pricing Strategy &amp; Positioning
+                Price Summary (Read-Only)
               </span>
             </div>
-            {(compsRecommended > 0 || targetAskingPrice > 0) && (
+            {onSwitchTab && (
               <button
                 type="button"
-                disabled={Boolean(compsDraft?.saving) || (Boolean(compsRecommended > 0) && suggestedApplyGuard.blocked)}
-                onClick={handleApplySuggestedOrTarget}
-                className={`text-[11px] font-bold flex items-center gap-1 px-2.5 py-1 min-h-[36px] sm:min-h-0 rounded-lg border transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                  appliedSuggested
-                    ? 'bg-emerald-500 text-slate-950 border-emerald-400'
-                    : 'text-amber-400 hover:text-amber-300 bg-amber-500/10 border-amber-500/20 hover:bg-amber-500/20'
-                }`}
-                title={compsRecommended > 0 && suggestedApplyGuard.blocked ? (suggestedApplyGuard.warningMessage || 'Price blocked by floor or margin guard') : 'Apply suggested or target price to active asking price'}
+                onClick={() => onSwitchTab('listing')}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 cursor-pointer"
               >
-                {appliedSuggested ? <CheckCircle2 className="w-3 h-3" /> : <Zap className="w-3 h-3" />}
-                <span>
-                  {appliedSuggested
-                    ? 'Applied!'
-                    : compsRecommended > 0
-                    ? `Apply Suggested (${fmtCurrency(compsRecommended)})`
-                    : `Apply Target (${fmtCurrency(targetAskingPrice)})`}
-                </span>
+                <span>Edit Price &amp; Comps on Listing tab</span>
+                <ArrowRight className="w-3.5 h-3.5" />
               </button>
             )}
           </div>
-
-          {compsRecommended > 0 && suggestedApplyGuard.blocked && (
-            <div className="p-2.5 rounded-lg bg-rose-950/50 border border-rose-500/40 text-rose-200 text-xs font-medium" role="alert">
-              {suggestedApplyGuard.warningMessage}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono">
+            <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+              <span className="block text-[10px] font-sans uppercase text-slate-400">Listing Price</span>
+              <strong className="text-emerald-300 font-black">{sellPrice > 0 ? fmtCurrency(sellPrice) : '--'}</strong>
             </div>
-          )}
-
-          <div
-            data-fix-anchor="fix-anchor-pricing-controls"
-            className={`grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 rounded-xl ${isFinAnchorActive('fix-anchor-pricing-controls') ? 'p-2.5 bg-slate-950/60 border border-amber-400/70 ' + finAnchorRing('fix-anchor-pricing-controls') : ''}`}
-          >
-            {isFinAnchorActive('fix-anchor-pricing-controls') && (
-              <div className="sm:col-span-2 lg:col-span-4">
-                <GuidedFixBanner
-                  guide={activeFixGuide}
-                  anchorId="fix-anchor-pricing-controls"
-                  onDismiss={onDismissFixGuide}
-                  onBackToReadiness={onBackToReadiness}
-                />
-              </div>
-            )}
-            <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1.5 flex items-center justify-between">
-                <span>Active Asking Price ($)</span>
-                <span className="text-[10px] text-amber-400 font-semibold">Primary</span>
-              </label>
-              <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-bold pointer-events-none">$</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  data-fix-focus="true"
-                  value={sanitizeNumericInputDisplay(form.current_list_price, 2, true)}
-                  onChange={e => updateField('current_list_price', e.target.value)}
-                  onBlur={e => {
-                    const formatted = formatCurrencyInput(e.target.value);
-                    if (formatted !== String(form.current_list_price ?? '')) updateField('current_list_price', formatted);
-                  }}
-                  className="input-field text-sm pl-8 font-mono text-emerald-300 font-black bg-slate-950 border-emerald-500/40"
-                  placeholder="0.00"
-                />
-              </div>
+            <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+              <span className="block text-[10px] font-sans uppercase text-slate-400">Break-Even Floor</span>
+              <strong className="text-cyan-300 font-bold">{breakEvenFloor > 0 ? fmtCurrency(breakEvenFloor) : '--'}</strong>
             </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1.5">Suggested List Price ($)</label>
-              <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-amber-400 text-xs font-bold pointer-events-none">$</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={sanitizeNumericInputDisplay(compsDraft?.recommended_list_price, 2, true)}
-                  onChange={e => updateCompDraft?.('recommended_list_price', e.target.value)}
-                  onBlur={e => {
-                    if (!updateCompDraft) return;
-                    const formatted = formatCurrencyInput(e.target.value);
-                    if (formatted !== String(compsDraft?.recommended_list_price ?? '')) updateCompDraft('recommended_list_price', formatted);
-                  }}
-                  className="input-field text-sm pl-8 font-mono text-amber-300 font-black bg-slate-950 border-amber-500/40"
-                  placeholder={effectiveSuggestedPrice > 0 ? effectiveSuggestedPrice.toFixed(2) : '0.00'}
-                />
-              </div>
+            <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+              <span className="block text-[10px] font-sans uppercase text-slate-400">Safety Spread</span>
+              <strong className={floorSpread != null && floorSpread < 0 ? 'text-rose-400 font-bold' : 'text-emerald-300 font-bold'}>
+                {floorSpread != null ? `${floorSpread >= 0 ? '+' : '-'}${fmtCurrency(Math.abs(floorSpread))}` : '--'}
+              </strong>
             </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1.5">Buy-It-Now Target ($)</label>
-              <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-bold pointer-events-none">$</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={sanitizeNumericInputDisplay(form.buy_it_now_price, 2, true)}
-                  onChange={e => updateField('buy_it_now_price', e.target.value)}
-                  onBlur={e => {
-                    const formatted = formatCurrencyInput(e.target.value);
-                    if (formatted !== String(form.buy_it_now_price ?? '')) updateField('buy_it_now_price', formatted);
-                  }}
-                  className="input-field text-sm pl-8 font-mono text-amber-300 font-bold bg-slate-950"
-                  placeholder="0.00"
-                />
-              </div>
-            </div>
-
-            <div
-              data-fix-anchor="fix-anchor-floor-price"
-              className={`rounded-lg space-y-1.5 ${isFinAnchorActive('fix-anchor-floor-price') ? 'p-2 bg-slate-950/60 border border-amber-400/70 ' + finAnchorRing('fix-anchor-floor-price') : ''}`}
-            >
-              <GuidedFixBanner
-                guide={activeFixGuide}
-                anchorId="fix-anchor-floor-price"
-                onDismiss={onDismissFixGuide}
-                onBackToReadiness={onBackToReadiness}
-              />
-              <label className="block text-xs font-bold text-slate-300 mb-1.5 flex items-center justify-between">
-                <span>Hard Floor Price ($)</span>
-                <span className="text-[10px] text-red-400 font-normal">Min Accepted</span>
-              </label>
-              <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-bold pointer-events-none">$</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  data-fix-focus="true"
-                  value={sanitizeNumericInputDisplay(form.floor_price, 2, true)}
-                  onChange={e => updateField('floor_price', e.target.value)}
-                  onBlur={e => {
-                    const formatted = formatCurrencyInput(e.target.value);
-                    if (formatted !== String(form.floor_price ?? '')) updateField('floor_price', formatted);
-                  }}
-                  className="input-field text-sm pl-8 font-mono text-cyan-300 font-bold bg-slate-950"
-                  placeholder="0.00"
-                />
-              </div>
+            <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
+              <span className="block text-[10px] font-sans uppercase text-slate-400">Landed COGS</span>
+              <strong className="text-blue-300 font-bold">{fmtCurrency(landedCost)}</strong>
             </div>
           </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-800/80">
-            {/* Buyer Shipping & Presets */}
-            <div className="space-y-2">
-              <label className="block text-xs font-bold text-slate-300 flex items-center justify-between flex-wrap gap-1">
-                <span>Shipping Charged to Buyer ($)</span>
-                <span className={`text-[10px] font-semibold ${isFreeShipping ? 'text-emerald-400' : 'text-blue-400'}`}>
-                  {isFreeShipping ? 'Free to Buyer' : `+$${Number(shippingCharged).toFixed(2)} Inflow`}
-                </span>
-              </label>
-
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {['0.00', '4.50', '8.50', '15.95'].map(val => (
-                  <button
-                    key={val}
-                    type="button"
-                    onClick={() => updateField('buyer_shipping_cost', val)}
-                    className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-all cursor-pointer ${
-                      shippingCharged === parseFloat(val)
-                        ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
-                    }`}
-                  >
-                    {val === '0.00' ? 'Free ($0)' : `$${val}`}
-                  </button>
-                ))}
-              </div>
-
-              <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-bold pointer-events-none">$</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="0"
-                  value={sanitizeNumericInputDisplay(form.buyer_shipping_cost, 2, true)}
-                  onChange={e => updateField('buyer_shipping_cost', e.target.value)}
-                  onBlur={e => {
-                    const formatted = formatCurrencyInput(e.target.value);
-                    if (formatted !== String(form.buyer_shipping_cost ?? '')) updateField('buyer_shipping_cost', formatted);
-                  }}
-                  className="input-field text-xs pl-8 font-mono text-white bg-slate-950"
-                  placeholder="0.00"
-                />
-              </div>
-            </div>
-
-            {/* Outbound Shipping Label Cost */}
-            <div
-              data-fix-anchor="fix-anchor-outbound-shipping"
-              className={`space-y-2 rounded-lg ${isFinAnchorActive('fix-anchor-outbound-shipping') ? 'p-2 bg-slate-950/60 border border-amber-400/70 ' + finAnchorRing('fix-anchor-outbound-shipping') : ''}`}
-            >
-              <GuidedFixBanner
-                guide={activeFixGuide}
-                anchorId="fix-anchor-outbound-shipping"
-                onDismiss={onDismissFixGuide}
-                onBackToReadiness={onBackToReadiness}
-              />
-              <label className="block text-xs font-bold text-slate-300 flex items-center justify-between">
-                <span>Est. Outbound Label Cost ($)</span>
-                <span className="text-[10px] text-amber-400/90 font-mono">
-                  {`-$${Number(estShippingCost).toFixed(2)} Expense (min $${DEFAULT_EST_SHIPPING_COST.toFixed(2)})`}
-                </span>
-              </label>
-
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {['6.95', '9.95', '14.50', '18.00'].map(val => (
-                  <button
-                    key={val}
-                    type="button"
-                    onClick={() => updateField('est_shipping_cost', val, true)}
-                    className={`px-2.5 py-1 text-[11px] font-bold rounded-lg border transition-all cursor-pointer ${
-                      estShippingCost === parseFloat(val)
-                        ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
-                        : 'bg-slate-950 text-slate-400 border-slate-800 hover:text-white'
-                    }`}
-                  >
-                    ${val}
-                  </button>
-                ))}
-              </div>
-
-              <div className="relative">
-                <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-bold pointer-events-none">$</span>
-                <input
-                  type="number"
-                  step="0.01"
-                  min="6.95"
-                  data-fix-focus="true"
-                  value={form.est_shipping_cost ?? ''}
-                  onChange={e => updateField('est_shipping_cost', e.target.value)}
-                  onBlur={() => {
-                    const clamped = enforceMinShippingCost(form.est_shipping_cost).toFixed(2);
-                    if (clamped !== String(form.est_shipping_cost ?? '')) {
-                      updateField('est_shipping_cost', clamped, true);
-                    }
-                  }}
-                  className="input-field text-xs pl-8 font-mono text-slate-200 bg-slate-950"
-                  placeholder="6.95"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-800/80">
-            {/* Target Margin % */}
-            <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1.5 flex items-center justify-between">
-                <span>Target Profit Margin (%)</span>
-                <span className="text-[10px] text-slate-400 font-mono">{form.target_margin_pct || '15'}%</span>
-              </label>
-              <div className="relative">
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  value={sanitizeNumericInputDisplay(form.target_margin_pct, 2, false)}
-                  onChange={e => updateField('target_margin_pct', e.target.value)}
-                  onBlur={e => {
-                    const formatted = formatDecimalInput(e.target.value, 2);
-                    if (formatted !== String(form.target_margin_pct ?? '')) updateField('target_margin_pct', formatted);
-                  }}
-                  className="input-field text-xs pr-8 font-mono text-blue-300 font-bold bg-slate-950"
-                  placeholder="15"
-                />
-                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-bold pointer-events-none">%</span>
-              </div>
-            </div>
-
-            {/* Promoted Ad Rate % */}
-            <div>
-              <label className="block text-xs font-bold text-slate-300 mb-1.5 flex items-center justify-between">
-                <span>Promoted Listing Ad Rate (%)</span>
-                <span className="text-[10px] text-amber-400 font-mono font-bold">
-                  {Number(form.ebay_promoted_rate || 0) > 0 ? `${form.ebay_promoted_rate}% Active` : '0% (Standard)'}
-                </span>
-              </label>
-              <div className="relative">
-                <input
-                  type="number"
-                  step="0.1"
-                  min="0"
-                  value={sanitizeNumericInputDisplay(form.ebay_promoted_rate, 2, false)}
-                  onChange={e => updateField('ebay_promoted_rate', e.target.value)}
-                  onBlur={e => {
-                    const formatted = formatDecimalInput(e.target.value, 2);
-                    if (formatted !== String(form.ebay_promoted_rate ?? '')) updateField('ebay_promoted_rate', formatted);
-                  }}
-                  className="input-field text-xs pr-8 font-mono text-amber-300 font-bold bg-slate-950"
-                  placeholder="0.0"
-                />
-                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-bold pointer-events-none">%</span>
-              </div>
-            </div>
-          </div>
+          <p className="text-[11px] text-slate-400">
+            Price controls, suggested price, shipping assumptions, and market comps moved to the merged Listing tab so no field is editable in two places.
+          </p>
         </div>
       )}
-
-      {/* Market Position & Comps slot (Pricing section) */}
-      {isPricingSection && compsSlot}
 
       {/* ========================================================================= */}
       {/* 4. THE FOUR IN-DEPTH FINANCIAL PILLARS                                    */}
@@ -1995,78 +1734,7 @@ export function EditTabFinancials({
         </div>
       )}
 
-      {/* PILLAR 4: SUGGESTED LIST PRICE & PRICING MODELS (PRICING SECTION, ONLY WHEN NOT SOLD) */}
-      {isPricingSection && !isSold && (
-        <div className="p-4 rounded-2xl bg-slate-900/80 border border-amber-500/30 space-y-3.5 shadow-md">
-          <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-800">
-            <div className="flex items-center gap-2">
-              <div className="w-7 h-7 rounded-xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400">
-                <TrendingUp className="w-4 h-4" />
-              </div>
-              <div>
-                <span className="text-xs font-bold text-amber-300 uppercase tracking-wider block">
-                  Pillar 4: Suggested List Price & Models Breakdown
-                </span>
-                <span className="text-[10.5px] text-slate-400">
-                  Data-driven asking price recommendations balancing target margin & eBay comps
-                </span>
-              </div>
-            </div>
-            <div className="text-right">
-              <span className="text-xs font-bold text-slate-400 block">Suggested Price</span>
-              <span className="text-base font-black text-amber-400 font-mono">
-                {effectiveSuggestedPrice > 0 ? fmtCurrency(effectiveSuggestedPrice) : '--'}
-              </span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            {/* Model A: Target Profit Margin Model */}
-            <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-amber-300 uppercase tracking-wider flex items-center gap-1">
-                  <Percent className="w-3.5 h-3.5" /> Model A: Cost-Plus Target Margin
-                </span>
-                <span className="font-mono text-xs font-black text-amber-400">
-                  {targetAskingPrice > 0 ? fmtCurrency(targetAskingPrice) : '--'}
-                </span>
-              </div>
-              <p className="text-[10.5px] text-slate-400">
-                Calculated to guarantee your desired <strong className="text-slate-200">{(targetMarginPct * 100).toFixed(0)}% Net Profit Margin</strong> after deducting all platform fees, shipping label costs, and COGS.
-              </p>
-              <div className="p-2 rounded bg-slate-900/80 border border-slate-800 text-[10.5px] font-mono text-slate-300 flex justify-between">
-                <span>Expected Net Profit:</span>
-                <span className="text-emerald-400 font-bold">
-                  +{fmtCurrency(targetAskingPrice * targetMarginPct)}
-                </span>
-              </div>
-            </div>
-
-            {/* Model B: Live eBay Market Comps Model */}
-            <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-bold text-blue-300 uppercase tracking-wider flex items-center gap-1">
-                  <Sparkles className="w-3.5 h-3.5" /> Model B: Live eBay Market Comps
-                </span>
-                <span className="font-mono text-xs font-black text-blue-400">
-                  {compsRecommended > 0 ? fmtCurrency(compsRecommended) : (soldAvg > 0 ? fmtCurrency(soldAvg) : '--')}
-                </span>
-              </div>
-              <p className="text-[10.5px] text-slate-400">
-                {soldAvg > 0
-                  ? `Benchmark based on ${soldVals.length} verified sold comp(s) on eBay (Sold Avg: ${fmtCurrency(soldAvg)}).`
-                  : 'Pulls active candidate comps and completed sold items from eBay to benchmark real buyer demand.'}
-              </p>
-              <div className="p-2 rounded bg-slate-900/80 border border-slate-800 text-[10.5px] font-mono text-slate-300 flex justify-between">
-                <span>Market Comps Target:</span>
-                <span className="text-blue-300 font-bold">
-                  {compsDraft?.recommended_list_price ? fmtCurrency(compsDraft.recommended_list_price) : 'Enter Comps Above'}
-                </span>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* Pillar 4 (Suggested Price & Comps) consolidated into the merged Listing tab Price section */}
 
       {/* CHANNEL ROUTING & LOCAL PROFIT ARBITRAGE CARD (LISTING SECTION) */}
       {isListingSection && !isSold && channelEconomics && (

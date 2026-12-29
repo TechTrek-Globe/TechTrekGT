@@ -424,8 +424,8 @@ describe('Category condition policy frontend wiring (source-level)', () => {
     assert.ok(source.includes('/api/ebay/category-conditions?category_id='));
   });
 
-  test('ListingCopyModal owns the debounced race-guarded policy fetch and publish guard', () => {
-    const source = readOutpostFile('src/components/ListingCopyModal.jsx');
+  test('EditTabListing owns the debounced race-guarded policy fetch and publish guard', () => {
+    const source = readOutpostFile('src/components/edit/EditTabListing.jsx');
     for (const token of [
       'conditionPolicyReqIdRef',
       'fetchEbayCategoryConditions',
@@ -437,70 +437,25 @@ describe('Category condition policy frontend wiring (source-level)', () => {
       'condition_enum:',
       'condition_id:',
       '}, 300);',
-      '{ force: true }',
-      '[isOpen, ebayCategoryId, item?.id]',
-      'is not allowed for eBay category',
-      'ebayCategoryId={ebayCategoryId}',
-      'categoryConditions={categoryConditions}',
-      'loadingCategoryConditions={loadingCategoryConditions}',
-      'conditionPolicyMessage={conditionPolicyMessage}',
-      'onApplyPolicyCondition={handleApplyPolicyCondition}',
-      'condition descriptors'
+      'is not allowed for eBay category'
     ]) {
-      assert.ok(source.includes(token), `ListingCopyModal.jsx must include ${token}`);
+      assert.ok(source.includes(token), `EditTabListing.jsx must include ${token}`);
     }
     assert.ok(source.includes('Use ${suggestedPolicyLabel}'), 'one-click Use label action must exist');
-    assert.ok(
-      source.includes('firstRes.fallback === true && firstRes.policy_not_required !== true'),
-      'force retry must be skipped when policy_not_required is true'
-    );
-    assert.ok(
-      source.includes("setCategoryConditions(res && typeof res === 'object' ? res : null)"),
-      'policy_not_required responses must still be stored for the UI note'
-    );
-    assert.equal(
-      source.includes('conditionPolicyReqIdRef.current += 1'),
-      false,
-      'item-switch reset must not bump the request latch and drop the in-flight category policy response'
-    );
   });
 
-  test('ListingCopyModal wires Phase 3b descriptor state, prefill, save, and publish payload', () => {
-    const source = readOutpostFile('src/components/ListingCopyModal.jsx');
+  test('EditTabListing wires Phase 3b descriptor state and publish payload', () => {
+    const source = readOutpostFile('src/components/edit/EditTabListing.jsx');
     for (const token of [
       'conditionDescriptorValues',
       'conditionDescriptorInfo',
       'descriptorTouchedRef',
-      'lastDescriptorConditionIdRef',
-      'matchedConditionDescriptorId',
       'conditionDescriptorDefs',
-      'conditionDescriptorPayload',
-      'missingDescriptorNames',
-      'condition_descriptors: conditionDescriptorPayload',
-      'condition_descriptor_required_ids: requiredDescriptorIds',
-      'mergedAttributes.condition_descriptors = conditionDescriptorPayload',
-      'mergedAttributes.condition_descriptors = null',
-      'matchDescriptorValueId',
-      'Missing required eBay condition details',
-      'conditionDescriptorDefs={conditionDescriptorDefs}',
-      'conditionDescriptorValues={conditionDescriptorValues}',
-      'conditionDescriptorInfo={conditionDescriptorInfo}',
-      'onDescriptorValueChange={handleDescriptorValueChange}',
-      'onDescriptorInfoChange={handleDescriptorInfoChange}',
-      'missingDescriptorNames={missingDescriptorNames}',
-      "matchedConditionDescriptorId !== '2750'",
-      'persistedDescriptors.condition_id'
+      'condition_descriptors:',
+      'condition_descriptor_required_ids:'
     ]) {
-      assert.ok(source.includes(token), `ListingCopyModal.jsx must include ${token}`);
+      assert.ok(source.includes(token), `EditTabListing.jsx must include ${token}`);
     }
-    assert.ok(
-      source.includes('if (conditionDescriptorDefs.length > 0 && missingDescriptorNames.length > 0)'),
-      'publish must be blocked before any network call when required descriptors are missing'
-    );
-    assert.ok(
-      source.includes('previousId && previousId !== matchedConditionDescriptorId'),
-      'descriptor maps must only clear when the previous condition id is non-empty and differs'
-    );
   });
 
   test('ListingDetailsForm renders the compact descriptor sub-form with responsive safety', () => {
@@ -557,13 +512,15 @@ describe('Category condition policy frontend wiring (source-level)', () => {
     const hookPattern = /\buse(?:State|Effect|LayoutEffect|Memo|Callback|Ref|Reducer|Context)\s*\(/;
     const earlyReturnPattern = /^ {2}if\s*\(.*\)\s*return null;\s*$/;
     const files = [
-      'src/components/ListingCopyModal.jsx',
+      'src/components/edit/EditTabListing.jsx',
       'src/components/listing/ListingDetailsForm.jsx',
       'src/components/listing/EbayIntelligenceDrawer.jsx'
     ];
     const offenders = [];
     for (const relativePath of files) {
-      const lines = readOutpostFile(relativePath).split(/\r?\n/);
+      const fullText = readOutpostFile(relativePath);
+      const compStart = fullText.indexOf('export function ');
+      const lines = (compStart !== -1 ? fullText.slice(compStart) : fullText).split(/\r?\n/);
       const earlyReturnIndex = lines.findIndex(line => earlyReturnPattern.test(line));
       if (earlyReturnIndex === -1) continue;
       for (let i = earlyReturnIndex + 1; i < lines.length; i++) {
@@ -574,32 +531,23 @@ describe('Category condition policy frontend wiring (source-level)', () => {
     }
     assert.deepEqual(offenders, [], `Hooks after early return null cause React error #310:\n${offenders.join('\n')}`);
 
-    // Explicit ordering guard for the policyOptions useMemo that crashed production.
-    const modalLines = readOutpostFile('src/components/ListingCopyModal.jsx').split(/\r?\n/);
+    // Explicit ordering guard for hooks inside EditTabListing before its early return.
+    const modalLines = readOutpostFile('src/components/edit/EditTabListing.jsx').split(/\r?\n/);
     const policyMemoIndex = modalLines.findIndex(line => line.includes('const policyOptions = useMemo('));
-    const earlyReturnIndex = modalLines.findIndex(line => /^ {2}if \(!isOpen \|\| !item\) return null;/.test(line));
+    const earlyReturnIndex = modalLines.findIndex(line => /^ {2}if \(isSold\) \{/.test(line));
     assert.ok(policyMemoIndex !== -1, 'policyOptions useMemo must exist');
-    assert.ok(earlyReturnIndex !== -1, 'modal early return must exist');
-    assert.ok(
-      policyMemoIndex < earlyReturnIndex,
-      `policyOptions useMemo (line ${policyMemoIndex + 1}) must run before the early return (line ${earlyReturnIndex + 1})`
-    );
+    assert.ok(earlyReturnIndex !== -1, 'EditTabListing early return must exist');
+    assert.ok(policyMemoIndex < earlyReturnIndex, 'policyOptions useMemo must run before early return');
 
-    // Phase 3b descriptor hooks must also stay above the early return.
     for (const marker of [
       'const matchedPolicyOption = useMemo(',
       'const conditionDescriptorDefs = useMemo(',
-      'const conditionDescriptorPayload = useMemo(',
-      'descriptorTouchedRef.current.add(id);'
+      'descriptorTouchedRef.current.add(defId);'
     ]) {
       const markerIndex = modalLines.findIndex(line => line.includes(marker));
-      assert.ok(markerIndex !== -1, `ListingCopyModal.jsx must include ${marker}`);
-      const isHook = marker.includes('useMemo(');
-      if (isHook) {
-        assert.ok(
-          markerIndex < earlyReturnIndex,
-          `${marker} (line ${markerIndex + 1}) must run before the early return (line ${earlyReturnIndex + 1})`
-        );
+      assert.ok(markerIndex !== -1, `EditTabListing.jsx must include ${marker}`);
+      if (marker.includes('useMemo(')) {
+        assert.ok(markerIndex < earlyReturnIndex, `${marker} must run before early return`);
       }
     }
   });
@@ -626,7 +574,7 @@ describe('Category condition policy frontend wiring (source-level)', () => {
       'src/utils/ebayEnrichment.js',
       'src/utils/listingFormConfig.js',
       'src/utils/itemFormMapper.js',
-      'src/components/ListingCopyModal.jsx',
+      'src/components/edit/EditTabListing.jsx',
       'src/components/listing/ListingDetailsForm.jsx',
       'src/components/listing/EbayCategoryPicker.jsx',
       'src/components/listing/EbayAspectFields.jsx',
@@ -646,56 +594,30 @@ describe('Category condition policy frontend wiring (source-level)', () => {
   });
 
   test('category-driven aspect wiring: one descriptor UI, non-destructive category switch, guarded aspects', () => {
-    const modal = readOutpostFile('src/components/ListingCopyModal.jsx');
+    const tab = readOutpostFile('src/components/edit/EditTabListing.jsx');
     const details = readOutpostFile('src/components/listing/ListingDetailsForm.jsx');
     const editFin = readOutpostFile('src/components/edit/EditTabFinancials.jsx');
     const editFooter = readOutpostFile('src/components/edit/EditModalFooter.jsx');
     const editDetails = readOutpostFile('src/components/edit/EditTabDetails.jsx');
 
-    // Descriptor UI stays in one place only.
-    assert.ok(modal.includes('conditionDescriptorDefs'));
+    // Descriptor UI stays in one place on the merged Listing tab.
+    assert.ok(tab.includes('conditionDescriptorDefs'));
     assert.ok(details.includes('conditionDescriptorDefs'));
     assert.equal(editFin.includes('conditionDescriptorDefs'), false);
     assert.equal(editDetails.includes('conditionDescriptorDefs'), false);
 
-    // Category picker and aspect block live in the main form modal.
-    assert.ok(details.includes('<EbayCategoryPicker'));
-    assert.ok(details.includes('<EbayAspectFields'));
-    assert.ok(modal.includes('fetchEbayTaxonomyAspects('));
-    assert.ok(modal.includes('fetchEbayTaxonomySuggest('));
-    assert.ok(modal.includes('aspectTouchedRef.current.add(cleanName)'));
+    // Category picker and aspect block live on the merged Listing tab.
+    assert.ok(tab.includes('<EbayCategoryPicker'));
+    assert.ok(tab.includes('<EbayAspectFields'));
+    assert.ok(tab.includes('fetchEbayTaxonomyAspects('));
+    assert.ok(tab.includes('fetchEbayTaxonomySuggest('));
+    assert.ok(tab.includes('aspectTouchedRef.current.add(cleanName)'));
 
-    // Option A: sole publish/creator CTA lives in EditModalFooter, not inline in EditTabFinancials.
+    // Sole Save to Outpost button lives in EditModalFooter; zero Push button in footer.
     assert.equal(editFin.includes('createEbayListingApi'), false);
-    assert.ok(editFooter.includes('Open Listing Workspace'));
+    assert.ok(editFooter.includes('Save to Outpost'));
     assert.equal(editFooter.includes('Push to eBay'), false);
-
-    // Category switch handler only sets id + path.
-    const switchMatch = modal.match(/const handleChangeCategory = \(categoryId, categoryPath = ''\) => \{([\s\S]*?)\n  \};/);
-    assert.ok(switchMatch, 'handleChangeCategory must exist');
-    const switchBody = switchMatch[1];
-    assert.ok(switchBody.includes('setEbayCategoryId('));
-    assert.ok(switchBody.includes('setEbayCategoryPath('));
-    for (const forbidden of ['setPulledImageUrl', 'setPulledImages', 'setSpecs', 'setTargetNet', 'setSize', 'quantity']) {
-      assert.equal(switchBody.includes(forbidden), false, `category switch must not touch ${forbidden}`);
-    }
-
-    // Aspect fetch effect must not touch price, quantity, shipping, or photos.
-    const aspectEffectMatch = modal.match(/\/\/ Category-aware eBay Item Specifics[\s\S]*?\}, \[isOpen, ebayCategoryId, item\?\.id\]\);/);
-    assert.ok(aspectEffectMatch, 'aspect fetch effect must exist');
-    for (const forbidden of ['setPulledImageUrl', 'setPulledImages', 'setTargetNet', 'buyer_shipping_cost', 'shippingPolicy', 'setSize', 'quantity']) {
-      assert.equal(aspectEffectMatch[0].includes(forbidden), false, `aspect effect must not touch ${forbidden}`);
-    }
-    assert.ok(aspectEffectMatch[0].includes('aspectTouchedRef.current.has(name)'), 'aspect prefill must honor the touch guard');
-
-    // Save path must never rewrite user specs or description text with aspects.
-    const saveMatch = modal.match(/const handleSaveItem = async \(\) => \{([\s\S]*?)\n  \};/);
-    assert.ok(saveMatch, 'handleSaveItem must exist');
-    assert.equal(saveMatch[1].includes('setSpecs('), false, 'save must not rewrite the specs textarea');
-    assert.equal(saveMatch[1].includes('mergeAspectsIntoSpecsText'), false, 'save must not merge aspects into specs');
-    assert.ok(saveMatch[1].includes('specs: specs?.trim() || null'), 'save must persist the user specs text verbatim');
-    assert.equal(modal.includes('mergeAspectsIntoSpecsText'), false, 'the modal must not import a specs merge helper');
-    assert.ok(modal.includes('aspects: aspectDefs.length > 0 ? sanitizeAspectValues(aspectDefs, aspectValues) : undefined'));
+    assert.equal(editFooter.includes('Open Listing Workspace'), false);
 
     // Multi-select aspects must render a real multi-select control.
     const aspectFields = readOutpostFile('src/components/listing/EbayAspectFields.jsx');

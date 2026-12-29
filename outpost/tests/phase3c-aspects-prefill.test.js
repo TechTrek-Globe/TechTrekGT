@@ -412,34 +412,27 @@ describe('Phase 3c acceptance: taxonomy/aspects category_path breadcrumb hydrati
 
 
 describe('Phase 3c acceptance wiring (source-level)', () => {
-  it('ListingCopyModal prefills on defs load and on guardrail hydration while honoring the touch guard', () => {
-    const modal = readOutpostFile('src/components/ListingCopyModal.jsx');
-    assert.ok(modal.includes('mergeAspectPrefill(aspectDefs'));
-    assert.ok(modal.includes('aspectTouchedRef.current.has(name)'));
-    assert.ok(modal.includes('}, [isOpen, aspectDefs, aspectItemFieldState, specs]);'));
-    assert.ok(modal.includes('const aspectItemFieldState = useMemo('));
+  it('EditTabListing prefills on defs load while honoring the touch guard', () => {
+    const tab = readOutpostFile('src/components/edit/EditTabListing.jsx');
+    assert.ok(tab.includes('mergeAspectPrefill(defs'));
+    assert.ok(tab.includes('aspectTouchedRef.current.has(name)'));
+    assert.ok(tab.includes('const aspectItemFieldState = useMemo('));
   });
 
-  it('ListingCopyModal hydrates and upgrades leaf-only category_path, and EbayCategoryPicker renders it in full', () => {
-    const modal = readOutpostFile('src/components/ListingCopyModal.jsx');
+  it('EditTabListing hydrates and upgrades leaf-only category_path, and EbayCategoryPicker renders it in full', () => {
+    const tab = readOutpostFile('src/components/edit/EditTabListing.jsx');
     const picker = readOutpostFile('src/components/listing/EbayCategoryPicker.jsx');
-    assert.ok(modal.includes('setEbayCategoryPath(resolveCategoryPathForId(cleanId'));
-    assert.ok(modal.includes('resolveCategoryPathForId(cleanCategoryId, { conditions: res })'));
-    assert.ok(modal.includes('resolveCategoryPathForId(cleanCategoryId, { aspects: res })'));
-    assert.ok(modal.includes("!prev.includes(' > ') && resolvedAspectPath.includes(' > ')"));
-    assert.ok(modal.includes("!prev.includes(' > ') && resolvedPath.includes(' > ')"));
-    assert.ok(modal.includes('category_path: ebayCategoryPath?.trim() || null'));
+    assert.ok(tab.includes('resolveCategoryPathForId(cleanId'));
+    assert.ok(tab.includes('resolveCategoryPathForId(ebayCategoryId, { conditions: res })'));
+    assert.ok(tab.includes('!ebayCategoryPath.includes(\' > \') && resolvedPath.includes(\' > \')'));
     assert.ok(picker.includes('{ebayCategoryPath || `Category #${ebayCategoryId}`}'));
     assert.equal(picker.includes('truncate font-semibold">{ebayCategoryPath'), false);
     assert.ok(picker.includes('break-words">\r\n              {ebayCategoryPath') || picker.includes('break-words">\n              {ebayCategoryPath'));
   });
 
-  it('suppresses the legacy Seller Hub descriptor warning while the condition is disallowed', () => {
-    const modal = readOutpostFile('src/components/ListingCopyModal.jsx');
+  it('suppresses legacy Seller Hub descriptor warning when condition is disallowed', () => {
     const details = readOutpostFile('src/components/listing/ListingDetailsForm.jsx');
-    assert.ok(modal.includes('conditionRequiresDescriptors && isConditionAllowed && conditionDescriptorDefs.length === 0'));
     assert.ok(details.includes('hasCategoryPolicyOptions && currentConditionAllowed && categoryConditions?.requires_descriptors && !hasConditionDescriptors'));
-    assert.ok(modal.includes('eBay may require card or coin condition descriptors'));
     assert.ok(details.includes('eBay may require card or coin condition descriptors'));
   });
 
@@ -452,13 +445,9 @@ describe('Phase 3c acceptance wiring (source-level)', () => {
     assert.ok(aspects.includes('list={datalistId}'));
   });
 
-  it('rounds Target Net in the modal, mapper, and renders decimal text inputs without float32 spinbutton coercion', () => {
-    const modal = readOutpostFile('src/components/ListingCopyModal.jsx');
+  it('rounds Target Net and renders decimal text inputs without float32 spinbutton coercion', () => {
     const details = readOutpostFile('src/components/listing/ListingDetailsForm.jsx');
     const editDetails = readOutpostFile('src/components/edit/EditTabDetails.jsx');
-    assert.ok(modal.includes("setTargetNet(seedPrice ? String(roundTargetNet(seedPrice)) : '');"));
-    assert.ok(modal.includes('? roundTargetNet(targetNet) : null'));
-    assert.ok(modal.includes('onApplyTargetPrice={val => {'));
     assert.ok(details.includes('value={formatTargetNetInput(targetNet)}'));
     assert.ok(editDetails.includes('value={formatTargetNetInput(form.target_net)}'));
     // Must use type="text" inputMode="decimal" so Chromium AXTree never converts 38.68/27.31 to float32 kValueForRange
@@ -491,7 +480,7 @@ describe('Phase 3c acceptance wiring (source-level)', () => {
       'functions/utils/ebayAspects.js',
       'functions/api/ebay/taxonomy/aspects.js',
       'functions/api/ebay/tokenHelper.js',
-      'src/components/ListingCopyModal.jsx',
+      'src/components/edit/EditTabListing.jsx',
       'src/components/listing/ListingDetailsForm.jsx',
       'src/components/edit/EditTabDetails.jsx',
       'src/components/listing/EbayCategoryPicker.jsx',

@@ -224,10 +224,22 @@ describe('computeListingCompleteness COJO scoring and fix metadata', () => {
       assert.ok(DEDUCTION_FIX_MAP[d.code], `Missing DEDUCTION_FIX_MAP entry for ${d.code}`);
       const target = resolveGuidedFixTarget(d);
       assert.equal(d.fix.anchor, target.anchorId, `Anchor mismatch for ${d.code}`);
-      if (d.code === 'description_empty' || d.code === 'description_short') {
-        assert.equal(target.tab, 'listing', `Expected listing tab for ${d.code}`);
+      const listingRoutedCodes = new Set([
+        'description_empty',
+        'description_short',
+        'missing_category_id',
+        'missing_required_aspects',
+        'few_aspects_filled',
+        'missing_condition_descriptors',
+        'shipping_estimate_low',
+        'price_zero_or_missing',
+        'price_below_floor',
+        'missing_floor_price'
+      ]);
+      if (listingRoutedCodes.has(d.code)) {
+        assert.equal(target.tab, 'listing', `Expected merged listing tab for ${d.code}`);
       } else if (d.fix.tab === 'financial') {
-        assert.equal(target.tab, 'pricing', `Expected pricing tab for legacy financial code ${d.code}`);
+        assert.equal(target.tab, 'listing', `Expected merged listing tab for legacy financial code ${d.code}`);
       } else {
         assert.equal(d.fix.tab, target.tab, `Tab mismatch for ${d.code}`);
       }
@@ -372,8 +384,8 @@ describe('attentionEngine COJO exemption and deep-link routing', () => {
       assert.equal(target.initialFixGuide?.anchorId, 'fix-anchor-photo-verification');
     }
 
-    assert.equal(resolveAttentionOpenTarget('price_above_market').tab, 'pricing');
-    assert.equal(resolveAttentionOpenTarget('price_below_floor').tab, 'pricing');
+    assert.equal(resolveAttentionOpenTarget('price_above_market').tab, 'listing');
+    assert.equal(resolveAttentionOpenTarget('price_below_floor').tab, 'listing');
     assert.equal(resolveAttentionOpenTarget('price_below_floor').initialFixGuide?.anchorId, 'fix-anchor-pricing-controls');
   });
 });

@@ -87,6 +87,7 @@ describe('DEDUCTION_FIX_MAP and Attention routing integrity', () => {
         'src/components/edit/AcquisitionCostCard.jsx'
       ],
       listing: [
+        'src/components/edit/EditTabListing.jsx',
         'src/components/edit/EditTabFinancials.jsx',
         'src/components/edit/ListingCopySections.jsx'
       ]
@@ -109,10 +110,10 @@ describe('DEDUCTION_FIX_MAP and Attention routing integrity', () => {
   });
 
   it('routes Attention rules cleanly to pricing, listing, readiness, or details', () => {
-    assert.equal(resolveAttentionOpenTarget('price_above_market').tab, 'pricing');
-    assert.equal(resolveAttentionOpenTarget('price_below_market').tab, 'pricing');
-    assert.equal(resolveAttentionOpenTarget('price_below_floor').tab, 'pricing');
-    assert.equal(resolveAttentionOpenTarget('price_zero_or_missing').tab, 'pricing');
+    assert.equal(resolveAttentionOpenTarget('price_above_market').tab, 'listing');
+    assert.equal(resolveAttentionOpenTarget('price_below_market').tab, 'listing');
+    assert.equal(resolveAttentionOpenTarget('price_below_floor').tab, 'listing');
+    assert.equal(resolveAttentionOpenTarget('price_zero_or_missing').tab, 'listing');
 
     for (const rule of [
       'listed_without_ebay_id',
@@ -213,8 +214,9 @@ describe('Item Edit Modal SSR smoke matrix and em-dash guard', () => {
       assert.ok(availHtml.includes('Listing'));
       assert.ok(availHtml.includes('Activity'));
       assert.equal((availHtml.match(/role="tab"/g) || []).length, 5);
-      // Single footer CTA labeled Open Listing Workspace (never Push to eBay)
-      assert.equal((availHtml.match(/title="Open Listing Workspace"/g) || []).length, 1);
+      // Single Save to Outpost footer CTA (no Open Listing Workspace button)
+      assert.equal((availHtml.match(/Save to Outpost/g) || []).length >= 1, true);
+      assert.equal(availHtml.includes('Open Listing Workspace'), false);
       assert.equal(availHtml.includes('Push to eBay'), false);
 
       // Sold item: Sale label, zero Push CTA
@@ -222,11 +224,11 @@ describe('Item Edit Modal SSR smoke matrix and em-dash guard', () => {
         isOpen: true,
         item: { ...availItem, id: 'item-ssr-sold', status: 'Sold', ebay_listing_id: '336679216292' },
         onClose: () => {},
-        onOpenCopyModal: () => {},
         initialTab: 'financial'
       }));
       assert.ok(soldHtml.includes('Sale'));
       assert.equal(soldHtml.includes('Open Listing Workspace'), false);
+      assert.equal(soldHtml.includes('Push to eBay'), false);
 
       // Vine item: 6 tabs
       const vineNavHtml = renderToString(React.createElement(EditTabNav, {
@@ -471,8 +473,8 @@ describe('React Error #310 hook-order regression guards', () => {
       'Expected explicit key="pricing" on pricing EditTabFinancials instance'
     );
     assert.ok(
-      /<EditTabFinancials\s+key="listing"\s+section="listing"/.test(modalSrc),
-      'Expected explicit key="listing" on listing EditTabFinancials instance'
+      /<EditTabListing\s+key="listing"/.test(modalSrc),
+      'Expected explicit key="listing" on merged EditTabListing instance'
     );
   });
 
@@ -492,6 +494,7 @@ describe('React Error #310 hook-order regression guards', () => {
       const React = requireFromOutpost('react');
       const { EditItemModal } = await vite.ssrLoadModule('/src/components/EditItemModal.jsx');
       const { EditTabFinancials } = await vite.ssrLoadModule('/src/components/edit/EditTabFinancials.jsx');
+      const { EditTabListing } = await vite.ssrLoadModule('/src/components/edit/EditTabListing.jsx');
       const { EditTabDetails } = await vite.ssrLoadModule('/src/components/edit/EditTabDetails.jsx');
       const { EditTabComps } = await vite.ssrLoadModule('/src/components/edit/EditTabComps.jsx');
       const { EditModalSummaryBar } = await vite.ssrLoadModule('/src/components/edit/EditModalSummaryBar.jsx');
@@ -568,9 +571,9 @@ describe('React Error #310 hook-order regression guards', () => {
         setTab(targetTab);
         const step = modalHarness.render(EditItemModal, { ...baseModalProps, isOpen: true, item: availItem }, `EditItemModal tab=${targetTab}`);
         latestTree = step.output;
-        const finEls = findElements(latestTree, el => el.type === EditTabFinancials);
+        const finEls = findElements(latestTree, el => el.type === EditTabFinancials || el.type === EditTabListing);
         for (const el of finEls) {
-          seenFinancialKeys.set(el.props.section, el.key);
+          seenFinancialKeys.set(el.type === EditTabListing ? 'listing' : el.props.section, el.key);
         }
       }
       assert.equal(seenFinancialKeys.get('pricing'), 'pricing');
@@ -887,8 +890,8 @@ describe('Attention Open deep-link hydration and FROM ATTENTION highlight matchi
       assert.ok(modalText.includes(fmtCurrency(expectedPricing.landedCost)), 'Expected Inventory-matching COGS');
       assert.ok(modalText.includes(fmtCurrency(expectedPricing.breakEvenFloor)), 'Expected Inventory-matching Floor');
       assert.ok(modalText.includes(fmtCurrency(expectedPricing.breakdown.netProfit)), 'Expected Inventory-matching Net');
-      assert.ok(modalText.includes('Open Listing Workspace'), 'Expected Open Listing Workspace footer CTA');
-      assert.equal(modalText.includes('Push to eBay'), false, 'Footer must not label workspace launcher as Push to eBay');
+      assert.ok(modalText.includes('Save to Outpost'), 'Expected Save to Outpost footer CTA');
+      assert.equal(modalText.includes('Open Listing Workspace'), false, 'Workspace modal launcher must be removed');
       assert.equal(modalText.includes('Publish to eBay'), false, 'Must not show Publish to eBay on linked Listed item');
       assert.equal(modalText.includes('Ready 5/6'), false, 'Must not show stale Ready 5/6 pill');
 
@@ -900,11 +903,10 @@ describe('Attention Open deep-link hydration and FROM ATTENTION highlight matchi
         initialTab: 'readiness',
         highlightDeductionCodes: ['photos_under_4'],
         onClose: () => {},
-        onOpenCopyModal: () => {},
         onUpdated: () => {}
       }));
-      assert.ok(stubHtml.includes('Open Listing Workspace'), 'Stub renders Open Listing Workspace footer CTA');
-      assert.equal(stubHtml.includes('Publish to eBay'), false, 'Stub must not label workspace launcher as Publish to eBay');
+      assert.ok(stubHtml.includes('Save to Outpost'), 'Stub renders Save to Outpost footer CTA');
+      assert.equal(stubHtml.includes('Publish to eBay'), false, 'Stub must not show Publish to eBay');
 
       // Simulate React 19 stateful hook transition stub -> hydrated (running effects)
       const internals = React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE;
@@ -980,7 +982,7 @@ describe('Attention Open deep-link hydration and FROM ATTENTION highlight matchi
         // Transition same id from partial stub -> full hydrated record
         runModalRender(hydratedRpx6);
         const rehydratedTree = runModalRender(hydratedRpx6);
-        const footers = findElements(rehydratedTree, el => el.props && el.props.form && 'isDirty' in el.props && 'onOpenCopyModal' in el.props);
+        const footers = findElements(rehydratedTree, el => el.props && el.props.form && 'isDirty' in el.props && 'saving' in el.props);
         assert.ok(footers.length >= 1, 'Expected EditModalFooter element');
         const rehydratedForm = footers[0].props.form;
         assert.equal(rehydratedForm.status, 'Listed');

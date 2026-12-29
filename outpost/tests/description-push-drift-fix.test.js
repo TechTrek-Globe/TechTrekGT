@@ -138,11 +138,11 @@ describe('Description push drift fix', () => {
     assert.match(withReplace.error, /not both/);
   });
 
-  test('ListingCopyModal emits canonical description key in pushPatch', () => {
-    const src = fs.readFileSync(path.join(outpostRoot, 'src/components/ListingCopyModal.jsx'), 'utf8');
-    assert.match(src, /buildPushPatch:\s*\([^)]*\)\s*=>[\s\S]*?\bdescription:\s*sanitizedHtml\b/);
-    assert.doesNotMatch(src, /buildPushPatch:\s*\(\)\s*=>\s*\(\{[\s\S]*?\bdescription_html:\s*sanitizedHtml\b/);
-    assert.equal(src.includes('\u2014'), false, 'ListingCopyModal.jsx must not contain em dashes');
+  test('EditTabListing emits canonical description key in pushPatch', () => {
+    const src = fs.readFileSync(path.join(outpostRoot, 'src/components/edit/EditTabListing.jsx'), 'utf8');
+    assert.match(src, /onRequestPushPreview\(\{[\s\S]*?\bdescription:\s*sanitizedHtml\b/);
+    assert.doesNotMatch(src, /onRequestPushPreview\(\{[\s\S]*?\bdescription_html:\s*sanitizedHtml\b/);
+    assert.equal(src.includes('\u2014'), false, 'EditTabListing.jsx must not contain em dashes');
   });
 
   test('buildPushPreview flags 6,138 vs 10,340 char description changed=true for description, description_html, and implicit push', async () => {

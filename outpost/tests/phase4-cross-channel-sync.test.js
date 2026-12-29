@@ -143,7 +143,7 @@ describe('Phase 4: Cross-Channel Listing Sync, Per-Channel Drafts & UI Safety', 
 
   it('verifies zero window.alert calls and zero em dashes across all listing creator components', () => {
     const files = [
-      '../src/components/ListingCopyModal.jsx',
+      '../src/components/edit/EditTabListing.jsx',
       '../src/components/listing/CrossChannelSyncBar.jsx',
       '../src/components/listing/EbayIntelligenceDrawer.jsx',
       '../src/components/listing/LiveCompsMarginDrawer.jsx',

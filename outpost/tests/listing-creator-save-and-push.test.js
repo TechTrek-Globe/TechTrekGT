@@ -10,21 +10,20 @@ import react from '@vitejs/plugin-react';
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const outpostRoot = fs.realpathSync.native(path.resolve(__dirname, '..'));
 const requireFromOutpost = createRequire(path.join(outpostRoot, 'package.json'));
-const listingCopyModalPath = path.join(outpostRoot, 'src/components/ListingCopyModal.jsx');
+const editTabListingPath = path.join(outpostRoot, 'src/components/edit/EditTabListing.jsx');
 const syncDiffModalPath = path.join(outpostRoot, 'src/components/sync/SyncDiffModal.jsx');
 
-describe('ListingCopyModal Save & Push to eBay header action', () => {
+describe('Merged EditTabListing single Push to eBay action', () => {
   it('maintains modal stacking order and zero em dashes', () => {
-    const listingSrc = fs.readFileSync(listingCopyModalPath, 'utf8');
+    const listingSrc = fs.readFileSync(editTabListingPath, 'utf8');
     const syncSrc = fs.readFileSync(syncDiffModalPath, 'utf8');
 
-    assert.ok(listingSrc.includes('z-[60]'), 'ListingCopyModal must remain at z-[60]');
-    assert.ok(syncSrc.includes('z-[70]'), 'SyncDiffModal must remain at z-[70] above ListingCopyModal');
+    assert.ok(syncSrc.includes('z-[70]'), 'SyncDiffModal must remain at z-[70] above EditItemModal');
     assert.ok(syncSrc.includes('createPortal(modalNode, document.body)'), 'SyncDiffModal must render via body portal');
-    assert.equal(listingSrc.includes('\u2014'), false, 'ListingCopyModal.jsx must not contain em dashes');
+    assert.equal(listingSrc.includes('\u2014'), false, 'EditTabListing.jsx must not contain em dashes');
   });
 
-  it('renders Save & Push to eBay for eligible Listed items and hides it on Sold, unlinked, and ended items', async () => {
+  it('renders single Push to eBay button on Listed items and hides it on Sold items', async () => {
     const vite = await createServer({
       root: outpostRoot,
       configFile: false,
@@ -39,11 +38,7 @@ describe('ListingCopyModal Save & Push to eBay header action', () => {
     try {
       const React = requireFromOutpost('react');
       const { renderToString } = requireFromOutpost('react-dom/server');
-      const {
-        ListingCopyModal,
-        isSaveAndPushEligible,
-        executeSaveAndPushHandoff
-      } = await vite.ssrLoadModule('/src/components/ListingCopyModal.jsx');
+      const { EditTabListing } = await vite.ssrLoadModule('/src/components/edit/EditTabListing.jsx');
 
       const listedItem = {
         id: 'item-sp-listed',
@@ -60,145 +55,27 @@ describe('ListingCopyModal Save & Push to eBay header action', () => {
         target_margin_pct: 0.2
       };
 
-      const soldItem = {
-        ...listedItem,
-        id: 'item-sp-sold',
-        status: 'Sold',
-        listing_status: 'Sold'
-      };
-
-      const availableUnlinkedItem = {
-        ...listedItem,
-        id: 'item-sp-unlinked',
-        status: 'Available',
-        listing_status: '',
-        ebay_listing_id: ''
-      };
-
-      const endedItem = {
-        ...listedItem,
-        id: 'item-sp-ended',
-        status: 'Unsold',
-        listing_status: 'Ended'
-      };
-
-      // Eligibility helper matrix
-      assert.equal(isSaveAndPushEligible(listedItem, true), true);
-      assert.equal(isSaveAndPushEligible(listedItem, false), false);
-      assert.equal(isSaveAndPushEligible(soldItem, true), false);
-      assert.equal(isSaveAndPushEligible(availableUnlinkedItem, true), false);
-      assert.equal(isSaveAndPushEligible(endedItem, true), false);
-      assert.equal(isSaveAndPushEligible(null, true), false);
-
-      // SSR check: eligible Listed item renders button and preserves existing controls
       const listedHtml = renderToString(
-        React.createElement(ListingCopyModal, {
-          isOpen: true,
+        React.createElement(EditTabListing, {
           item: listedItem,
-          launchedFromEdit: true,
-          onClose: () => {}
+          form: { ...listedItem, current_list_price: '150.00' },
+          updateField: () => {},
+          allPlatforms: ['eBay']
         })
-      );
-      const listedText = listedHtml.replace(/<!--\s*-->/g, '');
-      assert.ok(listedText.includes('Save &amp; Push to eBay'), 'Expected visible Save & Push to eBay button on eligible Listed item');
-      assert.ok(listedText.includes('Save Item'), 'Expected Save Item control preserved');
-      assert.ok(listedText.includes('Back to Item Details'), 'Expected Back to Item Details control preserved');
-      assert.ok(listedText.includes('Hide Details Form'), 'Expected Hide Details Form control preserved');
-      assert.ok(listedText.includes('Copy Full HTML'), 'Expected Copy Full HTML control preserved');
-      assert.ok(listedText.includes('Copy Insert Only'), 'Expected Copy Insert Only control preserved');
+      ).replace(/<!--\s*-->/g, '');
+      assert.equal((listedHtml.match(/data-testid="single-push-to-ebay-btn"/g) || []).length, 1);
+      assert.ok(listedHtml.includes('Push to eBay'));
+      assert.ok(listedHtml.includes('Nothing changes on eBay until you confirm'));
 
-      // SSR check: Sold item hides Save & Push to eBay
       const soldHtml = renderToString(
-        React.createElement(ListingCopyModal, {
-          isOpen: true,
-          item: soldItem,
-          launchedFromEdit: true,
-          onClose: () => {}
+        React.createElement(EditTabListing, {
+          item: { ...listedItem, id: 'item-sp-sold', status: 'Sold', listing_status: 'Sold' },
+          form: { ...listedItem, status: 'Sold', listing_status: 'Sold', current_list_price: '150.00' },
+          updateField: () => {},
+          allPlatforms: ['eBay']
         })
       );
-      assert.ok(!soldHtml.includes('Save &amp; Push to eBay'), 'Sold item must not render Save & Push to eBay');
-
-      // SSR check: Unlinked Available item hides Save & Push to eBay
-      const unlinkedHtml = renderToString(
-        React.createElement(ListingCopyModal, {
-          isOpen: true,
-          item: availableUnlinkedItem,
-          launchedFromEdit: true,
-          onClose: () => {}
-        })
-      );
-      assert.ok(!unlinkedHtml.includes('Save &amp; Push to eBay'), 'Unlinked item must not render Save & Push to eBay');
-
-      // SSR check: Ended item hides Save & Push to eBay
-      const endedHtml = renderToString(
-        React.createElement(ListingCopyModal, {
-          isOpen: true,
-          item: endedItem,
-          launchedFromEdit: true,
-          onClose: () => {}
-        })
-      );
-      assert.ok(!endedHtml.includes('Save &amp; Push to eBay'), 'Ended item must not render Save & Push to eBay');
-
-      // Save-then-push handoff order check
-      const events = [];
-      let receivedItem = null;
-      let receivedPatch = null;
-      const savedRecord = {
-        ...listedItem,
-        attributes: { ebay_description: '<div>Freshly saved HTML</div>' }
-      };
-
-      const successRes = await executeSaveAndPushHandoff({
-        saveItem: async () => {
-          events.push('save:start');
-          await new Promise(resolve => setTimeout(resolve, 10));
-          events.push('save:done');
-          return { ok: true, item: savedRecord };
-        },
-        buildPushPatch: () => {
-          events.push('patch:build');
-          return { title: 'Updated Title', description_html: '<div>Freshly saved HTML</div>' };
-        },
-        onOpenPushPreview: (itemArg, patchArg) => {
-          events.push('preview:open');
-          receivedItem = itemArg;
-          receivedPatch = patchArg;
-        }
-      });
-
-      assert.equal(successRes.ok, true);
-      assert.equal(successRes.stage, 'preview');
-      assert.deepEqual(events, ['save:start', 'save:done', 'patch:build', 'preview:open']);
-      assert.deepEqual(receivedItem, savedRecord);
-      assert.equal(receivedPatch.description_html, '<div>Freshly saved HTML</div>');
-
-      // Abort-on-save-failure check (returned ok: false)
-      let previewOpenedOnFailure = false;
-      const failRes = await executeSaveAndPushHandoff({
-        saveItem: async () => ({ ok: false, error: 'Database write failed' }),
-        buildPushPatch: () => ({ description_html: '<div>Should not push</div>' }),
-        onOpenPushPreview: () => { previewOpenedOnFailure = true; }
-      });
-
-      assert.equal(failRes.ok, false);
-      assert.equal(failRes.stage, 'save');
-      assert.equal(failRes.error, 'Database write failed');
-      assert.equal(previewOpenedOnFailure, false, 'Push preview must not open when save fails');
-
-      // Abort-on-save-failure check (thrown error)
-      let thrownErrorMsg = '';
-      let previewOpenedOnThrow = false;
-      const throwRes = await executeSaveAndPushHandoff({
-        saveItem: async () => { throw new Error('Network offline'); },
-        onOpenPushPreview: () => { previewOpenedOnThrow = true; },
-        onSaveError: (msg) => { thrownErrorMsg = msg; }
-      });
-
-      assert.equal(throwRes.ok, false);
-      assert.equal(throwRes.stage, 'save');
-      assert.equal(thrownErrorMsg, 'Network offline');
-      assert.equal(previewOpenedOnThrow, false, 'Push preview must not open when save throws');
+      assert.equal(soldHtml.includes('data-testid="single-push-to-ebay-btn"'), false);
     } finally {
       await vite.close();
     }

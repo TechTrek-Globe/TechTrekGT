@@ -1452,3 +1452,23 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Status**: Remediated High 1 2-photo `cert_withheld`/`cert_fill_blocked` residue (`certFillBlocked = !coverage.auth_photo_inspected`), Issue 15 inferred `ink_color`/`ink_brand` suppression and `PUT /api/items/:id` `dry_run` case-only `ink_color` no-op (`isInkChangeCaseOnly` preserves stored casing before audit diffing), and Issue 21 `getListedCountsBreakdown()` parity (includes `Listed` bundle children such as `OP-261107-S3G9` in `listed_total`, `listed_without_ebay_id`, `excluded_items`, `data_warnings`, and `push_sku_ineligible` while keeping `push_sku_eligible` bounded to rows with non-empty `ebay_listing_id`). Zero D1 schema migrations, zero route changes, zero new dependencies, zero live eBay pushes executed.
 - **Deployed**: `techtrek-outpost` Version ID **`b2b156d2-32f0-4122-811e-074eb67ec49c`** (superseding `5e907447-59b2-468a-a32b-6f62df4cdbe8`, `Total Upload: 3080.85 KiB / gzip: 662.72 KiB`, `3` Worker modules).
 - **Boundaries preserved**: `docs/_plans/`, R1-R6, O1-O5, Issue 22 COGS writes, and live eBay pushes untouched.
+
+## One Listing Surface Implementation State (Tranche 1) [ACTION ID: UI-026]
+
+- **Frontend-only change**: Zero `functions/*`, `src/worker.js`, D1 schema, migration, route, or dependency changes. `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **State ownership**:
+  - `src/utils/listingPrice.js`: Pure `resolveListingPriceWithSource` (empty-string safe fallback to `current_list_price` when `platform_listings` is empty and `buy_it_now_price` / `original_list_price` are null) and `resolveSingleSuggestedPrice` (comps -> cost-plus -> stored).
+  - `src/utils/itemFormMapper.js`: Extended `EMPTY_FORM`, `buildFormFromItem`, `buildItemPayloadFromForm`, and `isItemFormDirty` (deep normalized object compare) to carry `original_list_price`, `ebay_description`, `ai_middle_section`, `category_id`, `category_path`, `ebay_aspects*`, `condition_descriptors*`, `shipping_policy`, `return_policy`, and `channel_meta` cleanly inside `EditItemModal`.
+  - `src/components/EditItemModal.jsx`: Holds `platformListings`, `pushDiffPatch`, `latestEbayHtmlRef`, and `buildMergedItemWritePayload` (persisting allowlisted `attributes` on `Save to Outpost` and auto-saving before `SyncDiffModal` Push preview). Removed `onOpenCopyModal` prop and `ListingCopySections` import.
+  - `src/components/edit/EditTabListing.jsx`: Unified `Copy`, `Price`, and `Channels & Push` tab; delegates `isSold` items to `EditTabFinancials` (`section="listing"`). All hooks declared before early returns.
+  - `src/components/edit/EditTabFinancials.jsx`: Replaced editable pricing strategy block and Pillar 4 on `pricing` section with read-only `pricing-readonly-snapshot` linking to `Listing`.
+  - `src/components/edit/EditModalFooter.jsx`: Sole `Save to Outpost` button (removed `Open Listing Workspace`).
+  - `src/components/InventoryHubView.jsx`: Deleted `copyModalItem` / `copyModalFromEdit` / `copyModalHasDraft` state and `<ListingCopyModal />` mount; all former Workspace entry points set `editModalTab = 'listing'`.
+  - Deleted `src/components/ListingCopyModal.jsx`.
+- **Routing updates**: `src/utils/completenessFixMap.js` and `src/utils/attentionHelpers.js` route category/aspect/descriptor/price/comp rules to `tab: 'listing'` (preserving `missing_condition_descriptors` anchor `fix-anchor-condition`).
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`284 files syntax-checked, 298 files em-dash scanned, 0 errors.`).
+  - `npm test` (via `node --test --test-timeout=30000 tests/*.test.js` from `E:\TechTrekGT\outpost`): PASS (`1,487 / 1,487` passing across `294` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 31974.277`, including new `tests/tranche1-one-listing-surface.test.js` with McGriff `OP-260727-PBHM` fixture).
+  - `npm run build`: PASS (SSR `5.20s`, client `6.00s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3080.85 KiB / gzip: 662.72 KiB`, `3` Worker modules).
+  - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`4fe26ecf-ccc3-4b5a-9b51-45c6c88416cd`**, superseding `b2b156d2-32f0-4122-811e-074eb67ec49c`, URL `https://techtrekgt.com/outpost/`).

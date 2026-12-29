@@ -467,11 +467,12 @@ describe('Description push >4,000-char HTML to offer.listingDescription and D1 s
     assert.equal(followUp.no_changes, true);
   });
 
-  test('ListingCopyModal persists ebay_description on Save Item and emits canonical description on push', () => {
-    const src = fs.readFileSync(path.join(outpostRoot, 'src/components/ListingCopyModal.jsx'), 'utf8');
-    assert.ok(src.includes('latestEbayHtmlRef.current'), 'ListingCopyModal must track latest eBay HTML for Save Item');
-    assert.ok(src.includes('fallbackEbayHtml'), 'handleSaveItem must persist ebay_description even when not clicking Save & Push');
-    assert.doesNotMatch(src, /setPushDiffPatch\(\{[\s\S]*?description_html:/, 'handlePublishToEbay must not emit legacy description_html key');
+  test('EditTabListing persists ebay_description on Save to Outpost and emits canonical description on push', () => {
+    const modalSrc = fs.readFileSync(path.join(outpostRoot, 'src/components/EditItemModal.jsx'), 'utf8');
+    const listingSrc = fs.readFileSync(path.join(outpostRoot, 'src/components/edit/EditTabListing.jsx'), 'utf8');
+    assert.ok(modalSrc.includes('latestEbayHtmlRef.current'), 'EditItemModal must track latest eBay HTML for Save to Outpost');
+    assert.ok(listingSrc.includes('onLatestEbayHtml'), 'EditTabListing must report latest eBay HTML to EditItemModal');
+    assert.doesNotMatch(listingSrc, /onRequestPushPreview\(\{[\s\S]*?description_html:/, 'EditTabListing must not emit legacy description_html key');
   });
 });
 

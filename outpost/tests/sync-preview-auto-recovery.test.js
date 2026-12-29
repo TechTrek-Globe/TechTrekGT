@@ -279,14 +279,14 @@ describe('modal wiring & Rules of Hooks guards', () => {
     const src = fs.readFileSync(path.join(ROOT, 'src/components/EditItemModal.jsx'), 'utf8');
     assert.match(src, /const autoSaveInFlightRef = useRef\(null\);/);
     assert.match(src, /const flushPendingAutoSaveAsync = useCallback\(async \(\) =>/);
-    assert.match(src, /const handleOpenPushPreview = useCallback\(async \(\) => \{\s*if \(!item\?\.id \|\| !form\.ebay_listing_id \|\| form\.status === 'Sold'\) return;\s*await flushPendingAutoSaveAsync\(\);/);
+    assert.match(src, /const handleOpenPushPreview = useCallback\(async \(customPatch = null\) => \{\s*if \(!item\?\.id \|\| !form\.ebay_listing_id \|\| form\.status === 'Sold'\) return;\s*await flushPendingAutoSaveAsync\(\);/);
     assert.match(src, /if \(isDirty\) \{[\s\S]*await updateItem\(item\.id, payload\);[\s\S]*setSyncDiffItem\(targetItem\);/);
     assert.match(src, /item=\{syncDiffItem \|\| item\}/);
   });
 
-  it('ListingCopyModal routes dirty Push clicks through handleSaveAndPushToEbay', () => {
-    const src = fs.readFileSync(path.join(ROOT, 'src/components/ListingCopyModal.jsx'), 'utf8');
-    assert.match(src, /if \(publishAction\.mode === 'push'\) \{\s*if \(isWorkspaceDirty \|\| savingItem \|\| savingAndPushing\) \{\s*await handleSaveAndPushToEbay\(\);\s*return;\s*\}/);
+  it('EditTabListing routes Push clicks through onRequestPushPreview (auto-save + diff preview)', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'src/components/edit/EditTabListing.jsx'), 'utf8');
+    assert.match(src, /if \(publishAction\.mode === 'push'\) \{\s*if \(onRequestPushPreview\) \{/);
   });
 
   it('SyncDiffModal keeps preview_token synced on checkbox toggle with race guard and has zero hooks after early return', () => {

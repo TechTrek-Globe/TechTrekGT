@@ -491,11 +491,10 @@ describe('Aspects classification consistency across modal, Reconcile, and API sy
     }
   });
 
-  test('ListingCopyModal uses buildPushAspectsPatch and touched files contain zero em dashes', () => {
-    const lcm = fs.readFileSync(path.join(outpostRoot, 'src/components/ListingCopyModal.jsx'), 'utf8');
+  test('EditTabListing uses buildPushAspectsPatch and touched files contain zero em dashes', () => {
+    const lcm = fs.readFileSync(path.join(outpostRoot, 'src/components/edit/EditTabListing.jsx'), 'utf8');
     assert.match(lcm, /buildPushAspectsPatch/);
     assert.match(lcm, /resolveOutpostComparableAspects/);
-    assert.match(lcm, /buildPushPatch:\s*\(savedItem\)\s*=>/);
 
     const touchedFiles = [
       'functions/utils/syncPreview.js',
@@ -503,7 +502,7 @@ describe('Aspects classification consistency across modal, Reconcile, and API sy
       'functions/utils/syncSnapshot.js',
       'functions/api/comps/pricing.js',
       'src/utils/ebayAspectsForm.js',
-      'src/components/ListingCopyModal.jsx',
+      'src/components/edit/EditTabListing.jsx',
       'src/components/sync/DiffFieldView.jsx',
       'src/components/EditItemModal.jsx',
       'src/components/edit/EditTabFinancials.jsx',

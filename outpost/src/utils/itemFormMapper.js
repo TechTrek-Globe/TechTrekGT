@@ -79,6 +79,7 @@ export const EMPTY_FORM = {
   // Pricing
   current_list_price: '',
   buy_it_now_price: '',
+  original_list_price: '',
   floor_price: '',
   actual_sell_price: '',
   target_margin_pct: String(DEFAULT_TARGET_MARGIN_PCT * 100),
@@ -148,6 +149,18 @@ export const EMPTY_FORM = {
   condition_header: '',
   condition_subheader: '',
   compatibility: '',
+  ebay_description: '',
+  ai_middle_section: '',
+  category_id: '',
+  category_path: '',
+  ebay_aspects: null,
+  ebay_aspects_required: null,
+  ebay_aspects_cleared: null,
+  condition_descriptors: null,
+  condition_descriptor_required_ids: null,
+  shipping_policy: 'Ships securely in bubble mailer / box with tracking within 1 business day.',
+  return_policy: '30-Day Returns accepted if item is in original unaltered condition.',
+  channel_meta: null,
   // VineScout / Amazon Vine Link
   is_vinescout: false,
   asin: '',
@@ -222,6 +235,7 @@ export function buildFormFromItem(item = {}) {
 
     current_list_price: formatCurrencyInput(item.current_list_price),
     buy_it_now_price: formatCurrencyInput(item.buy_it_now_price),
+    original_list_price: formatCurrencyInput(item.original_list_price),
     floor_price: formatCurrencyInput(item.floor_price),
     actual_sell_price: formatCurrencyInput(item.actual_sell_price),
     target_margin_pct: item.target_margin_pct != null
@@ -285,8 +299,32 @@ export function buildFormFromItem(item = {}) {
       : (parsedAttrs.specs || ''),
     features: Array.isArray(parsedAttrs.features) ? parsedAttrs.features.join('\n') : (parsedAttrs.features || ''),
     condition_header: parsedAttrs.condition_header || '',
-    condition_subheader: parsedAttrs.condition_subheader || '',
+    condition_subheader: item.condition_notes || parsedAttrs.condition_subheader || '',
     compatibility: parsedAttrs.compatibility || '',
+    ebay_description: item.ebay_description || parsedAttrs.ebay_description || '',
+    ai_middle_section: parsedAttrs.ai_middle_section || '',
+    category_id: String(item.category_id || parsedAttrs.category_id || ''),
+    category_path: String(item.category_path || parsedAttrs.category_path || ''),
+    ebay_aspects: (parsedAttrs.ebay_aspects && typeof parsedAttrs.ebay_aspects === 'object' && !Array.isArray(parsedAttrs.ebay_aspects))
+      ? parsedAttrs.ebay_aspects
+      : null,
+    ebay_aspects_required: Array.isArray(parsedAttrs.ebay_aspects_required)
+      ? parsedAttrs.ebay_aspects_required
+      : null,
+    ebay_aspects_cleared: Array.isArray(parsedAttrs.ebay_aspects_cleared)
+      ? parsedAttrs.ebay_aspects_cleared
+      : null,
+    condition_descriptors: (parsedAttrs.condition_descriptors && typeof parsedAttrs.condition_descriptors === 'object')
+      ? parsedAttrs.condition_descriptors
+      : null,
+    condition_descriptor_required_ids: Array.isArray(parsedAttrs.condition_descriptor_required_ids)
+      ? parsedAttrs.condition_descriptor_required_ids
+      : null,
+    shipping_policy: parsedAttrs.shipping_policy || 'Ships securely in bubble mailer / box with tracking within 1 business day.',
+    return_policy: parsedAttrs.return_policy || '30-Day Returns accepted if item is in original unaltered condition.',
+    channel_meta: (parsedAttrs.channel_meta && typeof parsedAttrs.channel_meta === 'object')
+      ? parsedAttrs.channel_meta
+      : null,
 
     // VineScout / Amazon Vine
     is_vinescout: (parsedAttrs.is_vinescout === false && !Number(item.is_vinescout) && !item.is_amazon && !(item.invoice_ref && item.invoice_ref.startsWith('AMAZON-')))
@@ -437,13 +475,51 @@ export function buildItemPayloadFromForm(form) {
     features: form.features?.trim() || null,
     condition_header: form.condition_header?.trim() || null,
     condition_subheader: form.condition_subheader?.trim() || null,
-    compatibility: form.compatibility?.trim() || null
+    compatibility: form.compatibility?.trim() || null,
+    ebay_description: form.ebay_description?.trim() || undefined,
+    ai_middle_section: form.ai_middle_section?.trim() || null,
+    category_id: form.category_id?.trim() || null,
+    category_path: form.category_path?.trim() || null,
+    ebay_aspects: form.ebay_aspects && typeof form.ebay_aspects === 'object' ? form.ebay_aspects : undefined,
+    ebay_aspects_required: Array.isArray(form.ebay_aspects_required) ? form.ebay_aspects_required : undefined,
+    ebay_aspects_cleared: Array.isArray(form.ebay_aspects_cleared) && form.ebay_aspects_cleared.length > 0
+      ? form.ebay_aspects_cleared
+      : null,
+    condition_descriptors: form.condition_descriptors && typeof form.condition_descriptors === 'object'
+      ? form.condition_descriptors
+      : undefined,
+    condition_descriptor_required_ids: Array.isArray(form.condition_descriptor_required_ids)
+      ? form.condition_descriptor_required_ids
+      : undefined,
+    shipping_policy: form.shipping_policy?.trim() || null,
+    return_policy: form.return_policy?.trim() || null,
+    channel_meta: form.channel_meta && typeof form.channel_meta === 'object' && Object.keys(form.channel_meta).length > 0
+      ? form.channel_meta
+      : null
   };
 }
 
-function normalizeScalarForDirtyCheck(val) {
+function normalizeForDirtyCheck(val) {
   if (val === null || val === undefined || val === '') return '';
   if (typeof val === 'boolean') return val;
+  if (typeof val === 'object') {
+    try {
+      const sortObj = (v) => {
+        if (Array.isArray(v)) return v.map(sortObj);
+        if (v && typeof v === 'object') {
+          const out = {};
+          for (const k of Object.keys(v).sort()) {
+            if (v[k] !== undefined && v[k] !== null && v[k] !== '') out[k] = sortObj(v[k]);
+          }
+          return out;
+        }
+        return v;
+      };
+      return JSON.stringify(sortObj(val));
+    } catch (_) {
+      return String(val);
+    }
+  }
   return String(val);
 }
 
@@ -465,14 +541,14 @@ export function isItemFormDirty(form, initialForm) {
       const arrB = Array.isArray(b) ? b.filter(Boolean) : [];
       if (arrA.length !== arrB.length) return true;
       for (let i = 0; i < arrA.length; i++) {
-        if (normalizeScalarForDirtyCheck(arrA[i]) !== normalizeScalarForDirtyCheck(arrB[i])) {
+        if (normalizeForDirtyCheck(arrA[i]) !== normalizeForDirtyCheck(arrB[i])) {
           return true;
         }
       }
       continue;
     }
 
-    if (normalizeScalarForDirtyCheck(a) !== normalizeScalarForDirtyCheck(b)) {
+    if (normalizeForDirtyCheck(a) !== normalizeForDirtyCheck(b)) {
       return true;
     }
   }

@@ -233,15 +233,15 @@ export function InventoryGridRow({
               <ShoppingBag className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
             </button>
 
-            {/* Listing Copy Button */}
+            {/* Listing Tab Button */}
             <button
               type="button"
               onClick={() => onOpenCopyModal && onOpenCopyModal(item)}
-              aria-label={`Open Listing Workspace for ${item.item_name || 'item'}`}
+              aria-label={`Open Listing tab for ${item.item_name || 'item'}`}
               title={
                 item.fb_channel_status
-                  ? `Facebook: ${item.fb_channel_status.replace(/_/g, ' ')} (click to open Listing Workspace)`
-                  : 'Open Listing Workspace'
+                  ? `Facebook: ${item.fb_channel_status.replace(/_/g, ' ')} (click to open Listing tab)`
+                  : 'Open Listing tab'
               }
               className={`w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center transition-all relative ${
                 item.fb_channel_status === 'needs_delist'

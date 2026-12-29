@@ -330,7 +330,8 @@ export async function reconcileSoldEbaySales(env, userId, options = {}) {
       }
 
       const labelCost = round2(financeData.shipping_label_cost || 0);
-      const labelMissing = labelCost <= 0;
+      const hasLabelTxns = Boolean(financeData.has_shipping_label_txns) || labelCost > 0;
+      const labelMissing = !hasLabelTxns && labelCost <= 0;
       if (labelMissing) {
         result.pending_label += 1;
         if (Number(row.actual_shipping_cost || 0) <= 0) {
@@ -348,8 +349,9 @@ export async function reconcileSoldEbaySales(env, userId, options = {}) {
       const targetPromoted = round2(financeData.promoted_listing_fee || 0);
       const targetProcessing = round2(financeData.payment_processing_fee || 0);
       const targetReg = round2(financeData.regulatory_fee || 0);
-      const targetPlatformFees = round2(targetFvf + targetPromoted + targetProcessing + targetReg);
-      const targetLabel = labelMissing ? round2(row.actual_shipping_cost || 0) : labelCost;
+      // Canonical split: platform_fees_amt stores FVF + regulatory ONLY.
+      const targetPlatformFees = round2(targetFvf + targetReg);
+      const targetLabel = hasLabelTxns ? labelCost : round2(row.actual_shipping_cost || 0);
 
       // Preserve existing shipping estimate/actual when Finances has not posted a label yet.
       const effectiveFinanceData = labelMissing
@@ -363,7 +365,8 @@ export async function reconcileSoldEbaySales(env, userId, options = {}) {
         moneyDiffers(row.buyer_shipping_paid, targetBuyerShip) ||
         moneyDiffers(row.platform_fees_amt, targetPlatformFees) ||
         moneyDiffers(row.promoted_listing_fee, targetPromoted) ||
-        (!labelMissing && moneyDiffers(row.actual_shipping_cost, targetLabel));
+        moneyDiffers(row.payment_processing_amt, targetProcessing) ||
+        (hasLabelTxns && moneyDiffers(row.actual_shipping_cost, targetLabel));
 
       if (!hasChanged) {
         // Idempotent no-op: 0 sale mutations.

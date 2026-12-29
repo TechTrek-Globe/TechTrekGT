@@ -144,6 +144,8 @@ import {
   getOperationsPayoutsAndFees,
   previewFeeReconciliation,
   applyFeeReconciliation,
+  previewVineCostReconciliation,
+  applyVineCostReconciliation,
   previewReturnReconciliation,
   applyReturnReconciliation,
   listOffers,
@@ -345,6 +347,38 @@ export async function onRequestFeeReconcileApply({ request, env }) {
         trigger: 'post_fee_apply',
         actor
       }).catch(() => {});
+    }
+    return ok(result.body, result.status);
+  });
+}
+
+export async function onRequestVineCostReconcilePreview({ request, env }) {
+  return withAuth(async () => {
+    const auth = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+    const body = await request.json().catch(() => ({}));
+    const actor = resolveActor(request);
+    const data = await previewVineCostReconciliation(env, auth.userId, actor, {
+      item_ids: Array.isArray(body?.item_ids) ? body.item_ids : undefined,
+      include_sold: body?.include_sold !== false
+    });
+    return ok(data);
+  });
+}
+
+export async function onRequestVineCostReconcileApply({ request, env }) {
+  return withAuth(async () => {
+    const auth = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+    const body = await request.json().catch(() => ({}));
+    const actor = resolveActor(request);
+    const result = await applyVineCostReconciliation(env, auth.userId, actor, {
+      preview_token: body?.preview_token,
+      selected_item_ids: body?.selected_item_ids,
+      idempotency_key: body?.idempotency_key
+    });
+    if (!result.ok) {
+      return err(result.error, result.status, result.code ? { code: result.code } : undefined);
     }
     return ok(result.body, result.status);
   });

@@ -4,7 +4,7 @@ Generated directly from `ROUTES` / `ROUTE_MANIFEST` in `outpost/src/worker.js` a
 
 - **Canonical Prefix**: `/outpost/api/v1/*` (emits `X-Outpost-Api-Version: 1`)
 - **Legacy Alias Prefix**: `/outpost/api/*` (emits `X-Outpost-Api-Version: 1` and `X-Outpost-Api-Alias: legacy`)
-- **Total Routes**: 166
+- **Total Routes**: 168
 - **Muse Auth Header**: `X-Muse-Api-Key: <key>` (owner-scoped across all `session` and `bearer_or_secret` routes; `session_admin` routes are cookie-only)
 - **Strict Validation**: Write endpoints (`POST /v1/items`, `PUT /v1/items/:id`, `POST /v1/items/:id/duplicate`, `POST /v1/sales`, `PUT /v1/sales/:id`, `POST /v1/items/:id/ebay/relist`) return HTTP `400` naming any unknown or disallowed field.
 - **End-Listing Note**: No standalone `end-listing` route exists in the Outpost route table; listings are ended in eBay Seller Hub or transitioned via Sale/Relist flows.
@@ -37,6 +37,8 @@ Generated directly from `ROUTES` / `ROUTE_MANIFEST` in `outpost/src/worker.js` a
 | eBay Operations | `POST` | `/outpost/api/v1/ebay/operations/return-reconcile-apply` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ case_id, preview_token, target_status?, shipping_loss? }` | sync_audit (reconcile_return_local) | Apply verified local return settlement |
 | eBay Operations | `POST` | `/outpost/api/v1/ebay/operations/return-reconcile-preview` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ case_id, target_status?, shipping_loss? }` | Read-only | Preview local return settlement diff with preview_token |
 | eBay Operations | `GET` | `/outpost/api/v1/ebay/operations/summary` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `None` | Read-only | Read shipping, case, fee drift, offer, and funds counts |
+| eBay Operations | `POST` | `/outpost/api/v1/ebay/operations/vine-cost-reconcile-apply` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ preview_token, selected_item_ids?, idempotency_key? }` | sync_audit + D1 batch | Apply verified Vine Tax Cost landing cost backfill to auction_items and auction_sales |
+| eBay Operations | `POST` | `/outpost/api/v1/ebay/operations/vine-cost-reconcile-preview` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ item_ids?, include_sold? }` | Read-only | Preview canonical Vine Tax Cost landing cost backfill diff with preview_token |
 | eBay | `POST` | `/outpost/api/v1/ebay/reconcile-runs/dismiss` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ item_id, fields }` | sync_audit (reconcile_dismissed) | Dismiss Reconcile field diff |
 | eBay | `POST` | `/outpost/api/v1/ebay/reconcile-runs/item-status` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ run_id, item_id, apply_status }` | D1 write | Update per-item Reconcile queue status |
 | eBay | `GET` | `/outpost/api/v1/ebay/reconcile-runs/latest` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `None` | Read-only | Read latest persisted Reconcile review queue |

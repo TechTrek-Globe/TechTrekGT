@@ -1,6 +1,6 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { getAllTokensFromRequest } from '../../utils/auth.js';
-import { computePricingFloors, computeItemProration, validateNonNegativeMoney, validatePercentage } from '../../utils/auction.js';
+import { computePricingFloors, computeItemProration, resolveVineLandingCost, round2, validateNonNegativeMoney, validatePercentage } from '../../utils/auction.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
@@ -124,7 +124,7 @@ export async function onRequestPost(context) {
     let existingItem = null;
     if (normalizedOrderId) {
       existingItem = await env.DB.prepare(`
-        SELECT i.id, i.sku, i.invoice_id, i.attributes, i.notes, i.status
+        SELECT i.id, i.sku, i.invoice_id, i.attributes, i.notes, i.status, i.addon_cost, i.est_shipping_cost
         FROM auction_items i
         WHERE i.user_id = ? AND (
           i.order_id = ?
@@ -171,13 +171,20 @@ export async function onRequestPost(context) {
   const smartShippingFallback = getSmartShippingDefault(ITEM_TYPES.AMAZON_VINE_RETAIL, resolvedCat).est_shipping_cost;
   const estShippingCost = enforceMinShippingCost(existingItem?.est_shipping_cost, smartShippingFallback);
 
-  // Compute proration + pricing
-  const proration = computeItemProration(
-    { unit_price: unitPrice },
-    { base_total: unitPrice, discount: 0, shipping: 0, tax: taxAmt }
+  // Canonical Vine landing cost: tax_cost IS the base cost (never also added as prorated_tax).
+  const existingAddonCost = round2(Math.max(0, Number(existingItem?.addon_cost || 0) || 0));
+  const vineCost = resolveVineLandingCost(
+    { is_vinescout: 1, tax_cost: taxCostAmt, addon_cost: existingAddonCost },
+    { taxCost: taxCostAmt, addonCost: existingAddonCost }
   );
+  const effectiveUnitPrice = vineCost ? vineCost.unitPrice : unitPrice;
+  const proration = computeItemProration(
+    { unit_price: effectiveUnitPrice, addon_cost: existingAddonCost },
+    { base_total: effectiveUnitPrice, discount: 0, shipping: 0, tax: 0 }
+  );
+  const landedCost = vineCost ? vineCost.trueTotalCost : proration.true_total_cost;
   const pricing = computePricingFloors({
-    true_total_cost:    proration.true_total_cost,
+    true_total_cost:    landedCost,
     est_shipping_cost:  estShippingCost,
     platform_flat_fee:  plat.flat_fee || 0,
     platform_fee_pct:   plat.fee_pct  || 0,
@@ -211,6 +218,7 @@ export async function onRequestPost(context) {
         item_name = ?,
         unit_price = ?,
         item_base_total = ?,
+        prorated_tax = 0,
         true_total_cost = ?,
         est_shipping_cost = ?,
         min_sell_price = ?,
@@ -230,7 +238,7 @@ export async function onRequestPost(context) {
       WHERE id = ? AND user_id = ?
     `).bind(
       title.trim(),
-      unitPrice, unitPrice, proration.true_total_cost, estShippingCost,
+      effectiveUnitPrice, effectiveUnitPrice, landedCost, estShippingCost,
       pricing.min_sell_price, pricing.suggested_list_price,
       attributes,
       cleanAsin,
@@ -256,16 +264,16 @@ export async function onRequestPost(context) {
     }, 200);
   }
 
-  // Create invoice for new item
+  // Create invoice for new item (tax stored as 0 because Vine tax_cost is already unit_price / base_total)
   const invoiceId = `inv-${crypto.randomUUID()}`;
   await env.DB.prepare(`
     INSERT INTO auction_invoices
       (id, user_id, invoice_ref, description, base_total, discount, shipping, tax, date_acquired)
-    VALUES (?, ?, ?, ?, ?, 0, 0, ?, ?)
+    VALUES (?, ?, ?, ?, ?, 0, 0, 0, ?)
   `).bind(
     invoiceId, userId, invoiceRef,
     `VScout import - ASIN ${cleanAsin} (ETV: $${etvAmt.toFixed(2)})`,
-    unitPrice, taxAmt, today
+    effectiveUnitPrice, today
   ).run();
 
   // Create item - includes new attributes column and auto-generated SKU
@@ -296,10 +304,10 @@ export async function onRequestPost(context) {
     `).bind(
       itemId, userId, invoiceId,
       title.trim(), resolvedCat, null,
-      null, null, unitPrice, unitPrice,
+      null, null, effectiveUnitPrice, effectiveUnitPrice,
       proration.proration_weight, proration.prorated_discount,
-      proration.prorated_shipping, proration.prorated_tax,
-      proration.true_total_cost,
+      proration.prorated_shipping, 0,
+      landedCost,
       'Available', plat.name, plat.fee_pct, plat.flat_fee,
       estShippingCost, 0,
       pricing.min_sell_price, pricing.suggested_list_price,

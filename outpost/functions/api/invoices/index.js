@@ -1,5 +1,5 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
-import { computeItemProration, computePricingFloors, validateNonNegativeMoney, validatePercentage, round2 } from '../../utils/auction.js';
+import { computeItemProration, computePricingFloors, resolveVineLandingCost, validateNonNegativeMoney, validatePercentage, round2 } from '../../utils/auction.js';
 import { generateSku, generateUniqueSku } from '../utils/sku.js';
 import { CHUNK_SIZE, DEFAULT_TARGET_MARGIN_PCT, normalizeItemStatus, enforceMinShippingCost } from '../../utils/constants.js';
 import { isPristineAuctionItem, resolveDefaultItemCondition } from '../../../src/utils/itemCategories.js';
@@ -174,47 +174,6 @@ export async function onRequestPost(context) {
 
     for (const it of items) {
       const itemId = `item-${crypto.randomUUID()}`;
-      const proration = computeItemProration({ unit_price: it.unit_price }, invoicePayload, items.length);
-      const addonProbe = { ...((it.attributes && typeof it.attributes === 'object') ? it.attributes : {}) };
-      for (const k of PHASE2_ATTR_KEYS) {
-        if (it[k] !== undefined && it[k] !== null && it[k] !== '') addonProbe[k] = it[k];
-      }
-      const addonCostVal = computeAddonCost(addonProbe);
-      const landedCost = Math.round((proration.true_total_cost + addonCostVal) * 100) / 100;
-      const requestedType = it.item_type && ITEM_TYPE_IDS.includes(String(it.item_type).trim())
-        ? String(it.item_type).trim()
-        : null;
-      const itemTypeVal = requestedType || resolveItemType(it.category, it.item_name, Boolean(it.is_vinescout || (it.attributes && it.attributes.is_vinescout)));
-
-      // Fetch platform fee defaults if platform name provided
-      let feePct = it.platform_fee_pct != null ? it.platform_fee_pct : 0;
-      let flatFee = it.platform_flat_fee != null ? it.platform_flat_fee : 0;
-      if (it.platform && (it.platform_fee_pct === undefined || it.platform_fee_pct === null)) {
-        const plat = platformMap.get(it.platform.trim()) || platformMap.get(it.platform);
-        if (plat) { feePct = plat.fee_pct; flatFee = plat.flat_fee; }
-      }
-
-      const boostPct        = it.boost_pct || 0;
-      const smartShipDef    = getSmartShippingDefault(itemTypeVal, it.category, it.framing_status).est_shipping_cost;
-      const estShipping     = enforceMinShippingCost(it.est_shipping_cost, smartShipDef);
-      const targetMarginPct = it.target_margin_pct ?? DEFAULT_TARGET_MARGIN_PCT;
-
-      const pricing = computePricingFloors({
-        true_total_cost:  landedCost,
-        est_shipping_cost: estShipping,
-        platform_flat_fee: flatFee,
-        platform_fee_pct:  feePct,
-        boost_pct:         boostPct,
-        target_margin_pct: targetMarginPct
-      });
-
-      let itemSku = (it.sku && String(it.sku).trim()) ? String(it.sku).trim() : null;
-      if (!itemSku) {
-        itemSku = await generateUniqueSku(env.DB, payload.userId, date_acquired || new Date(), 5, seenSkus);
-      } else {
-        seenSkus.add(itemSku);
-      }
-
       const rawAttrObj = (it.attributes && typeof it.attributes === 'object' && !Array.isArray(it.attributes))
         ? { ...it.attributes }
         : {};
@@ -244,6 +203,53 @@ export async function onRequestPost(context) {
       if (etvVal != null) rawAttrObj.etv = etvVal;
       if (taxCostVal != null) rawAttrObj.tax_cost = taxCostVal;
       const attributesJson = Object.keys(rawAttrObj).length > 0 ? JSON.stringify(rawAttrObj) : null;
+
+      const proration = computeItemProration({ unit_price: it.unit_price }, invoicePayload, items.length);
+      const addonProbe = { ...((it.attributes && typeof it.attributes === 'object') ? it.attributes : {}) };
+      for (const k of PHASE2_ATTR_KEYS) {
+        if (it[k] !== undefined && it[k] !== null && it[k] !== '') addonProbe[k] = it[k];
+      }
+      const addonCostVal = computeAddonCost(addonProbe);
+      const vineCost = resolveVineLandingCost(
+        { is_vinescout: isVineVal, tax_cost: taxCostVal, addon_cost: addonCostVal, attributes: rawAttrObj },
+        { attrs: rawAttrObj, taxCost: taxCostVal, addonCost: addonCostVal }
+      );
+      const effectiveUnitPrice = vineCost ? vineCost.unitPrice : it.unit_price;
+      const effectiveProratedTax = vineCost ? 0 : proration.prorated_tax;
+      const landedCost = vineCost ? vineCost.trueTotalCost : Math.round((proration.true_total_cost + addonCostVal) * 100) / 100;
+      const requestedType = it.item_type && ITEM_TYPE_IDS.includes(String(it.item_type).trim())
+        ? String(it.item_type).trim()
+        : null;
+      const itemTypeVal = requestedType || resolveItemType(it.category, it.item_name, Boolean(isVineVal));
+
+      // Fetch platform fee defaults if platform name provided
+      let feePct = it.platform_fee_pct != null ? it.platform_fee_pct : 0;
+      let flatFee = it.platform_flat_fee != null ? it.platform_flat_fee : 0;
+      if (it.platform && (it.platform_fee_pct === undefined || it.platform_fee_pct === null)) {
+        const plat = platformMap.get(it.platform.trim()) || platformMap.get(it.platform);
+        if (plat) { feePct = plat.fee_pct; flatFee = plat.flat_fee; }
+      }
+
+      const boostPct        = it.boost_pct || 0;
+      const smartShipDef    = getSmartShippingDefault(itemTypeVal, it.category, it.framing_status).est_shipping_cost;
+      const estShipping     = enforceMinShippingCost(it.est_shipping_cost, smartShipDef);
+      const targetMarginPct = it.target_margin_pct ?? DEFAULT_TARGET_MARGIN_PCT;
+
+      const pricing = computePricingFloors({
+        true_total_cost:  landedCost,
+        est_shipping_cost: estShipping,
+        platform_flat_fee: flatFee,
+        platform_fee_pct:  feePct,
+        boost_pct:         boostPct,
+        target_margin_pct: targetMarginPct
+      });
+
+      let itemSku = (it.sku && String(it.sku).trim()) ? String(it.sku).trim() : null;
+      if (!itemSku) {
+        itemSku = await generateUniqueSku(env.DB, payload.userId, date_acquired || new Date(), 5, seenSkus);
+      } else {
+        seenSkus.add(itemSku);
+      }
 
       const effectiveVendor = it.source_vendor || body.source_vendor || (
         isPristineAuctionItem(it, { invoice_ref, description, source_vendor: body.source_vendor })
@@ -285,9 +291,9 @@ export async function onRequestPost(context) {
           it.item_name.trim(),
           it.category || null, it.sport_genre || null, it.athlete_person || null,
           it.authenticator || null, it.cert_number || null,
-          it.unit_price, it.unit_price,
+          effectiveUnitPrice, effectiveUnitPrice,
           proration.proration_weight, proration.prorated_discount,
-          proration.prorated_shipping, proration.prorated_tax, landedCost,
+          proration.prorated_shipping, effectiveProratedTax, landedCost,
           normalizeItemStatus(it.status) || 'Available',
           it.platform || null, feePct, flatFee,
           estShipping, boostPct, pricing.min_sell_price, pricing.suggested_list_price,

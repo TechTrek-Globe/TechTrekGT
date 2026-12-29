@@ -11,7 +11,7 @@
  * outpost_sync_settings.last_ebay_sync_at.
  */
 
-import { computeSaleMetrics, round2 } from './auction.js';
+import { computePricingFloors, computeSaleMetrics, isVineItem, resolveVineLandingCost, round2 } from './auction.js';
 import { computeFeeBreakdown } from '../../src/utils/feeEngine.js';
 import {
   evaluateEbayConnectionCapabilities,
@@ -544,6 +544,7 @@ function buildReconUpsertStatements(db, userId, matchSale, oid, orderTxns, exist
   if (
     summary.final_value_fee === 0 &&
     summary.shipping_label_cost === 0 &&
+    !summary.has_shipping_label_txns &&
     summary.promoted_listing_fee === 0 &&
     summary.regulatory_fee === 0 &&
     summary.payment_processing_fee === 0
@@ -558,14 +559,18 @@ function buildReconUpsertStatements(db, userId, matchSale, oid, orderTxns, exist
     summary.final_value_fee + summary.promoted_listing_fee + summary.payment_processing_fee + summary.regulatory_fee
   );
   const feeDelta = parseFloat((actualPlatformFees - estimatedFees).toFixed(4));
-  const gross = Number(matchSale.gross_sale_price || summary.gross_sale_amount || 0);
+  const finSellerGross = summary.seller_gross_amount ?? summary.gross_sale_amount ?? 0;
+  const gross = Number(matchSale.gross_sale_price || finSellerGross || 0);
   const buyerShip = Number(matchSale.buyer_shipping_paid || 0);
   const trueCost = Number(matchSale.true_total_cost || 0);
-  const netProceeds = round2(gross + buyerShip - summary.total_ebay_fees);
+  const effectiveShipping = summary.has_shipping_label_txns
+    ? summary.shipping_label_cost
+    : (summary.shipping_label_cost > 0 ? summary.shipping_label_cost : Number(matchSale.actual_shipping_cost || 0));
+  const netProceeds = round2(gross + buyerShip - actualPlatformFees - effectiveShipping);
   const metrics = computeSaleMetrics({
     gross_sale_price: gross,
     buyer_shipping_paid: buyerShip,
-    actual_shipping_cost: summary.shipping_label_cost > 0 ? summary.shipping_label_cost : Number(matchSale.actual_shipping_cost || 0),
+    actual_shipping_cost: effectiveShipping,
     platform_fee_pct: 0,
     platform_flat_fee: 0,
     payment_processing_amt: summary.payment_processing_fee,
@@ -1822,8 +1827,22 @@ function buildFeeReconcileCandidate(row) {
   const proc = round2(Number(row.fr_payment_processing_fee || 0));
   const label = round2(Number(row.shipping_label_cost || 0));
 
+  let hasLabelTxns = label > 0;
+  if (!hasLabelTxns && row.finances_api_raw) {
+    try {
+      const parsedRaw = typeof row.finances_api_raw === 'string'
+        ? JSON.parse(row.finances_api_raw)
+        : row.finances_api_raw;
+      if (Array.isArray(parsedRaw?.transactions)) {
+        hasLabelTxns = parsedRaw.transactions.some(
+          t => String(t?.transactionType || '').toUpperCase() === 'SHIPPING_LABEL'
+        );
+      }
+    } catch (_) {}
+  }
+
   const nextPlatformFees = round2(fvf + reg);
-  const nextShipping = label > 0 ? label : round2(Number(row.actual_shipping_cost || 0));
+  const nextShipping = hasLabelTxns ? label : round2(Number(row.actual_shipping_cost || 0));
   const gross = round2(Number(row.gross_sale_price || 0));
   const buyerShip = round2(Number(row.buyer_shipping_paid || 0));
   const trueCost = round2(Number(row.true_total_cost || 0));
@@ -2245,6 +2264,365 @@ export async function applyFeeReconciliation(env, userId, actor, { preview_token
       total_profit_delta: round2(toApply.reduce((acc, c) => acc + c.profit_delta, 0)),
       applied_sale_ids: toApply.map(c => c.sale_id),
       remaining_drifted_count: Math.max(0, freshAll.length - toApply.length)
+    }
+  };
+}
+
+// ============================================================
+// Vine Landing Cost Reconcile (Preview-First, Audited Backfill)
+// ============================================================
+
+async function loadVineCostReconcileCandidates(db, userId, itemIds = null, includeSold = true) {
+  const res = await db.prepare(`
+    SELECT
+      i.id, i.sku, i.item_name, i.status, i.unit_price, i.prorated_tax,
+      i.true_total_cost, i.addon_cost, i.min_sell_price, i.suggested_list_price,
+      i.est_shipping_cost, i.platform_flat_fee, i.platform_fee_pct, i.boost_pct,
+      i.target_margin_pct, i.is_vinescout, i.etv, i.tax_cost, i.attributes,
+      inv.invoice_ref,
+      s.id AS sale_id, s.gross_sale_price, s.buyer_shipping_paid,
+      s.actual_shipping_cost, s.platform_fees_amt, s.promoted_listing_fee,
+      s.payment_processing_amt, s.net_proceeds, s.true_total_cost AS sale_true_total_cost,
+      s.net_profit, s.roi_pct, s.ebay_order_id
+    FROM auction_items i
+    LEFT JOIN auction_invoices inv ON inv.id = i.invoice_id
+    LEFT JOIN auction_sales s ON s.item_id = i.id AND s.user_id = i.user_id
+    WHERE i.user_id = ?
+    ORDER BY i.created_at DESC
+  `).bind(userId).all();
+
+  const idSet = Array.isArray(itemIds) && itemIds.length > 0 ? new Set(itemIds.map(String)) : null;
+  const candidates = [];
+
+  for (const row of (res?.results || [])) {
+    if (idSet && !idSet.has(row.id)) continue;
+    if (!includeSold && row.status === 'Sold') continue;
+    if (!isVineItem(row)) continue;
+
+    const vineCost = resolveVineLandingCost(row);
+    if (!vineCost) continue;
+
+    const itemUnitPrice = round2(Number(row.unit_price || 0));
+    const itemProratedTax = round2(Number(row.prorated_tax || 0));
+    const itemCost = round2(Number(row.true_total_cost || 0));
+    const canonicalCost = vineCost.trueTotalCost;
+
+    const hasSale = Boolean(row.sale_id);
+    const saleCost = hasSale ? round2(Number(row.sale_true_total_cost || 0)) : null;
+    const itemNeedsFix =
+      Math.abs(itemCost - canonicalCost) >= 0.01 ||
+      Math.abs(itemUnitPrice - vineCost.unitPrice) >= 0.01 ||
+      Math.abs(itemProratedTax) >= 0.01;
+    const saleNeedsFix = hasSale && Math.abs(saleCost - canonicalCost) >= 0.01;
+
+    if (!idSet && !itemNeedsFix && !saleNeedsFix) continue;
+    if (idSet && !itemNeedsFix && !saleNeedsFix) continue;
+
+    const floors = computePricingFloors({
+      true_total_cost: canonicalCost,
+      est_shipping_cost: Number(row.est_shipping_cost || 0),
+      platform_flat_fee: Number(row.platform_flat_fee || 0),
+      platform_fee_pct: Number(row.platform_fee_pct || 0),
+      boost_pct: Number(row.boost_pct || 0),
+      target_margin_pct: Number(row.target_margin_pct || 0)
+    });
+
+    const before = {
+      unit_price: itemUnitPrice,
+      prorated_tax: itemProratedTax,
+      true_total_cost: itemCost,
+      min_sell_price: row.min_sell_price != null ? round2(Number(row.min_sell_price)) : null,
+      suggested_list_price: row.suggested_list_price != null ? round2(Number(row.suggested_list_price)) : null
+    };
+    const after = {
+      unit_price: vineCost.unitPrice,
+      prorated_tax: 0,
+      true_total_cost: canonicalCost,
+      min_sell_price: floors.pricing_error ? before.min_sell_price : floors.min_sell_price,
+      suggested_list_price: floors.pricing_error ? before.suggested_list_price : floors.suggested_list_price
+    };
+
+    let sale = null;
+    let profitDelta = 0;
+    if (hasSale) {
+      const beforeProfit = round2(Number(row.net_profit || 0));
+      const metrics = computeSaleMetrics({
+        gross_sale_price: Number(row.gross_sale_price || 0),
+        buyer_shipping_paid: Number(row.buyer_shipping_paid || 0),
+        actual_shipping_cost: Number(row.actual_shipping_cost || 0),
+        platform_fee_pct: 0,
+        platform_flat_fee: 0,
+        payment_processing_amt: Number(row.payment_processing_amt || 0),
+        promoted_listing_fee: Number(row.promoted_listing_fee || 0),
+        net_proceeds: row.net_proceeds != null ? Number(row.net_proceeds) : undefined,
+        true_total_cost: canonicalCost
+      });
+      profitDelta = round2(metrics.net_profit - beforeProfit);
+      sale = {
+        sale_id: row.sale_id,
+        ebay_order_id: row.ebay_order_id || null,
+        before: {
+          true_total_cost: saleCost,
+          net_proceeds: row.net_proceeds != null ? round2(Number(row.net_proceeds)) : 0,
+          net_profit: beforeProfit,
+          roi_pct: Number(row.roi_pct || 0)
+        },
+        after: {
+          true_total_cost: canonicalCost,
+          net_proceeds: metrics.net_proceeds,
+          net_profit: metrics.net_profit,
+          roi_pct: metrics.roi_pct
+        },
+        profit_delta: profitDelta
+      };
+    }
+
+    candidates.push({
+      item_id: row.id,
+      sku: row.sku || null,
+      item_name: row.item_name || null,
+      status: row.status || null,
+      tax_cost: vineCost.taxCost,
+      addon_cost: vineCost.addonCost,
+      before,
+      after,
+      cost_delta: round2(after.true_total_cost - before.true_total_cost),
+      profit_delta: profitDelta,
+      sale
+    });
+  }
+
+  return candidates;
+}
+
+export async function previewVineCostReconciliation(env, userId, actor, { item_ids, include_sold = true } = {}) {
+  const db = env?.DB;
+  const normalizedItemIds = Array.isArray(item_ids) && item_ids.length > 0
+    ? [...new Set(item_ids.map(s => String(s || '').trim()).filter(Boolean))]
+    : null;
+
+  const candidates = await loadVineCostReconcileCandidates(db, userId, normalizedItemIds, include_sold !== false);
+  const selectedIds = candidates.map(c => c.item_id).sort();
+  const stateHash = await sha256Hex(candidates.map(c => ({
+    item_id: c.item_id,
+    before: c.before,
+    after: c.after,
+    sale_before: c.sale?.before || null,
+    sale_after: c.sale?.after || null
+  })));
+  const preview_token = await createPreviewToken(env, {
+    item_id: 'batch_vine_cost_reconcile',
+    user_id: userId,
+    actor,
+    direction: 'local_only',
+    operation: 'vine_cost_reconcile',
+    payload_hash: stateHash,
+    selected_fields: selectedIds,
+    outpost_hash: stateHash,
+    ebay_hash: stateHash
+  });
+
+  const saleCount = candidates.filter(c => Boolean(c.sale)).length;
+  return {
+    preview_token,
+    count: candidates.length,
+    sale_count: saleCount,
+    total_cost_delta: round2(candidates.reduce((acc, c) => acc + c.cost_delta, 0)),
+    total_profit_delta: round2(candidates.reduce((acc, c) => acc + c.profit_delta, 0)),
+    candidates,
+    note: 'Preview only. Zero auction_items or auction_sales rows were modified.'
+  };
+}
+
+export async function applyVineCostReconciliation(env, userId, actor, { preview_token, selected_item_ids, idempotency_key } = {}) {
+  const db = env?.DB;
+  const requestedIds = Array.isArray(selected_item_ids) && selected_item_ids.length > 0
+    ? [...new Set(selected_item_ids.map(String))].sort()
+    : null;
+  const batchPayloadHash = await sha256Hex({ selected_item_ids: requestedIds, preview_token: preview_token || null });
+
+  if (idempotency_key) {
+    const replay = await findIdempotentAudit(env, userId, 'vine_cost_reconcile', idempotency_key, batchPayloadHash);
+    if (replay.status === 'replay') {
+      return { ok: true, status: 200, body: { success: true, no_changes: true, idempotent_replay: true, operation_id: replay.row?.operation_id || null } };
+    }
+    if (replay.status === 'mismatch') {
+      return { ok: false, status: 409, code: 'IDEMPOTENCY_KEY_CONFLICT', error: 'idempotency_key already used with a different payload.' };
+    }
+  }
+  if (!preview_token) {
+    return { ok: false, status: 400, code: 'PREVIEW_TOKEN_MISSING', error: 'A valid preview_token is required. Run vine-cost-reconcile-preview first.' };
+  }
+
+  const previewCheck = await verifyPreviewToken(env, preview_token, {
+    item_id: 'batch_vine_cost_reconcile',
+    user_id: userId,
+    actor,
+    direction: 'local_only',
+    operation: 'vine_cost_reconcile'
+  });
+  if (!previewCheck.ok) {
+    return { ok: false, status: previewCheck.code === 'PREVIEW_TOKEN_MISSING' ? 400 : 409, code: previewCheck.code, error: previewCheck.error };
+  }
+
+  const tokenIds = previewCheck.claims?.selected_fields || [];
+  const matchingCurrent = await loadVineCostReconcileCandidates(db, userId, tokenIds.length > 0 ? tokenIds : undefined, true);
+  const freshHash = await sha256Hex(matchingCurrent.map(c => ({
+    item_id: c.item_id,
+    before: c.before,
+    after: c.after,
+    sale_before: c.sale?.before || null,
+    sale_after: c.sale?.after || null
+  })));
+  if (freshHash !== previewCheck.claims?.payload_hash) {
+    return {
+      ok: false,
+      status: 409,
+      code: 'PREVIEW_TOKEN_STALE',
+      error: 'Vine item or sale data changed since preview. Please run vine-cost-reconcile-preview again.'
+    };
+  }
+
+  const verifySet = requestedIds ? new Set(requestedIds) : null;
+  const toApply = verifySet ? matchingCurrent.filter(c => verifySet.has(c.item_id)) : matchingCurrent;
+  if (toApply.length === 0) {
+    return { ok: true, status: 200, body: { success: true, no_changes: true, applied_count: 0, sale_updated_count: 0 } };
+  }
+
+  const opId = createOperationId('vinerec');
+  const stmts = [];
+  let saleUpdatedCount = 0;
+
+  for (let idx = 0; idx < toApply.length; idx++) {
+    const c = toApply[idx];
+    stmts.push(
+      db.prepare(`
+        UPDATE auction_items SET
+          unit_price = ?,
+          prorated_tax = 0,
+          true_total_cost = ?,
+          min_sell_price = ?,
+          suggested_list_price = ?,
+          updated_at = datetime('now')
+        WHERE id = ? AND user_id = ?
+      `).bind(
+        c.after.unit_price,
+        c.after.true_total_cost,
+        c.after.min_sell_price,
+        c.after.suggested_list_price,
+        c.item_id,
+        userId
+      )
+    );
+    const changes = [
+      { field: 'unit_price', before: c.before.unit_price, after: c.after.unit_price },
+      { field: 'prorated_tax', before: c.before.prorated_tax, after: 0 },
+      { field: 'true_total_cost', before: c.before.true_total_cost, after: c.after.true_total_cost }
+    ];
+    if (c.sale) {
+      saleUpdatedCount += 1;
+      stmts.push(
+        db.prepare(`
+          UPDATE auction_sales SET
+            true_total_cost = ?,
+            net_profit = ?,
+            roi_pct = ?
+          WHERE id = ? AND user_id = ?
+        `).bind(
+          c.sale.after.true_total_cost,
+          c.sale.after.net_profit,
+          c.sale.after.roi_pct,
+          c.sale.sale_id,
+          userId
+        )
+      );
+      changes.push(
+        { field: 'sale.true_total_cost', before: c.sale.before.true_total_cost, after: c.sale.after.true_total_cost },
+        { field: 'sale.net_profit', before: c.sale.before.net_profit, after: c.sale.after.net_profit },
+        { field: 'sale.roi_pct', before: c.sale.before.roi_pct, after: c.sale.after.roi_pct }
+      );
+    }
+    stmts.push(
+      buildAuditStatement(db, {
+        operation_id: opId,
+        phase: 'single',
+        user_id: userId,
+        item_id: c.item_id,
+        sku_snapshot: c.sku || null,
+        title_snapshot: c.item_name || null,
+        actor,
+        operation: 'vine_cost_reconcile',
+        direction: 'local_only',
+        route: 'POST /api/ebay/operations/vine-cost-reconcile-apply',
+        idempotency_key: idx === 0 ? (idempotency_key || null) : null,
+        payload_hash: idx === 0 ? batchPayloadHash : null,
+        changes,
+        result: 'applied',
+        reversible: false,
+        irreversible_reason: 'Applied canonical Vine Tax Cost landing cost to auction_items and linked auction_sales.'
+      })
+    );
+  }
+
+  try {
+    await execBatchChunked(db, stmts);
+  } catch (dbErr) {
+    const rollbackStmts = [];
+    for (const c of toApply) {
+      rollbackStmts.push(
+        db.prepare(`
+          UPDATE auction_items SET
+            unit_price = ?, prorated_tax = ?, true_total_cost = ?,
+            min_sell_price = ?, suggested_list_price = ?
+          WHERE id = ? AND user_id = ?
+        `).bind(
+          c.before.unit_price, c.before.prorated_tax, c.before.true_total_cost,
+          c.before.min_sell_price, c.before.suggested_list_price,
+          c.item_id, userId
+        )
+      );
+      if (c.sale) {
+        rollbackStmts.push(
+          db.prepare(`
+            UPDATE auction_sales SET
+              true_total_cost = ?, net_profit = ?, roi_pct = ?
+            WHERE id = ? AND user_id = ?
+          `).bind(
+            c.sale.before.true_total_cost, c.sale.before.net_profit, c.sale.before.roi_pct,
+            c.sale.sale_id, userId
+          )
+        );
+      }
+    }
+    await execBatchChunked(db, rollbackStmts).catch(() => {});
+    console.log(JSON.stringify({
+      event: 'vine_cost_reconcile_apply',
+      operation_id: opId,
+      outcome: 'failed',
+      error: String(dbErr?.message || dbErr)
+    }));
+    throw dbErr;
+  }
+
+  console.log(JSON.stringify({
+    event: 'vine_cost_reconcile_apply',
+    operation_id: opId,
+    applied_count: toApply.length,
+    sale_updated_count: saleUpdatedCount,
+    outcome: 'applied'
+  }));
+
+  return {
+    ok: true,
+    status: 200,
+    body: {
+      success: true,
+      operation_id: opId,
+      applied_count: toApply.length,
+      sale_updated_count: saleUpdatedCount,
+      total_cost_delta: round2(toApply.reduce((acc, c) => acc + c.cost_delta, 0)),
+      total_profit_delta: round2(toApply.reduce((acc, c) => acc + c.profit_delta, 0)),
+      applied_item_ids: toApply.map(c => c.item_id)
     }
   };
 }

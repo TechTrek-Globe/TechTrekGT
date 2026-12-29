@@ -687,7 +687,14 @@ export function AmazonItemModal({ isOpen, platforms = [], onClose, onCreated }) 
                     className="input-field text-xs font-mono"
                     placeholder="0.00"
                     value={taxCost}
-                    onChange={e => setTaxCost(e.target.value)}
+                    onChange={e => {
+                      const next = e.target.value;
+                      setTaxCost(next);
+                      const parsed = parseFloat(next);
+                      if (isVineItem && next !== '' && Number.isFinite(parsed) && parsed >= 0) {
+                        setUnitPrice(parsed.toFixed(2));
+                      }
+                    }}
                   />
                 </div>
               </div>

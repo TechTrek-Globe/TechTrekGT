@@ -1,5 +1,5 @@
 import { requireAuth, withAuth, ok, err, isValidPrefixedId, assertAllowedKeys } from '../../utils/guard.js';
-import { computeDaysOnMarket, computePricingFloors, daysBetween, markItemSold, round2, round2Nullable, validateNonNegativeMoney, validatePercentage } from '../../utils/auction.js';
+import { computeDaysOnMarket, computePricingFloors, computeSaleMetrics, daysBetween, markItemSold, resolveVineLandingCost, round2, round2Nullable, validateNonNegativeMoney, validatePercentage } from '../../utils/auction.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
@@ -534,7 +534,45 @@ export async function onRequestPut(context) {
       updated.boost_pct = 0;
     }
 
-    // Recompute pricing floors whenever fee or shipping changes
+    // Defect 1: Canonical Vine landing cost sync when tax_cost / is_vinescout / addon_cost changes
+    let vineCostApplied = false;
+    const taxCostTouched = body.tax_cost !== undefined || bodyAttrObj.tax_cost !== undefined;
+    const vineTouched = body.is_vinescout !== undefined || bodyAttrObj.is_vinescout !== undefined || body.addon_cost !== undefined;
+    if (taxCostTouched || vineTouched) {
+      const mergedVineAttrs = { ...existingAttrsEarly, ...bodyAttrObj };
+      if (body.is_vinescout !== undefined) {
+        mergedVineAttrs.is_vinescout = Boolean(body.is_vinescout);
+        if (body.is_vinescout) mergedVineAttrs.source = 'amazon_vinescout';
+        else {
+          if (mergedVineAttrs.source === 'amazon_vinescout') delete mergedVineAttrs.source;
+          if (mergedVineAttrs.vine_program !== undefined) delete mergedVineAttrs.vine_program;
+        }
+      }
+      if (body.tax_cost !== undefined) {
+        mergedVineAttrs.tax_cost = body.tax_cost !== '' && body.tax_cost != null ? parseFloat(body.tax_cost) : null;
+      }
+      const nextIsVineFlag = (mergedVineAttrs.is_vinescout === true || (mergedVineAttrs.is_vinescout !== false && (mergedVineAttrs.source === 'amazon_vinescout' || mergedVineAttrs.vine_program === true))) ? 1 : 0;
+      const vineCost = resolveVineLandingCost(
+        {
+          ...item,
+          ...updated,
+          is_vinescout: nextIsVineFlag,
+          tax_cost: mergedVineAttrs.tax_cost,
+          addon_cost: nextAddonCost,
+          attributes: mergedVineAttrs
+        },
+        { attrs: mergedVineAttrs, taxCost: mergedVineAttrs.tax_cost, addonCost: nextAddonCost }
+      );
+      const explicitTrueCostWithoutTaxChange = !taxCostTouched && body.true_total_cost !== undefined && body.true_total_cost !== null && body.true_total_cost !== '';
+      if (vineCost && !explicitTrueCostWithoutTaxChange) {
+        updated.unit_price = vineCost.unitPrice;
+        updated.true_total_cost = vineCost.trueTotalCost;
+        updated.prorated_tax = 0;
+        vineCostApplied = true;
+      }
+    }
+
+    // Recompute pricing floors whenever fee, shipping, or cost changes
     const pricing = computePricingFloors({
       true_total_cost:   updated.true_total_cost != null ? updated.true_total_cost : item.true_total_cost,
       est_shipping_cost: updated.est_shipping_cost,
@@ -1120,7 +1158,7 @@ export async function onRequestPut(context) {
         UPDATE auction_items SET
           item_name = ?, category = ?, sport_genre = ?, athlete_person = ?,
           authenticator = ?, cert_number = ?,
-          unit_price = ?, true_total_cost = ?,
+          unit_price = ?, true_total_cost = ?, prorated_tax = ?,
           status = ?, platform = ?, platform_fee_pct = ?, platform_flat_fee = ?,
           est_shipping_cost = ?, boost_pct = ?, target_margin_pct = ?,
           min_sell_price = ?, suggested_list_price = ?,
@@ -1143,7 +1181,7 @@ export async function onRequestPut(context) {
       `).bind(
         updated.item_name, updated.category, updated.sport_genre, updated.athlete_person,
         updated.authenticator, updated.cert_number,
-        updated.unit_price, updated.true_total_cost,
+        updated.unit_price, updated.true_total_cost, vineCostApplied ? 0 : (item.prorated_tax ?? 0),
         updated.status, updated.platform, updated.platform_fee_pct, updated.platform_flat_fee,
         updated.est_shipping_cost, updated.boost_pct, updated.target_margin_pct,
         pricing.min_sell_price, pricing.suggested_list_price,
@@ -1240,10 +1278,12 @@ export async function onRequestPut(context) {
             actual_shipping_cost: existingSale.actual_shipping_cost,
             platform_fee_pct: existingSale.platform_fee_pct,
             platform_flat_fee: existingSale.platform_flat_fee,
+            platform_fees_amt: existingSale.platform_fees_amt,
             payment_processing_amt: existingSale.payment_processing_amt,
             promoted_listing_fee: existingSale.promoted_listing_fee,
             net_proceeds: existingSale.net_proceeds,
             ebay_order_id: existingSale.ebay_order_id,
+            fee_reconciled_at: existingSale.fee_reconciled_at,
             true_total_cost: updated.true_total_cost != null ? updated.true_total_cost : (item.true_total_cost || 0),
             days_to_sell: days_on_market ?? existingSale.days_to_sell ?? null
           });

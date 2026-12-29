@@ -213,6 +213,7 @@ export function EditTabFinancials({
     actualTotalGross,
     actualFvf,
     actualPromotedFee,
+    actualPaymentProcessingFee,
     actualShippingLabel,
     actualNetProceeds,
     actualNetProfit,
@@ -1580,6 +1581,21 @@ export function EditTabFinancials({
                 </span>
                 <span className="col-span-5 sm:col-span-3 text-right font-mono text-red-300">
                   -{fmtCurrency(isSold ? actualPromotedFee : liveFees?.promotedFee)}
+                </span>
+              </div>
+            )}
+
+            {/* 5b. Payment Processing / Other Transaction Fees */}
+            {isSold && actualPaymentProcessingFee > 0 && (
+              <div className="grid grid-cols-12 px-3 py-2 items-center hover:bg-slate-900/30">
+                <span className="col-span-7 sm:col-span-6 text-slate-300 flex items-center gap-1.5 truncate">
+                  <span className="text-red-400 font-bold">-</span> Payment Processing / Other Fees
+                </span>
+                <span className="hidden sm:block sm:col-span-3 text-right text-slate-400 font-mono text-[11px]">
+                  {isReconciled ? 'Reconciled from eBay' : 'Transaction fee'}
+                </span>
+                <span className="col-span-5 sm:col-span-3 text-right font-mono text-red-300">
+                  -{fmtCurrency(actualPaymentProcessingFee)}
                 </span>
               </div>
             )}

@@ -21,7 +21,8 @@ export function AcquisitionCostCard({
 }) {
   const [showMobileProration, setShowMobileProration] = useState(false);
 
-  const proratedTax = Number(item?.prorated_tax || 0);
+  const isVine = Boolean(form.is_vinescout || item?.is_vinescout);
+  const proratedTax = isVine ? 0 : Number(item?.prorated_tax || 0);
   const proratedShip = Number(item?.prorated_shipping || 0);
   const proratedDisc = Number(item?.prorated_discount || 0);
   const proratedNet = proratedTax + proratedShip - proratedDisc;
@@ -70,7 +71,9 @@ export function AcquisitionCostCard({
           </div>
 
           <div>
-            <label className="block text-[11px] font-semibold text-slate-300 mb-1">Unit / Hammer Price ($)</label>
+            <label className="block text-[11px] font-semibold text-slate-300 mb-1">
+              {isVine ? 'Vine Tax Cost Basis ($)' : 'Unit / Hammer Price ($)'}
+            </label>
             <div className="relative">
               <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-bold pointer-events-none">$</span>
               <input

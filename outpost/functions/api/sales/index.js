@@ -1,5 +1,5 @@
 import { requireAuth, withAuth, ok, err, assertAllowedKeys } from '../../utils/guard.js';
-import { validateNonNegativeMoney, validatePercentage, validateSignedMoney } from '../../utils/auction.js';
+import { resolveVineLandingCost, validateNonNegativeMoney, validatePercentage, validateSignedMoney } from '../../utils/auction.js';
 import { normalizeSaleInput, upsertSale } from '../../utils/sales.js';
 import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
 import { resolveActor, createOperationId, writeSyncAuditSafe, extractIdempotencyKey } from '../../utils/syncAudit.js';
@@ -405,9 +405,11 @@ export async function onRequestPost(context) {
     ).bind(item_id, payload.userId).first().catch(() => null);
     const bundleChildrenCost = Number(bundleKidsRow?.c || 0);
     const hasBundleChildren = Number(bundleKidsRow?.n || 0) > 0;
+    const vineCost = resolveVineLandingCost(item);
+    const baseItemCost = vineCost ? vineCost.trueTotalCost : (Number(item.true_total_cost) || 0);
     const combinedCost = explicitCost != null
       ? explicitCost
-      : Math.round(((Number(item.true_total_cost) || 0) + bundleChildrenCost) * 100) / 100;
+      : Math.round((baseItemCost + bundleChildrenCost) * 100) / 100;
 
     // T-08: normalize + upsert. All auction_sales SQL now lives in utils/sales.js;
     // roi_pct / net_profit come only from computeSaleMetrics.

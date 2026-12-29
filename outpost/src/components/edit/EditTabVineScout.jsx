@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { fetchAmazonProduct, getVineScoutCatalog } from '../../utils/auctionApi';
 import { formatCurrencyInput, sanitizeNumericInputDisplay } from '../../utils/formulaPreview';
+import { computeAddonCost } from '../../utils/itemCategories';
 
 function parseAmazonInput(input) {
   if (!input) return { asin: '', orderId: '' };
@@ -474,10 +475,25 @@ export function EditTabVineScout({ form, updateField, item }) {
                 step="0.01"
                 min="0"
                 value={sanitizeNumericInputDisplay(form.tax_cost, 2, true)}
-                onChange={e => updateField('tax_cost', e.target.value)}
+                onChange={e => {
+                  const val = e.target.value;
+                  updateField('tax_cost', val);
+                  const parsed = parseFloat(val);
+                  if (val !== '' && Number.isFinite(parsed) && parsed >= 0) {
+                    const addons = computeAddonCost(form);
+                    updateField('unit_price', parsed.toFixed(2));
+                    updateField('true_total_cost', Math.max(0, parsed + addons).toFixed(2));
+                  }
+                }}
                 onBlur={e => {
                   const formatted = formatCurrencyInput(e.target.value);
                   if (formatted !== String(form.tax_cost ?? '')) updateField('tax_cost', formatted);
+                  const parsed = parseFloat(formatted);
+                  if (formatted !== '' && Number.isFinite(parsed) && parsed >= 0) {
+                    const addons = computeAddonCost(form);
+                    updateField('unit_price', formatted);
+                    updateField('true_total_cost', Math.max(0, parsed + addons).toFixed(2));
+                  }
                 }}
                 className="input-field pl-6 text-xs font-mono text-emerald-400 font-semibold"
                 placeholder="0.00"

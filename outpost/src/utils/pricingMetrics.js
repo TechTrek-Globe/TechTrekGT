@@ -14,7 +14,7 @@
  *    (landedCost + estShippingCost + platformFlatFee) / (1 - platformFeePct - adFeePct - targetMarginPct)
  */
 
-import { round2, computePricingFloors } from '../../functions/utils/auction.js';
+import { round2, computePricingFloors, resolveVineLandingCost } from '../../functions/utils/auction.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
@@ -58,20 +58,25 @@ export function getItemFloorMetrics(item) {
     };
   }
 
+  const vineCost = resolveVineLandingCost(item);
   const trueCost = Number(item.true_total_cost) || 0;
   const unitPrice = Number(item.unit_price) || 0;
   const proratedShip = Number(item.prorated_shipping || 0);
-  const proratedTax = Number(item.prorated_tax || 0);
+  const proratedTax = vineCost ? 0 : Number(item.prorated_tax || 0);
   const proratedDiscount = Math.abs(Number(item.prorated_discount || 0));
   const addonCost = round2(Number(item.addon_cost || 0));
   const hasProration = proratedShip > 0 || proratedTax > 0 || proratedDiscount > 0;
-  const acquisition = round2(
-    unitPrice > 0
-      ? unitPrice
-      : (hasProration ? Math.max(0, trueCost - proratedShip - proratedTax + proratedDiscount) : trueCost)
-  );
+  const acquisition = vineCost
+    ? vineCost.unitPrice
+    : round2(
+        unitPrice > 0
+          ? unitPrice
+          : (hasProration ? Math.max(0, trueCost - proratedShip - proratedTax + proratedDiscount) : trueCost)
+      );
 
-  const baseLandedCost = round2(trueCost > 0 ? trueCost : unitPrice);
+  const baseLandedCost = vineCost
+    ? vineCost.trueTotalCost
+    : round2(trueCost > 0 ? trueCost : unitPrice);
   const bundleChildren = Array.isArray(item.bundle_children) ? item.bundle_children : [];
   const bundleChildrenCost = round2(bundleChildren.reduce((s, c) => s + (Number(c.true_total_cost) || 0), 0));
   const explicitBundleLanded = bundleChildren.length === 0 && Number(item.bundle_landed_cost) > 0

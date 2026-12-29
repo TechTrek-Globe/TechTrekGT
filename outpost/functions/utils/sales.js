@@ -20,7 +20,7 @@
  *     read or written across tenants by accident.
  */
 
-import { computeSaleMetrics, daysBetween } from './auction.js';
+import { computeSaleMetrics, daysBetween, resolveVineLandingCost } from './auction.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE
@@ -138,9 +138,10 @@ export function normalizeSaleInput(raw = {}, item = {}) {
     raw.promoted_listing_fee, raw.promotedListingFee
   ), 0);
 
+  const vineCost = resolveVineLandingCost(item);
   const trueTotalCost = num(firstDefined(
     raw.true_total_cost, raw.trueTotalCost
-  ) ?? item.true_total_cost ?? item.unit_price, 0);
+  ) ?? (vineCost ? vineCost.trueTotalCost : (item.true_total_cost ?? item.unit_price)), 0);
 
   // T-11 item 8: daysBetween returns null for an invalid ordering. We persist
   // that null rather than clamping to 0, so a sale dated before its listing is

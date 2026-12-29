@@ -1,5 +1,5 @@
 import { requireAuth, withAuth, ok, err, isValidPrefixedId, assertAllowedKeys } from '../../utils/guard.js';
-import { validateNonNegativeMoney, validatePercentage, validateSignedMoney } from '../../utils/auction.js';
+import { resolveVineLandingCost, validateNonNegativeMoney, validatePercentage, validateSignedMoney } from '../../utils/auction.js';
 import { normalizeSaleInput, upsertSale } from '../../utils/sales.js';
 import { SYNC_OPERATIONS, createPreviewToken, verifyPreviewToken, sha256Hex } from '../../utils/syncModel.js';
 import { resolveActor, createOperationId, writeSyncAuditSafe, diffSnapshotsForAudit, extractIdempotencyKey } from '../../utils/syncAudit.js';
@@ -156,7 +156,8 @@ export async function onRequestPut(context) {
     let platform_flat_fee = existing.platform_flat_fee;
     let payment_processing_amt = existing.payment_processing_amt;
     let promoted_listing_fee = existing.promoted_listing_fee;
-    let true_total_cost = item.true_total_cost;
+    const vineCost = resolveVineLandingCost(item);
+    let true_total_cost = vineCost ? vineCost.trueTotalCost : item.true_total_cost;
     let days_to_sell = body.days_to_sell !== undefined ? body.days_to_sell : undefined;
     let directPlatformFees;
     let listing_price_at_sale = existing.listing_price_at_sale ?? null;
@@ -215,7 +216,7 @@ export async function onRequestPut(context) {
         promoted_listing_fee = validateNonNegativeMoney(body.promoted_listing_fee, 'promoted_listing_fee') ?? 0;
       }
       if (body.true_total_cost !== undefined) {
-        true_total_cost = validateNonNegativeMoney(body.true_total_cost, 'true_total_cost') ?? item.true_total_cost;
+        true_total_cost = validateNonNegativeMoney(body.true_total_cost, 'true_total_cost') ?? (vineCost ? vineCost.trueTotalCost : item.true_total_cost);
       }
       if (body.shipping_fee !== undefined) {
         validateNonNegativeMoney(body.shipping_fee, 'shipping_fee');

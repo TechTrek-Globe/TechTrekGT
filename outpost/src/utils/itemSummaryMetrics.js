@@ -47,32 +47,51 @@ export function computeItemSummaryMetrics({ item, form, sale, reconciliation, li
   const prorationWeight = it?.proration_weight != null ? (Number(it.proration_weight) * 100).toFixed(1) : null;
 
   // Realized completed sale & reconciled fee ledger
-  const actualGross = parseFloat(sale?.gross_sale_price ?? it?.gross_sale_price ?? f.actual_sell_price ?? f.current_list_price) || 0;
-  const actualBuyerShipping = parseFloat(sale?.buyer_shipping_paid ?? it?.buyer_shipping_paid ?? f.buyer_shipping_cost) || 0;
+  const toFiniteOrNull = (v) => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const actualGross = toFiniteOrNull(sale?.gross_sale_price ?? it?.gross_sale_price ?? f.actual_sell_price ?? f.current_list_price) ?? 0;
+  const actualBuyerShipping = toFiniteOrNull(sale?.buyer_shipping_paid ?? it?.buyer_shipping_paid ?? f.buyer_shipping_cost) ?? 0;
   const actualTotalGross = actualGross + actualBuyerShipping;
 
-  const actualFvf = parseFloat(
-    reconciliation?.final_value_fee ??
-    it?.recon_final_value_fee ??
-    (parseFloat(sale?.platform_fees_amt ?? it?.platform_fees_amt) - (parseFloat(sale?.promoted_listing_fee ?? it?.promoted_listing_fee) || 0))
-  ) || (parseFloat(sale?.platform_fees_amt ?? it?.platform_fees_amt) || 0);
-
-  const actualPromotedFee = parseFloat(
+  const actualPromotedFee = toFiniteOrNull(
     reconciliation?.promoted_listing_fee ??
     it?.recon_promoted_listing_fee ??
     sale?.promoted_listing_fee ??
     it?.promoted_listing_fee
-  ) || 0;
+  ) ?? 0;
 
-  const actualShippingLabel = parseFloat(
+  const actualPaymentProcessingFee = toFiniteOrNull(
+    reconciliation?.payment_processing_fee ??
+    it?.recon_payment_processing_fee ??
+    sale?.payment_processing_amt ??
+    it?.payment_processing_amt
+  ) ?? 0;
+
+  const actualFvf = toFiniteOrNull(
+    reconciliation?.final_value_fee ??
+    it?.recon_final_value_fee ??
+    sale?.platform_fees_amt ??
+    it?.platform_fees_amt
+  ) ?? 0;
+
+  const actualShippingLabel = toFiniteOrNull(
     reconciliation?.shipping_label_cost ??
     it?.recon_shipping_label_cost ??
     sale?.actual_shipping_cost ??
     it?.actual_shipping_cost
-  ) || 0;
+  ) ?? 0;
 
-  const actualNetProceeds = parseFloat(sale?.net_proceeds ?? it?.net_proceeds) || (actualTotalGross - actualFvf - actualPromotedFee - actualShippingLabel);
-  const actualNetProfit = parseFloat(sale?.net_profit ?? it?.net_profit) || (actualNetProceeds - landedCost);
+  const storedNetProceeds = toFiniteOrNull(sale?.net_proceeds ?? it?.net_proceeds);
+  const actualNetProceeds = storedNetProceeds !== null
+    ? storedNetProceeds
+    : (actualTotalGross - actualFvf - actualPromotedFee - actualPaymentProcessingFee - actualShippingLabel);
+  const storedNetProfit = toFiniteOrNull(sale?.net_profit ?? it?.net_profit);
+  const actualNetProfit = storedNetProfit !== null
+    ? storedNetProfit
+    : (actualNetProceeds - landedCost);
   const actualMarginPct = actualTotalGross > 0 ? (actualNetProfit / actualTotalGross) : 0;
   const actualRoiPct = landedCost > 0 ? (actualNetProfit / landedCost) : 0;
 
@@ -101,6 +120,7 @@ export function computeItemSummaryMetrics({ item, form, sale, reconciliation, li
     actualTotalGross,
     actualFvf,
     actualPromotedFee,
+    actualPaymentProcessingFee,
     actualShippingLabel,
     actualNetProceeds,
     actualNetProfit,

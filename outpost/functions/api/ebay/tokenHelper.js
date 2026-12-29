@@ -13,7 +13,7 @@
  * FAIL-CLOSED: TOKEN_ENCRYPTION_KEY must be bound. JWT_SECRET is NEVER substituted.
  */
 
-import { daysBetween, markItemSold } from '../../utils/auction.js';
+import { daysBetween, markItemSold, resolveVineLandingCost, round2 } from '../../utils/auction.js';
 import { sanitizeEbayDescription } from '../../../src/utils/ebayTemplate.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
@@ -3262,89 +3262,23 @@ export async function fetchEbayOrderFinances(env, accessToken, orderId) {
 
     const data = await res.json();
     const transactions = data.transactions || [];
+    const summary = summarizeOrderFinancesTransactions(cleanOrderId, transactions);
 
-    let finalValueFee = 0;
-    let promotedListingFee = 0;
-    let shippingLabelCost = 0;
-    let paymentProcessingFee = 0;
-    let regulatoryFee = 0;
-    let promotedListingRate = null;
-    let promotedListingActive = false;
-    let grossSaleAmount = 0;
-
-    for (const txn of transactions) {
-      const type = (txn.transactionType || '').toUpperCase();
-      const amount = Math.abs(parseFloat(txn.amount?.value || '0'));
-
-      if (type === 'SALE') {
-        const basis = parseFloat(txn.totalFeeBasisAmount?.value || txn.orderLineItems?.[0]?.feeBasisAmount?.value || txn.amount?.value || '0');
-        if (basis > 0) grossSaleAmount = basis;
-
-        // Parse order line item marketplace fees
-        const orderLineItems = txn.orderLineItems || [];
-        for (const oli of orderLineItems) {
-          if (oli.promotedListingRate) {
-            promotedListingRate = parseFloat(oli.promotedListingRate);
-            promotedListingActive = true;
-          }
-          const mpFees = oli.marketplaceFees || [];
-          for (const mf of mpFees) {
-            const fType = (mf.feeType || '').toUpperCase();
-            const fAmount = Math.abs(parseFloat(mf.amount?.value || '0'));
-            if (fType.includes('FINAL_VALUE')) {
-              finalValueFee += fAmount;
-            } else if (fType.includes('AD_FEE') || fType.includes('PROMOTED')) {
-              promotedListingFee += fAmount;
-              promotedListingActive = true;
-            } else if (fType.includes('REGULATORY')) {
-              regulatoryFee += fAmount;
-            } else {
-              paymentProcessingFee += fAmount;
-            }
-          }
-        }
-
-        // Fallback: If no marketplaceFees breakdown but totalFeeAmount is provided
-        if (finalValueFee === 0 && txn.totalFeeAmount?.value) {
-          finalValueFee = Math.abs(parseFloat(txn.totalFeeAmount.value));
-        }
-      } else if (type === 'SHIPPING_LABEL') {
-        shippingLabelCost += amount;
-      } else if (type === 'NON_SALE_CHARGE') {
-        const feeType = (txn.feeType || txn.orderLineItems?.[0]?.feeType || '').toUpperCase();
-        if (feeType.includes('FINAL_VALUE')) {
-          finalValueFee += amount;
-        } else if (feeType.includes('AD_FEE') || feeType.includes('PROMOTED')) {
-          promotedListingFee += amount;
-          promotedListingActive = true;
-          if (txn.orderLineItems?.[0]?.promotedListingRate) {
-            promotedListingRate = parseFloat(txn.orderLineItems[0].promotedListingRate);
-          }
-        } else if (feeType.includes('REGULATORY')) {
-          regulatoryFee += amount;
-        } else {
-          paymentProcessingFee += amount;
-        }
-      }
-    }
-
-    const totalEbayFees = finalValueFee + promotedListingFee + shippingLabelCost + paymentProcessingFee + regulatoryFee;
-
-    return {
-      finances_available: true,
+    console.log(JSON.stringify({
+      event: 'ebay_finances_fetch',
       order_id: cleanOrderId,
-      gross_sale_amount: parseFloat(grossSaleAmount.toFixed(2)),
-      final_value_fee: parseFloat(finalValueFee.toFixed(2)),
-      promoted_listing_fee: parseFloat(promotedListingFee.toFixed(2)),
-      shipping_label_cost: parseFloat(shippingLabelCost.toFixed(2)),
-      payment_processing_fee: parseFloat(paymentProcessingFee.toFixed(2)),
-      regulatory_fee: parseFloat(regulatoryFee.toFixed(2)),
-      total_ebay_fees: parseFloat(totalEbayFees.toFixed(2)),
-      promoted_listing_rate: promotedListingRate,
-      promoted_listing_active: promotedListingActive,
-      transaction_count: transactions.length,
-      raw: transactions
-    };
+      transaction_count: summary.transaction_count,
+      seller_gross_amount: summary.seller_gross_amount,
+      ebay_collected_tax: summary.ebay_collected_tax,
+      final_value_fee: summary.final_value_fee,
+      shipping_label_debits: summary.shipping_label_debits,
+      shipping_label_credits: summary.shipping_label_credits,
+      shipping_label_cost: summary.shipping_label_cost,
+      has_shipping_label_txns: summary.has_shipping_label_txns,
+      outcome: 'ok'
+    }));
+
+    return summary;
   } catch (e) {
     if (e?.isTimeout || e?.name === 'TimeoutError') {
       console.warn(`[tokenHelper] Finances API timeout for order ${cleanOrderId}`);
@@ -3388,15 +3322,26 @@ export function buildFinancesSummary(rawTransactions, retentionDays = 90) {
           }
         }
       }
+      const refs = Array.isArray(t.references)
+        ? t.references
+            .filter(r => r && (r.referenceId || r.referenceType))
+            .slice(0, 10)
+            .map(r => ({
+              referenceId: r.referenceId || null,
+              referenceType: r.referenceType || null
+            }))
+        : undefined;
       return {
         transactionId: t.transactionId || null,
         transactionType: t.transactionType || null,
+        bookingEntry: t.bookingEntry || null,
         transactionDate: t.transactionDate || null,
         amount: t.amount?.value ? parseFloat(t.amount.value) : (typeof t.amount === 'number' ? t.amount : null),
         feeBasisAmount: t.totalFeeBasisAmount?.value
           ? parseFloat(t.totalFeeBasisAmount.value)
           : (orderLineItems[0]?.feeBasisAmount?.value ? parseFloat(orderLineItems[0].feeBasisAmount.value) : null),
         feeType: t.feeType || orderLineItems[0]?.feeType || null,
+        references: refs && refs.length > 0 ? refs : undefined,
         fees: fees.length > 0 ? fees : undefined
       };
     })
@@ -3428,16 +3373,19 @@ export async function reconcileAndSaveEbaySale(env, userId, item, orderData = nu
   let grossSalePrice = 0;
   if (orderData?.lineItemCost && orderData.lineItemCost > 0) {
     grossSalePrice = orderData.lineItemCost;
-  } else if (financeData?.gross_sale_amount && financeData.gross_sale_amount > 0) {
-    if (buyerShippingPaid > 0 && financeData.gross_sale_amount > buyerShippingPaid) {
-      grossSalePrice = parseFloat((financeData.gross_sale_amount - buyerShippingPaid).toFixed(2));
-    } else {
-      grossSalePrice = financeData.gross_sale_amount;
+  } else {
+    const finSellerGross = financeData?.seller_gross_amount ?? financeData?.gross_sale_amount ?? 0;
+    if (finSellerGross > 0) {
+      if (buyerShippingPaid > 0 && finSellerGross > buyerShippingPaid) {
+        grossSalePrice = round2(finSellerGross - buyerShippingPaid);
+      } else {
+        grossSalePrice = round2(finSellerGross);
+      }
+    } else if (item.current_list_price && item.current_list_price > 0) {
+      grossSalePrice = item.current_list_price;
+    } else if (item.actual_sell_price && item.actual_sell_price > 0) {
+      grossSalePrice = item.actual_sell_price;
     }
-  } else if (item.current_list_price && item.current_list_price > 0) {
-    grossSalePrice = item.current_list_price;
-  } else if (item.actual_sell_price && item.actual_sell_price > 0) {
-    grossSalePrice = item.actual_sell_price;
   }
 
   let finalValueFee = 0;
@@ -3455,12 +3403,16 @@ export async function reconcileAndSaveEbaySale(env, userId, item, orderData = nu
   const flatFee = item.platform_flat_fee ?? DEFAULT_PLATFORM_FLAT_FEE;
 
   if (financeData?.finances_available) {
-    finalValueFee = financeData.final_value_fee || 0;
-    promotedListingFee = financeData.promoted_listing_fee || 0;
-    shippingLabelCost = financeData.shipping_label_cost || (item.est_shipping_cost || 0);
-    paymentProcessingFee = financeData.payment_processing_fee || 0;
-    regulatoryFee = financeData.regulatory_fee || 0;
-    totalEbayFees = financeData.total_ebay_fees || (finalValueFee + promotedListingFee + shippingLabelCost + paymentProcessingFee + regulatoryFee);
+    finalValueFee = round2(financeData.final_value_fee || 0);
+    promotedListingFee = round2(financeData.promoted_listing_fee || 0);
+    shippingLabelCost = financeData.has_shipping_label_txns
+      ? round2(financeData.shipping_label_cost || 0)
+      : (Number(financeData.shipping_label_cost || 0) > 0
+        ? round2(financeData.shipping_label_cost)
+        : (item.est_shipping_cost || 0));
+    paymentProcessingFee = round2(financeData.payment_processing_fee || 0);
+    regulatoryFee = round2(financeData.regulatory_fee || 0);
+    totalEbayFees = round2(finalValueFee + promotedListingFee + shippingLabelCost + paymentProcessingFee + regulatoryFee);
     promotedRate = financeData.promoted_listing_rate ?? promotedRate;
     promotedActive = Boolean(financeData.promoted_listing_active || promotedListingFee > 0);
   } else {
@@ -3471,9 +3423,11 @@ export async function reconcileAndSaveEbaySale(env, userId, item, orderData = nu
     promotedActive = promotedListingFee > 0;
   }
 
-  const platformFeesAmt = parseFloat((finalValueFee + promotedListingFee + paymentProcessingFee + regulatoryFee).toFixed(2));
-  const actualShippingCost = shippingLabelCost;
-  const netProceeds = parseFloat((grossSalePrice + buyerShippingPaid - platformFeesAmt - actualShippingCost).toFixed(2));
+  // Canonical fee split: platform_fees_amt holds FVF + regulatory ONLY.
+  // promoted_listing_fee and payment_processing_amt live in their own columns (zero double-counting).
+  const platformFeesAmt = round2(finalValueFee + regulatoryFee);
+  const actualShippingCost = round2(shippingLabelCost);
+  const netProceeds = round2(grossSalePrice + buyerShippingPaid - platformFeesAmt - promotedListingFee - paymentProcessingFee - actualShippingCost);
   let bundleChildrenCost = 0;
   if (env?.DB && item?.id) {
     const bRow = await env.DB.prepare(
@@ -3481,8 +3435,10 @@ export async function reconcileAndSaveEbaySale(env, userId, item, orderData = nu
     ).bind(item.id, userId).first().catch(() => null);
     bundleChildrenCost = Number(bRow?.c || 0);
   }
-  const trueCost = parseFloat(((item.true_total_cost || (item.unit_price || 0)) + bundleChildrenCost).toFixed(2));
-  const netProfit = parseFloat((netProceeds - trueCost).toFixed(2));
+  const vineCost = resolveVineLandingCost(item);
+  const baseItemCost = vineCost ? vineCost.trueTotalCost : (item.true_total_cost || (item.unit_price || 0));
+  const trueCost = round2(baseItemCost + bundleChildrenCost);
+  const netProfit = round2(netProceeds - trueCost);
   // T-09 item 2: roi_pct is NOT computed here. normalizeSaleInput derives it from
   // computeSaleMetrics using the same net_proceeds and true_total_cost, so this
   // path cannot drift from the other three.
@@ -3891,11 +3847,13 @@ export function extractFeeLinesFromTransactions(rawTransactions, meta = {}) {
   const lines = [];
   let idx = 0;
 
-  const pushLine = (txnType, feeType, amount, description, occurredAt) => {
+  const pushLine = (txnType, feeType, amount, description, occurredAt, bookingEntry = null) => {
     const num = Number(amount);
     if (!Number.isFinite(num) || num === 0) return;
-    const rounded = parseFloat(Math.abs(num).toFixed(2));
-    if (rounded === 0) return;
+    const isCredit = String(bookingEntry || '').toUpperCase() === 'CREDIT' || String(txnType || '').toUpperCase() === 'CREDIT';
+    const mag = parseFloat(Math.abs(num).toFixed(2));
+    if (mag === 0) return;
+    const signed = isCredit && String(txnType || '').toUpperCase() !== 'SALE' ? -mag : mag;
     lines.push({
       id: `fl-${reconciliationId}-${idx++}`,
       reconciliation_id: reconciliationId,
@@ -3904,7 +3862,7 @@ export function extractFeeLinesFromTransactions(rawTransactions, meta = {}) {
       ebay_order_id: ebayOrderId,
       transaction_type: String(txnType || 'UNKNOWN').toUpperCase(),
       fee_type: String(feeType || 'OTHER').toUpperCase(),
-      amount: rounded,
+      amount: signed,
       description: description ? String(description).slice(0, 240) : null,
       occurred_at: occurredAt || null
     });
@@ -3912,6 +3870,7 @@ export function extractFeeLinesFromTransactions(rawTransactions, meta = {}) {
 
   for (const txn of txns) {
     const type = String(txn?.transactionType || '').toUpperCase();
+    const bookingEntry = txn?.bookingEntry || null;
     const occurredAt = txn?.transactionDate || null;
     const txnAmt = parseFloat(txn?.amount?.value || '0');
     const memo = txn?.transactionMemo || null;
@@ -3925,49 +3884,77 @@ export function extractFeeLinesFromTransactions(rawTransactions, meta = {}) {
           const fAmt = parseFloat(mf?.amount?.value || '0');
           if (fAmt !== 0) {
             sawMarketplaceFee = true;
-            pushLine(type, mf?.feeType || 'FINAL_VALUE_FEE', fAmt, mf?.memo || memo, occurredAt);
+            pushLine(type, mf?.feeType || 'FINAL_VALUE_FEE', fAmt, mf?.memo || memo, occurredAt, 'DEBIT');
           }
         }
       }
       if (!sawMarketplaceFee && txn?.totalFeeAmount?.value) {
-        pushLine(type, 'FINAL_VALUE_FEE', parseFloat(txn.totalFeeAmount.value), memo, occurredAt);
+        pushLine(type, 'FINAL_VALUE_FEE', parseFloat(txn.totalFeeAmount.value), memo, occurredAt, 'DEBIT');
       }
     } else if (type === 'SHIPPING_LABEL') {
-      pushLine(type, 'SHIPPING_LABEL', txnAmt, memo || 'eBay shipping label', occurredAt);
+      pushLine(type, 'SHIPPING_LABEL', txnAmt, memo || 'eBay shipping label', occurredAt, bookingEntry);
     } else if (type === 'NON_SALE_CHARGE') {
       const fType = String(txn?.feeType || txn?.orderLineItems?.[0]?.feeType || 'NON_SALE_CHARGE').toUpperCase();
-      pushLine(type, fType, txnAmt, memo, occurredAt);
+      pushLine(type, fType, txnAmt, memo, occurredAt, bookingEntry);
     } else if (type === 'REFUND' || type === 'DISPUTE' || type === 'CREDIT') {
-      pushLine(type, type, txnAmt, memo, occurredAt);
+      pushLine(type, type, txnAmt, memo, occurredAt, bookingEntry);
     }
   }
   return lines;
 }
 
+function isShippingLabelAdjustmentTxn(txn) {
+  const type = String(txn?.transactionType || '').toUpperCase();
+  if (type === 'SHIPPING_LABEL') return true;
+  if (type !== 'CREDIT' && type !== 'REFUND') return false;
+  const feeType = String(txn?.feeType || txn?.orderLineItems?.[0]?.feeType || '').toUpperCase();
+  const memo = String(txn?.transactionMemo || '').toUpperCase();
+  const refs = Array.isArray(txn?.references)
+    ? txn.references.map(r => `${r?.referenceType || ''} ${r?.referenceId || ''}`).join(' ').toUpperCase()
+    : '';
+  const combined = `${feeType} ${memo} ${refs}`;
+  return combined.includes('SHIPPING_LABEL') || combined.includes('SHIPPING LABEL') || (combined.includes('VOID') && combined.includes('LABEL'));
+}
+
 /**
  * Parses a group of Finances API transactions for a single order into the
  * exact summary structure stored in ebay_fee_reconciliations.
+ *
+ * Canonical rules:
+ *   - Honor bookingEntry (CREDIT reduces expense, DEBIT increases expense).
+ *   - Net SHIPPING_LABEL debits and credits (voided/refunded labels).
+ *   - Track has_shipping_label_txns so $0.00 voided-label orders are distinct from unposted labels.
+ *   - Exclude pass-through eBay-collected sales tax from seller_gross_amount / gross_sale_amount.
  */
 export function summarizeOrderFinancesTransactions(orderId, rawTransactions = []) {
   const transactions = Array.isArray(rawTransactions) ? rawTransactions : [];
   let finalValueFee = 0;
   let promotedListingFee = 0;
-  let shippingLabelCost = 0;
+  let shippingLabelDebits = 0;
+  let shippingLabelCredits = 0;
+  let shippingLabelTxnCount = 0;
   let paymentProcessingFee = 0;
   let regulatoryFee = 0;
   let refundTotal = 0;
   let disputeTotal = 0;
   let promotedListingRate = null;
   let promotedListingActive = false;
-  let grossSaleAmount = 0;
+  let sellerGrossAmount = 0;
+  let ebayCollectedTax = 0;
 
   for (const txn of transactions) {
     const type = String(txn?.transactionType || '').toUpperCase();
-    const amount = Math.abs(parseFloat(txn?.amount?.value || '0'));
+    const bookingEntry = String(txn?.bookingEntry || '').toUpperCase();
+    const isCredit = bookingEntry === 'CREDIT';
+    const amount = Math.abs(parseFloat(txn?.amount?.value || '0') || 0);
 
     if (type === 'SALE') {
-      const basis = parseFloat(txn?.totalFeeBasisAmount?.value || txn?.orderLineItems?.[0]?.feeBasisAmount?.value || txn?.amount?.value || '0');
-      if (basis > 0) grossSaleAmount = basis;
+      const feeBasis = Math.abs(parseFloat(txn?.totalFeeBasisAmount?.value || txn?.orderLineItems?.[0]?.feeBasisAmount?.value || '0') || 0);
+      let txnFvf = 0;
+      let txnPromoted = 0;
+      let txnReg = 0;
+      let txnProc = 0;
+
       const orderLineItems = Array.isArray(txn?.orderLineItems) ? txn.orderLineItems : [];
       for (const oli of orderLineItems) {
         if (oli?.promotedListingRate) {
@@ -3977,38 +3964,59 @@ export function summarizeOrderFinancesTransactions(orderId, rawTransactions = []
         const mpFees = Array.isArray(oli?.marketplaceFees) ? oli.marketplaceFees : [];
         for (const mf of mpFees) {
           const fType = String(mf?.feeType || '').toUpperCase();
-          const fAmount = Math.abs(parseFloat(mf?.amount?.value || '0'));
+          const fAmount = Math.abs(parseFloat(mf?.amount?.value || '0') || 0);
           if (fType.includes('FINAL_VALUE')) {
-            finalValueFee += fAmount;
+            txnFvf += fAmount;
           } else if (fType.includes('AD_FEE') || fType.includes('PROMOTED')) {
-            promotedListingFee += fAmount;
+            txnPromoted += fAmount;
             promotedListingActive = true;
           } else if (fType.includes('REGULATORY')) {
-            regulatoryFee += fAmount;
+            txnReg += fAmount;
           } else {
-            paymentProcessingFee += fAmount;
+            txnProc += fAmount;
           }
         }
       }
-      if (finalValueFee === 0 && txn?.totalFeeAmount?.value) {
-        finalValueFee = Math.abs(parseFloat(txn.totalFeeAmount.value));
+      if (txnFvf === 0 && txn?.totalFeeAmount?.value != null) {
+        txnFvf = Math.abs(parseFloat(txn.totalFeeAmount.value) || 0);
       }
-    } else if (type === 'SHIPPING_LABEL') {
-      shippingLabelCost += amount;
-    } else if (type === 'NON_SALE_CHARGE') {
+      finalValueFee += txnFvf;
+      promotedListingFee += txnPromoted;
+      regulatoryFee += txnReg;
+      paymentProcessingFee += txnProc;
+
+      const saleTotalFee = txn?.totalFeeAmount?.value != null
+        ? Math.abs(parseFloat(txn.totalFeeAmount.value) || 0)
+        : (txnFvf + txnPromoted + txnReg + txnProc);
+      const saleCreditAmount = bookingEntry !== 'DEBIT' ? amount : 0;
+      const sellerGrossFromSale = saleCreditAmount > 0
+        ? round2(saleCreditAmount + saleTotalFee)
+        : round2(feeBasis);
+      const taxFromSale = feeBasis > sellerGrossFromSale ? round2(feeBasis - sellerGrossFromSale) : 0;
+      sellerGrossAmount += sellerGrossFromSale;
+      ebayCollectedTax += taxFromSale;
+    } else if (isShippingLabelAdjustmentTxn(txn)) {
+      shippingLabelTxnCount += 1;
+      if (isCredit || (type === 'CREDIT' && bookingEntry !== 'DEBIT')) {
+        shippingLabelCredits += amount;
+      } else {
+        shippingLabelDebits += amount;
+      }
+    } else if (type === 'NON_SALE_CHARGE' || type === 'CREDIT') {
+      const sign = (isCredit || (type === 'CREDIT' && bookingEntry !== 'DEBIT')) ? -1 : 1;
       const feeType = String(txn?.feeType || txn?.orderLineItems?.[0]?.feeType || '').toUpperCase();
       if (feeType.includes('FINAL_VALUE')) {
-        finalValueFee += amount;
+        finalValueFee += sign * amount;
       } else if (feeType.includes('AD_FEE') || feeType.includes('PROMOTED')) {
-        promotedListingFee += amount;
-        promotedListingActive = true;
+        promotedListingFee += sign * amount;
+        if (sign > 0) promotedListingActive = true;
         if (txn?.orderLineItems?.[0]?.promotedListingRate) {
           promotedListingRate = parseFloat(txn.orderLineItems[0].promotedListingRate);
         }
       } else if (feeType.includes('REGULATORY')) {
-        regulatoryFee += amount;
-      } else {
-        paymentProcessingFee += amount;
+        regulatoryFee += sign * amount;
+      } else if (type === 'NON_SALE_CHARGE' || feeType) {
+        paymentProcessingFee += sign * amount;
       }
     } else if (type === 'REFUND') {
       refundTotal += amount;
@@ -4017,19 +4025,35 @@ export function summarizeOrderFinancesTransactions(orderId, rawTransactions = []
     }
   }
 
-  const totalEbayFees = finalValueFee + promotedListingFee + shippingLabelCost + paymentProcessingFee + regulatoryFee;
+  finalValueFee = round2(Math.max(0, finalValueFee));
+  promotedListingFee = round2(Math.max(0, promotedListingFee));
+  regulatoryFee = round2(Math.max(0, regulatoryFee));
+  paymentProcessingFee = round2(Math.max(0, paymentProcessingFee));
+  shippingLabelDebits = round2(Math.max(0, shippingLabelDebits));
+  shippingLabelCredits = round2(Math.max(0, shippingLabelCredits));
+  const shippingLabelCost = round2(Math.max(0, shippingLabelDebits - shippingLabelCredits));
+  const hasShippingLabelTxns = shippingLabelTxnCount > 0;
+  sellerGrossAmount = round2(Math.max(0, sellerGrossAmount));
+  ebayCollectedTax = round2(Math.max(0, ebayCollectedTax));
+
+  const totalEbayFees = round2(finalValueFee + promotedListingFee + shippingLabelCost + paymentProcessingFee + regulatoryFee);
   return {
     finances_available: true,
     order_id: String(orderId || '').trim(),
-    gross_sale_amount: parseFloat(grossSaleAmount.toFixed(2)),
-    final_value_fee: parseFloat(finalValueFee.toFixed(2)),
-    promoted_listing_fee: parseFloat(promotedListingFee.toFixed(2)),
-    shipping_label_cost: parseFloat(shippingLabelCost.toFixed(2)),
-    payment_processing_fee: parseFloat(paymentProcessingFee.toFixed(2)),
-    regulatory_fee: parseFloat(regulatoryFee.toFixed(2)),
-    refund_total: parseFloat(refundTotal.toFixed(2)),
-    dispute_total: parseFloat(disputeTotal.toFixed(2)),
-    total_ebay_fees: parseFloat(totalEbayFees.toFixed(2)),
+    gross_sale_amount: sellerGrossAmount,
+    seller_gross_amount: sellerGrossAmount,
+    ebay_collected_tax: ebayCollectedTax,
+    final_value_fee: finalValueFee,
+    promoted_listing_fee: promotedListingFee,
+    shipping_label_debits: shippingLabelDebits,
+    shipping_label_credits: shippingLabelCredits,
+    shipping_label_cost: shippingLabelCost,
+    has_shipping_label_txns: hasShippingLabelTxns,
+    payment_processing_fee: paymentProcessingFee,
+    regulatory_fee: regulatoryFee,
+    refund_total: round2(refundTotal),
+    dispute_total: round2(disputeTotal),
+    total_ebay_fees: totalEbayFees,
     promoted_listing_rate: promotedListingRate,
     promoted_listing_active: promotedListingActive,
     transaction_count: transactions.length,

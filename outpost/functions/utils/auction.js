@@ -180,6 +180,95 @@ export function computeItemProration(item, invoice, itemCount = 0) {
 }
 
 /**
+ * Safely parses item attributes JSON string or returns the object as-is.
+ */
+function parseItemAttrsSafe(raw) {
+  if (!raw) return {};
+  if (typeof raw === 'object' && !Array.isArray(raw)) return raw;
+  if (typeof raw !== 'string') return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+  } catch (_) {
+    return {};
+  }
+}
+
+/**
+ * Canonical predicate identifying Amazon Vine / VineScout items across storage, API, and UI.
+ *
+ * @param {object|null} item
+ * @param {object|null} [attrs=null]
+ * @returns {boolean}
+ */
+export function isVineItem(item, attrs = null) {
+  if (!item || typeof item !== 'object') return false;
+  const parsedAttrs = attrs && typeof attrs === 'object' ? attrs : parseItemAttrsSafe(item.attributes);
+  if (parsedAttrs.is_vinescout === false && Number(item.is_vinescout) !== 1 && item.is_vinescout !== true) {
+    return false;
+  }
+  if (Number(item.is_vinescout) === 1 || item.is_vinescout === true) return true;
+  if (parsedAttrs.is_vinescout === true || Number(parsedAttrs.is_vinescout) === 1) return true;
+  if (parsedAttrs.source === 'amazon_vinescout') return true;
+  if (parsedAttrs.vine_program === true || Number(parsedAttrs.vine_program) === 1) return true;
+  if (
+    typeof item.invoice_ref === 'string' &&
+    item.invoice_ref.startsWith('AMAZON-') &&
+    parsedAttrs.is_vinescout !== false &&
+    (item.tax_cost != null || parsedAttrs.tax_cost != null || item.etv != null || parsedAttrs.etv != null)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Canonical Vine landing cost resolver.
+ * Rule: For Vine items with a valid non-negative tax_cost:
+ *   - unit_price = round2(tax_cost)
+ *   - prorated_tax = 0 (tax_cost is already the base cost, never double-counted)
+ *   - true_total_cost = round2(tax_cost + addon_cost)
+ *
+ * Returns null for non-Vine items or Vine items without a tax_cost value.
+ *
+ * @param {object|null} item
+ * @param {object} [options={}]
+ * @returns {{ isVine: boolean, taxCost: number, unitPrice: number, proratedTax: number, addonCost: number, trueTotalCost: number }|null}
+ */
+export function resolveVineLandingCost(item, options = {}) {
+  if (!item || typeof item !== 'object') return null;
+  const parsedAttrs = options.attrs && typeof options.attrs === 'object'
+    ? options.attrs
+    : parseItemAttrsSafe(item.attributes);
+  if (!isVineItem(item, parsedAttrs)) return null;
+
+  const rawTaxCost = options.taxCost !== undefined
+    ? options.taxCost
+    : (item.tax_cost !== undefined && item.tax_cost !== null && item.tax_cost !== ''
+      ? item.tax_cost
+      : (parsedAttrs.tax_cost !== undefined && parsedAttrs.tax_cost !== null && parsedAttrs.tax_cost !== ''
+        ? parsedAttrs.tax_cost
+        : null));
+
+  if (rawTaxCost === null || rawTaxCost === undefined || rawTaxCost === '') return null;
+  const taxNum = Number(rawTaxCost);
+  if (!Number.isFinite(taxNum) || taxNum < 0) return null;
+
+  const rawAddon = options.addonCost !== undefined ? options.addonCost : (item.addon_cost ?? 0);
+  const addonCost = round2(Math.max(0, Number(rawAddon) || 0));
+  const taxCost = round2(taxNum);
+
+  return {
+    isVine: true,
+    taxCost,
+    unitPrice: taxCost,
+    proratedTax: 0,
+    addonCost,
+    trueTotalCost: round2(taxCost + addonCost)
+  };
+}
+
+/**
  * Distributes total dollars into exact integer cents across an array of weights
  * using the Hamilton largest-remainder method.
  *

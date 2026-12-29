@@ -4,6 +4,7 @@ import {
   cleanAthleteName,
   computeDaysOnMarket,
   computePricingFloors,
+  resolveVineLandingCost,
   round2,
   round2Nullable,
   validateNonNegativeMoney,
@@ -463,7 +464,16 @@ export async function onRequestPost(context) {
     const addonCost = body.addon_cost !== undefined
       ? (validateNonNegativeMoney(body.addon_cost, 'addon_cost') ?? 0)
       : computeAddonCost(nextAttrs);
-    const resolvedCost = trueTotalCost != null ? trueTotalCost : round2(unitPrice + addonCost);
+    const vineCost = resolveVineLandingCost(
+      { is_vinescout: isVine ? 1 : 0, tax_cost: nextAttrs.tax_cost, addon_cost: addonCost, attributes: nextAttrs },
+      { attrs: nextAttrs, taxCost: nextAttrs.tax_cost, addonCost }
+    );
+    if (vineCost) {
+      unitPrice = vineCost.unitPrice;
+    }
+    const resolvedCost = vineCost
+      ? vineCost.trueTotalCost
+      : (trueTotalCost != null ? trueTotalCost : round2(unitPrice + addonCost));
 
     const framingStatus = body.framing_status ? String(body.framing_status).trim() : null;
     const effShipping = enforceMinShippingCost(

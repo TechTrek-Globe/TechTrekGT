@@ -1821,3 +1821,17 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`83d5f3b9-265f-4630-aa6e-feddb45d3fdb`**, superseding `be1b95b0-f01b-4c52-819b-e4514e9147cb`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`, unauth `GET https://techtrekgt.com/outpost/api/v1/ebay/operations/offers` -> `401`.
 - **Stage explicitly**: `migrations/0034_ebay_offers_live_adapters.sql` (with `git add -f`), `auction-schema.sql`, `functions/utils/offerControl.js`, `functions/utils/offerGraphqlAdapter.js`, `functions/api/ebay/operations.js`, `functions/utils/ebayOperations.js`, `functions/utils/attentionEngine.js`, `wrangler.jsonc`, `src/components/operations/OffersWatchlistTab.jsx`, `tests/phase21b-offers-live-adapters.test.js`, `docs/adr/0007-offers-live-adapters-negotiation-and-graphql-gating.md`, `docs/03_features.md`, `docs/04_state.md`.
+
+
+### Vine Landing Cost & eBay Finances Netting State
+
+- **Canonical Vine Cost Basis**: Pure helpers `isVineItem` and `resolveVineLandingCost` in `functions/utils/auction.js` are the single source of truth shared across backend routes and frontend helpers (`src/utils/pricingMetrics.js`). Vine items with `tax_cost != null` store `unit_price = round2(tax_cost)`, `prorated_tax = 0`, and `true_total_cost = round2(tax_cost + addon_cost)`.
+- **eBay Finances Reconciliation Contract**:
+  - `summarizeOrderFinancesTransactions` is the single Finances aggregation parser used by both `fetchEbayOrderFinances` and `ebayOperations.js`.
+  - Additive fields returned: `seller_gross_amount` (tax-excluded), `ebay_collected_tax` (pass-through), `shipping_label_debits`, `shipping_label_credits`, and `has_shipping_label_txns`.
+  - `auction_sales.platform_fees_amt` stores `final_value_fee + regulatory_fee` only; `promoted_listing_fee` and `payment_processing_amt` live strictly in their dedicated columns.
+  - `finances_api_raw` JSON summary now preserves `bookingEntry` and non-PII `references` per transaction for voided/refunded label auditability.
+- **Two-Phase Reconcile Workflows**:
+  - Path A (eBay fees/labels): `POST /api/ebay/operations/fee-reconcile-preview` and `fee-reconcile-apply`.
+  - Path B (Vine landing cost): `POST /api/ebay/operations/vine-cost-reconcile-preview` and `vine-cost-reconcile-apply` (HMAC `preview_token`, `idempotency_key`, chunked `env.DB.batch`, `sync_audit` logging, compensating rollback).
+  - Live D1 backfill apply intentionally NOT executed in the code-implementation pass; pending owner/MUSE dry-run preview verification.

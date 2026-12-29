@@ -258,11 +258,16 @@ export function classifySaleFeeDiscrepancy(sale, recon = null, options = {}) {
     const platAmt = round2(Number(sale.platform_fees_amt || 0));
     const shipLabel = round2(Number(recon.shipping_label_cost || 0));
     const shipRec = round2(Number(sale.actual_shipping_cost || 0));
+    const rawFin = safeJsonParse(recon.finances_api_raw, null);
+    const hasLabelTxns = Array.isArray(rawFin?.transactions)
+      ? rawFin.transactions.some(t => String(t?.transactionType || '').toUpperCase() === 'SHIPPING_LABEL')
+      : false;
     const feeDiff = Math.abs(fvfPlusReg - platAmt);
-    const shipDiff = shipLabel > 0 ? Math.abs(shipLabel - shipRec) : 0;
+    const shipDiff = (shipLabel > 0 || hasLabelTxns) ? Math.abs(shipLabel - shipRec) : 0;
     const labelMissingOver7d =
       shipLabel <= 0 &&
       shipRec <= 0 &&
+      !hasLabelTxns &&
       Boolean(sale.sale_date) &&
       saleAgeDays >= MISSING_DATA_AGE_DAYS &&
       !noLabelAttested;

@@ -94,16 +94,18 @@ export async function onRequestPost(context) {
     const transactions = finData.raw || [];
 
     const actualPlatformFees = parseFloat((finalValueFee + promotedListingFee + paymentProcessingFee + regulatoryFee).toFixed(2));
+    const hasLabelTxns = Boolean(finData.has_shipping_label_txns) || shippingLabelCost > 0;
     const actualFees = parseFloat((actualPlatformFees + shippingLabelCost).toFixed(2));
     const estimatedFees = parseFloat(sale.platform_fees_amt || 0);
     const feeDelta = parseFloat((actualPlatformFees - estimatedFees).toFixed(4));
 
-    // Reconciled net profit = gross - shipping - true_cost - actual_fees
-    const gross = parseFloat(sale.gross_sale_price || finData.gross_sale_amount || 0);
-    const shipping = parseFloat(sale.actual_shipping_cost || shippingLabelCost || 0);
+    // Reconciled net profit = gross + buyer shipping - effective shipping label - actual platform fees - true_cost
+    const finSellerGross = finData.seller_gross_amount ?? finData.gross_sale_amount ?? 0;
+    const gross = parseFloat(sale.gross_sale_price || finSellerGross || 0);
+    const effectiveShipping = hasLabelTxns ? shippingLabelCost : parseFloat(sale.actual_shipping_cost || 0);
     const trueCost = parseFloat(sale.true_total_cost || 0);
     const buyerShipping = parseFloat(sale.buyer_shipping_paid || 0);
-    const netProceeds = parseFloat((gross + buyerShipping - actualFees).toFixed(2));
+    const netProceeds = parseFloat((gross + buyerShipping - actualPlatformFees - effectiveShipping).toFixed(2));
 
     // T-09 item 2: roi_pct comes only from computeSaleMetrics, as a FRACTION.
     // The previous inline `ROUND(? / true_total_cost, 4)` was already a fraction
@@ -113,7 +115,7 @@ export async function onRequestPost(context) {
     const reconciledMetrics = computeSaleMetrics({
       gross_sale_price: gross,
       buyer_shipping_paid: buyerShipping,
-      actual_shipping_cost: shipping,
+      actual_shipping_cost: effectiveShipping,
       platform_fee_pct: 0,
       platform_flat_fee: 0,
       payment_processing_amt: paymentProcessingFee,
@@ -197,7 +199,7 @@ export async function onRequestPost(context) {
         platform_fees_amt = ?,
         payment_processing_amt = ?,
         promoted_listing_fee = ?,
-        actual_shipping_cost = CASE WHEN ? > 0 THEN ? ELSE actual_shipping_cost END,
+        actual_shipping_cost = CASE WHEN ? = 1 THEN ? ELSE actual_shipping_cost END,
         net_proceeds = ?,
         net_profit = ?,
         roi_pct = CASE WHEN true_total_cost > 0 THEN ? ELSE roi_pct END
@@ -207,7 +209,7 @@ export async function onRequestPost(context) {
       parseFloat((finalValueFee + regulatoryFee).toFixed(2)),
       paymentProcessingFee,
       promotedListingFee,
-      shippingLabelCost, shippingLabelCost,
+      hasLabelTxns ? 1 : 0, shippingLabelCost,
       netProceeds,
       reconciledNetProfit,
       // T-09: the fraction from computeSaleMetrics. The CASE still preserves the
@@ -292,7 +294,7 @@ export async function onRequestPost(context) {
       changes: [
         { field: 'platform_fees_amt', before: sale.platform_fees_amt, after: parseFloat((finalValueFee + regulatoryFee).toFixed(2)) },
         { field: 'promoted_listing_fee', before: sale.promoted_listing_fee, after: promotedListingFee },
-        { field: 'actual_shipping_cost', before: sale.actual_shipping_cost, after: shippingLabelCost > 0 ? shippingLabelCost : sale.actual_shipping_cost },
+        { field: 'actual_shipping_cost', before: sale.actual_shipping_cost, after: hasLabelTxns ? shippingLabelCost : sale.actual_shipping_cost },
         { field: 'net_profit', before: sale.net_profit, after: reconciledNetProfit }
       ],
       result: 'applied',
@@ -310,9 +312,14 @@ export async function onRequestPost(context) {
       fee_breakdown: {
         final_value_fee: finalValueFee,
         promoted_listing_fee: promotedListingFee,
+        shipping_label_debits: finData.shipping_label_debits ?? shippingLabelCost,
+        shipping_label_credits: finData.shipping_label_credits ?? 0,
         shipping_label_cost: shippingLabelCost,
+        has_shipping_label_txns: hasLabelTxns,
         payment_processing_fee: paymentProcessingFee,
         regulatory_fee: regulatoryFee,
+        ebay_collected_tax: finData.ebay_collected_tax ?? 0,
+        seller_gross_amount: finData.seller_gross_amount ?? gross,
         total_ebay_fees: actualFees
       },
       estimated_fees: estimatedFees,

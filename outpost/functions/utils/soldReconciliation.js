@@ -22,6 +22,7 @@ import {
 import { SYNC_OPERATIONS } from './syncModel.js';
 import { createOperationId, writeSyncAuditSafe } from './syncAudit.js';
 import { sanitizeAutoCheckReason } from './feeDiscrepancy.js';
+import { normalizeListingStatusForSnapshot } from './syncSnapshot.js';
 
 const PENDING_LABEL_WINDOW_DAYS = 30;
 const MONEY_EPSILON = 0.005;
@@ -410,5 +411,126 @@ export async function reconcileSoldEbaySales(env, userId, options = {}) {
     irreversible_reason: 'Summary audit entry for automatic sold-item reconciliation.'
   });
 
+  return result;
+}
+
+/**
+ * Safely auto-repairs stale local listing_status='Active' on items that have:
+ *   - a recorded sale in auction_sales
+ *   - status = 'Sold'
+ *   - listing_status = 'Active'
+ *   - canonical eBay listings loaded AND live_ebay_active === false for ebay_listing_id
+ *
+ * Strictly local-only (zero eBay writes, zero buyer PII in audit rows).
+ * If live_ebay_active is true or unknown (canonical missing or no listing ID), skips repair.
+ */
+export async function repairStaleSoldListingStatus(env, userId, options = {}) {
+  const db = env?.DB;
+  const actor = options.actor || 'system_job';
+  const preloadedCanonical = options.preloadedCanonical || null;
+  const route = options.route || 'internal:repairStaleSoldListingStatus';
+
+  const result = {
+    status: 'success',
+    repaired: 0,
+    skipped_live: 0,
+    skipped_unknown: 0,
+    repaired_item_ids: [],
+    repaired_skus: [],
+    errors: 0
+  };
+
+  if (!db || !userId) {
+    result.status = 'skipped';
+    return result;
+  }
+
+  if (!preloadedCanonical || !Array.isArray(preloadedCanonical.activeListings)) {
+    result.status = 'skipped';
+    result.reason = 'canonical_listings_unavailable';
+    return result;
+  }
+
+  const liveActiveByListingId = new Set();
+  for (const listing of preloadedCanonical.activeListings) {
+    const lid = String(listing?.listing_id || listing?.ebay_listing_id || '').trim();
+    if (!lid) continue;
+    const normStatus = normalizeListingStatusForSnapshot(listing?.status);
+    if (normStatus === 'active') {
+      liveActiveByListingId.add(lid);
+    }
+  }
+
+  const candRes = await db.prepare(`
+    SELECT
+      i.id, i.sku, i.item_name, i.status, i.listing_status, i.ebay_listing_id,
+      s.id AS sale_id, s.ebay_order_id
+    FROM auction_items i
+    INNER JOIN auction_sales s ON s.item_id = i.id AND s.user_id = i.user_id
+    WHERE i.user_id = ?
+      AND i.status = 'Sold'
+      AND LOWER(TRIM(COALESCE(i.listing_status, ''))) = 'active'
+  `).bind(userId).all();
+
+  const seenItemIds = new Set();
+  for (const row of (candRes?.results || [])) {
+    if (!row?.id || seenItemIds.has(row.id)) continue;
+    seenItemIds.add(row.id);
+
+    const lid = String(row.ebay_listing_id || '').trim();
+    if (!lid) {
+      result.skipped_unknown += 1;
+      continue;
+    }
+    if (liveActiveByListingId.has(lid)) {
+      result.skipped_live += 1;
+      continue;
+    }
+
+    try {
+      const updRes = await db.prepare(`
+        UPDATE auction_items
+        SET listing_status = 'Sold',
+            updated_at = datetime('now')
+        WHERE id = ? AND user_id = ?
+          AND status = 'Sold'
+          AND LOWER(TRIM(COALESCE(listing_status, ''))) = 'active'
+      `).bind(row.id, userId).run();
+
+      const changesCount = Number(updRes?.meta?.changes ?? updRes?.changes ?? 0);
+      if (changesCount === 0) continue;
+
+      const opId = createOperationId('autorep');
+      await writeSyncAuditSafe(env, {
+        operation_id: opId,
+        phase: 'single',
+        user_id: userId,
+        item_id: row.id,
+        sku_snapshot: row.sku || null,
+        title_snapshot: row.item_name || null,
+        actor,
+        operation: SYNC_OPERATIONS.AUTO_REPAIR_LISTING_STATUS,
+        direction: 'local_only',
+        route,
+        changes: [
+          { field: 'listing_status', before: row.listing_status || 'Active', after: 'Sold' },
+          { field: 'ebay_order_id', before: row.ebay_order_id || null, after: row.ebay_order_id || null }
+        ],
+        result: 'applied',
+        reversible: true,
+        notes: `auto-repaired: Sold item with recorded sale${row.ebay_order_id ? ` (order ${row.ebay_order_id})` : ''} and listing ${lid} not live on eBay.`
+      });
+
+      result.repaired += 1;
+      result.repaired_item_ids.push(row.id);
+      result.repaired_skus.push(row.sku || row.id);
+    } catch (_) {
+      result.errors += 1;
+    }
+  }
+
+  result.status = result.errors > 0
+    ? (result.repaired > 0 ? 'partial' : 'failed')
+    : 'success';
   return result;
 }

@@ -1835,3 +1835,22 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - Path A (eBay fees/labels): `POST /api/ebay/operations/fee-reconcile-preview` and `fee-reconcile-apply`.
   - Path B (Vine landing cost): `POST /api/ebay/operations/vine-cost-reconcile-preview` and `vine-cost-reconcile-apply` (HMAC `preview_token`, `idempotency_key`, chunked `env.DB.batch`, `sync_audit` logging, compensating rollback).
   - Live D1 backfill apply intentionally NOT executed in the code-implementation pass; pending owner/MUSE dry-run preview verification.
+
+## Attention Cleanup, Stale Sold Auto-Repair & Store Reports State (Version 1ae9044f)
+
+- **Zero D1 schema migrations / zero new routes / zero new tabs**: `outpost-db` remains at `43` tables, `src/worker.js` remains at `168` routes, and no UI tabs were added.
+- **Root causes verified on live D1**:
+  - `OP-260902-UNFX` stale `listing_status = 'Active'`: `PUT /api/items/:id` at `2026-12-29 21:23:14` promoted `Draft` -> `Active` on a `Sold` item (`ebay_listing_id = 336903826806`, order `09-15449-38224`, confirmed absent from `ebay_active_listings`). Fixed both the writer guard in `PUT /api/items/:id` and added `repairStaleSoldListingStatus` to Sync All / 30-min cron.
+  - `OP-260902-UNFX` omitted from `vine-cost-reconcile-preview`: `loadVineCostReconcileCandidates` does NOT filter by `listing_status`; UNFX already has `unit_price = 18.49`, `prorated_tax = 0`, `true_total_cost = 18.49`, and `auction_sales.true_total_cost = 18.49` (0 remaining Vine cost reconcile candidates across D1).
+  - Count-only critical `reconcile_conflict_or_error` (seen `141x`): `compactReconcileDiffPayload` dropped `outpost_value`/`ebay_value` outside `cert_number`/`authenticator`, and `attentionEngine.js` emitted counts only. Live conflict on `rec_f8ad054a-460c-47f0-8000-06ade6cb929d` is `OP-261116-PG6L` (`condition`, local `Excellent` vs eBay `(blank)`).
+- **Backfill & live state**:
+  - `OP-260902-UNFX`: `listing_status` repaired `Active -> Sold` with append-only `sync_audit` (`aud_autorep_unfx_20261229_v2`, valid JSON, zero buyer PII); warning `att_7e0b23cc-ff0c-4026-8eb9-9f480f46e1ec` resolved with `resolution_evidence.cleared_reason = 'auto-repaired'`.
+  - `OP-261116-PG6L` critical (`att_43b0e615-3180-4645-992c-05738c6ce81a`): upgraded to `OP-261116-PG6L: Reconcile conflict on condition` with structured `conflict_details` (`Excellent` vs `(blank)`), `occurrence_count = 1`, `ev_ok = 1`.
+  - All 6 standing info report rows remain open in `attention_items` (`aging_listed_180d`: 1, `aging_listed_90d`: 18, `listing_specifics_incomplete`: 4, `price_below_market`: 19, `price_above_market`: 2 cards) and are surfaced under **Store reports** on Dashboard; Attention badge counts `critical + warning` (`1`) only.
+- **Verification & deploy**:
+  - `npm run lint`: PASS (`315 files syntax-checked, 319 files em-dash scanned, 0 errors.`).
+  - `npm test`: `1,655 / 1,657` passed on initial full run; the 2 legacy tests expecting info rows in `queue.items` were updated and re-verified (`28 / 28` passing across `tests/attention-unmatched-order-fix.test.js` and `tests/audit-tranche-2-regressions.test.js`, plus `4 / 4` in `tests/attention-cleanup-dec29.test.js`).
+  - `npm run build` & `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3451.13 KiB / gzip: 734.72 KiB`, `3` modules).
+  - `npx wrangler deploy`: PASS (`techtrek-outpost` Version ID **`1ae9044f-b3dd-4d43-9133-b6353e07398e`**, superseding `83d5f3b9-265f-4630-aa6e-feddb45d3fdb`, URL `https://techtrekgt.com/outpost/`).
+  - Live verification: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.
+- **Rollback note**: Run `npx wrangler rollback 83d5f3b9-265f-4630-aa6e-feddb45d3fdb` from `e:/TechTrekGT/outpost` (zero D1 schema changes to revert).

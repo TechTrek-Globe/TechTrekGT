@@ -188,6 +188,22 @@ const GROUPED_MEMBER_RULES = new Set([
   ATTENTION_RULES.FB_LISTING_STALE_NEEDS_RENEW
 ]);
 
+export const STORE_REPORT_RULES = new Set([
+  ATTENTION_RULES.AGING_LISTED_180D,
+  ATTENTION_RULES.AGING_LISTED_90D,
+  ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE,
+  ATTENTION_RULES.PRICE_ABOVE_MARKET,
+  ATTENTION_RULES.PRICE_BELOW_MARKET
+]);
+
+const STORE_REPORT_BASIS = Object.freeze({
+  [ATTENTION_RULES.AGING_LISTED_180D]: 'Listed more than 180 days without selling.',
+  [ATTENTION_RULES.AGING_LISTED_90D]: 'Listed 91 to 180 days without selling.',
+  [ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE]: 'Missing category, required item specifics, condition details, photos, or description.',
+  [ATTENTION_RULES.PRICE_BELOW_MARKET]: 'Listed more than 20% below recent market comps.',
+  [ATTENTION_RULES.PRICE_ABOVE_MARKET]: 'Listed more than 25% above recent market comps.'
+});
+
 const D1_ONLY_RULES = new Set([
   ATTENTION_RULES.SCHEDULED_PULL_OVERDUE,
   ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR,
@@ -591,9 +607,37 @@ export function evaluateAttentionRules({
     if (latestReconcileRun) {
       let conflicts = Number(latestReconcileRun.conflict_count || 0);
       const errors = Number(latestReconcileRun.error_count || 0);
-      if (conflicts > 0 && Array.isArray(reconcileItems) && reconcileItems.length > 0) {
+      const conflictDetails = [];
+      const formatConflictVal = (v) => {
+        if (v === null || v === undefined || v === '') return '(blank)';
+        if (typeof v === 'string') return v.length > 80 ? `${v.slice(0, 80)}...` : v;
+        if (Array.isArray(v)) return `${v.length} item(s)`;
+        if (typeof v === 'object') {
+          try {
+            const s = JSON.stringify(v);
+            return s.length > 80 ? `${s.slice(0, 80)}...` : s;
+          } catch (_) {
+            return '[object]';
+          }
+        }
+        return String(v);
+      };
+      const lookupLocalFallbackValue = (it, field) => {
+        if (!it) return null;
+        if (field === 'condition') return it.item_condition || it.condition || null;
+        if (field === 'title') return it.item_name || null;
+        if (field === 'current_list_price') return it.current_list_price ?? null;
+        if (field === 'quantity') return it.quantity ?? null;
+        if (field === 'listing_status') return it.listing_status || null;
+        if (field === 'status') return it.status || null;
+        if (field === 'cert_number') return it.cert_number || null;
+        if (field === 'authenticator') return it.authenticator || null;
+        return null;
+      };
+
+      if (Array.isArray(reconcileItems) && reconcileItems.length > 0) {
         const conflictRows = reconcileItems.filter(ri => ri?.outcome === 'conflict');
-        if (conflictRows.length > 0) {
+        if (conflicts > 0 && conflictRows.length > 0) {
           let effectiveConflicts = 0;
           for (const ri of conflictRows) {
             const parsedDiff = safeJsonParse(ri.diff_json, {});
@@ -604,28 +648,134 @@ export function evaluateAttentionRules({
                 .map(np => (typeof np === 'string' ? np : np?.field))
                 .filter(Boolean)
             );
-            const hasRealConflict = cFields.length === 0
-              ? true
-              : cFields.some(f => !npFields.has(f));
-            if (hasRealConflict) effectiveConflicts += 1;
+            const realFields = cFields.filter(f => !npFields.has(f));
+            const hasRealConflict = cFields.length === 0 ? true : realFields.length > 0;
+            if (!hasRealConflict) continue;
+
+            effectiveConflicts += 1;
+            const liveItem = ri.item_id ? itemsById.get(ri.item_id) : null;
+            const sku = ri.sku_snapshot || liveItem?.sku || ri.item_id || 'Unknown SKU';
+            const itemName = ri.title_snapshot || liveItem?.item_name || null;
+            const ebayListingId = ri.ebay_listing_id || liveItem?.ebay_listing_id || null;
+            const threeWayList = Array.isArray(parsedDiff?.three_way_fields) ? parsedDiff.three_way_fields : [];
+            const threeWayMap = new Map(threeWayList.map(tw => [tw?.field, tw]));
+            const snapObj = ri.item_id ? safeJsonParse(itemSnapRawById.get(ri.item_id), {}) : {};
+
+            if (realFields.length > 0) {
+              for (const field of realFields) {
+                const tw = threeWayMap.get(field) || {};
+                const hasStoredLocal = Object.prototype.hasOwnProperty.call(tw, 'outpost_value') && tw.outpost_value !== undefined;
+                const hasStoredEbay = Object.prototype.hasOwnProperty.call(tw, 'ebay_value') && tw.ebay_value !== undefined;
+                const rawLocal = hasStoredLocal ? tw.outpost_value : lookupLocalFallbackValue(liveItem, field);
+                const rawEbay = hasStoredEbay
+                  ? tw.ebay_value
+                  : (tw.ebay_len === 0 ? '' : (snapObj?.[field] ?? null));
+                conflictDetails.push({
+                  item_id: ri.item_id || null,
+                  sku,
+                  item_name: itemName,
+                  ebay_listing_id: ebayListingId,
+                  field,
+                  local_value: formatConflictVal(rawLocal),
+                  ebay_value: formatConflictVal(rawEbay),
+                  winner: tw.winner || 'none',
+                  reason: tw.reason || 'Both Outpost and eBay changed since the last sync, so neither source won automatically.'
+                });
+              }
+            } else if (Array.isArray(parsedDiff?.conflicts) && parsedDiff.conflicts.length > 0) {
+              for (const cf of parsedDiff.conflicts) {
+                conflictDetails.push({
+                  item_id: ri.item_id || null,
+                  sku,
+                  item_name: itemName,
+                  ebay_listing_id: ebayListingId,
+                  field: cf.field || cf.type || 'status',
+                  local_value: formatConflictVal(cf.local_value ?? lookupLocalFallbackValue(liveItem, cf.field || 'status')),
+                  ebay_value: formatConflictVal(cf.ebay_value ?? parsedDiff?.sale_conflict?.ebay_order_id ?? null),
+                  winner: 'none',
+                  reason: cf.message || 'Owner review required before updating either source.'
+                });
+              }
+            } else if (parsedDiff?.sale_conflict) {
+              conflictDetails.push({
+                item_id: ri.item_id || null,
+                sku,
+                item_name: itemName,
+                ebay_listing_id: ebayListingId,
+                field: 'status',
+                local_value: formatConflictVal(liveItem?.status || 'Listed'),
+                ebay_value: formatConflictVal(parsedDiff.sale_conflict.ebay_order_id ? `Order ${parsedDiff.sale_conflict.ebay_order_id}` : 'Ended or sold'),
+                winner: 'none',
+                reason: parsedDiff.sale_conflict.message || 'Confirm real sale data before changing item status.'
+              });
+            } else {
+              conflictDetails.push({
+                item_id: ri.item_id || null,
+                sku,
+                item_name: itemName,
+                ebay_listing_id: ebayListingId,
+                field: 'listing_review',
+                local_value: formatConflictVal(liveItem?.status || null),
+                ebay_value: '(review diff)',
+                winner: 'none',
+                reason: 'Reconcile flagged this item for review.'
+              });
+            }
           }
           conflicts = effectiveConflicts;
         }
+
+        if (errors > 0) {
+          for (const ri of reconcileItems.filter(r => r?.outcome === 'error')) {
+            const liveItem = ri.item_id ? itemsById.get(ri.item_id) : null;
+            conflictDetails.push({
+              item_id: ri.item_id || null,
+              sku: ri.sku_snapshot || liveItem?.sku || ri.item_id || 'Unknown SKU',
+              item_name: ri.title_snapshot || liveItem?.item_name || null,
+              ebay_listing_id: ri.ebay_listing_id || liveItem?.ebay_listing_id || null,
+              field: 'sync_error',
+              local_value: 'Review needed',
+              ebay_value: 'Error',
+              winner: 'none',
+              reason: ri.error_message || 'Reconcile encountered an error reading this listing.'
+            });
+          }
+        }
       }
+
       if (conflicts > 0 || errors > 0) {
+        const first = conflictDetails[0] || null;
+        const uniqueItemIds = Array.from(new Set(conflictDetails.map(d => d.item_id).filter(Boolean)));
+        const extraCount = Math.max(0, conflictDetails.length - 1);
+        const title = first
+          ? `${first.sku}${extraCount > 0 ? ` (+${extraCount} more)` : ''}: Reconcile ${first.field === 'sync_error' ? 'error' : `conflict on ${first.field}`}`
+          : `Reconcile run ${latestReconcileRun.id} needs review (${conflicts} conflict, ${errors} error)`;
+        const sigParts = conflictDetails
+          .map(d => `${d.sku}|${d.field}|${d.local_value}|${d.ebay_value}|${d.reason}`)
+          .sort();
+        const conflictSignature = sigParts.length > 0
+          ? sigParts.join(';;')
+          : `run:${latestReconcileRun.id}:${conflicts}:${errors}`;
+
         pushFinding({
           rule: ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR,
           severity: 'critical',
           fingerprint: `pipeline:${ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR}`,
-          item_id: null,
-          title: `Latest Reconcile run has ${conflicts} conflict(s) and ${errors} error(s)`,
+          item_id: uniqueItemIds.length === 1 ? uniqueItemIds[0] : null,
+          title,
           evidence: {
             run_id: latestReconcileRun.id,
             completed_at: toIsoUtc(latestReconcileRun.completed_at || latestReconcileRun.started_at),
             conflict_count: conflicts,
             error_count: errors,
+            first_conflict_sku: first?.sku || null,
+            conflict_signature: conflictSignature,
+            conflict_details: conflictDetails,
+            sku: uniqueItemIds.length === 1 ? (first?.sku || null) : null,
+            item_name: uniqueItemIds.length === 1 ? (first?.item_name || null) : null,
+            ebay_listing_id: uniqueItemIds.length === 1 ? (first?.ebay_listing_id || null) : null,
             source: 'reconcile',
-            clears_when: 'A newer Reconcile run completes with 0 conflicts and 0 errors.'
+            clears_when: 'Resolve the conflict in Review Diff or run Reconcile again once both sides match.'
           }
         });
       }
@@ -893,7 +1043,7 @@ export function evaluateAttentionRules({
           severity: 'warning',
           fingerprint: `item:${ATTENTION_RULES.STATUS_MISMATCH_SOLD_ACTIVE}:${it.id}`,
           item_id: it.id,
-          title: `${it.sku || it.id}: Sold in Outpost with stale local eBay listing status "Active"`,
+          title: `${it.sku || it.id}: Sold in Outpost but listing may still be live ("Active")`,
           evidence: {
             sku: it.sku || null,
             item_name: it.item_name || null,
@@ -908,7 +1058,8 @@ export function evaluateAttentionRules({
             image_url: getItemImageUrl(it),
             live_ebay_active: false,
             record_class: sale?.ebay_order_id ? 'order_backed_stale_status' : 'unlinked_sale_stale_status',
-            clears_when: 'Verify the listing is not live on eBay, then update its eBay listing status in Outpost to Sold or Ended.'
+            summary: 'Listing may still be live or waiting for confirmation. Open the Listing tab to verify or update status to Sold.',
+            clears_when: 'Auto-repairs during sync when confirmed not live on eBay, or update listing status on the Listing tab.'
           }
         });
       }
@@ -2678,7 +2829,7 @@ export async function runAttentionDetection(env, userId, options = {}) {
   let reconcileItems = [];
   if (latestReconcileRun?.id) {
     const riRes = await db.prepare(
-      'SELECT item_id, sku_snapshot, title_snapshot, ebay_listing_id, outcome, diff_json FROM sync_reconcile_items WHERE run_id = ? AND user_id = ?'
+      'SELECT item_id, sku_snapshot, title_snapshot, ebay_listing_id, outcome, diff_json, error_message FROM sync_reconcile_items WHERE run_id = ? AND user_id = ?'
     ).bind(latestReconcileRun.id, userId).all().catch(() => ({ results: [] }));
     reconcileItems = riRes?.results || [];
   }
@@ -2987,6 +3138,9 @@ export async function runAttentionDetection(env, userId, options = {}) {
   let itemsAutoResolved = 0;
   const newlyOpenedCritical = [];
   const reopenedCritical = [];
+  const autoRepairedIdSet = new Set(
+    Array.isArray(options.autoRepairedItemIds) ? options.autoRepairedItemIds.map(String) : []
+  );
 
   for (const f of findings) {
     const existing = existingByFp.get(f.fingerprint);
@@ -3188,18 +3342,39 @@ export async function runAttentionDetection(env, userId, options = {}) {
     }
 
     // Existing open or snoozed item -> idempotent in-place update
-    stmts.push(
-      db.prepare(`
-        UPDATE attention_items
-        SET severity = ?,
-            title = ?,
-            evidence_json = ?,
-            last_seen_at = datetime('now'),
-            occurrence_count = occurrence_count + 1,
-            updated_at = datetime('now')
-        WHERE id = ? AND user_id = ?
-      `).bind(f.severity, f.title, JSON.stringify(mergedEvidence), existing.id, userId)
-    );
+    const evidenceChangedForReset =
+      f.rule === ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR &&
+      String(prevEvidence?.conflict_signature || '') !== String(mergedEvidence?.conflict_signature || '');
+    if (evidenceChangedForReset) {
+      stmts.push(
+        db.prepare(`
+          UPDATE attention_items
+          SET severity = ?,
+              title = ?,
+              item_id = ?,
+              evidence_json = ?,
+              first_seen_at = datetime('now'),
+              last_seen_at = datetime('now'),
+              occurrence_count = 1,
+              updated_at = datetime('now')
+          WHERE id = ? AND user_id = ?
+        `).bind(f.severity, f.title, f.item_id || null, JSON.stringify(mergedEvidence), existing.id, userId)
+      );
+    } else {
+      stmts.push(
+        db.prepare(`
+          UPDATE attention_items
+          SET severity = ?,
+              title = ?,
+              item_id = ?,
+              evidence_json = ?,
+              last_seen_at = datetime('now'),
+              occurrence_count = occurrence_count + 1,
+              updated_at = datetime('now')
+          WHERE id = ? AND user_id = ?
+        `).bind(f.severity, f.title, f.item_id || null, JSON.stringify(mergedEvidence), existing.id, userId)
+      );
+    }
     itemsUpdated++;
   }
 
@@ -3212,9 +3387,15 @@ export async function runAttentionDetection(env, userId, options = {}) {
 
     // Detect mode transition reason for mode-switching rules
     const sameRuleFired = findings.filter(f => f.rule === existing.rule);
-    let reason = `Condition cleared during ${trigger} detection run ${runId}.`;
+    const wasAutoRepaired =
+      existing.rule === ATTENTION_RULES.STATUS_MISMATCH_SOLD_ACTIVE &&
+      existing.item_id &&
+      autoRepairedIdSet.has(String(existing.item_id));
+    let reason = wasAutoRepaired
+      ? 'auto-repaired'
+      : `Condition cleared during ${trigger} detection run ${runId}.`;
     let snapshotStaleCleared = false;
-    if (sameRuleFired.length > 0) {
+    if (!wasAutoRepaired && sameRuleFired.length > 0) {
       const oldMode = existing.fingerprint.startsWith('group:') ? 'grouped' : 'per_item';
       const newMode = sameRuleFired[0].fingerprint.startsWith('group:') ? 'grouped' : 'per_item';
       if (oldMode !== newMode) {
@@ -3237,6 +3418,7 @@ export async function runAttentionDetection(env, userId, options = {}) {
       rule: existing.rule,
       fingerprint: existing.fingerprint,
       cleared_reason: reason,
+      ...(wasAutoRepaired ? { auto_repaired: true } : {}),
       ...(snapshotStaleCleared ? { snapshot_stale: true } : {}),
       resolved_at: new Date(nowMs).toISOString().replace(/\.000Z$/, 'Z')
     };
@@ -3620,9 +3802,11 @@ export async function getAttentionQueue(db, userId, filters = {}) {
 
   const counts = {
     open_total: 0,
+    actionable_total: 0,
     critical: 0,
     warning: 0,
     info: 0,
+    store_reports_count: 0,
     snoozed: 0,
     dismissed: 0,
     resolved: 0,
@@ -3632,7 +3816,7 @@ export async function getAttentionQueue(db, userId, filters = {}) {
 
   for (const row of allRows) {
     if (row.status === 'open') {
-      counts.open_total++;
+      const isStoreReport = STORE_REPORT_RULES.has(row.rule);
       if (row.severity === 'critical') {
         counts.critical++;
         if (!oldestCritical) {
@@ -3649,6 +3833,12 @@ export async function getAttentionQueue(db, userId, filters = {}) {
       } else {
         counts.info++;
       }
+      if (isStoreReport) {
+        counts.store_reports_count++;
+      } else if (row.severity === 'critical' || row.severity === 'warning') {
+        counts.open_total++;
+        counts.actionable_total++;
+      }
       counts.by_rule[row.rule] = (counts.by_rule[row.rule] || 0) + 1;
     } else if (row.status === 'snoozed') {
       counts.snoozed++;
@@ -3659,74 +3849,88 @@ export async function getAttentionQueue(db, userId, filters = {}) {
     }
   }
 
+  const hydrateRow = (r) => {
+    const meta = r.item_id ? metaMap.get(r.item_id) : null;
+    const evidence = safeJsonParse(r.evidence_json, {});
+    const topImageUrl = meta
+      ? resolvePrimaryImageUrl(meta, snapMap.get(meta.id) || null)
+      : (evidence.image_url || null);
+    const topListingId = meta?.ebay_listing_id || evidence.ebay_listing_id || null;
+    if (r.item_id && !evidence.image_url && topImageUrl) {
+      evidence.image_url = topImageUrl;
+    }
+    if (r.item_id && !evidence.ebay_listing_id && topListingId) {
+      evidence.ebay_listing_id = topListingId;
+    }
+    if (Array.isArray(evidence.items)) {
+      evidence.items = evidence.items.map(hydrateItemEntry);
+    }
+    if (Array.isArray(evidence.pair)) {
+      evidence.pair = evidence.pair.map(hydrateItemEntry);
+    }
+    let hydratedTitle = r.title;
+    if (MARKET_PRICING_RULES.has(r.rule)) {
+      hydratedTitle = hydrateMarketPricingTitle(r, evidence, meta);
+      const canonicalPrice = resolveCanonicalMarketListPrice(evidence, meta);
+      if (canonicalPrice !== null && !(evidence?.grouped === true || evidence?.mode === 'grouped')) {
+        const evPrice = Number(evidence?.price);
+        if (!Number.isFinite(evPrice) || evPrice <= 0 || Math.abs(evPrice - canonicalPrice) >= 0.005) {
+          evidence.price = canonicalPrice;
+        }
+      }
+    }
+    const citedRunId = (r.rule === ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR || r.rule === ATTENTION_RULES.RECONCILE_STALE)
+      ? (evidence.run_id || evidence.last_run_id || null)
+      : null;
+    const supersededInfo = (citedRunId && latestReconcileRun && latestReconcileRun.id !== citedRunId)
+      ? {
+        superseded: true,
+        cited_run_id: citedRunId,
+        latest_run_id: latestReconcileRun.id,
+        latest_completed_at: toIsoUtc(latestReconcileRun.completed_at || latestReconcileRun.started_at),
+        latest_conflict_count: Number(latestReconcileRun.conflict_count || 0),
+        latest_error_count: Number(latestReconcileRun.error_count || 0),
+        conflicts_resolved: Number(latestReconcileRun.conflict_count || 0) === 0 && Number(latestReconcileRun.error_count || 0) === 0
+      }
+      : null;
+    return {
+      ...r,
+      title: hydratedTitle,
+      rule_label: RULE_LABELS[r.rule] || r.rule,
+      report_basis: STORE_REPORT_RULES.has(r.rule) ? (STORE_REPORT_BASIS[r.rule] || null) : null,
+      evidence,
+      resolution_evidence: r.resolution_evidence ? safeJsonParse(r.resolution_evidence, null) : null,
+      first_seen_at: toIsoUtc(r.first_seen_at),
+      last_seen_at: toIsoUtc(r.last_seen_at),
+      snoozed_until: toIsoUtc(r.snoozed_until),
+      resolved_at: toIsoUtc(r.resolved_at),
+      created_at: toIsoUtc(r.created_at),
+      updated_at: toIsoUtc(r.updated_at),
+      sku: meta?.sku || null,
+      item_name: meta?.item_name || null,
+      ebay_listing_id: topListingId,
+      image_url: topImageUrl,
+      ...(supersededInfo ? { superseded_info: supersededInfo } : {})
+    };
+  };
+
+  const storeReports = allRows
+    .filter(r => r.status === 'open' && STORE_REPORT_RULES.has(r.rule))
+    .map(hydrateRow);
+
+  const includeInfoInOpen = severityFilter === 'info' || Boolean(ruleFilter);
   const hydrated = allRows
     .filter(r => statusFilter === 'all' || r.status === statusFilter)
+    .filter(r => {
+      if (statusFilter === 'open' && !includeInfoInOpen) {
+        return !STORE_REPORT_RULES.has(r.rule) && (r.severity === 'critical' || r.severity === 'warning');
+      }
+      return true;
+    })
     .filter(r => severityFilter === 'all' || r.severity === severityFilter)
     .filter(r => !ruleFilter || r.rule === ruleFilter)
     .filter(r => !itemIdFilter || r.item_id === itemIdFilter)
-    .map(r => {
-      const meta = r.item_id ? metaMap.get(r.item_id) : null;
-      const evidence = safeJsonParse(r.evidence_json, {});
-      const topImageUrl = meta
-        ? resolvePrimaryImageUrl(meta, snapMap.get(meta.id) || null)
-        : (evidence.image_url || null);
-      const topListingId = meta?.ebay_listing_id || evidence.ebay_listing_id || null;
-      if (r.item_id && !evidence.image_url && topImageUrl) {
-        evidence.image_url = topImageUrl;
-      }
-      if (r.item_id && !evidence.ebay_listing_id && topListingId) {
-        evidence.ebay_listing_id = topListingId;
-      }
-      if (Array.isArray(evidence.items)) {
-        evidence.items = evidence.items.map(hydrateItemEntry);
-      }
-      if (Array.isArray(evidence.pair)) {
-        evidence.pair = evidence.pair.map(hydrateItemEntry);
-      }
-      let hydratedTitle = r.title;
-      if (MARKET_PRICING_RULES.has(r.rule)) {
-        hydratedTitle = hydrateMarketPricingTitle(r, evidence, meta);
-        const canonicalPrice = resolveCanonicalMarketListPrice(evidence, meta);
-        if (canonicalPrice !== null && !(evidence?.grouped === true || evidence?.mode === 'grouped')) {
-          const evPrice = Number(evidence?.price);
-          if (!Number.isFinite(evPrice) || evPrice <= 0 || Math.abs(evPrice - canonicalPrice) >= 0.005) {
-            evidence.price = canonicalPrice;
-          }
-        }
-      }
-      const citedRunId = (r.rule === ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR || r.rule === ATTENTION_RULES.RECONCILE_STALE)
-        ? (evidence.run_id || evidence.last_run_id || null)
-        : null;
-      const supersededInfo = (citedRunId && latestReconcileRun && latestReconcileRun.id !== citedRunId)
-        ? {
-          superseded: true,
-          cited_run_id: citedRunId,
-          latest_run_id: latestReconcileRun.id,
-          latest_completed_at: toIsoUtc(latestReconcileRun.completed_at || latestReconcileRun.started_at),
-          latest_conflict_count: Number(latestReconcileRun.conflict_count || 0),
-          latest_error_count: Number(latestReconcileRun.error_count || 0),
-          conflicts_resolved: Number(latestReconcileRun.conflict_count || 0) === 0 && Number(latestReconcileRun.error_count || 0) === 0
-        }
-        : null;
-      return {
-        ...r,
-        title: hydratedTitle,
-        rule_label: RULE_LABELS[r.rule] || r.rule,
-        evidence,
-        resolution_evidence: r.resolution_evidence ? safeJsonParse(r.resolution_evidence, null) : null,
-        first_seen_at: toIsoUtc(r.first_seen_at),
-        last_seen_at: toIsoUtc(r.last_seen_at),
-        snoozed_until: toIsoUtc(r.snoozed_until),
-        resolved_at: toIsoUtc(r.resolved_at),
-        created_at: toIsoUtc(r.created_at),
-        updated_at: toIsoUtc(r.updated_at),
-        sku: meta?.sku || null,
-        item_name: meta?.item_name || null,
-        ebay_listing_id: topListingId,
-        image_url: topImageUrl,
-        ...(supersededInfo ? { superseded_info: supersededInfo } : {})
-      };
-    });
+    .map(hydrateRow);
 
   const rawRun = latestRunRes?.results?.[0] || null;
   const latestRun = rawRun ? {
@@ -3738,8 +3942,21 @@ export async function getAttentionQueue(db, userId, filters = {}) {
 
   return {
     items: hydrated,
+    store_reports: storeReports,
     counts,
     oldest_critical: oldestCritical,
     latest_run: latestRun
+  };
+}
+
+/**
+ * Read-only helper returning open Store report rows (standing aging/specifics/pricing info reports)
+ * for Dashboard and digest surfaces without inflating the Attention badge.
+ */
+export async function getStoreReports(db, userId) {
+  const q = await getAttentionQueue(db, userId, { status: 'open' });
+  return {
+    store_reports: q.store_reports || [],
+    store_reports_count: q.counts?.store_reports_count || 0
   };
 }

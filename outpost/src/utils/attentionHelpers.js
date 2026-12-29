@@ -13,7 +13,8 @@ export const EVIDENCE_SKIP_KEYS = new Set([
   'items', 'pair', 'clears_when', 'grouped', 'bulk_edit_supported',
   'candidate_only', 'never_auto_merge', 'dismiss_snapshot',
   'last_member_cleared', 'source', 'safeguard', 'mode', 'image_url', 'deep_link',
-  'tab', 'summary', 'count', 'threshold_days', 'item_landed', 'buyer_handle'
+  'tab', 'summary', 'count', 'threshold_days', 'item_landed', 'buyer_handle',
+  'conflict_details', 'conflict_signature', 'first_conflict_sku'
 ]);
 
 export const EVIDENCE_HUMAN_ORDER = [
@@ -237,6 +238,15 @@ export function resolveAttentionOpenTarget(rule, rowOrItem = {}) {
   if (SALE_VIEW_RULES.has(key)) {
     return {
       tab: 'listing',
+      highlightDeductionCodes: [],
+      initialFixGuide: null
+    };
+  }
+
+  if (key === 'reconcile_conflict_or_error') {
+    const conflictField = String(row.field || '').toLowerCase();
+    return {
+      tab: ['condition', 'item_condition', 'cert_number', 'authenticator'].includes(conflictField) ? 'details' : 'listing',
       highlightDeductionCodes: [],
       initialFixGuide: null
     };

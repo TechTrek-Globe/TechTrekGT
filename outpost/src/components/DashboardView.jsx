@@ -42,6 +42,7 @@ export function DashboardView({ onNavigate }) {
   const photoSummary = inventoryCtx?.photoSummary || null;
   const refreshPhotoSummary = inventoryCtx?.refreshPhotoSummary;
   const setDataHealthFilter = inventoryCtx?.setDataHealthFilter;
+  const setPendingCommandAction = inventoryCtx?.setPendingCommandAction;
   const [runningAttention, setRunningAttention] = useState(false);
   const [checkingPhotosBatch, setCheckingPhotosBatch] = useState(false);
   const [photoBatchMsg, setPhotoBatchMsg] = useState(null);
@@ -366,10 +367,11 @@ export function DashboardView({ onNavigate }) {
 
       {/* 1b. Unified Attention Queue Summary */}
       {(() => {
-        const ac = attentionSummary?.counts || { open_total: 0, critical: 0, warning: 0, info: 0 };
+        const ac = attentionSummary?.counts || { open_total: 0, critical: 0, warning: 0, info: 0, store_reports_count: 0 };
+        const actionableTotal = Number(ac.critical || 0) + Number(ac.warning || 0);
         const oldestCrit = attentionSummary?.oldest_critical || null;
         const lastRun = attentionSummary?.latest_run || null;
-        const isZero = ac.open_total === 0;
+        const isZero = actionableTotal === 0;
         if (isZero) {
           return (
             <div className="rounded-2xl p-4 bg-slate-900/60 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
@@ -432,13 +434,6 @@ export function DashboardView({ onNavigate }) {
                 >
                   {ac.warning} Warning
                 </button>
-                <button
-                  type="button"
-                  onClick={() => onNavigate?.('attention?severity=info')}
-                  className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-cyan-500/15 text-cyan-200 border border-cyan-500/35 cursor-pointer"
-                >
-                  {ac.info} Info
-                </button>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -478,6 +473,86 @@ export function DashboardView({ onNavigate }) {
                 )}
               </div>
             )}
+          </div>
+        );
+      })()}
+
+      {/* 1b-2. Store reports (standing aging, specifics, and pricing reports outside Attention) */}
+      {(() => {
+        const reports = Array.isArray(data?.store_reports) && data.store_reports.length > 0
+          ? data.store_reports
+          : (Array.isArray(attentionSummary?.store_reports) ? attentionSummary.store_reports : []);
+        if (reports.length === 0) return null;
+
+        const openReportItems = (report) => {
+          const ev = report?.evidence || {};
+          const isGrouped = Boolean(ev.grouped && Array.isArray(ev.items));
+          if (isGrouped) {
+            const ids = ev.items.map(r => r.item_id).filter(Boolean);
+            setStatusFilter?.('Listed');
+            setSearch?.('');
+            if (setPendingCommandAction && ids.length > 0) {
+              setPendingCommandAction({ type: 'select_bulk_items', item_ids: ids });
+            }
+            onNavigate?.('inventory');
+            return;
+          }
+          const targetSku = ev.sku || report.sku || '';
+          setStatusFilter?.('');
+          setSearch?.(targetSku || report.item_id || '');
+          onNavigate?.('inventory');
+        };
+
+        return (
+          <div
+            data-testid="store-reports-section"
+            className="rounded-2xl p-4 bg-slate-900/60 border border-slate-800 space-y-2.5"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="text-xs font-black uppercase tracking-wider text-cyan-300">Store reports</h2>
+                <p className="text-[11px] text-slate-400">
+                  Standing aging, listing specifics, and pricing reports. These stay out of your Attention badge.
+                </p>
+              </div>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-mono font-bold bg-cyan-500/10 text-cyan-200 border border-cyan-500/30">
+                {reports.length} report{reports.length === 1 ? '' : 's'}
+              </span>
+            </div>
+            <div className="divide-y divide-slate-800/80 rounded-xl border border-slate-800/80 bg-slate-950/50">
+              {reports.map(report => {
+                const ev = report?.evidence || {};
+                const count = Array.isArray(ev.items) ? ev.items.length : (ev.count ?? 1);
+                const basis = report.report_basis || ev.clears_when || '';
+                return (
+                  <div
+                    key={report.id}
+                    data-store-report-rule={report.rule}
+                    className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-slate-100 break-words">{report.title}</span>
+                        <span className="px-1.5 py-0.2 rounded-full text-[10.5px] font-mono font-bold bg-slate-800 text-cyan-200 border border-slate-700">
+                          {count}
+                        </span>
+                      </div>
+                      {basis && (
+                        <p className="text-[11px] text-slate-400 break-words">{basis}</p>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openReportItems(report)}
+                      className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-slate-700 whitespace-nowrap cursor-pointer flex items-center gap-1"
+                    >
+                      <span>View items</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         );
       })()}

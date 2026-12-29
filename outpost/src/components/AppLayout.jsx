@@ -40,7 +40,7 @@ export function AppLayout({ activeView, onNavigate, children }) {
 
   const isMobileSyncing = Boolean(inventoryCtx?.ebaySyncing);
   const attentionCounts = inventoryCtx?.attentionSummary?.counts || null;
-  const attentionTotal = Number(attentionCounts?.open_total || 0);
+  const attentionTotal = Number(attentionCounts?.critical || 0) + Number(attentionCounts?.warning || 0);
   const attentionBadgeCls = (attentionCounts?.critical || 0) > 0
     ? 'bg-red-500/20 text-red-200 border-red-500/40'
     : (attentionCounts?.warning || 0) > 0

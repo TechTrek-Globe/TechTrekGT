@@ -577,7 +577,7 @@ export function AttentionView({ onNavigate }) {
             <span>Attention Queue</span>
           </h1>
           <p className="text-xs text-slate-300 mt-1">
-            Unified duplicate, mismatch, pricing, data-quality, aging, and pipeline-health alerts. No automatic fixes: review before changing data.
+            Items needing your decision or action. Safe drift repairs automatically during sync with audit; standing reports live under Store reports on the Dashboard.
           </p>
           <p className="text-[11px] text-slate-400 mt-1 font-mono break-words">
             {latestRun
@@ -632,11 +632,12 @@ export function AttentionView({ onNavigate }) {
         </button>
         <button
           type="button"
-          onClick={() => { setStatusFilter('open'); setSeverityFilter('info'); }}
-          className="p-3 rounded-xl border bg-slate-900/60 border-slate-800 text-slate-200 text-left transition-all cursor-pointer"
+          onClick={() => onNavigate?.('dashboard')}
+          className="p-3 rounded-xl border bg-slate-900/60 border-slate-800 hover:border-cyan-500/40 text-slate-200 text-left transition-all cursor-pointer"
+          title="Standing aging, specifics, and pricing reports live on the Dashboard and do not count toward Attention."
         >
-          <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">Info</div>
-          <div className="text-xl font-black font-mono mt-0.5">{counts.info}</div>
+          <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">Store Reports</div>
+          <div className="text-xl font-black font-mono mt-0.5">{counts.store_reports_count ?? 0}</div>
         </button>
       </div>
 
@@ -964,6 +965,15 @@ export function AttentionView({ onNavigate }) {
                         <Wrench className="w-3 h-3" /> Fix now
                       </button>
                     )}
+                    {item.rule === 'status_mismatch_sold_active' && item.status === 'open' && item.item_id && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenItemInModal(item.rule, item.item_id, item.sku, ev)}
+                        className="px-2.5 py-1 rounded-md text-[11px] leading-tight font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer shadow-sm"
+                      >
+                        <Wrench className="w-3 h-3" /> Fix now
+                      </button>
+                    )}
                     {ev.tab && ['shipping', 'returns', 'fees', 'offers'].includes(ev.tab) && (
                       <button
                         type="button"
@@ -1067,6 +1077,51 @@ export function AttentionView({ onNavigate }) {
                     onClose={() => handleCloseFeeFix(item.id)}
                   />
                 )}
+                {/* Structured Per-Conflict Details (Reconcile critical cards) */}
+                {Array.isArray(ev.conflict_details) && ev.conflict_details.length > 0 && (
+                  <div className="space-y-1.5 rounded-lg bg-slate-950/70 border border-red-500/25 p-2">
+                    {ev.conflict_details.map((cd, idx) => (
+                      <div
+                        key={`${cd.item_id || cd.sku || 'c'}-${cd.field || idx}-${idx}`}
+                        className="flex flex-wrap items-start justify-between gap-2 text-[11px] border-b last:border-b-0 border-slate-800/80 pb-1.5 last:pb-0"
+                      >
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <AttentionSkuLink
+                              sku={cd.sku}
+                              fallbackId={cd.item_id}
+                              ebayListingId={cd.ebay_listing_id}
+                            />
+                            {cd.item_name && (
+                              <span className="text-slate-200 font-medium break-words">{cd.item_name}</span>
+                            )}
+                          </div>
+                          <div className="text-slate-300 font-mono text-[10.5px] break-words">
+                            Field: <strong className="text-white">{cd.field}</strong> | Local: <strong className="text-amber-200">{cd.local_value ?? '(blank)'}</strong> | eBay: <strong className="text-cyan-200">{cd.ebay_value ?? '(blank)'}</strong>
+                          </div>
+                          <div className="text-[10.5px] text-slate-400 break-words">
+                            {cd.winner && cd.winner !== 'none'
+                              ? `Winner: ${cd.winner}. `
+                              : 'Neither source won automatically. '}
+                            {cd.reason || ''}
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {cd.item_id && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenItemInModal(item.rule, cd.item_id, cd.sku, cd)}
+                              className="px-2 py-1 rounded-md text-[10.5px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer"
+                            >
+                              <Wrench className="w-3 h-3" /> Fix now
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
                 {evidenceEntries.length > 0 && (
                   <div className="flex flex-wrap items-center gap-1.5">
                     {evidenceEntries.map(entry => (

@@ -390,7 +390,7 @@ describe('Attention Plain-English Copy & Unmatched eBay Order Fix Workflow', () 
         items: [{ item_id: 'item-snap-1', sku: 'OP-SNAP-001', item_name: 'Snapshot Fallback Item' }]
       }));
 
-      const queue = await getAttentionQueue(db, USER_ID, { status: 'open' });
+      const queue = await getAttentionQueue(db, USER_ID, { status: 'open', severity: 'info' });
       const grp = queue.items.find(i => i.id === 'att-grp-1');
       assert.ok(grp);
       assert.equal(grp.evidence.items[0].ebay_listing_id, '336712345678');

@@ -2736,3 +2736,19 @@ Fixed two canonical cost and payout defects traced on item `OP-260902-UNFX` / eB
    - `POST /api/ebay/operations/vine-cost-reconcile-preview` (read-only dry-run diff + HMAC `preview_token`).
    - `POST /api/ebay/operations/vine-cost-reconcile-apply` (verifies `preview_token` and `idempotency_key`, updates `auction_items` and linked `auction_sales` atomically via chunked `env.DB.batch`, writes `sync_audit` entries, with compensating rollback on error).
    - Registered in `src/worker.js` `ROUTE_MANIFEST`, `functions/utils/v1RouteCatalog.js`, and regenerated `docs/v1-api-reference.md` (168 routes).
+
+## Attention Cleanup, Stale Sold Auto-Repair & Store Reports (Dec 29, 2026)
+
+1. **Auto-repair stale `listing_status` (`functions/utils/soldReconciliation.js`, `functions/api/sync/all.js`, `functions/api/items/[id].js`)**:
+   - Added `repairStaleSoldListingStatus` step (`steps.auto_repair`) inside `executeSyncAllPipeline` (shared by `POST /api/sync/all` and the 30-minute cron) after `operations_pull`, `reconcile`, and `sold_reconciliation`, before `attention` detection.
+   - Local-only (zero eBay writes, zero buyer PII): sets `listing_status = 'Sold'` only when a recorded sale exists, `status = 'Sold'`, `listing_status = 'Active'`, canonical eBay listings were loaded, `ebay_listing_id` is present, and `live_ebay_active === false`. Writes one `auto_repair_listing_status` `sync_audit` row per repair with SKU, old/new value, and `ebay_order_id`.
+   - Skips repair when `live_ebay_active` is `true` or unknown (canonical unavailable or missing `ebay_listing_id`); warning copy notes the listing may still be live and offers `Fix now` to open the item Listing tab.
+   - Resolved warnings from auto-repairs stamp `resolution_evidence.cleared_reason = 'auto-repaired'` and `auto_repaired: true`.
+   - Fixed `PUT /api/items/:id` so `Draft` -> `Active` promotion never fires on `Sold` items.
+2. **Actionable Reconcile conflict criticals (`functions/api/ebay/reconcile-inventory.js`, `functions/utils/attentionEngine.js`, `src/components/AttentionView.jsx`)**:
+   - `compactReconcileDiffPayload` now preserves truncated `outpost_value`, `ebay_value`, `winner`, and `reason` on `three_way_fields` entries where `outcome === 'conflict'`.
+   - `RECONCILE_CONFLICT_OR_ERROR` builds structured `conflict_details` (SKU, item name, field, local value, eBay value, winner/reason, fallback to live item/snapshot for compacted legacy rows, and sync errors). Card title names the first conflicted SKU and field (never count-only when rows exist), body lists every conflict with `Fix now`, and `conflict_signature` resets `occurrence_count = 1` and `first_seen_at` whenever conflict evidence changes.
+3. **Store reports separated from Attention queue (`functions/utils/attentionEngine.js`, `functions/api/dashboard.js`, `src/components/AppLayout.jsx`, `src/components/AttentionView.jsx`, `src/components/DashboardView.jsx`)**:
+   - Exported `STORE_REPORT_RULES` (`aging_listed_180d`, `aging_listed_90d`, `listing_specifics_incomplete`, `price_below_market`, `price_above_market`) and `getStoreReports`.
+   - Zero data loss: open report rows stay persisted in `attention_items` and are returned in `store_reports` on `GET /api/attention` and `GET /api/dashboard`. Default `GET /api/attention` (`status=open`) returns only `critical` + `warning` items, `counts.open_total` counts `critical + warning` only, and `AppLayout` badge counts `critical + warning` only.
+   - Added **Store reports** section to `DashboardView` with plain-English basis, count pill, and deep link (`View items`) into filtered Inventory & Pricing (zero new tabs).

@@ -400,7 +400,8 @@ export async function onRequestPut(context) {
         const nextEbayId = body.ebay_listing_id !== undefined ? (body.ebay_listing_id || '') : (item.ebay_listing_id || '');
         const liveEvidence = Boolean(String(nextEbayId).trim())
           || String(normalizedStatus || item.status || '').toLowerCase() === 'listed';
-        if (liveEvidence && (!requested || String(requested).toLowerCase() === 'draft')) return 'Active';
+        const isSoldItem = String(normalizedStatus || item.status || '').toLowerCase() === 'sold';
+        if (liveEvidence && !isSoldItem && (!requested || String(requested).toLowerCase() === 'draft')) return 'Active';
         return requested;
       })(),
       quantity:                   body.quantity                   != null ? parseInt(body.quantity, 10) : (item.quantity ?? 1),

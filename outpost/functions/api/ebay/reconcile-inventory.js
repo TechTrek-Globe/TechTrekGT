@@ -292,6 +292,28 @@ async function loadVerifiedNonPersistentAuditMap(db, userId) {
 
 const COMPACT_VALUE_KEEP_FIELDS = new Set(['cert_number', 'authenticator']);
 
+function truncateConflictValue(val, maxLen = 200) {
+  if (val === null || val === undefined) return null;
+  if (typeof val === 'number' || typeof val === 'boolean') return val;
+  if (typeof val === 'string') {
+    const clean = val.trim();
+    return clean.length > maxLen ? `${clean.slice(0, maxLen)}...` : clean;
+  }
+  if (Array.isArray(val)) {
+    const preview = val.slice(0, 5).map(v => truncateConflictValue(v, 60));
+    return val.length > 5 ? [...preview, `+${val.length - 5} more`] : preview;
+  }
+  if (typeof val === 'object') {
+    try {
+      const s = JSON.stringify(val);
+      return s.length > maxLen ? `${s.slice(0, maxLen)}...` : val;
+    } catch (_) {
+      return '[object]';
+    }
+  }
+  return String(val);
+}
+
 function compactValueLength(val) {
   if (val === null || val === undefined) return 0;
   if (typeof val === 'string') return val.length;
@@ -331,6 +353,11 @@ export function compactReconcileDiffPayload(diffPayload) {
         if (COMPACT_VALUE_KEEP_FIELDS.has(f.field)) {
           entry.outpost_value = f.outpost_value ?? null;
           entry.ebay_value = f.ebay_value ?? null;
+        } else if (f.outcome === 'conflict') {
+          entry.outpost_value = truncateConflictValue(f.outpost_value);
+          entry.ebay_value = truncateConflictValue(f.ebay_value);
+          entry.winner = f.winner || 'none';
+          entry.reason = f.reason || 'Both Outpost and eBay changed since the last sync.';
         } else {
           entry.outpost_len = compactValueLength(f.outpost_value);
           entry.ebay_len = compactValueLength(f.ebay_value);

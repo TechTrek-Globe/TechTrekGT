@@ -4,6 +4,7 @@ import { buildNonVinePnlStatements, formatNonVinePnlSummary } from '../utils/non
 import { readPipelineFreshness } from '../utils/syncLogger.js';
 import { normalizeAuthenticatorForSnapshot } from '../utils/syncSnapshot.js';
 import { getListedCountsBreakdown } from './ebay/reconcile-inventory.js';
+import { getStoreReports } from '../utils/attentionEngine.js';
 
 const UNCATEGORIZED_LABEL = 'Uncategorized';
 const UNCERTIFIED_LABEL = 'Uncertified / Raw';
@@ -510,11 +511,20 @@ export async function onRequestGet(context) {
       };
     });
 
+    let storeReportsPayload = { store_reports: [], store_reports_count: 0 };
+    try {
+      storeReportsPayload = await getStoreReports(env.DB, payload.userId);
+    } catch (_) {
+      storeReportsPayload = { store_reports: [], store_reports_count: 0 };
+    }
+
     return ok({
       freshness,
       listed_counts: listedCounts,
       traffic_summary: trafficSummary,
       channels_summary: channelsSummary,
+      store_reports: storeReportsPayload.store_reports,
+      store_reports_count: storeReportsPayload.store_reports_count,
       inventory: {
         total_items: invStats?.total_items || 0,
         available_items: invStats?.available_items || 0,

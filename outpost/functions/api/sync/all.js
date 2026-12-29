@@ -2,7 +2,7 @@ import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { executeEbayPull } from '../ebay/sync-all.js';
 import { pullEbayOperations } from '../../utils/ebayOperations.js';
 import { executeReconcileInventory } from '../ebay/reconcile-inventory.js';
-import { reconcileSoldEbaySales } from '../../utils/soldReconciliation.js';
+import { reconcileSoldEbaySales, repairStaleSoldListingStatus } from '../../utils/soldReconciliation.js';
 import { runAttentionDetection } from '../../utils/attentionEngine.js';
 import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
 import { resolveActor, createOperationId, writeSyncAuditSafe } from '../../utils/syncAudit.js';
@@ -39,6 +39,7 @@ export async function executeSyncAllPipeline(env, userId, options = {}) {
     operations_pull: { status: 'skipped', subrequest_count: 0 },
     reconcile: { status: 'skipped', subrequest_count: 0 },
     sold_reconciliation: { status: 'skipped', subrequest_count: 0 },
+    auto_repair: { status: 'skipped', subrequest_count: 0 },
     attention: { status: 'skipped', subrequest_count: 0 }
   };
 
@@ -160,6 +161,32 @@ export async function executeSyncAllPipeline(env, userId, options = {}) {
     };
   }
 
+  // Step 4b: Local-only auto-repair of stale listing_status='Active' on Sold items where live_ebay_active is false
+  let autoRepairedItemIds = [];
+  try {
+    const repairRes = await repairStaleSoldListingStatus(env, userId, {
+      actor,
+      preloadedCanonical: pipelineCtx.preloadedCanonical || null,
+      route: isAutoPoll ? 'cron:sync_all' : 'POST /api/sync/all'
+    });
+    autoRepairedItemIds = Array.isArray(repairRes?.repaired_item_ids) ? repairRes.repaired_item_ids : [];
+    steps.auto_repair = {
+      status: repairRes?.status || 'success',
+      subrequest_count: 0,
+      repaired: repairRes?.repaired ?? 0,
+      skipped_live: repairRes?.skipped_live ?? 0,
+      skipped_unknown: repairRes?.skipped_unknown ?? 0,
+      repaired_skus: repairRes?.repaired_skus ?? [],
+      errors: repairRes?.errors ?? 0
+    };
+  } catch (e) {
+    steps.auto_repair = {
+      status: 'failed',
+      subrequest_count: 0,
+      error: e?.message || 'Auto-repair failed'
+    };
+  }
+
   // Step 5: Full Attention Detection (reuses preloadedCanonical -> 0 extra eBay subrequests)
   try {
     const attRes = await runAttentionDetection(env, userId, {
@@ -167,6 +194,7 @@ export async function executeSyncAllPipeline(env, userId, options = {}) {
       actor,
       mode: 'full',
       preloadedCanonical: pipelineCtx.preloadedCanonical || null,
+      autoRepairedItemIds,
       nowMs
     });
     const attSubreqs = Number(attRes?.subrequest_count || 0);

@@ -11,7 +11,8 @@
     "EBAY_RECONSENT_READY": "true",
     "EBAY_OFFERS_ACTIONS_ENABLED": "false",
     "EBAY_BUYER_REQUESTS_ACTIONS_ENABLED": "false",
-    "EBAY_SHIPPING_ACTIONS_ENABLED": "false"
+    "EBAY_SHIPPING_ACTIONS_ENABLED": "false",
+    "EBAY_PROMOTIONS_ACTIONS_ENABLED": "false"
   },
   "assets": {
     "directory": "./dist/client",

@@ -92,7 +92,10 @@ import {
   onRequestBuyerRequestsApply as ebayOpsBuyerRequestsApplyHandler,
   onRequestShippingSync as ebayOpsShippingSyncHandler,
   onRequestShippingPreview as ebayOpsShippingPreviewHandler,
-  onRequestShippingApply as ebayOpsShippingApplyHandler
+  onRequestShippingApply as ebayOpsShippingApplyHandler,
+  onRequestPromotionsSync as ebayOpsPromotionsSyncHandler,
+  onRequestPromotionsPreview as ebayOpsPromotionsPreviewHandler,
+  onRequestPromotionsApply as ebayOpsPromotionsApplyHandler
 } from '../functions/api/ebay/operations.js';
 import {
   onRequestPost as ebayReconcileInventoryHandler,
@@ -456,7 +459,7 @@ export const ROUTES = [
   { method: 'POST',   pattern: '/api/attention/:id/snooze',   handler: attentionSnoozeHandler,    auth: 'session' },
   { method: 'POST',   pattern: '/api/attention/:id/reopen',   handler: attentionReopenHandler,    auth: 'session' },
 
-  // eBay Operations: Offers, Shipping, Returns, Fees & Payouts (21 routes, Rec #3 + Phase 2.1A + Phase 2.6A + Phase 2.2A)
+  // eBay Operations: Offers, Shipping, Returns, Fees, Payouts & Promotions (24 routes, Rec #3 + Phase 2.1A + Phase 2.6A + Phase 2.2A + Phase 2.4A)
   { method: 'GET',    pattern: '/api/ebay/operations/summary',                  handler: ebayOpsSummaryHandler,       auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/operations/pull',                     handler: ebayOpsPullHandler,          auth: 'session' },
   { method: 'GET',    pattern: '/api/ebay/operations/orders',                   handler: ebayOpsOrdersHandler,        auth: 'session' },
@@ -478,6 +481,9 @@ export const ROUTES = [
   { method: 'POST',   pattern: '/api/ebay/operations/shipping/sync',            handler: ebayOpsShippingSyncHandler,          auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/operations/shipping/preview',         handler: ebayOpsShippingPreviewHandler,       auth: 'session' },
   { method: 'POST',   pattern: '/api/ebay/operations/shipping/apply',           handler: ebayOpsShippingApplyHandler,         auth: 'session' },
+  { method: 'POST',   pattern: '/api/ebay/operations/promotions/sync',          handler: ebayOpsPromotionsSyncHandler,        auth: 'session' },
+  { method: 'POST',   pattern: '/api/ebay/operations/promotions/preview',       handler: ebayOpsPromotionsPreviewHandler,     auth: 'session' },
+  { method: 'POST',   pattern: '/api/ebay/operations/promotions/apply',         handler: ebayOpsPromotionsApplyHandler,       auth: 'session' },
 
   // API Versioning & Webhooks Hardening (6 routes, Rec #7 + Phase 2.5)
   { method: 'GET',    pattern: '/api/version',                                  handler: versionGetHandler,                  auth: 'public' },

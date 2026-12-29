@@ -57,6 +57,9 @@ import {
   executeMigrateEbayListing,
   previewRelistEbayItem,
   executeRelistEbayItem,
+  syncOperationsPromotions,
+  previewOperationsPromotions,
+  applyOperationsPromotions,
   updateItem
 } from '../../utils/auctionApi';
 import {
@@ -128,6 +131,287 @@ function parseKvLines(text) {
 
 function hydrateAspectMap(rawAspects) {
   return dedupeAspectMapKeys(rawAspects);
+}
+
+export function PromotedListingsPanel({
+  item,
+  form,
+  isSold = false,
+  promotedRate = 0,
+  initialCapabilities = null,
+  onRateSynced
+}) {
+  const [capabilities, setCapabilities] = useState(initialCapabilities);
+  const [syncing, setSyncing] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [applying, setApplying] = useState(false);
+  const [previewModal, setPreviewModal] = useState(null);
+  const [idempotencyKey, setIdempotencyKey] = useState('');
+  const [statusMsg, setStatusMsg] = useState('');
+  const [errorMsg, setErrorMsg] = useState('');
+  const applyGuardRef = useRef(false);
+
+  const isLinked = Boolean(form?.ebay_listing_id || item?.ebay_listing_id);
+  const isLocked = isSold || ['Sold', 'Returned', 'Returned / Refunded'].includes(String(form?.status || item?.status || ''));
+  const hasPermission = capabilities ? Boolean(capabilities.promotions_write) : true;
+  const actionsEnabled = capabilities ? Boolean(capabilities.actions_enabled) : true;
+
+  let badgeLabel = promotedRate > 0 ? 'Active' : 'Not promoted';
+  let badgeClass = promotedRate > 0
+    ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/35'
+    : 'bg-slate-800 text-slate-300 border-slate-700';
+  if (isLocked) {
+    badgeLabel = 'Sold - locked';
+    badgeClass = 'bg-slate-800 text-slate-400 border-slate-700';
+  } else if (capabilities && !capabilities.promotions_write) {
+    badgeLabel = 'Needs permission update';
+    badgeClass = 'bg-amber-500/15 text-amber-200 border-amber-500/35';
+  } else if (capabilities && !capabilities.actions_enabled) {
+    badgeLabel = 'Temporarily paused';
+    badgeClass = 'bg-slate-800 text-amber-200 border-slate-700';
+  }
+
+  useEffect(() => {
+    if (!previewModal) return undefined;
+    const onKeyDown = (e) => {
+      if (e.key === 'Escape' && !applying) {
+        setPreviewModal(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [previewModal, applying]);
+
+  const handleRefreshFromEbay = async () => {
+    if (!item?.id || isLocked || !isLinked) return;
+    setSyncing(true);
+    setErrorMsg('');
+    setStatusMsg('');
+    try {
+      const res = await syncOperationsPromotions({ item_ids: [item.id] });
+      if (res?.capabilities) setCapabilities(res.capabilities);
+      if (res?.degraded) {
+        setStatusMsg(res.message || 'Available after updating eBay permissions');
+        return;
+      }
+      const matched = Array.isArray(res?.items) ? res.items.find(x => x.item_id === item.id) : null;
+      if (matched && matched.live_rate_pct != null) {
+        onRateSynced?.(matched.live_rate_pct);
+      }
+      setStatusMsg(res?.message || 'Checked promoted ad rate on eBay.');
+    } catch (e) {
+      setErrorMsg(e?.message || 'Could not refresh ad rate from eBay right now.');
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleOpenPreview = async () => {
+    if (!item?.id || isLocked || !isLinked) return;
+    setPreviewLoading(true);
+    setErrorMsg('');
+    setStatusMsg('');
+    try {
+      const nextRate = Number(promotedRate) || 0;
+      const action = nextRate === 0 ? 'remove' : 'set_rate';
+      const res = await previewOperationsPromotions({
+        item_ids: [item.id],
+        action,
+        proposed_rate_pct: nextRate
+      });
+      if (res?.capabilities) setCapabilities(res.capabilities);
+      const freshKey = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? crypto.randomUUID()
+        : `promo-${Date.now()}`;
+      setIdempotencyKey(freshKey);
+      setPreviewModal(res);
+    } catch (e) {
+      setErrorMsg(e?.message || 'Could not preview ad rate change right now.');
+    } finally {
+      setPreviewLoading(false);
+    }
+  };
+
+  const handleConfirmApply = async () => {
+    if (!previewModal || applyGuardRef.current || applying) return;
+    applyGuardRef.current = true;
+    setApplying(true);
+    setErrorMsg('');
+    try {
+      const res = await applyOperationsPromotions({
+        preview_token: previewModal.preview_token,
+        confirmed: true,
+        idempotency_key: idempotencyKey,
+        item_ids: [item.id]
+      });
+      setStatusMsg(res?.message || 'Updated promoted ad rate.');
+      setPreviewModal(null);
+    } catch (e) {
+      setErrorMsg(e?.message || 'Could not update ad rate right now. Nothing was sent to eBay.');
+      setPreviewModal(null);
+    } finally {
+      setApplying(false);
+      applyGuardRef.current = false;
+    }
+  };
+
+  const firstItem = previewModal?.items?.[0] || null;
+
+  return (
+    <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2.5" data-testid="promoted-listings-panel">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-bold text-slate-200">Promoted Listings</span>
+            <span className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border ${badgeClass}`}>
+              {badgeLabel}
+            </span>
+          </div>
+          <p className="text-[11px] text-slate-400 mt-0.5">
+            Promoted Listings boost visibility on eBay. Preview shows the exact ad fee and profit before anything changes. Checking rates costs $0.00; ad fees apply only when a promoted item sells.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 flex-shrink-0">
+          <button
+            type="button"
+            onClick={handleRefreshFromEbay}
+            disabled={syncing || isLocked || !isLinked || !hasPermission}
+            className="px-2.5 py-1.5 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+          >
+            {syncing ? <Loader2 className="w-3 h-3 animate-spin" /> : <RefreshCw className="w-3 h-3" />}
+            Refresh from eBay
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenPreview}
+            disabled={previewLoading || isLocked || !isLinked}
+            className="px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/40 flex items-center gap-1 disabled:opacity-50 cursor-pointer"
+          >
+            {previewLoading && <Loader2 className="w-3 h-3 animate-spin" />}
+            Preview ad rate change
+          </button>
+        </div>
+      </div>
+
+      {capabilities && !capabilities.promotions_write && (
+        <div className="p-2.5 rounded-lg bg-amber-950/30 border border-amber-500/30 text-[11px] text-amber-200 flex flex-wrap items-center justify-between gap-2">
+          <span>Available after updating eBay permissions</span>
+          <a href="/outpost/settings?tab=integrations" className="font-bold underline hover:text-amber-100">
+            Open Settings
+          </a>
+        </div>
+      )}
+
+      {capabilities && capabilities.promotions_write && !actionsEnabled && (
+        <div className="p-2.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-slate-300">
+          Updating promoted ad rates from Outpost is temporarily turned off. Your local profit estimates stay available.
+        </div>
+      )}
+
+      {statusMsg && (
+        <div className="text-[11px] text-emerald-300 flex items-center gap-1.5">
+          <CheckCircle2 className="w-3.5 h-3.5 flex-shrink-0" />
+          <span>{statusMsg}</span>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="text-[11px] text-rose-300 flex items-center gap-1.5">
+          <AlertCircle className="w-3.5 h-3.5 flex-shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {previewModal && firstItem && (
+        <div
+          className="fixed inset-0 z-50 bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Preview ad rate change"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-slate-900 border border-slate-700 p-5 space-y-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h4 className="text-sm font-black text-white">Confirm ad rate change</h4>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Review the projected ad fee and net profit before confirming.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => !applying && setPreviewModal(null)}
+                aria-label="Close preview"
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-xl bg-slate-950/80 border border-slate-800 p-3 space-y-2 text-xs font-mono">
+              <div className="flex justify-between">
+                <span className="font-sans text-slate-400">Ad rate</span>
+                <span className="text-white font-bold">
+                  {Number(firstItem.current_rate_pct).toFixed(1)}% -&gt; {Number(firstItem.proposed_rate_pct).toFixed(1)}%
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="font-sans text-slate-400">Projected ad spend</span>
+                <span className="text-amber-300 font-bold">
+                  ${Number(firstItem.projected_ad_spend_usd).toFixed(2)} ({firstItem.ad_spend_delta_usd >= 0 ? '+' : ''}${Number(firstItem.ad_spend_delta_usd).toFixed(2)})
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="font-sans text-slate-400">Projected net profit</span>
+                <span className={firstItem.projected_net_profit_usd >= 0 ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold'}>
+                  ${Number(firstItem.projected_net_profit_usd).toFixed(2)}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span className="font-sans text-slate-400">Break-even floor</span>
+                <span className="text-slate-200">
+                  ${Number(firstItem.floor_price_usd).toFixed(2)} (diff: {firstItem.profit_vs_floor_usd >= 0 ? '+' : ''}${Number(firstItem.profit_vs_floor_usd).toFixed(2)})
+                </span>
+              </div>
+            </div>
+
+            {previewModal.soft_warning && (
+              <div className="p-2.5 rounded-xl bg-amber-950/40 border border-amber-500/35 text-[11px] text-amber-200 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-400 flex-shrink-0" />
+                <span>{previewModal.soft_warning}</span>
+              </div>
+            )}
+
+            {firstItem.below_floor && (
+              <div className="p-2.5 rounded-xl bg-rose-950/40 border border-rose-500/40 text-[11px] text-rose-200 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-rose-400 flex-shrink-0" />
+                <span>{firstItem.below_floor_warning || 'This ad rate drops your profit below your break-even floor.'}</span>
+              </div>
+            )}
+
+            <div className="flex items-center justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setPreviewModal(null)}
+                disabled={applying}
+                className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleConfirmApply}
+                disabled={applying || (capabilities && !capabilities.promotions_write)}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              >
+                {applying && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Confirm
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function EditTabListing({
@@ -2260,6 +2544,7 @@ export function EditTabListing({
               type="number"
               step="0.1"
               min="0"
+              max="20"
               value={sanitizeNumericInputDisplay(form?.ebay_promoted_rate, 2, false)}
               onChange={e => updateField('ebay_promoted_rate', e.target.value)}
               onBlur={e => {
@@ -2271,6 +2556,15 @@ export function EditTabListing({
             />
           </div>
         </div>
+
+        {/* Plain-English Promoted Listings Controls (zero new tabs) */}
+        <PromotedListingsPanel
+          item={item}
+          form={form}
+          isSold={isSold}
+          promotedRate={promotedRate}
+          onRateSynced={(nextRate) => updateField('ebay_promoted_rate', String(nextRate))}
+        />
 
         {/* Inline Market Comps (same single tab, zero second modal) */}
         {compsSlot}

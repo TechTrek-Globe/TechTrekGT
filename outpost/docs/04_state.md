@@ -1758,3 +1758,17 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run build`: PASS (SSR `4.78s`, client `6.17s`).
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3328.88 KiB / gzip: 708.14 KiB`, `3` modules).
   - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`b81417d3-e141-456e-8b83-9ec19fd4f1c3`**, superseding `7e2933d3-9758-4392-beef-7a8fbcc92416`, URL `https://techtrekgt.com/outpost/`).
+
+## Phase 2.4A State: Promoted Listings Guardrails, Call-Site Remediation & Plain-English UI
+
+- **Zero D1 migration / kill switch state**: `outpost-db` remains at `43` tables with Migration `0034` reserved for deferred `ebay_offers` rebuild. `wrangler.jsonc` sets `"EBAY_PROMOTIONS_ACTIONS_ENABLED": "false"`.
+- **Route & audit state**: Route table expanded from `163` to `166` routes (`POST /api/ebay/operations/promotions/{sync,preview,apply}`). Added `PROMOTION_CAMPAIGN_SYNCED`, `PROMOTION_RATE_UPDATED`, `PROMOTION_LISTING_ENROLLED`, and `PROMOTION_LISTING_REMOVED` to `SYNC_OPERATIONS`. `summary` and `payouts` include `capabilities.promotions` (`live_adapter_ready: false`) and `promotion_messages`.
+- **Call-site remediation state**: `create-listing.js` requires explicit `enroll_promoted === true`, kill switch enabled, and `sell.marketing` scope (`AbortSignal.timeout(15000)`). `tokenHelper.js` `discoverPromotedRateViaMarketing` gates on `sell.marketing` when `scopes`/`userId` provided, uses `15000` ms timeout, and removes the sibling-rate fallback.
+- **UI & ADR state**: Zero new tabs (`ITEM_MODAL_TABS` 5+1 conditional Vine, `OPS_TABS` 5, `SettingsView` `TABS` 5). Merged into `EditTabListing.jsx` (`PromotedListingsPanel`), `BulkActionBar.jsx`, and `FeesPayoutsTab.jsx`. ADR-0006 created at `docs/adr/0006-promoted-listings-scope-boundaries-and-ad-spend-guardrails.md`; `docs/_plans/phase24-promoted-listings.md` deleted.
+- **Local gates & deploy**:
+  - `npm run docs:api`: PASS (`166` routes in `docs/v1-api-reference.md`).
+  - `npm run lint`: PASS (`309 files syntax-checked, 316 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1,621 / 1,621` passing across `317` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 26043.3455`, including `10/10` in `tests/phase24-promoted-listings.test.js`).
+  - `npm run build`: PASS (SSR `4.95s`, client `6.07s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3364.59 KiB / gzip: 714.66 KiB`, `3` modules, `env.EBAY_PROMOTIONS_ACTIONS_ENABLED ("false")`).
+  - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`ed7dceaa-d84a-4cbe-b8c7-9ffeb67d2a0a`**, superseding `b81417d3-e141-456e-8b83-9ec19fd4f1c3`, URL `https://techtrekgt.com/outpost/`).

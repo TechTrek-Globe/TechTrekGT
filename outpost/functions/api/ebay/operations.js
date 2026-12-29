@@ -23,14 +23,37 @@
  *   POST /api/ebay/operations/shipping/sync
  *   POST /api/ebay/operations/shipping/preview
  *   POST /api/ebay/operations/shipping/apply
+ *   POST /api/ebay/operations/promotions/sync
+ *   POST /api/ebay/operations/promotions/preview
+ *   POST /api/ebay/operations/promotions/apply
  */
 
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { resolveActor, createOperationId, buildAuditStatement, writeSyncAuditSafe } from '../../utils/syncAudit.js';
 import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
-import { getStoredEbayScopes, hasSellOfferScope, hasSellFulfillmentWriteScope } from '../../utils/ebayScopes.js';
+import { round2 } from '../../utils/auction.js';
+import { getStoredEbayScopes, hasSellOfferScope, hasSellFulfillmentWriteScope, hasSellMarketingWriteScope } from '../../utils/ebayScopes.js';
 import { getEbayUserToken } from '../../utils/ebayAuth.js';
-import { fetchEbayOrderShippingFulfillments } from './tokenHelper.js';
+import { fetchEbayOrderShippingFulfillments, discoverPromotedRateViaMarketing } from './tokenHelper.js';
+import {
+  MAX_PROMOTIONS_BATCH_ITEMS,
+  PROMOTIONS_PERMISSION_REQUIRED_MSG,
+  PROMOTIONS_ACTIONS_DISABLED_MSG,
+  PROMOTIONS_ADAPTER_PENDING_MSG,
+  LOCKED_PROMOTION_STATUSES,
+  isPromotionsActionsEnabled,
+  evaluatePromotionCapabilities,
+  buildPromotionDegradedMessages,
+  validatePromotionActionAndRate,
+  buildPromotionItemPreview,
+  hashPromotionItemIds,
+  hashPromotionItemsState,
+  createPromotionPreviewToken,
+  verifyPromotionPreviewToken,
+  readPromotionIdempotency,
+  writePromotionIdempotency,
+  logPromotionEvent
+} from '../../utils/promotionControl.js';
 import {
   MAX_SHIPPING_SYNC_ORDERS,
   SHIPPING_PERMISSION_REQUIRED_MSG,
@@ -122,7 +145,16 @@ export async function onRequestSummary({ request, env }) {
     const auth = await requireAuth(request, env);
     if (!env.DB) return err('Database not available', 500);
     const summary = await getOperationsSummary(env.DB, auth.userId, Date.now(), env);
-    return ok(summary);
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    const promoCaps = evaluatePromotionCapabilities(scopes, env);
+    return ok({
+      ...summary,
+      capabilities: {
+        ...(summary.capabilities || {}),
+        promotions: promoCaps
+      },
+      promotion_messages: buildPromotionDegradedMessages(promoCaps)
+    });
   });
 }
 
@@ -251,7 +283,16 @@ export async function onRequestPayouts({ request, env }) {
     const auth = await requireAuth(request, env);
     if (!env.DB) return err('Database not available', 500);
     const data = await getOperationsPayoutsAndFees(env.DB, auth.userId);
-    return ok(data);
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    const promoCaps = evaluatePromotionCapabilities(scopes, env);
+    return ok({
+      ...data,
+      capabilities: {
+        ...(data.capabilities || {}),
+        promotions: promoCaps
+      },
+      promotion_messages: buildPromotionDegradedMessages(promoCaps)
+    });
   });
 }
 
@@ -2337,6 +2378,616 @@ export async function onRequestShippingApply(context) {
       action: claims.action,
       carrier_code: validatedCarrier,
       outcome: 'applied',
+      ebay_http_status: adapterRes?.http_status ?? 200,
+      duration_ms: Date.now() - startedMs
+    });
+
+    return ok(resultPayload);
+  });
+}
+
+function getPromotionCorrelationId(request) {
+  const incoming = request?.headers?.get('x-correlation-id') || request?.headers?.get('cf-ray') || '';
+  const clean = String(incoming).trim().slice(0, 64);
+  if (clean) return clean;
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID();
+  }
+  return `prm-${Date.now()}`;
+}
+
+function resolvePromotionAuditOp(action) {
+  if (action === 'enroll') return SYNC_OPERATIONS.PROMOTION_LISTING_ENROLLED;
+  if (action === 'remove') return SYNC_OPERATIONS.PROMOTION_LISTING_REMOVED;
+  return SYNC_OPERATIONS.PROMOTION_RATE_UPDATED;
+}
+
+async function loadPromotionItemsByIds(db, userId, itemIds) {
+  const uniqueIds = Array.from(new Set(itemIds.map(id => String(id || '').trim()).filter(Boolean)));
+  if (uniqueIds.length === 0) return [];
+  const wanted = new Set(uniqueIds);
+  const res = await db.prepare(
+    `SELECT id, sku, item_name, status, ebay_listing_id, current_list_price,
+            true_total_cost, unit_price, floor_price, min_sell_price,
+            platform_fee_pct, platform_flat_fee, buyer_shipping_cost,
+            est_shipping_cost, ebay_promoted_rate, boost_pct
+     FROM auction_items
+     WHERE user_id = ?`
+  ).bind(userId).all();
+  return (res?.results || []).filter(it => wanted.has(String(it?.id || '')));
+}
+
+export async function onRequestPromotionsSync(context) {
+  const { request, env } = context;
+  const correlationId = getPromotionCorrelationId(request);
+  const startedMs = Date.now();
+  return withAuth(async () => {
+    const auth = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    const capabilities = evaluatePromotionCapabilities(scopes, env);
+    if (!capabilities.promotions_read) {
+      logPromotionEvent('info', {
+        correlation_id: correlationId,
+        action: 'sync',
+        outcome: 'ungranted',
+        item_count: 0,
+        duration_ms: Date.now() - startedMs
+      });
+      return ok({
+        synced: false,
+        degraded: true,
+        message: PROMOTIONS_PERMISSION_REQUIRED_MSG,
+        capabilities,
+        items: [],
+        correlation_id: correlationId
+      });
+    }
+
+    let body = {};
+    try {
+      const parsed = await request.json();
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) body = parsed;
+    } catch (_) {
+      body = {};
+    }
+
+    let requestedIds = Array.isArray(body?.item_ids)
+      ? Array.from(new Set(body.item_ids.map(id => String(id || '').trim()).filter(Boolean)))
+      : [];
+
+    if (requestedIds.length > MAX_PROMOTIONS_BATCH_ITEMS) {
+      return err(`Select up to ${MAX_PROMOTIONS_BATCH_ITEMS} items at a time.`, 400, {
+        code: 'BATCH_LIMIT_EXCEEDED'
+      });
+    }
+
+    let items = [];
+    if (requestedIds.length > 0) {
+      items = await loadPromotionItemsByIds(env.DB, auth.userId, requestedIds);
+    } else {
+      const res = await env.DB.prepare(
+        `SELECT id, sku, item_name, status, ebay_listing_id, current_list_price,
+                ebay_promoted_rate, boost_pct
+         FROM auction_items
+         WHERE user_id = ?
+           AND ebay_listing_id IS NOT NULL
+           AND TRIM(ebay_listing_id) != ''
+           AND status NOT IN ('Sold', 'Returned', 'Returned / Refunded')
+         ORDER BY updated_at DESC
+         LIMIT ?`
+      ).bind(auth.userId, MAX_PROMOTIONS_BATCH_ITEMS).all();
+      items = res?.results || [];
+    }
+
+    const eligible = items.filter(
+      it => it?.ebay_listing_id && !LOCKED_PROMOTION_STATUSES.has(String(it.status || '').trim())
+    );
+
+    if (eligible.length === 0) {
+      return ok({
+        synced: true,
+        degraded: false,
+        updated_count: 0,
+        capabilities,
+        items: [],
+        message: 'No active eBay listings to refresh.',
+        correlation_id: correlationId
+      });
+    }
+
+    let accessToken;
+    try {
+      accessToken = await getEbayUserToken(env, auth.userId);
+    } catch (e) {
+      if (e?.statusCode === 503) return err(e.message, 503);
+      return err('Reconnect your eBay account in Settings before checking ad rates.', 401);
+    }
+
+    const campaignCache = new Map();
+    const updates = [];
+    const results = [];
+
+    for (const item of eligible) {
+      const found = await discoverPromotedRateViaMarketing(
+        env,
+        accessToken,
+        item.ebay_listing_id,
+        campaignCache,
+        { scopes }
+      );
+      const foundRate = found?.rate != null && Number.isFinite(Number(found.rate))
+        ? Number(found.rate)
+        : null;
+      if (foundRate !== null) {
+        const boost = Math.round((foundRate / 100) * 10000) / 10000;
+        updates.push(
+          env.DB.prepare(
+            "UPDATE auction_items SET ebay_promoted_rate = ?, boost_pct = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?"
+          ).bind(foundRate, boost, item.id, auth.userId)
+        );
+      }
+      results.push({
+        item_id: item.id,
+        ebay_listing_id: item.ebay_listing_id,
+        previous_rate_pct: item.ebay_promoted_rate != null ? Number(item.ebay_promoted_rate) : 0,
+        live_rate_pct: foundRate,
+        source: found?.source || null
+      });
+    }
+
+    if (updates.length > 0) {
+      await env.DB.batch(updates);
+    }
+
+    const actor = resolveActor(request);
+    const opId = createOperationId('prmsyn');
+    await writeSyncAuditSafe(env, {
+      operation_id: opId,
+      phase: 'single',
+      user_id: auth.userId,
+      item_id: eligible.length === 1 ? eligible[0].id : null,
+      actor,
+      operation: SYNC_OPERATIONS.PROMOTION_CAMPAIGN_SYNCED,
+      direction: 'ebay_to_outpost',
+      route: '/api/ebay/operations/promotions/sync',
+      changes: [{
+        field: 'ebay_promoted_rate',
+        before: { checked_count: eligible.length },
+        after: { updated_count: updates.length }
+      }],
+      result: 'applied',
+      reversible: false,
+      notes: `Refreshed ad rates for ${eligible.length} item(s), updated ${updates.length} (correlation_id=${correlationId})`
+    });
+
+    logPromotionEvent('info', {
+      correlation_id: correlationId,
+      action: 'sync',
+      outcome: 'applied',
+      item_count: eligible.length,
+      duration_ms: Date.now() - startedMs
+    });
+
+    return ok({
+      synced: true,
+      degraded: false,
+      checked_count: eligible.length,
+      updated_count: updates.length,
+      capabilities,
+      items: results,
+      message: updates.length > 0
+        ? `Checked ${eligible.length} listing(s) and updated ${updates.length} ad rate(s).`
+        : `Checked ${eligible.length} listing(s). No promoted ad rates were changed.`,
+      correlation_id: correlationId
+    });
+  });
+}
+
+export async function onRequestPromotionsPreview(context) {
+  const { request, env } = context;
+  const correlationId = getPromotionCorrelationId(request);
+  const startedMs = Date.now();
+  return withAuth(async () => {
+    const auth = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+
+    let body = null;
+    try {
+      body = await request.json();
+    } catch (_) {
+      return err('Invalid JSON request body.', 400);
+    }
+
+    const rawIds = Array.isArray(body?.item_ids) ? body.item_ids : [];
+    const itemIds = Array.from(new Set(rawIds.map(id => String(id || '').trim()).filter(Boolean)));
+    if (itemIds.length === 0) {
+      return err('Select at least one item to preview.', 400, { code: 'ITEMS_REQUIRED' });
+    }
+    if (itemIds.length > MAX_PROMOTIONS_BATCH_ITEMS) {
+      return err(`Select up to ${MAX_PROMOTIONS_BATCH_ITEMS} items at a time.`, 400, {
+        code: 'BATCH_LIMIT_EXCEEDED'
+      });
+    }
+
+    const rateCheck = validatePromotionActionAndRate(body?.action || 'set_rate', body?.proposed_rate_pct);
+    if (!rateCheck.ok) {
+      return err(rateCheck.error, 400, { code: rateCheck.code });
+    }
+
+    const items = await loadPromotionItemsByIds(env.DB, auth.userId, itemIds);
+    if (items.length === 0) {
+      return err('No matching items found.', 404);
+    }
+
+    for (const item of items) {
+      if (LOCKED_PROMOTION_STATUSES.has(String(item.status || '').trim())) {
+        return err('Sold or returned items are locked and cannot change ad rates.', 409, {
+          code: 'ITEM_LOCKED'
+        });
+      }
+      if (!item.ebay_listing_id || String(item.ebay_listing_id).trim() === '') {
+        return err('Link this item to an active eBay listing before previewing ad rate changes.', 409, {
+          code: 'LISTING_NOT_LINKED'
+        });
+      }
+    }
+
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    const capabilities = evaluatePromotionCapabilities(scopes, env);
+    const previews = items.map(it => buildPromotionItemPreview(it, rateCheck.proposed_rate_pct));
+    const totalCurrentSpend = round2(previews.reduce((sum, p) => sum + p.current_ad_spend_usd, 0));
+    const totalProjectedSpend = round2(previews.reduce((sum, p) => sum + p.projected_ad_spend_usd, 0));
+    const totalSpendDelta = round2(totalProjectedSpend - totalCurrentSpend);
+    const belowFloorCount = previews.filter(p => p.below_floor).length;
+    const anyBelowFloor = belowFloorCount > 0;
+    const campaignId = body?.campaign_id ? String(body.campaign_id).trim().slice(0, 64) : null;
+
+    const itemIdsHash = await hashPromotionItemIds(items.map(it => it.id));
+    const stateHash = await hashPromotionItemsState(items);
+
+    let signed;
+    try {
+      signed = await createPromotionPreviewToken(env, {
+        userId: auth.userId,
+        action: rateCheck.action,
+        campaignId,
+        proposedRatePct: rateCheck.proposed_rate_pct,
+        itemIdsHash,
+        projectedAdSpendUsd: totalProjectedSpend,
+        belowFloor: anyBelowFloor,
+        stateHash
+      });
+    } catch (e) {
+      return err(e?.message || 'Unable to generate preview token.', 500);
+    }
+
+    logPromotionEvent('info', {
+      correlation_id: correlationId,
+      action: rateCheck.action,
+      outcome: 'previewed',
+      below_floor: anyBelowFloor,
+      item_count: previews.length,
+      duration_ms: Date.now() - startedMs
+    });
+
+    return ok({
+      requires_confirmation: true,
+      preview_token: signed.token,
+      expires_at: signed.expires_at,
+      action: rateCheck.action,
+      campaign_id: campaignId,
+      proposed_rate_pct: rateCheck.proposed_rate_pct,
+      soft_warning: rateCheck.soft_warning,
+      capabilities,
+      degraded: !capabilities.promotions_write,
+      degraded_message: capabilities.promotions_write ? null : PROMOTIONS_PERMISSION_REQUIRED_MSG,
+      summary: {
+        item_count: previews.length,
+        total_current_ad_spend_usd: totalCurrentSpend,
+        total_projected_ad_spend_usd: totalProjectedSpend,
+        total_ad_spend_delta_usd: totalSpendDelta,
+        below_floor_count: belowFloorCount,
+        below_floor: anyBelowFloor
+      },
+      items: previews,
+      correlation_id: correlationId
+    });
+  });
+}
+
+export async function onRequestPromotionsApply(context) {
+  const { request, env } = context;
+  const correlationId = getPromotionCorrelationId(request);
+  const startedMs = Date.now();
+  return withAuth(async () => {
+    const auth = await requireAuth(request, env);
+    if (!env.DB) return err('Database not available', 500);
+
+    // 1. Kill switch
+    if (!isPromotionsActionsEnabled(env)) {
+      logPromotionEvent('warn', {
+        correlation_id: correlationId,
+        action: 'apply',
+        outcome: 'disabled',
+        duration_ms: Date.now() - startedMs
+      });
+      return err(PROMOTIONS_ACTIONS_DISABLED_MSG, 503, { code: 'PROMOTIONS_ACTIONS_DISABLED' });
+    }
+
+    // 2. Token-exact sell.marketing scope check
+    const scopes = await getStoredEbayScopes(env, auth.userId);
+    if (!hasSellMarketingWriteScope(scopes)) {
+      logPromotionEvent('info', {
+        correlation_id: correlationId,
+        action: 'apply',
+        outcome: 'ungranted',
+        duration_ms: Date.now() - startedMs
+      });
+      return err(PROMOTIONS_PERMISSION_REQUIRED_MSG, 403, { code: 'PROMOTIONS_SCOPE_REQUIRED' });
+    }
+
+    let body = null;
+    try {
+      body = await request.json();
+    } catch (_) {
+      return err('Invalid JSON request body.', 400);
+    }
+
+    // 3. Explicit confirmation
+    if (body?.confirmed !== true) {
+      return err('Explicit confirmation is required before updating ad rates.', 400, {
+        code: 'CONFIRMATION_REQUIRED'
+      });
+    }
+
+    // 4. Idempotency key
+    const idempotencyKey = typeof body?.idempotency_key === 'string' ? body.idempotency_key.trim() : '';
+    if (!idempotencyKey || idempotencyKey.length > 128) {
+      return err('A valid idempotency_key is required.', 400, {
+        code: 'IDEMPOTENCY_KEY_REQUIRED'
+      });
+    }
+
+    // 5. 5-min user-bound HMAC preview token
+    const tokenCheck = await verifyPromotionPreviewToken(env, body?.preview_token, { userId: auth.userId });
+    if (!tokenCheck.ok) {
+      const statusCode = tokenCheck.code === 'PREVIEW_TOKEN_EXPIRED'
+        ? 409
+        : (tokenCheck.code === 'SERVER_CONFIG_ERROR' ? 500 : 400);
+      return err(tokenCheck.error, statusCode, { code: tokenCheck.code });
+    }
+
+    const { claims } = tokenCheck;
+
+    // 6. KV idempotency replay (0 outbound calls)
+    const cached = await readPromotionIdempotency(env, auth.userId, idempotencyKey);
+    if (cached) {
+      logPromotionEvent('info', {
+        correlation_id: correlationId,
+        action: claims.action,
+        outcome: 'idempotent_replay',
+        below_floor: Boolean(claims.below_floor),
+        duration_ms: Date.now() - startedMs
+      });
+      return ok({ ...cached, idempotent_replay: true });
+    }
+
+    // 7. Re-read D1 items & check lock / state drift
+    const rawIds = Array.isArray(body?.item_ids) ? body.item_ids : [];
+    const itemIds = Array.from(new Set(rawIds.map(id => String(id || '').trim()).filter(Boolean)));
+    if (itemIds.length === 0) {
+      return err('Provide the item_ids from the preview before confirming.', 400, { code: 'ITEMS_REQUIRED' });
+    }
+    const suppliedHash = await hashPromotionItemIds(itemIds);
+    if (suppliedHash !== claims.item_ids_hash) {
+      return err('Selected items changed after preview. Preview again before confirming.', 400, {
+        code: 'PREVIEW_TOKEN_MISMATCH'
+      });
+    }
+
+    const items = await loadPromotionItemsByIds(env.DB, auth.userId, itemIds);
+    if (items.length !== itemIds.length) {
+      return err('One or more items were not found. Preview again before confirming.', 404);
+    }
+
+    for (const item of items) {
+      if (LOCKED_PROMOTION_STATUSES.has(String(item.status || '').trim())) {
+        return err('Sold or returned items are locked and cannot change ad rates.', 409, {
+          code: 'ITEM_LOCKED'
+        });
+      }
+    }
+
+    const currentStateHash = await hashPromotionItemsState(items);
+    if (claims.state_hash && currentStateHash !== claims.state_hash) {
+      return err('One or more items changed since your preview. Preview again before confirming.', 409, {
+        code: 'PREVIEW_TOKEN_STALE'
+      });
+    }
+
+    const actor = resolveActor(request);
+    const opId = createOperationId('prmact');
+    const auditOp = resolvePromotionAuditOp(claims.action);
+
+    // 8. Write sync_audit intent row before any outbound call
+    await writeSyncAuditSafe(env, {
+      operation_id: opId,
+      phase: 'intent',
+      user_id: auth.userId,
+      item_id: items.length === 1 ? items[0].id : null,
+      actor,
+      operation: auditOp,
+      direction: 'outpost_to_ebay',
+      route: '/api/ebay/operations/promotions/apply',
+      preview_token: body.preview_token,
+      idempotency_key: idempotencyKey,
+      changes: [{
+        field: 'ebay_promoted_rate',
+        before: { item_count: items.length },
+        after: { action: claims.action, proposed_rate_pct: claims.proposed_rate_pct, below_floor: Boolean(claims.below_floor) }
+      }],
+      result: 'pending',
+      reversible: false,
+      notes: `Promoted Listings intent (${claims.action} to ${claims.proposed_rate_pct}%, items=${items.length}, correlation_id=${correlationId})`
+    });
+
+    // 9. Tranche 2.4A fail-closed guard while live write adapter is pending (Tranche 2.4B)
+    if (typeof context?.applyAdapter !== 'function') {
+      await writeSyncAuditSafe(env, {
+        operation_id: opId,
+        phase: 'outcome',
+        user_id: auth.userId,
+        item_id: items.length === 1 ? items[0].id : null,
+        actor,
+        operation: auditOp,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/operations/promotions/apply',
+        preview_token: body.preview_token,
+        idempotency_key: idempotencyKey,
+        changes: [],
+        result: 'failed',
+        reversible: false,
+        notes: 'Live eBay ad rate update adapter not enabled yet.'
+      });
+      logPromotionEvent('warn', {
+        correlation_id: correlationId,
+        action: claims.action,
+        outcome: 'disabled',
+        below_floor: Boolean(claims.below_floor),
+        item_count: items.length,
+        duration_ms: Date.now() - startedMs
+      });
+      return err(PROMOTIONS_ADAPTER_PENDING_MSG, 503, { code: 'PROMOTIONS_ADAPTER_NOT_ENABLED' });
+    }
+
+    // 10. Adapter execution (test / future Tranche 2.4B)
+    let adapterRes;
+    try {
+      adapterRes = await context.applyAdapter({
+        env,
+        userId: auth.userId,
+        items,
+        claims,
+        correlationId,
+        signal: typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(15000)
+          : undefined
+      });
+    } catch (e) {
+      const isTimeout = Boolean(e?.isTimeout || e?.name === 'TimeoutError' || e?.name === 'AbortError');
+      await writeSyncAuditSafe(env, {
+        operation_id: opId,
+        phase: 'outcome',
+        user_id: auth.userId,
+        item_id: items.length === 1 ? items[0].id : null,
+        actor,
+        operation: auditOp,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/operations/promotions/apply',
+        preview_token: body.preview_token,
+        idempotency_key: idempotencyKey,
+        changes: [],
+        result: 'failed',
+        reversible: false,
+        notes: isTimeout ? 'Upstream ad rate update timed out.' : 'Upstream ad rate update failed.'
+      });
+      logPromotionEvent('warn', {
+        correlation_id: correlationId,
+        action: claims.action,
+        outcome: isTimeout ? 'timeout' : 'error',
+        below_floor: Boolean(claims.below_floor),
+        item_count: items.length,
+        duration_ms: Date.now() - startedMs
+      });
+      return err(
+        isTimeout
+          ? 'eBay took too long to respond. Refresh ad rates before trying again.'
+          : 'eBay could not update ad rates right now. Nothing was changed.',
+        isTimeout ? 504 : 502
+      );
+    }
+
+    if (adapterRes && adapterRes.ok === false) {
+      await writeSyncAuditSafe(env, {
+        operation_id: opId,
+        phase: 'outcome',
+        user_id: auth.userId,
+        item_id: items.length === 1 ? items[0].id : null,
+        actor,
+        operation: auditOp,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/operations/promotions/apply',
+        preview_token: body.preview_token,
+        idempotency_key: idempotencyKey,
+        changes: [],
+        result: 'failed',
+        reversible: false,
+        notes: 'Upstream rejected ad rate update.'
+      });
+      logPromotionEvent('warn', {
+        correlation_id: correlationId,
+        action: claims.action,
+        outcome: 'error',
+        below_floor: Boolean(claims.below_floor),
+        item_count: items.length,
+        ebay_http_status: adapterRes.http_status ?? 502,
+        duration_ms: Date.now() - startedMs
+      });
+      return err('eBay could not update ad rates right now. Nothing was changed.', 502);
+    }
+
+    // Never mutate auction_sales.promoted_listing_fee on pre-sale ad rate changes.
+    const nextRate = Number(claims.proposed_rate_pct || 0);
+    const nextBoost = nextRate > 0 ? Math.round((nextRate / 100) * 10000) / 10000 : 0;
+    const stmts = items.map(it =>
+      env.DB.prepare(
+        "UPDATE auction_items SET ebay_promoted_rate = ?, boost_pct = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?"
+      ).bind(nextRate, nextBoost, it.id, auth.userId)
+    );
+    stmts.push(
+      buildAuditStatement(env.DB, {
+        operation_id: opId,
+        phase: 'outcome',
+        user_id: auth.userId,
+        item_id: items.length === 1 ? items[0].id : null,
+        actor,
+        operation: auditOp,
+        direction: 'outpost_to_ebay',
+        route: '/api/ebay/operations/promotions/apply',
+        preview_token: body.preview_token,
+        idempotency_key: idempotencyKey,
+        changes: [{
+          field: 'ebay_promoted_rate',
+          before: { item_count: items.length },
+          after: { action: claims.action, proposed_rate_pct: nextRate, below_floor: Boolean(claims.below_floor) }
+        }],
+        result: 'applied',
+        reversible: false,
+        notes: `Updated ad rate to ${nextRate}% for ${items.length} item(s) (correlation_id=${correlationId})`
+      })
+    );
+    await env.DB.batch(stmts);
+
+    const resultPayload = {
+      applied: true,
+      action: claims.action,
+      proposed_rate_pct: nextRate,
+      item_count: items.length,
+      local_ledger_policy: 'no_sales_fee_mutation',
+      message: `Updated ad rate to ${nextRate.toFixed(1)}% for ${items.length} listing(s). Realized sale fees were not changed.`,
+      correlation_id: correlationId
+    };
+
+    await writePromotionIdempotency(env, auth.userId, idempotencyKey, resultPayload);
+
+    logPromotionEvent('info', {
+      correlation_id: correlationId,
+      action: claims.action,
+      outcome: 'applied',
+      below_floor: Boolean(claims.below_floor),
+      item_count: items.length,
       ebay_http_status: adapterRes?.http_status ?? 200,
       duration_ms: Date.now() - startedMs
     });

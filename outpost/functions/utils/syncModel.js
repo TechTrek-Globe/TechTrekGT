@@ -69,7 +69,11 @@ export const SYNC_OPERATIONS = Object.freeze({
   SHIPPING_TRACKING_SYNCED: 'shipping_tracking_synced',
   SHIPPING_TRACKING_UPLOADED: 'shipping_tracking_uploaded',
   SHIPPING_LABEL_QUOTED: 'shipping_label_quoted',
-  SHIPPING_LABEL_PURCHASED: 'shipping_label_purchased'
+  SHIPPING_LABEL_PURCHASED: 'shipping_label_purchased',
+  PROMOTION_CAMPAIGN_SYNCED: 'promotion_campaign_synced',
+  PROMOTION_RATE_UPDATED: 'promotion_rate_updated',
+  PROMOTION_LISTING_ENROLLED: 'promotion_listing_enrolled',
+  PROMOTION_LISTING_REMOVED: 'promotion_listing_removed'
 });
 
 export const OPERATION_LABELS = Object.freeze({
@@ -130,7 +134,11 @@ export const OPERATION_LABELS = Object.freeze({
   [SYNC_OPERATIONS.SHIPPING_TRACKING_SYNCED]: 'Order tracking refreshed from eBay',
   [SYNC_OPERATIONS.SHIPPING_TRACKING_UPLOADED]: 'Order tracking sent to eBay',
   [SYNC_OPERATIONS.SHIPPING_LABEL_QUOTED]: 'Shipping label quote checked',
-  [SYNC_OPERATIONS.SHIPPING_LABEL_PURCHASED]: 'Shipping label purchased'
+  [SYNC_OPERATIONS.SHIPPING_LABEL_PURCHASED]: 'Shipping label purchased',
+  [SYNC_OPERATIONS.PROMOTION_CAMPAIGN_SYNCED]: 'Ad rates refreshed from eBay',
+  [SYNC_OPERATIONS.PROMOTION_RATE_UPDATED]: 'Promoted ad rate updated',
+  [SYNC_OPERATIONS.PROMOTION_LISTING_ENROLLED]: 'Listing added to promoted campaign',
+  [SYNC_OPERATIONS.PROMOTION_LISTING_REMOVED]: 'Listing removed from promoted campaign'
 });
 
 export const DIRECTION_LABELS = Object.freeze({

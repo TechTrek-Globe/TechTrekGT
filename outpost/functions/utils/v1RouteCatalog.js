@@ -1,5 +1,5 @@
 /**
- * v1RouteCatalog.js - Route-table-driven metadata catalog for all 163 Outpost v1 API routes.
+ * v1RouteCatalog.js - Route-table-driven metadata catalog for all 166 Outpost v1 API routes.
  * Pure ESM: shared between scripts/generate-v1-api-reference.mjs and tests/v1-api-reference-parity.test.js.
  */
 
@@ -190,6 +190,9 @@ export const V1_ROUTE_CATALOG = Object.freeze({
   'POST /api/ebay/operations/shipping/sync': { group: 'eBay Operations', summary: 'On-demand bounded tracking refresh via Fulfillment API (0 outbound calls when ungranted)', payload: '{ order_ids? }', audit: 'sync_audit (shipping_tracking_synced)' },
   'POST /api/ebay/operations/shipping/preview': { group: 'eBay Operations', summary: 'Validate tracking upload and issue 5-min user-bound preview_token', payload: '{ order_id, action: "upload_tracking", carrier_code, tracking_number, shipped_date? }', audit: 'Read-only' },
   'POST /api/ebay/operations/shipping/apply': { group: 'eBay Operations', summary: 'Apply confirmed tracking upload with kill switch, scope, preview_token, and KV idempotency', payload: '{ preview_token, confirmed: true, idempotency_key, carrier_code?, tracking_number? }', audit: 'sync_audit (shipping_tracking_uploaded)' },
+  'POST /api/ebay/operations/promotions/sync': { group: 'eBay Operations', summary: 'On-demand bounded Promoted Listings ad-rate refresh (gated on sell.marketing; 0 outbound calls when ungranted)', payload: '{ item_ids? }', audit: 'sync_audit (promotion_campaign_synced)' },
+  'POST /api/ebay/operations/promotions/preview': { group: 'eBay Operations', summary: 'Preview ad spend and profit-vs-floor waterfall and issue 5-min user-bound preview_token', payload: '{ item_ids, action, proposed_rate_pct?, campaign_id? }', audit: 'Read-only' },
+  'POST /api/ebay/operations/promotions/apply': { group: 'eBay Operations', summary: 'Apply confirmed Promoted Listings action with kill switch, scope, preview_token, and KV idempotency', payload: '{ preview_token, confirmed: true, idempotency_key }', audit: 'sync_audit (promotion_rate_updated/enrolled/removed)' },
 
   // Versioning & Webhooks Status
   'GET /api/version': { group: 'Platform', summary: 'Public API version discovery (X-Outpost-Api-Version: 1)', payload: 'None', audit: 'Read-only' },

@@ -41,6 +41,7 @@ import {
 import { cleanBrandValue } from '../../../src/utils/ebayTemplate.js';
 import { resolveSemanticAspectTarget, cleanGenreValue } from '../../../src/utils/aiGuardrails.js';
 import { probeSandboxMarketplaceInsights } from '../../utils/ebayInsightsGuard.js';
+import { getStoredEbayScopes, hasSellMarketingWriteScope } from '../../utils/ebayScopes.js';
 
 // --- Token Crypto (AES-GCM, re-exported from canonical outpost/functions/utils/tokenCrypto.js) ---
 import {
@@ -1687,9 +1688,22 @@ async function resolveFulfillmentPolicyShipping(env, accessToken, fulfillmentPol
  *
  * @returns {Promise<{ rate: number|null, source: string|null }>}
  */
-async function discoverPromotedRateViaMarketing(env, accessToken, listingId, campaignCache = null) {
+export async function discoverPromotedRateViaMarketing(env, accessToken, listingId, campaignCache = null, options = {}) {
   const cleanId = String(listingId || '').trim();
   if (!cleanId) return { rate: null, source: null };
+
+  // Token-exact sell.marketing guard when scopes or userId are provided.
+  // Preserves compatibility for unit tests calling without options.
+  if (options?.scopes !== undefined) {
+    if (!hasSellMarketingWriteScope(options.scopes)) {
+      return { rate: null, source: null };
+    }
+  } else if (options?.userId && env?.DB) {
+    const storedScopes = await getStoredEbayScopes(env, options.userId);
+    if (!hasSellMarketingWriteScope(storedScopes)) {
+      return { rate: null, source: null };
+    }
+  }
 
   let autoPromotedRate = null;
   let promotedRateSource = null;
@@ -1710,7 +1724,7 @@ async function discoverPromotedRateViaMarketing(env, accessToken, listingId, cam
             Accept: 'application/json',
             'Content-Type': 'application/json'
           }
-        }, 8000);
+        }, 15000);
 
         if (campRes.ok) {
           const campData = await campRes.json();
@@ -1758,7 +1772,7 @@ async function discoverPromotedRateViaMarketing(env, accessToken, listingId, cam
                 Accept: 'application/json',
                 'Content-Type': 'application/json'
               }
-            }, 8000);
+            }, 15000);
             if (adRes.ok) {
               const adData = await adRes.json();
               const ads = adData.ads || [];
@@ -1788,7 +1802,7 @@ async function discoverPromotedRateViaMarketing(env, accessToken, listingId, cam
                   Accept: 'application/json',
                   'Content-Type': 'application/json'
                 }
-              }, 8000);
+              }, 15000);
               if (checkAds.ok) {
                 const checkData = await checkAds.json();
                 const ads = checkData.ads || [];
@@ -1805,9 +1819,6 @@ async function discoverPromotedRateViaMarketing(env, accessToken, listingId, cam
                     foundRate = r;
                     foundSource = 'ad_level';
                   }
-                } else if (Object.keys(adsByListing).length > 0) {
-                  foundRate = Object.values(adsByListing)[0];
-                  foundSource = 'ad_level';
                 }
               }
             } catch (_) {}
@@ -1873,7 +1884,7 @@ async function discoverPromotedRateViaMarketing(env, accessToken, listingId, cam
  * with Browse, Marketing, Account and Taxonomy data. Returns null when no offer matches the
  * listing id so callers can fall back to other read sources.
  */
-async function fetchSingleListingFromInventory(env, accessToken, { listingId, skuHint = null, campaignCache = null } = {}) {
+async function fetchSingleListingFromInventory(env, accessToken, { listingId, skuHint = null, campaignCache = null, options = {} } = {}) {
   const cleanId = String(listingId || '').trim();
   if (!cleanId) return null;
 
@@ -1983,7 +1994,7 @@ async function fetchSingleListingFromInventory(env, accessToken, { listingId, sk
     }
   }
 
-  const marketingRate = await discoverPromotedRateViaMarketing(env, accessToken, cleanId, campaignCache);
+  const marketingRate = await discoverPromotedRateViaMarketing(env, accessToken, cleanId, campaignCache, options);
   const feeStructure = calculateEbayCategoryFees(categoryId, categoryName, price);
   const listingStartDate = matchedOffer?.listing?.listingStartDate || null;
   const listingTypeRaw = String(matchedOffer?.format || 'FIXED_PRICE').toUpperCase();
@@ -2022,7 +2033,7 @@ async function fetchSingleListingFromInventory(env, accessToken, { listingId, sk
 }
 
 /** Builds the single-listing detail object from Browse API data. */
-async function buildSingleListingFromBrowse(env, accessToken, listingId, campaignCache = null) {
+async function buildSingleListingFromBrowse(env, accessToken, listingId, campaignCache = null, options = {}) {
   const cleanId = String(listingId || '').trim();
   const browseData = await fetchBrowseListingDetails(env, accessToken, cleanId, 8000);
   if (!browseData || (!browseData.title && !browseData.itemId)) return null;
@@ -2062,7 +2073,7 @@ async function buildSingleListingFromBrowse(env, accessToken, listingId, campaig
     applyAspectToSpecifics(specifics, aspect.name, aspect.value);
   }
 
-  const marketingRate = await discoverPromotedRateViaMarketing(env, accessToken, cleanId, campaignCache);
+  const marketingRate = await discoverPromotedRateViaMarketing(env, accessToken, cleanId, campaignCache, options);
   const feeStructure = calculateEbayCategoryFees(categoryId, categoryName, price);
 
   return {
@@ -2102,9 +2113,9 @@ async function buildSingleListingFromBrowse(env, accessToken, listingId, campaig
  * Single-listing read fallback: Browse API details first, then the Inventory-first active
  * listings collection.
  */
-async function resolveSingleListingFromBrowseOrActive(env, accessToken, listingId, campaignCache = null) {
+async function resolveSingleListingFromBrowseOrActive(env, accessToken, listingId, campaignCache = null, options = {}) {
   const cleanId = String(listingId || '').trim();
-  const browseListing = await buildSingleListingFromBrowse(env, accessToken, cleanId, campaignCache);
+  const browseListing = await buildSingleListingFromBrowse(env, accessToken, cleanId, campaignCache, options);
   if (browseListing) return browseListing;
 
   const allListings = await fetchEbayActiveSellerListings(env, accessToken);
@@ -2150,7 +2161,7 @@ async function resolveSingleListingFromBrowseOrActive(env, accessToken, listingI
  * @param {string|null} [skuHint=null] - Optional local SKU for the Inventory API offer lookup
  * @returns {Promise<object|null>} Expanded listing details object
  */
-export async function fetchSingleEbayListing(env, accessToken, listingId, campaignCache = null, skuHint = null) {
+export async function fetchSingleEbayListing(env, accessToken, listingId, campaignCache = null, skuHint = null, options = {}) {
   if (!listingId) return null;
   const cleanId = String(listingId).trim();
 
@@ -2159,14 +2170,15 @@ export async function fetchSingleEbayListing(env, accessToken, listingId, campai
     const inventoryListing = await fetchSingleListingFromInventory(env, accessToken, {
       listingId: cleanId,
       skuHint,
-      campaignCache
+      campaignCache,
+      options
     });
     if (inventoryListing) return inventoryListing;
   } catch (invErr) {
     console.warn(`[tokenHelper] Sell Inventory read for ${cleanId} failed:`, invErr.message || invErr);
   }
 
-  return await resolveSingleListingFromBrowseOrActive(env, accessToken, cleanId, campaignCache);
+  return await resolveSingleListingFromBrowseOrActive(env, accessToken, cleanId, campaignCache, options);
 }
 
 /**

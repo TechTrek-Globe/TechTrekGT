@@ -1,6 +1,7 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { getEbayUserToken, createEbayListing } from './tokenHelper.js';
-import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
+import { hasStoredEbayWriteScope, getStoredEbayScopes, hasSellMarketingWriteScope } from '../../utils/ebayScopes.js';
+import { isPromotionsActionsEnabled } from '../../utils/promotionControl.js';
 import { generateUniqueSku } from '../utils/sku.js';
 import { generateAiListingDetails } from '../ai/generate-ebay-details.js';
 import { enforceWriteTimeAspectSemantics } from '../../../src/utils/aiGuardrails.js';
@@ -619,15 +620,21 @@ export async function onRequestPost(context) {
     const safePromotedRate = Number.isFinite(defaultPromotedRate) && defaultPromotedRate >= 0 ? defaultPromotedRate : 2;
     const safeBoostPct = Math.round((safePromotedRate / 100) * 10000) / 10000;
 
-    // Best-effort: enroll new listing in active eBay Promoted Listings campaign at default 2% ad rate
-    if (safePromotedRate > 0 && listingResult.action !== 'revised' && env?.EBAY_CLIENT_ID) {
+    // Opt-in only: enroll new listing in active eBay Promoted Listings campaign when
+    // explicit opt-in (enroll_promoted === true), kill switch enabled, and sell.marketing granted.
+    const wantsPromoEnroll = body.enroll_promoted === true;
+    const promoActionsEnabled = isPromotionsActionsEnabled(env);
+    const hasPromoScope = wantsPromoEnroll && promoActionsEnabled
+      ? hasSellMarketingWriteScope(await getStoredEbayScopes(env, userId))
+      : false;
+    if (wantsPromoEnroll && promoActionsEnabled && hasPromoScope && safePromotedRate > 0 && listingResult.action !== 'revised' && env?.EBAY_CLIENT_ID) {
       try {
         const mktHost = String(env?.EBAY_ENV || '').toLowerCase() === 'sandbox'
           ? 'https://api.sandbox.ebay.com'
           : 'https://api.ebay.com';
         const campRes = await fetch(`${mktHost}/sell/marketing/v1/ad_campaign?limit=25`, {
           headers: { Authorization: `Bearer ${accessToken}`, Accept: 'application/json' },
-          signal: AbortSignal.timeout(5000)
+          signal: AbortSignal.timeout(15000)
         });
         if (campRes.ok) {
           const campData = await campRes.json().catch(() => ({}));
@@ -646,7 +653,7 @@ export async function onRequestPost(context) {
                 listingId: String(newEbayId),
                 bidPercentage: safePromotedRate.toFixed(1)
               }),
-              signal: AbortSignal.timeout(5000)
+              signal: AbortSignal.timeout(15000)
             }).catch(() => {});
           }
         }

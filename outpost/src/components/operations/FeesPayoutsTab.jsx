@@ -96,22 +96,44 @@ export function FeesPayoutsTab({ refreshTick = 0, onMutated }) {
       </div>
 
       {/* Fee & Label Totals */}
-      <div className="rounded-xl p-3.5 bg-slate-900/60 border border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
-        <div>
-          <span className="text-slate-400 block">eBay Gross Sales</span>
-          <strong className="font-mono text-white">{fmtCurrency(summary.total_gross ?? 0)}</strong>
+      <div className="rounded-xl p-3.5 bg-slate-900/60 border border-slate-800 space-y-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
+          <div>
+            <span className="text-slate-400 block">eBay Gross Sales</span>
+            <strong className="font-mono text-white">{fmtCurrency(summary.total_gross ?? 0)}</strong>
+          </div>
+          <div>
+            <span className="text-slate-400 block">Final Value + Reg</span>
+            <strong className="font-mono text-amber-200">{fmtCurrency(summary.total_fvf_and_reg ?? 0)}</strong>
+          </div>
+          <div>
+            <span className="text-slate-400 block">Promoted Ad Fees</span>
+            <strong className="font-mono text-amber-200">{fmtCurrency(summary.total_ad_fees ?? 0)}</strong>
+          </div>
+          <div>
+            <span className="text-slate-400 block">Shipping Labels</span>
+            <strong className="font-mono text-slate-200">{fmtCurrency(summary.total_shipping_labels ?? 0)}</strong>
+          </div>
         </div>
-        <div>
-          <span className="text-slate-400 block">Final Value + Reg</span>
-          <strong className="font-mono text-amber-200">{fmtCurrency(summary.total_fvf_and_reg ?? 0)}</strong>
-        </div>
-        <div>
-          <span className="text-slate-400 block">Promoted Ad Fees</span>
-          <strong className="font-mono text-amber-200">{fmtCurrency(summary.total_ad_fees ?? 0)}</strong>
-        </div>
-        <div>
-          <span className="text-slate-400 block">Shipping Labels</span>
-          <strong className="font-mono text-slate-200">{fmtCurrency(summary.total_shipping_labels ?? 0)}</strong>
+        <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px]" data-testid="fees-promotions-status-note">
+          {data?.capabilities?.promotions && !data.capabilities.promotions.promotions_write ? (
+            <>
+              <span className="text-amber-200">
+                Promoted Listings: Available after updating eBay permissions
+              </span>
+              <a href="/outpost/settings?tab=integrations" className="font-bold text-amber-300 underline hover:text-amber-200">
+                Open Settings
+              </a>
+            </>
+          ) : data?.capabilities?.promotions && !data.capabilities.promotions.actions_enabled ? (
+            <span className="text-slate-300">
+              Promoted Listings: Temporarily paused for changes. Realized ad fees above stay up to date.
+            </span>
+          ) : (
+            <span className="text-slate-400">
+              Promoted Listings: Adjust ad rates per item or in bulk from Inventory with a fee preview before confirming.
+            </span>
+          )}
         </div>
       </div>
 

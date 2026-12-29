@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
-import { useBudgetMetadata } from '../context/BudgetContext';
+import { useBudget } from '../context/BudgetContext';
 import { ReceiptText, Plus, Filter } from 'lucide-react';
 import { InlineEdit } from './InlineEdit';
 import { formatBillDueMonths, toPerPaycheckBudgetAmount } from '../utils/paydayUtils';
-import { round2 } from '../utils/formatters';
+import { summarizeAccountBillsForMonth } from '../utils/ledgerEngine';
+import { round2, fmtMoney } from '../utils/formatters';
 
 export function MainBudgetView({ onNavigateView }) {
   const {
@@ -13,9 +14,17 @@ export function MainBudgetView({ onNavigateView }) {
     getBillMonthlyCost,
     getBillPersonMonthlyPortion,
     updateBill,
-  } = useBudgetMetadata();
+    getDailyMatrix,
+    matrixVersion,
+    lineItems,
+    transactions
+  } = useBudget();
 
   const [selectedAccountId, setSelectedAccountId] = useState('all');
+  const today = new Date();
+  const currentMonthKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const dailyMatrixObj = getDailyMatrix ? getDailyMatrix() : {};
 
   const displayedAccounts = selectedAccountId === 'all'
     ? budget.accounts
@@ -77,22 +86,37 @@ export function MainBudgetView({ onNavigateView }) {
         const accountBills = budget.bills.filter((/** @type {any} */ b) => b.accountId === account.id && !b.isArchived);
         if (accountBills.length === 0 && selectedAccountId === 'all') return null;
         const accountTotal = round2(accountBills.reduce((/** @type {number} */ sum, /** @type {any} */ b) => round2(sum + getBillMonthlyCost(b)), 0));
+        const monthSummary = summarizeAccountBillsForMonth({
+          bills: accountBills,
+          accountId: account.id,
+          monthKey: currentMonthKey,
+          dailyMatrix: dailyMatrixObj,
+          lineItems: lineItems || [],
+          transactions: transactions || [],
+          todayStr
+        });
+        const billStateMap = new Map(monthSummary.items.map(it => [it.billId, it]));
 
         const accountPeople = (account.enabledEarners && Array.isArray(account.enabledEarners) && account.enabledEarners.length > 0)
           ? budget.people.filter((/** @type {any} */ p) => account.enabledEarners.includes(p.id))
           : budget.people;
 
         return (
-          <div key={account.id} className="space-y-3">
-            <div className="flex items-center justify-between px-1">
+          <div key={account.id} className="space-y-3" data-matrix-version={matrixVersion}>
+            <div className="flex items-center justify-between px-1 flex-wrap gap-2">
               <div className="flex items-center gap-3">
                 <div className="w-3 h-3 rounded-full bg-blue-500" />
                 <h3 className="text-sm font-bold text-slate-200">{account.name}</h3>
                 <span className="text-[10px] px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 capitalize">{account.type}</span>
               </div>
-              <span className="text-xs text-slate-400">
-                Subtotal: <span className="font-bold text-rose-400 font-mono">${accountTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/mo</span>
-              </span>
+              <div className="flex items-center gap-3 text-xs">
+                <span className="px-2 py-0.5 rounded-md bg-slate-900 border border-slate-800 text-[10px] font-mono text-slate-300">
+                  Paid: <span className="text-emerald-400 font-bold">{monthSummary.paidCount}</span> ({fmtMoney(monthSummary.actualTotal)}) | Unpaid: <span className="text-amber-300 font-bold">{monthSummary.unpaidCount}</span>
+                </span>
+                <span className="text-slate-400">
+                  Subtotal: <span className="font-bold text-rose-400 font-mono">${accountTotal.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}/mo</span>
+                </span>
+              </div>
             </div>
 
             <div className="rounded-2xl border border-slate-800 glass-panel relative shadow-xl">
@@ -123,6 +147,7 @@ export function MainBudgetView({ onNavigateView }) {
                     accountBills.map((/** @type {any} */ bill) => {
                       const monthlyCost  = round2(getBillMonthlyCost(bill));
                       const biWeeklyCost = toPerPaycheckBudgetAmount(monthlyCost, 'bi-weekly');
+                      const bState = billStateMap.get(bill.id);
 
                       return (
                         <tr key={bill.id} className="hover:bg-slate-900/40 transition-colors group/row">
@@ -136,6 +161,21 @@ export function MainBudgetView({ onNavigateView }) {
                                 onCommit={(/** @type {string} */ v) => updateBill(bill.id, { name: v })}
                                 className="text-slate-200 font-semibold text-xs justify-start text-left !w-auto pr-4"
                               />
+                              {bState?.status === 'paid' && (
+                                <span className="text-[9px] bg-emerald-950/80 text-emerald-300 border border-emerald-800/60 px-1.5 py-0.2 rounded font-sans font-semibold">
+                                  Paid {fmtMoney(bState.actualAmount)}
+                                </span>
+                              )}
+                              {bState?.status === 'unpaid_planned' && (
+                                <span className="text-[9px] bg-amber-950/80 text-amber-300 border border-amber-700/60 px-1.5 py-0.2 rounded font-sans font-semibold">
+                                  Unpaid Planned
+                                </span>
+                              )}
+                              {bState?.status === 'planned' && (
+                                <span className="text-[9px] bg-slate-900 text-slate-400 border border-slate-700 px-1.5 py-0.2 rounded font-sans font-semibold">
+                                  Planned
+                                </span>
+                              )}
                               {(!bill.splits || Object.keys(bill.splits).length === 0 || Object.values(bill.splits).every(v => !parseFloat(v))) && (
                                 <span className="text-[9px] bg-amber-950/80 text-amber-300 border border-amber-800/60 px-1.5 py-0.2 rounded font-sans font-semibold">
                                   Unassigned

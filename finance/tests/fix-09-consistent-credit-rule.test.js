@@ -16,7 +16,14 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 import { round2, parseMoney } from '../src/utils/formatters.js';
-import { allocateEarnerCredit, hasImportedCreditInPayPeriod, computeEffectiveLockBoundary, LEDGER_SOURCE } from '../src/utils/ledgerEngine.js';
+import {
+  allocateEarnerCredit,
+  hasImportedCreditInPayPeriod,
+  computeEffectiveLockBoundary,
+  resolveBillMonthState,
+  resolveBillDayValue,
+  LEDGER_SOURCE
+} from '../src/utils/ledgerEngine.js';
 import { getLedgerRunningBalanceAsOfDate } from '../src/utils/spreadsheet.js';
 import {
   getPersonDepositAmountForAccount,
@@ -87,20 +94,19 @@ function computeLedgerViewRows(account, budget, startDateStr, endDateStr, todayS
     // 2. Bills
     let totalDayBills = 0;
     bills.forEach(b => {
-      const bKey = `${account.id}_${monthKey}_${day}_bill_${b.id}`;
-      const customBill = dailyMatrix[bKey];
-      const expectedBillAmt = round2(b.amount, 0);
-      if (customBill !== undefined && customBill !== null && customBill !== '') {
-        let amt = parseMoney(customBill, 0);
-        if (expectedBillAmt > 0 && Math.abs(amt - 2 * expectedBillAmt) < 0.02) {
-          amt = expectedBillAmt;
-        }
-        totalDayBills = round2(totalDayBills + amt);
-      } else if (!isLockedDay) {
-        if (effectiveDueDay(b, year, month) === day && isBillDueInMonth(b, month, true)) {
-          totalDayBills = round2(totalDayBills + expectedBillAmt);
-        }
-      }
+      const monthState = resolveBillMonthState(b, account.id, monthKey, {
+        dailyMatrix,
+        lineItems: budget.lineItems || [],
+        transactions: budget.transactions || [],
+        todayStr
+      });
+      const resolved = resolveBillDayValue(b, account.id, year, month, day, {
+        dailyMatrix,
+        monthState,
+        isLockedDay,
+        todayStr
+      });
+      totalDayBills = round2(totalDayBills + resolved.amount);
     });
 
     // 3. Other
@@ -212,19 +218,19 @@ function computeCalculatedBalanceAsOf(account, budget, targetDateObj, todayStr =
     // 2. Bills
     let dayBills = 0;
     accountBills.forEach(b => {
-      const customBill = dailyMatrix[`${account.id}_${monthKey}_${day}_bill_${b.id}`];
-      const expectedBillAmt = round2(b.amount, 0);
-      if (customBill !== undefined && customBill !== null && customBill !== '') {
-        let amt = parseMoney(customBill, 0);
-        if (expectedBillAmt > 0 && Math.abs(amt - 2 * expectedBillAmt) < 0.02) {
-          amt = expectedBillAmt;
-        }
-        dayBills = round2(dayBills + amt);
-      } else if (!isLockedDay) {
-        if (effectiveDueDay(b, year, month) === day && isBillDueInMonth(b, month, true)) {
-          dayBills = round2(dayBills + expectedBillAmt);
-        }
-      }
+      const monthState = resolveBillMonthState(b, account.id, monthKey, {
+        dailyMatrix,
+        lineItems: budget.lineItems || [],
+        transactions: budget.transactions || [],
+        todayStr
+      });
+      const resolved = resolveBillDayValue(b, account.id, year, month, day, {
+        dailyMatrix,
+        monthState,
+        isLockedDay,
+        todayStr
+      });
+      dayBills = round2(dayBills + resolved.amount);
     });
 
     // 3. Other

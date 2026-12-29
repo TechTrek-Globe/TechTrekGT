@@ -9,7 +9,7 @@ import { enqueueDelta, initDeltaQueueLifecycle, clearDeltaQueue } from '../utils
 import { getBudgetData, saveBudgetData, clearAndRestoreBudgetData, clearBudgetData, migrateLegacyBudgetToUser, listBudgetRecordKeys, getCurrentUserId, budgetRecordKey, openDB, LEGACY_BUDGET_KEY } from '../utils/indexedDB';
 import { processSpreadsheetImport } from '../utils/spreadsheet';
 import { isBillDueInMonth, effectiveDueDay } from '../utils/paydayUtils';
-import { allocateEarnerCredit, calculateRunningBalanceAsOf } from '../utils/ledgerEngine';
+import { allocateEarnerCredit, calculateRunningBalanceAsOf, resolveBillMonthState } from '../utils/ledgerEngine';
 import { round2, parseMoney } from '../utils/formatters';
 import { pruneInvalidMatrixDayKeys, runBudgetMigrations, migratePureInterestEntries, CURRENT_BUDGET_SCHEMA_VERSION } from '../migrations/budgetMigrations';
 import { logSync, logTransaction, logMatrix, logLedger, logState } from '../utils/logger';
@@ -1595,12 +1595,39 @@ export function LedgerDataProvider({ children }) {
     });
   }, [ledgerRole, ledgerPermissions]);
 
-  const getActualAmount = useCallback((billId, monthKey) => {
-    const li = lineItemsRef.current.find(item => item.billId === billId && item.monthKey === monthKey);
-    return li ? li.actualAmount : null;
+  const getBillMonthStatus = useCallback((bill, monthKey, todayStr) => {
+    if (!bill || !monthKey) return null;
+    return resolveBillMonthState(bill, bill.accountId, monthKey, {
+      dailyMatrix: dailyMatrixRef.current || {},
+      lineItems: lineItemsRef.current || [],
+      transactions: transactionsRef.current || [],
+      todayStr
+    });
   }, []);
 
+  const getActualAmount = useCallback((billId, monthKey) => {
+    const bill = (metadataState.bills || []).find(b => b.id === billId);
+    if (bill && monthKey) {
+      const state = resolveBillMonthState(bill, bill.accountId, monthKey, {
+        dailyMatrix: dailyMatrixRef.current || {},
+        lineItems: lineItemsRef.current || [],
+        transactions: transactionsRef.current || []
+      });
+      if (state.hasActualInMonth) return state.actualAmount;
+    }
+    const li = lineItemsRef.current.find(item => item.billId === billId && item.monthKey === monthKey);
+    return li ? li.actualAmount : null;
+  }, [metadataState.bills]);
+
   const getEffectiveAmount = useCallback((bill, monthKey) => {
+    if (bill && monthKey) {
+      const state = resolveBillMonthState(bill, bill.accountId, monthKey, {
+        dailyMatrix: dailyMatrixRef.current || {},
+        lineItems: lineItemsRef.current || [],
+        transactions: transactionsRef.current || []
+      });
+      return state.effectiveAmount;
+    }
     const li = lineItemsRef.current.find(item => item.billId === bill?.id && item.monthKey === monthKey);
     return li ? li.actualAmount : getBillMonthlyCost(bill);
   }, [getBillMonthlyCost]);
@@ -1608,18 +1635,17 @@ export function LedgerDataProvider({ children }) {
   const getTotalActualExpenses = useCallback((monthKey, billsOverride) => {
     const bills = billsOverride || metadataState.bills || [];
     // P9: exclude archived bills from actual expense total
-    return bills.filter(b => !b.isArchived).reduce((sum, b) => {
-      const li = (lineItemsRef.current || []).find(item => item.billId === b.id && item.monthKey === monthKey);
-      return sum + (li ? li.actualAmount : getBillMonthlyCost(b));
-    }, 0);
-  }, [metadataState.bills, getBillMonthlyCost]);
+    return round2(bills.filter(b => !b.isArchived).reduce((sum, b) => {
+      return round2(sum + getEffectiveAmount(b, monthKey));
+    }, 0));
+  }, [metadataState.bills, getEffectiveAmount]);
 
   const getAccountActualExpenses = useCallback((accountId, monthKey, billsOverride) => {
     const bills = billsOverride || metadataState.bills || [];
-    return bills
+    return round2(bills
       // P9: exclude archived bills from account actual expense total
       .filter(b => !b.isArchived && b.accountId === accountId)
-      .reduce((sum, b) => sum + getEffectiveAmount(b, monthKey), 0);
+      .reduce((sum, b) => round2(sum + getEffectiveAmount(b, monthKey)), 0));
   }, [metadataState.bills, getEffectiveAmount]);
 
   // --- Derived Balance Helpers ---
@@ -1956,6 +1982,7 @@ export function LedgerDataProvider({ children }) {
     getLineItem,
     getActualAmount,
     getEffectiveAmount,
+    getBillMonthStatus,
     getTotalActualExpenses,
     getAccountActualExpenses,
     getAccountDerivedBalance,
@@ -1997,6 +2024,7 @@ export function LedgerDataProvider({ children }) {
     getLineItem,
     getActualAmount,
     getEffectiveAmount,
+    getBillMonthStatus,
     getTotalActualExpenses,
     getAccountActualExpenses,
     getAccountDerivedBalance,

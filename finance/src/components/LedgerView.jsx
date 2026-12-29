@@ -30,7 +30,7 @@ import { ColumnHeaderHoverTooltip } from './ColumnHeaderHoverTooltip';
 
 import { fmtMoney, fmtNum, fmtGrid, fmtDebit, fmtSignedMoney, round2, parseMoney, formatSafeLabel } from '../utils/formatters';
 import { isBillDueInMonth, isPersonDepositDay, effectiveDueDay, getPersonDepositAmountForAccount, getPersonExtraSavingsDepositAmountForAccount } from '../utils/paydayUtils';
-import { allocateEarnerCredit, computeEffectiveLockBoundary, applyBucketRoutingAndSpillover, buildAccountStartingBalancePatch } from '../utils/ledgerEngine';
+import { allocateEarnerCredit, computeEffectiveLockBoundary, applyBucketRoutingAndSpillover, buildAccountStartingBalancePatch, resolveBillMonthState, resolveBillDayValue } from '../utils/ledgerEngine';
 import { logTransaction, logMatrix, logLedger } from '../utils/logger';
 
 import {
@@ -70,6 +70,73 @@ class MatrixPointerSensor extends PointerSensor {
   ];
 }
 
+// Custom keyboard coordinate getter for smooth single-row and cross-earner credit drags
+const matrixKeyboardCoordinateGetter = (event, { context }) => {
+  const { active, collisionRect, droppableContainers } = context;
+  if (!active || !collisionRect) return undefined;
+
+  const activeField = active?.data?.current?.field;
+  const activeNode = active?.node?.current;
+  const activeTd = activeNode?.closest('td');
+  const activeRow = activeTd?.closest('tr');
+  if (!activeTd || !activeRow) return undefined;
+
+  const isEarnerCredit = Boolean(activeField?.startsWith('credit_'));
+  const colIndex = Array.from(activeRow.children).indexOf(activeTd);
+
+  let targetTd = null;
+  if (event.code === 'ArrowDown' || event.code === 'ArrowUp') {
+    event.preventDefault();
+    const adjacentRow = event.code === 'ArrowDown'
+      ? activeRow.nextElementSibling
+      : activeRow.previousElementSibling;
+    if (adjacentRow && adjacentRow.hasAttribute('data-rowkey')) {
+      targetTd = adjacentRow.children[colIndex] || null;
+    }
+  } else if ((event.code === 'ArrowLeft' || event.code === 'ArrowRight') && isEarnerCredit) {
+    event.preventDefault();
+    const step = event.code === 'ArrowRight' ? 1 : -1;
+    let idx = colIndex + step;
+    while (idx >= 0 && idx < activeRow.children.length) {
+      const candidateTd = activeRow.children[idx];
+      if (candidateTd?.querySelector('[data-matrix-field^="credit_"]')) {
+        targetTd = candidateTd;
+        break;
+      }
+      idx += step;
+    }
+  }
+
+  if (targetTd) {
+    const rect = targetTd.getBoundingClientRect();
+    return { x: rect.left, y: rect.top };
+  }
+
+  // Fallback: match droppable container closest to current collisionRect in key direction
+  const stepY = event.code === 'ArrowDown' ? 1 : event.code === 'ArrowUp' ? -1 : 0;
+  if (stepY !== 0 && droppableContainers) {
+    let best = null;
+    let bestDelta = Infinity;
+    for (const c of droppableContainers.values()) {
+      const cField = c.data?.current?.field;
+      if (cField !== activeField) continue;
+      const r = c.rect?.current;
+      if (!r) continue;
+      const dy = r.top - collisionRect.top;
+      if (stepY > 0 && dy > 2 && dy < bestDelta) {
+        bestDelta = dy;
+        best = r;
+      } else if (stepY < 0 && dy < -2 && Math.abs(dy) < bestDelta) {
+        bestDelta = Math.abs(dy);
+        best = r;
+      }
+    }
+    if (best) return { x: best.left, y: best.top };
+  }
+
+  return undefined;
+};
+
 // Pure static inline cell editor for matrix cells without drag-and-drop overhead
 const StaticMatrixCell = React.memo(function StaticMatrixCell({
   value,
@@ -83,56 +150,69 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
   isOther = false,
   isTotal = false,
   isNegative = false,
+  billStatus = null,
   selectedAccountId
 }) {
   const isZero = !value || value === 0;
+  const [isEditingZero, setIsEditingZero] = useState(false);
 
   const commitHandler = useCallback((val) => {
     const cleanVal = round2(val);
     if (onCommit) onCommit(monthKey, day, field, cleanVal, selectedAccountId);
   }, [onCommit, monthKey, day, field, selectedAccountId]);
 
+  // Lazy zero cell: render a single lightweight button with zero InlineEdit / ref / SVG overhead
+  if (isZero && !isEditingZero) {
+    return (
+      <button
+        type="button"
+        data-matrix-cell="true"
+        data-zero-cell="true"
+        data-matrix-field={field}
+        onClick={() => setIsEditingZero(true)}
+        className="w-full text-right font-mono tabular-nums text-[10px] text-slate-600 hover:text-slate-300 transition-colors cursor-pointer"
+        aria-label={`Edit ${field} on ${monthKey}-${day}, currently zero`}
+      >
+        {fmtGrid(0, { isDebit: isBill })}
+      </button>
+    );
+  }
+
+  const isUnpaidPlanned = isBill && billStatus === 'unpaid_planned';
+  const cellTitle = isUnpaidPlanned ? 'Unpaid planned bill (awaiting actual)' : undefined;
+
   return (
     <div
       data-matrix-cell="true"
+      data-matrix-field={field}
+      data-bill-status={isBill && billStatus ? billStatus : undefined}
+      title={cellTitle}
       className="group/matrix relative flex items-center justify-end w-full"
     >
-      {Boolean(value && value !== 0) && !isTotal && (
-        <button
-          type="button"
-          data-no-dnd="true"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            commitHandler(0);
-          }}
-          className="opacity-0 group-hover/matrix:opacity-100 p-0.5 text-slate-500 hover:text-rose-400 transition-all absolute left-3 top-1/2 -translate-y-1/2 z-10 cursor-pointer"
-          title="Clear amount ($0)"
-          aria-label="Clear amount"
-        >
-          <Trash2 className="w-2.5 h-2.5" />
-        </button>
-      )}
       <InlineEdit
         value={value || 0}
         type="currency"
+        autoStartEditing={isZero && isEditingZero}
+        onClose={isZero ? () => setIsEditingZero(false) : undefined}
         onCommit={commitHandler}
         displayFn={() => (
           <span
             className={`font-mono tabular-nums text-[10px] ${
-              isTotal
-                ? isNegative ? 'text-rose-400 font-bold' : 'text-slate-100 font-bold'
-                : (isOther || isInterest)
-                  ? isZero
-                    ? 'text-slate-600'
-                    : value > 0
-                      ? 'text-emerald-400 font-semibold'
-                      : 'text-rose-300 font-semibold'
-                  : isCredit
-                    ? isZero ? 'text-slate-600' : 'text-emerald-400 font-semibold'
-                    : isBill
-                      ? isZero ? 'text-slate-600' : 'text-rose-300 font-semibold'
-                      : isZero ? 'text-slate-600' : 'text-slate-300'
+              isUnpaidPlanned
+                ? 'text-amber-300 italic underline decoration-dashed underline-offset-2'
+                : isTotal
+                  ? isNegative ? 'text-rose-400 font-bold' : 'text-slate-100 font-bold'
+                  : (isOther || isInterest)
+                    ? isZero
+                      ? 'text-slate-600'
+                      : value > 0
+                        ? 'text-emerald-400 font-semibold'
+                        : 'text-rose-300 font-semibold'
+                    : isCredit
+                      ? isZero ? 'text-slate-600' : 'text-emerald-400 font-semibold'
+                      : isBill
+                        ? isZero ? 'text-slate-600' : 'text-rose-300 font-semibold'
+                        : isZero ? 'text-slate-600' : 'text-slate-300'
             }`}
           >
             {fmtGrid(value, { isDebit: isBill })}
@@ -157,6 +237,7 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
   isOther = false,
   isTotal = false,
   isNegative = false,
+  billStatus = null,
   draggable = false,
   dragLabel = '',
   otherDesc = '',
@@ -204,10 +285,14 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
     }
   }, [isDragging]);
 
+  const isUnpaidPlanned = isBill && billStatus === 'unpaid_planned';
+
   return (
     <div
       ref={setNodeRef}
       data-matrix-cell="true"
+      data-matrix-field={field}
+      data-bill-status={isBill && billStatus ? billStatus : undefined}
       {...(draggable ? attributes : {})}
       {...(draggable ? listeners : {})}
       onClickCapture={(e) => {
@@ -218,35 +303,25 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
       }}
       className={`group/matrix relative flex items-center justify-end w-full ${
         draggable ? 'cursor-grab active:cursor-grabbing select-none' : ''
-      } ${isDragging ? 'opacity-30 scale-90' : ''}`}
-      title={draggable ? 'Drag to move to a different date line, or click to edit' : undefined}
+      } ${isDragging ? 'opacity-30 scale-95' : ''}`}
+      title={
+        isUnpaidPlanned
+          ? 'Unpaid planned bill (awaiting actual). Drag to move or click to edit.'
+          : draggable
+            ? 'Drag to move to a different date line, or click to edit'
+            : undefined
+      }
     >
       {draggable && (
         <button
           type="button"
           data-drag-handle="true"
-          className="opacity-0 group-hover/matrix:opacity-80 hover:opacity-100 hover:text-blue-400 p-0.5 text-slate-500 transition-opacity absolute left-0.5 top-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing z-10"
-          title="Drag amount to move date"
-          aria-label="Drag handle"
-          tabIndex={-1}
+          className="w-5 h-5 min-w-[20px] min-h-[20px] flex items-center justify-center rounded opacity-45 group-hover/matrix:opacity-100 hover:opacity-100 hover:text-blue-300 hover:bg-blue-500/15 text-slate-400 transition-all absolute left-0 top-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing z-10 focus:outline-none focus:ring-1 focus:ring-blue-400"
+          title="Drag amount to move date (Arrow keys move, Escape cancels)"
+          aria-label={`Drag ${dragLabel || field} (${fmtMoney(value)})`}
+          tabIndex={0}
         >
-          <GripVertical className="w-2.5 h-2.5 pointer-events-none" />
-        </button>
-      )}
-      {Boolean(value && value !== 0) && !isTotal && (
-        <button
-          type="button"
-          data-no-dnd="true"
-          onMouseDown={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            commitHandler(0);
-          }}
-          className="opacity-0 group-hover/matrix:opacity-100 p-0.5 text-slate-500 hover:text-rose-400 transition-all absolute left-3 top-1/2 -translate-y-1/2 z-10 cursor-pointer"
-          title="Clear amount ($0)"
-          aria-label="Clear amount"
-        >
-          <Trash2 className="w-2.5 h-2.5" />
+          <GripVertical className="w-3.5 h-3.5 pointer-events-none" />
         </button>
       )}
       <InlineEdit
@@ -256,19 +331,21 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
         displayFn={() => (
           <span
             className={`font-mono tabular-nums text-[10px] ${
-              isTotal
-                ? isNegative ? 'text-rose-400 font-bold' : 'text-slate-100 font-bold'
-                : (isOther || isInterest)
-                  ? isZero
-                    ? 'text-slate-600'
-                    : value > 0
-                      ? 'text-emerald-400 font-semibold'
-                      : 'text-rose-300 font-semibold'
-                  : isCredit
-                    ? isZero ? 'text-slate-600' : 'text-emerald-400 font-semibold'
-                    : isBill
-                      ? isZero ? 'text-slate-600' : 'text-rose-300 font-semibold'
-                      : isZero ? 'text-slate-600' : 'text-slate-300'
+              isUnpaidPlanned
+                ? 'text-amber-300 italic underline decoration-dashed underline-offset-2'
+                : isTotal
+                  ? isNegative ? 'text-rose-400 font-bold' : 'text-slate-100 font-bold'
+                  : (isOther || isInterest)
+                    ? isZero
+                      ? 'text-slate-600'
+                      : value > 0
+                        ? 'text-emerald-400 font-semibold'
+                        : 'text-rose-300 font-semibold'
+                    : isCredit
+                      ? isZero ? 'text-slate-600' : 'text-emerald-400 font-semibold'
+                      : isBill
+                        ? isZero ? 'text-slate-600' : 'text-rose-300 font-semibold'
+                        : isZero ? 'text-slate-600' : 'text-slate-300'
             }`}
           >
             {fmtGrid(value, { isDebit: isBill })}
@@ -298,6 +375,7 @@ const MatrixCell = React.memo(function MatrixCell(props) {
     prevProps.isOther === nextProps.isOther &&
     prevProps.isTotal === nextProps.isTotal &&
     prevProps.isNegative === nextProps.isNegative &&
+    prevProps.billStatus === nextProps.billStatus &&
     prevProps.draggable === nextProps.draggable &&
     prevProps.dragLabel === nextProps.dragLabel &&
     prevProps.otherDesc === nextProps.otherDesc &&
@@ -470,7 +548,7 @@ function MatrixDragOverlay() {
 
   return (
     <div className="bg-slate-900/95 border border-blue-500 text-blue-100 px-3 py-1.5 rounded-full shadow-2xl backdrop-blur flex items-center gap-2 text-xs font-mono font-bold pointer-events-none scale-105 ring-2 ring-blue-500/80 z-50">
-      <Sparkles className="w-3.5 h-3.5 text-amber-400 flex-shrink-0 animate-spin" />
+      <Sparkles className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
       <span>{activeData.label} ({fmtMoney(activeData.value)})</span>
     </div>
   );
@@ -573,6 +651,9 @@ function DailySpreadsheetMatrix() {
   const [hoveredHeader, setHoveredHeader] = useState(null);
   const hoverTimeoutRef = useRef(null);
   const [activeDragField, setActiveDragField] = useState(null);
+  const [undoClearState, setUndoClearState] = useState(null);
+  const isDraggingRef = useRef(false);
+  const dragScrollTopRef = useRef(null);
 
   // Alias and Column Name update handlers for ColumnHeaderHoverTooltip
   const handleUpdateAliases = useCallback((column, type, newAliases) => {
@@ -608,19 +689,37 @@ function DailySpreadsheetMatrix() {
   const sensors = useSensors(
     useSensor(MatrixPointerSensor, {
       activationConstraint: {
-        distance: 8
+        distance: 3
       }
     }),
-    useSensor(KeyboardSensor)
+    useSensor(KeyboardSensor, {
+      coordinateGetter: matrixKeyboardCoordinateGetter
+    })
   );
 
   const handleDragStart = useCallback((event) => {
     const field = event.active?.data?.current?.field;
+    isDraggingRef.current = true;
+    dragScrollTopRef.current = containerRef.current?.scrollTop ?? null;
     setActiveDragField(field || null);
+  }, []);
+
+  const restoreDragScrollIfJumped = useCallback(() => {
+    const savedScrollTop = dragScrollTopRef.current;
+    dragScrollTopRef.current = null;
+    if (savedScrollTop !== null && containerRef.current) {
+      if (Math.abs(containerRef.current.scrollTop - savedScrollTop) > 2) {
+        containerRef.current.scrollTop = savedScrollTop;
+      }
+    }
+    requestAnimationFrame(() => {
+      isDraggingRef.current = false;
+    });
   }, []);
 
   const handleDragEnd = useCallback((event) => {
     setActiveDragField(null);
+    restoreDragScrollIfJumped();
     if (isReadOnly) return;
     const { active, over } = event;
     const activeData = active?.data?.current;
@@ -650,18 +749,36 @@ function DailySpreadsheetMatrix() {
         );
       }
     }
-  }, [isReadOnly, moveDailyMatrixCell, selectedAccountId]);
+  }, [isReadOnly, moveDailyMatrixCell, selectedAccountId, restoreDragScrollIfJumped]);
 
   const handleDragCancel = useCallback(() => {
     setActiveDragField(null);
+    restoreDragScrollIfJumped();
     logTransaction('UI_DRAG_CANCEL', 'User cancelled cell drag interaction');
-  }, []);
+  }, [restoreDragScrollIfJumped]);
 
   const handleCellCommit = useCallback((monthKey, day, field, val, cellAccountId) => {
     if (isReadOnly) return;
     const targetAccId = (cellAccountId && cellAccountId !== 'all') ? cellAccountId : (selectedAccountId === 'all' ? (budget.accounts[0]?.id || 'all') : selectedAccountId);
     const isTextField = field.endsWith('_desc');
     const cleanVal = isTextField ? (val || '') : round2(val);
+    const prevRaw = getDailyMatrixCell(targetAccId, monthKey, day, field);
+    const prevNum = isTextField ? 0 : round2(parseMoney(prevRaw, 0));
+
+    if (!isTextField && prevNum !== 0 && (!val || round2(val) === 0)) {
+      const prevOtherDesc = field === 'other_amount' ? getDailyMatrixCell(targetAccId, monthKey, day, 'other_desc') : undefined;
+      const prevOtherCreditDesc = field === 'other_credit_amount' ? getDailyMatrixCell(targetAccId, monthKey, day, 'other_credit_desc') : undefined;
+      setUndoClearState({
+        accountId: targetAccId,
+        monthKey,
+        day,
+        field,
+        previousValue: prevNum,
+        previousOtherDesc: prevOtherDesc || '',
+        previousOtherCreditDesc: prevOtherCreditDesc || ''
+      });
+    }
+
     logTransaction('UI_CELL_COMMIT', `User committed ${field} on ${monthKey}-${day}: ${cleanVal}`, { targetAccId, monthKey, day, field, val: cleanVal });
     updateDailyMatrixCell(targetAccId, monthKey, day, field, cleanVal);
 
@@ -670,7 +787,20 @@ function DailySpreadsheetMatrix() {
       updateDailyMatrixCell(targetAccId, monthKey, day, 'other_desc', '');
       updateDailyMatrixCell(targetAccId, monthKey, day, 'other_credit_desc', '');
     }
-  }, [isReadOnly, updateDailyMatrixCell, selectedAccountId, budget.accounts]);
+  }, [isReadOnly, updateDailyMatrixCell, getDailyMatrixCell, selectedAccountId, budget.accounts]);
+
+  const handleUndoClear = useCallback(() => {
+    if (!undoClearState) return;
+    const { accountId, monthKey, day, field, previousValue, previousOtherDesc, previousOtherCreditDesc } = undoClearState;
+    updateDailyMatrixCell(accountId, monthKey, day, field, previousValue);
+    if (field === 'other_amount' && previousOtherDesc) {
+      updateDailyMatrixCell(accountId, monthKey, day, 'other_desc', previousOtherDesc);
+    }
+    if (field === 'other_credit_amount' && previousOtherCreditDesc) {
+      updateDailyMatrixCell(accountId, monthKey, day, 'other_credit_desc', previousOtherCreditDesc);
+    }
+    setUndoClearState(null);
+  }, [undoClearState, updateDailyMatrixCell]);
 
   const handleStartBalanceCommit = useCallback((field, val, row) => {
     if (isReadOnly || selectedAccountId === 'all') return;
@@ -966,6 +1096,20 @@ function DailySpreadsheetMatrix() {
       earnerPlanCache.set(p.id, { planDeposit: planDep, planExtra });
     });
 
+    const billMonthStateCache = new Map();
+    const getCachedBillMonthState = (bill, billAccId, mKey) => {
+      const cacheKey = `${billAccId}_${bill.id}_${mKey}`;
+      if (!billMonthStateCache.has(cacheKey)) {
+        billMonthStateCache.set(cacheKey, resolveBillMonthState(bill, billAccId, mKey, {
+          dailyMatrix: matrixObj,
+          lineItems: lineItems || [],
+          transactions: transactions || [],
+          todayStr
+        }));
+      }
+      return billMonthStateCache.get(cacheKey);
+    };
+
     monthList.forEach(mItem => {
       const { year, month, monthKey, daysInMonth } = mItem;
 
@@ -1010,41 +1154,22 @@ function DailySpreadsheetMatrix() {
 
         // 2. Individual Bill Deductions
         const billValues = {};
+        const billStatuses = {};
         let totalDayBills = 0;
-        // Track whether any bill on this day has a manual dailyMatrix override.
-        // When true the importedRows ending-balance anchor must be bypassed so
-        // moved/edited bills are reflected in the running balance.
-        let hasDayBillOverride = false;
 
         allBillsForMath.forEach(b => {
           const billAccId = selectedAccountId === 'all' ? b.accountId : selectedAccountId;
-          const customBillVal = getDailyMatrixCell(billAccId, monthKey, day, `bill_${b.id}`);
-          let amt = 0;
-          const expectedBillAmt = round2(parseFloat(b.amount) || 0);
+          const monthState = getCachedBillMonthState(b, billAccId, monthKey);
+          const resolved = resolveBillDayValue(b, billAccId, year, month, day, {
+            dailyMatrix: matrixObj,
+            monthState,
+            isLockedDay,
+            todayStr
+          });
 
-          if (customBillVal !== undefined && customBillVal !== null && customBillVal !== '') {
-            // Tier 1: manual dailyMatrix override (drag-drop, inline edit, or actual transaction) wins outright
-            hasDayBillOverride = true;
-            amt = parseFloat(customBillVal) || 0;
-          } else if (!isLockedDay) {
-            // Tier 2: month-scoped actual amount from import reconciliation
-            const actualAmt = getActualAmount(b.id, monthKey);
-            // P8: use effectiveDueDay to clamp day 29/30/31 to the real last day of shorter months
-            if (actualAmt !== null && effectiveDueDay(b, year, month) === day && isBillDueInMonth(b, month, true)) {
-              amt = actualAmt;
-            } else if (actualAmt !== null) {
-              amt = 0;
-            } else if (!b.isArchived && effectiveDueDay(b, year, month) === day && isBillDueInMonth(b, month, true)) {
-              // Tier 3: standard projection for scheduled bills
-              amt = expectedBillAmt;
-            }
-          } else {
-            // On historical locked dates with no recorded transaction, do not add phantom scheduled bills
-            amt = 0;
-          }
-
-          billValues[b.id] = amt;
-          totalDayBills += amt;
+          billValues[b.id] = resolved.amount;
+          billStatuses[b.id] = resolved.status;
+          totalDayBills = round2(totalDayBills + resolved.amount);
         });
 
         // 3. Interest (routes to Reg; signed by entry type)
@@ -1145,6 +1270,7 @@ function DailySpreadsheetMatrix() {
           totalRegCredits,
           interestAmt: round2(interestAmt),
           billValues,
+          billStatuses,
           otherAmt: round2(otherAmt),
           otherDesc: customOtherDesc,
           regEnding,
@@ -1386,6 +1512,7 @@ function DailySpreadsheetMatrix() {
 
   // Arrow & Tab cell navigation across the spreadsheet matrix
   const handleGridKeyDown = useCallback((e) => {
+    if (isDraggingRef.current) return;
     const targetCell = e.target.closest('[data-matrix-cell="true"]');
     if (!targetCell) return;
     const isInput = e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA';
@@ -1483,6 +1610,7 @@ function DailySpreadsheetMatrix() {
 
     const observer = new IntersectionObserver(
       (entries) => {
+        if (isDraggingRef.current) return;
         if (isProgrammaticScrollRef.current || isFilteredRef.current) return;
         for (const entry of entries) {
           if (entry.isIntersecting) {
@@ -1589,7 +1717,8 @@ function DailySpreadsheetMatrix() {
         const c = containerRef.current;
         if (!c) return;
 
-        // P1-6: Do not auto-expand years or mutate active month while filtered or during programmatic scroll restore
+        // P1-6: Do not auto-expand years or mutate active month while filtered, dragging, or during programmatic scroll restore
+        if (isDraggingRef.current) return;
         if (isFilteredRef.current || isProgrammaticScrollRef.current) return;
 
         // Auto-expand next year when scrolling near the end of loaded months
@@ -1962,6 +2091,36 @@ function DailySpreadsheetMatrix() {
         </div>
       </div>
 
+      {/* Non-blocking Undo banner after clearing a cell inside the editor */}
+      {undoClearState && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="px-3 py-1.5 bg-amber-950/60 border-b border-amber-700/60 flex items-center justify-between gap-2 text-xs text-amber-200 shrink-0"
+        >
+          <span className="font-mono text-[11px]">
+            Cleared {undoClearState.field} on {undoClearState.monthKey}-{undoClearState.day} ({fmtMoney(undoClearState.previousValue)}).
+          </span>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleUndoClear}
+              className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] cursor-pointer"
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              onClick={() => setUndoClearState(null)}
+              aria-label="Dismiss undo banner"
+              className="p-0.5 text-amber-300 hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* ARCHIVED BILLS RESTORATION DRAWER */}
       {showArchivedBills && archivedBills.length > 0 && (
         <div className="p-2 bg-amber-950/20 border-b border-amber-800/40 flex flex-wrap items-center justify-between gap-2 shrink-0 text-xs animate-fade-in">
@@ -2177,7 +2336,7 @@ function DailySpreadsheetMatrix() {
           {monthGroups.map(group => {
             const groupMonthIndex = group.year * 12 + group.month;
             const activeMonthIndex = (selectedYear || todayObj.getFullYear()) * 12 + (selectedMonth !== undefined ? selectedMonth : todayObj.getMonth());
-            const isDistant = (filterStatus === 'all' && !searchQuery) && Math.abs(groupMonthIndex - activeMonthIndex) > 4;
+            const isDistant = (filterStatus === 'all' && !searchQuery) && Math.abs(groupMonthIndex - activeMonthIndex) > 2;
 
             return (
               <tbody
@@ -2460,6 +2619,7 @@ function DailySpreadsheetMatrix() {
                           <MatrixCell
                             value={row.billValues[b.id]}
                             isBill
+                            billStatus={row.billStatuses?.[b.id] || null}
                             monthKey={row.monthKey}
                             day={row.day}
                             field={`bill_${b.id}`}
@@ -2643,7 +2803,7 @@ function DailySpreadsheetMatrix() {
       </div>
 
       {/* Floating Drag Overlay */}
-      <DragOverlay dropAnimation={{ duration: 180, easing: 'cubic-bezier(0.18, 0.67, 0.6, 1.22)' }}>
+      <DragOverlay dropAnimation={null}>
         <MatrixDragOverlay />
       </DragOverlay>
 

@@ -3,6 +3,7 @@ import { useBudget } from '../context/BudgetContext';
 import { InlineEdit } from './InlineEdit';
 import { AccountTransferSummary } from './AccountTransferSummary';
 import { getPersonDepositAmountForAccount, toMonthlyBudgetAmount, toPerPaycheckBudgetAmount } from '../utils/paydayUtils';
+import { resolveBillMonthState } from '../utils/ledgerEngine';
 import {
   DollarSign,
   TrendingUp,
@@ -282,7 +283,11 @@ export function DashboardView() {
     updateAccount,
     updateBillSplits,
     getPersonDepositAmountForAccount,
-    getPersonExtraSavingsDepositAmountForAccount
+    getPersonExtraSavingsDepositAmountForAccount,
+    getDailyMatrix,
+    matrixVersion,
+    lineItems,
+    transactions
   } = useBudget();
 
   const [resizingSizes, setResizingSizes] = useState({});
@@ -528,13 +533,50 @@ export function DashboardView() {
 
   const today    = new Date();
   const monthKey = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}`;
+  const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
 
   const netIncome     = useMemo(() => getTotalMonthlyNetIncome(budget?.people), [budget?.people, getTotalMonthlyNetIncome]);
   const totalExpenses  = useMemo(() => getTotalMonthlyExpenses(budget?.bills), [budget?.bills, getTotalMonthlyExpenses]);
   const netCashFlow   = useMemo(() => netIncome - totalExpenses, [netIncome, totalExpenses]);
   const savingsRate   = useMemo(() => netIncome > 0 ? ((netCashFlow / netIncome) * 100) : 0, [netIncome, netCashFlow]);
   const cashOnHand    = useMemo(() => getTotalCashOnHand(budget?.accounts), [budget?.accounts, getTotalCashOnHand]);
-  const upcomingBills = useMemo(() => getUpcomingBills(5, budget), [budget, getUpcomingBills]);
+  const upcomingBills = useMemo(() => {
+    const baseUpcoming = getUpcomingBills(12, budget) || [];
+    const matrixObj = getDailyMatrix ? getDailyMatrix() : {};
+    const activeBills = (budget?.bills || []).filter(b => b && !b.isArchived);
+    const unpaidPlannedItems = [];
+    const paidIds = new Set();
+
+    activeBills.forEach(bill => {
+      const mState = resolveBillMonthState(bill, bill.accountId, monthKey, {
+        dailyMatrix: matrixObj,
+        lineItems: lineItems || [],
+        transactions: transactions || [],
+        todayStr
+      });
+      if (mState.status === 'paid') {
+        paidIds.add(bill.id);
+      } else if (mState.status === 'unpaid_planned') {
+        const [y, m, d] = mState.dueIsoDate.split('-').map(Number);
+        const dueDateObj = new Date(y, m - 1, d);
+        unpaidPlannedItems.push({
+          ...bill,
+          monthlyCost: mState.plannedAmount,
+          status: 'unpaid_planned',
+          isUnpaidPlanned: true,
+          daysUntilDue: 0,
+          dueDateFormatted: dueDateObj.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })
+        });
+      }
+    });
+
+    const unpaidIds = new Set(unpaidPlannedItems.map(b => b.id));
+    const remaining = baseUpcoming
+      .filter(b => !unpaidIds.has(b.id) && !paidIds.has(b.id))
+      .map(b => ({ ...b, status: 'planned', isUnpaidPlanned: false }));
+
+    return [...unpaidPlannedItems, ...remaining].slice(0, 5);
+  }, [budget, getUpcomingBills, getDailyMatrix, lineItems, transactions, monthKey, todayStr, matrixVersion]);
 
   // Budget health score (0-100)
   const healthScore = useMemo(() => {
@@ -570,7 +612,7 @@ export function DashboardView() {
       projected: parseFloat(getAccountMonthlyExpenses(acc.id).toFixed(2)),
       actual: parseFloat(getAccountActualExpenses(acc.id, monthKey).toFixed(2)),
     })).filter(d => d.projected > 0),
-    [budget?.accounts, budget?.bills, budget?.lineItems, monthKey, getAccountMonthlyExpenses, getAccountActualExpenses]
+    [budget?.accounts, budget?.bills, budget?.lineItems, monthKey, matrixVersion, getAccountMonthlyExpenses, getAccountActualExpenses]
   );
 
   const getWidthClass = (w) => {
@@ -758,24 +800,34 @@ export function DashboardView() {
       case 'upcoming_bills':
         return (
           <div className="space-y-2">
-            {(upcomingBills || []).map(bill => (
-              <div key={bill.id} className="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800/80 flex items-center justify-between gap-2 text-xs">
-                <div className="min-w-0">
-                  <h4 className="font-bold text-slate-200 truncate text-[11px]">{bill.name}</h4>
-                  <p className="text-xs text-slate-400">{bill.dueDateFormatted}</p>
+            {(upcomingBills || []).length === 0 ? (
+              <p className="text-xs text-slate-500 text-center py-4">No unpaid bills remaining this month.</p>
+            ) : (
+              (upcomingBills || []).map(bill => (
+                <div key={bill.id} className="p-2.5 rounded-xl bg-slate-900/60 border border-slate-800/80 flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <h4 className="font-bold text-slate-200 truncate text-[11px]">{bill.name}</h4>
+                    <p className="text-xs text-slate-400">{bill.dueDateFormatted}</p>
+                  </div>
+                  <div className="text-right flex-shrink-0">
+                    <span className={`font-bold font-mono text-[11px] block ${bill.isUnpaidPlanned ? 'text-amber-300' : 'text-rose-400'}`}>
+                      {fmtMoney(bill.monthlyCost)}
+                    </span>
+                    <span className={`inline-block text-xs px-1.5 py-0.2 rounded font-bold mt-0.5 ${
+                      bill.isUnpaidPlanned
+                        ? 'bg-amber-950 text-amber-300 border border-amber-700'
+                        : bill.daysUntilDue <= 3
+                          ? 'bg-rose-950 text-rose-300 border border-rose-800'
+                          : 'bg-amber-950 text-amber-300 border border-amber-800'
+                    }`}>
+                      {bill.isUnpaidPlanned
+                        ? 'Unpaid (Planned)'
+                        : bill.daysUntilDue === 0 ? 'Due Today' : `${bill.daysUntilDue}d left`}
+                    </span>
+                  </div>
                 </div>
-                <div className="text-right flex-shrink-0">
-                  <span className="font-bold text-rose-400 font-mono text-[11px] block">{fmtMoney(bill.monthlyCost)}</span>
-                  <span className={`inline-block text-xs px-1.5 py-0.2 rounded font-bold mt-0.5 ${
-                    bill.daysUntilDue <= 3
-                      ? 'bg-rose-950 text-rose-300 border border-rose-800'
-                      : 'bg-amber-950 text-amber-300 border border-amber-800'
-                  }`}>
-                    {bill.daysUntilDue === 0 ? 'Due Today' : `${bill.daysUntilDue}d left`}
-                  </span>
-                </div>
-              </div>
-            ))}
+              ))
+            )}
           </div>
         );
 

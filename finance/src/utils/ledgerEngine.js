@@ -170,6 +170,295 @@ function formatPreviousDayIso(isoDateStr) {
 }
 
 /**
+ * Resolves the monthly status of a single bill for an account using dailyMatrix actuals,
+ * lineItems overrides, and active transactions. Single source of truth across Ledger,
+ * Dashboard, Bills, and MUSE API ledger builders.
+ *
+ * @param {Object} bill
+ * @param {string} accountId
+ * @param {string} monthKey - YYYY-MM
+ * @param {Object} [options]
+ * @param {Object} [options.dailyMatrix]
+ * @param {Array} [options.lineItems]
+ * @param {Array} [options.transactions]
+ * @param {string} [options.todayStr]
+ */
+export function resolveBillMonthState(bill, accountId, monthKey, {
+  dailyMatrix = {},
+  lineItems = [],
+  transactions = [],
+  todayStr
+} = {}) {
+  const resolvedTodayStr = (typeof todayStr === 'string' && ISO_DATE_RE.test(todayStr))
+    ? todayStr
+    : formatLocalTodayIso();
+  const todayMonthKey = resolvedTodayStr.slice(0, 7);
+
+  if (!bill || !monthKey || !/^\d{4}-\d{2}$/.test(monthKey)) {
+    return {
+      billId: bill?.id || null,
+      accountId,
+      monthKey,
+      dueDay: 1,
+      dueIsoDate: '',
+      isDue: false,
+      plannedAmount: 0,
+      actualAmount: null,
+      effectiveAmount: 0,
+      hasActualInMonth: false,
+      hasMatrixActualInMonth: false,
+      hasZeroDueDayOverride: false,
+      matrixActualDays: [],
+      lineItemActual: null,
+      paidDate: null,
+      status: 'not_due'
+    };
+  }
+
+  const [yStr, mStr] = monthKey.split('-');
+  const year = parseInt(yStr, 10);
+  const month = parseInt(mStr, 10) - 1;
+  const daysInMonth = new Date(year, month + 1, 0).getDate();
+  const dueDay = effectiveDueDay(bill, year, month);
+  const isDue = !bill.isArchived && isBillDueInMonth(bill, month, true);
+  const dueIsoDate = `${monthKey}-${String(dueDay).padStart(2, '0')}`;
+  const plannedAmount = isDue ? round2(bill.amount, 0) : 0;
+
+  const targetAccId = accountId || bill.accountId;
+  const matrixActualDays = [];
+  let matrixActualTotal = 0;
+
+  for (let d = 1; d <= daysInMonth; d++) {
+    const val = dailyMatrix[`${targetAccId}_${monthKey}_${d}_bill_${bill.id}`];
+    if (val !== undefined && val !== null && val !== '') {
+      const parsed = round2(parseMoney(val, 0));
+      if (parsed !== 0) {
+        matrixActualDays.push(d);
+        matrixActualTotal = round2(matrixActualTotal + parsed);
+      }
+    }
+  }
+
+  const dueKey = `${targetAccId}_${monthKey}_${dueDay}_bill_${bill.id}`;
+  const dueRawVal = dailyMatrix[dueKey];
+  const hasZeroDueDayOverride =
+    dueRawVal !== undefined &&
+    dueRawVal !== null &&
+    dueRawVal !== '' &&
+    round2(parseMoney(dueRawVal, 0)) === 0;
+
+  const matchedLineItem = (lineItems || []).find(
+    li => li && li.billId === bill.id && li.monthKey === monthKey
+  );
+  const lineItemActual = (matchedLineItem && matchedLineItem.actualAmount !== undefined && matchedLineItem.actualAmount !== null && matchedLineItem.actualAmount !== '')
+    ? round2(parseMoney(matchedLineItem.actualAmount, 0))
+    : null;
+  const lineItemPaidDate = matchedLineItem?.paidDate || null;
+
+  const matchingTxns = (transactions || []).filter(
+    t => isActiveTransaction(t) &&
+      t.billId === bill.id &&
+      t.accountId === targetAccId &&
+      typeof t.date === 'string' &&
+      t.date.startsWith(`${monthKey}-`)
+  );
+  let txnActualTotal = 0;
+  let txnPaidDate = null;
+  if (matchingTxns.length > 0) {
+    matchingTxns.forEach(t => {
+      txnActualTotal = round2(txnActualTotal + Math.abs(parseMoney(t.amount, 0)));
+      if (!txnPaidDate || t.date < txnPaidDate) txnPaidDate = t.date;
+    });
+  }
+
+  const hasMatrixActualInMonth = matrixActualDays.length > 0;
+  const hasActualInMonth = hasMatrixActualInMonth || lineItemActual !== null || matchingTxns.length > 0;
+
+  let actualAmount = null;
+  if (hasMatrixActualInMonth) {
+    actualAmount = matrixActualTotal;
+  } else if (lineItemActual !== null) {
+    actualAmount = lineItemActual;
+  } else if (matchingTxns.length > 0) {
+    actualAmount = txnActualTotal;
+  }
+
+  let paidDate = null;
+  if (hasMatrixActualInMonth) {
+    paidDate = `${monthKey}-${String(matrixActualDays[0]).padStart(2, '0')}`;
+  } else {
+    paidDate = lineItemPaidDate || txnPaidDate || null;
+  }
+
+  let status;
+  if (hasActualInMonth) {
+    status = 'paid';
+  } else if (hasZeroDueDayOverride) {
+    status = 'suppressed';
+  } else if (!isDue) {
+    status = 'not_due';
+  } else if (monthKey === todayMonthKey && dueIsoDate <= resolvedTodayStr) {
+    status = 'unpaid_planned';
+  } else if (monthKey < todayMonthKey) {
+    status = 'unpaid_past';
+  } else {
+    status = 'planned';
+  }
+
+  let effectiveAmount = 0;
+  if (hasActualInMonth) {
+    effectiveAmount = actualAmount;
+  } else if (hasZeroDueDayOverride) {
+    effectiveAmount = 0;
+  } else if (isDue) {
+    effectiveAmount = plannedAmount;
+  }
+
+  return {
+    billId: bill.id,
+    accountId: targetAccId,
+    monthKey,
+    dueDay,
+    dueIsoDate,
+    isDue,
+    plannedAmount,
+    actualAmount,
+    effectiveAmount: round2(effectiveAmount),
+    hasActualInMonth,
+    hasMatrixActualInMonth,
+    hasZeroDueDayOverride,
+    matrixActualDays,
+    lineItemActual,
+    paidDate,
+    status
+  };
+}
+
+/**
+ * Resolves a single bill's amount and status for a specific ledger day.
+ * Preserves locked historical actuals and prevents double-counting when an actual
+ * replaces a planned bill on another day of the same month.
+ * On locked dates inside the CURRENT month (monthKey === todayMonthKey), unpaid
+ * scheduled bills still project as `unpaid_planned` until an actual is entered.
+ *
+ * @param {Object} bill
+ * @param {string} accountId
+ * @param {number} year
+ * @param {number} month - 0-indexed
+ * @param {number} day - 1-indexed
+ * @param {Object} [options]
+ * @returns {{ amount: number, status: string }}
+ */
+export function resolveBillDayValue(bill, accountId, year, month, day, {
+  dailyMatrix = {},
+  monthState,
+  isLockedDay = false,
+  todayStr
+} = {}) {
+  const resolvedTodayStr = (typeof todayStr === 'string' && ISO_DATE_RE.test(todayStr))
+    ? todayStr
+    : formatLocalTodayIso();
+  const todayMonthKey = resolvedTodayStr.slice(0, 7);
+  const monthKey = `${year}-${String(month + 1).padStart(2, '0')}`;
+  const bVal = dailyMatrix[`${accountId}_${monthKey}_${day}_bill_${bill.id}`];
+
+  // Tier 1: Explicit dailyMatrix cell on this day (protects historical actuals and explicit 0 suppressions)
+  if (bVal !== undefined && bVal !== null && bVal !== '') {
+    const amt = round2(parseMoney(bVal, 0));
+    return { amount: amt, status: amt !== 0 ? 'actual' : 'suppressed' };
+  }
+
+  const isDueDay = effectiveDueDay(bill, year, month) === day && isBillDueInMonth(bill, month, true);
+  if (!isDueDay) {
+    return { amount: 0, status: 'none' };
+  }
+
+  // Tier 2: Unlocked day
+  if (!isLockedDay) {
+    if (monthState?.hasMatrixActualInMonth) {
+      return { amount: 0, status: 'paid_other_day' };
+    }
+    if (monthState && monthState.lineItemActual !== null) {
+      return { amount: round2(parseMoney(monthState.lineItemActual, 0)), status: 'actual' };
+    }
+    if (!bill.isArchived) {
+      return { amount: round2(bill.amount, 0), status: 'planned' };
+    }
+    return { amount: 0, status: 'none' };
+  }
+
+  // Tier 3: Locked day
+  if (bill.isArchived) {
+    return { amount: 0, status: 'none' };
+  }
+  if (monthKey === todayMonthKey && !monthState?.hasActualInMonth) {
+    return { amount: round2(bill.amount, 0), status: 'unpaid_planned' };
+  }
+  return { amount: 0, status: monthState?.hasActualInMonth ? 'paid_other_day' : 'locked_none' };
+}
+
+/**
+ * Summarizes monthly planned, actual, paid, and unpaid bill states for an account (or 'all').
+ */
+export function summarizeAccountBillsForMonth({
+  bills = [],
+  accountId = 'all',
+  monthKey,
+  dailyMatrix = {},
+  lineItems = [],
+  transactions = [],
+  todayStr
+} = {}) {
+  const activeBills = (bills || []).filter(b =>
+    b && !b.isArchived && (accountId === 'all' || b.accountId === accountId)
+  );
+  const items = activeBills.map(bill =>
+    resolveBillMonthState(bill, bill.accountId, monthKey, {
+      dailyMatrix,
+      lineItems,
+      transactions,
+      todayStr
+    })
+  );
+
+  let plannedTotal = 0;
+  let actualTotal = 0;
+  let effectiveTotal = 0;
+  let paidCount = 0;
+  let unpaidCount = 0;
+  let unpaidPlannedCount = 0;
+  let upcomingPlannedCount = 0;
+
+  items.forEach(item => {
+    plannedTotal = round2(plannedTotal + item.plannedAmount);
+    if (item.hasActualInMonth && item.actualAmount !== null) {
+      actualTotal = round2(actualTotal + item.actualAmount);
+      paidCount += 1;
+    } else if (item.status === 'unpaid_planned') {
+      unpaidCount += 1;
+      unpaidPlannedCount += 1;
+    } else if (item.status === 'planned') {
+      unpaidCount += 1;
+      upcomingPlannedCount += 1;
+    } else if (item.status === 'unpaid_past') {
+      unpaidCount += 1;
+    }
+    effectiveTotal = round2(effectiveTotal + item.effectiveAmount);
+  });
+
+  return {
+    items,
+    plannedTotal,
+    actualTotal,
+    effectiveTotal,
+    paidCount,
+    unpaidCount,
+    unpaidPlannedCount,
+    upcomingPlannedCount
+  };
+}
+
+/**
  * Computes the effective historical lock boundary for an account across all ledger engines.
  * Keeps all past dates (< todayStr) locked on imported accounts so scheduled projections never
  * inject duplicates into history, while unlocking todayStr onward (unless a real bank transaction
@@ -520,12 +809,19 @@ export function calculateRunningBalanceAsOf({
   });
 
   const resolvedLineItems = lineItems || metadataState.lineItems || [];
-  const lineItemsMap = new Map();
-  for (const li of resolvedLineItems) {
-    if (li && li.billId && li.monthKey) {
-      lineItemsMap.set(`${li.billId}_${li.monthKey}`, li.actualAmount);
+  const billMonthStateCache = new Map();
+  const getBillMonthState = (bill, mKey) => {
+    const cacheKey = `${bill.id}_${mKey}`;
+    if (!billMonthStateCache.has(cacheKey)) {
+      billMonthStateCache.set(cacheKey, resolveBillMonthState(bill, targetAccountId, mKey, {
+        dailyMatrix,
+        lineItems: resolvedLineItems,
+        transactions: activeTransactions,
+        todayStr: customTodayStr
+      }));
     }
-  }
+    return billMonthStateCache.get(cacheKey);
+  };
 
   let runningReg = startReg;
   let runningExtra = startExtra;
@@ -556,22 +852,14 @@ export function calculateRunningBalanceAsOf({
 
     let dayBills = 0;
     bills.forEach(b => {
-      const bVal = dailyMatrix[`${targetAccountId}_${mKey}_${d}_bill_${b.id}`];
-      let amt = 0;
-      const expectedBillAmt = round2(b.amount, 0);
-      if (bVal !== undefined && bVal !== null && bVal !== '') {
-        amt = parseMoney(bVal, 0);
-      } else if (!isLockedDay) {
-        const actualAmt = lineItemsMap.has(`${b.id}_${mKey}`) ? lineItemsMap.get(`${b.id}_${mKey}`) : null;
-        if (actualAmt !== null && effectiveDueDay(b, y, m) === d && isBillDueInMonth(b, m, true)) {
-          amt = parseMoney(actualAmt, 0);
-        } else if (actualAmt !== null) {
-          amt = 0;
-        } else if (!b.isArchived && effectiveDueDay(b, y, m) === d && isBillDueInMonth(b, m, true)) {
-          amt = expectedBillAmt;
-        }
-      }
-      dayBills = round2(dayBills + amt);
+      const monthState = getBillMonthState(b, mKey);
+      const resolved = resolveBillDayValue(b, targetAccountId, y, m, d, {
+        dailyMatrix,
+        monthState,
+        isLockedDay,
+        todayStr: customTodayStr
+      });
+      dayBills = round2(dayBills + resolved.amount);
     });
 
     const iVal = dailyMatrix[`${targetAccountId}_${mKey}_${d}_interest_amount`];

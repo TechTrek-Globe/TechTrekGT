@@ -50,9 +50,19 @@ export function InlineEdit({
   className = '',
   inputClass = '',
   dimmed = false,
+  autoStartEditing = false,
+  onClose,
 }) {
-  const [editing, setEditing]   = useState(false);
-  const [draft,   setDraft]     = useState('');
+  const formatInitialDraft = useCallback(() => {
+    return type === 'currency' || type === 'percent'
+      ? parseFloat(value || 0).toFixed(type === 'percent' ? 3 : 2)
+      : type === 'integer'
+        ? String(parseInt(value || 0, 10))
+        : formatSafeLabel(value, '');
+  }, [value, type]);
+
+  const [editing, setEditing]   = useState(autoStartEditing);
+  const [draft,   setDraft]     = useState(() => (autoStartEditing ? formatInitialDraft() : ''));
   const inputRef                = useRef(null);
 
   const plainFormatted = type === 'currency'
@@ -88,7 +98,8 @@ export function InlineEdit({
   const cancel = useCallback(() => {
     setEditing(false);
     setDraft('');
-  }, []);
+    if (onClose) onClose();
+  }, [onClose]);
 
   const commit = useCallback(() => {
     let parsed;
@@ -117,13 +128,15 @@ export function InlineEdit({
     }
     onCommit(parsed);
     setEditing(false);
-  }, [draft, type, min, max, onCommit, cancel]);
+    if (onClose) onClose();
+  }, [draft, type, min, max, onCommit, cancel, onClose]);
 
   const handleClear = useCallback(() => {
     const clearVal = (type === 'currency' || type === 'percent' || type === 'integer') ? 0 : '';
     onCommit(clearVal);
     setEditing(false);
-  }, [type, onCommit]);
+    if (onClose) onClose();
+  }, [type, onCommit, onClose]);
 
   const onKeyDown = useCallback((e) => {
     if (e.key === 'Enter')  { e.preventDefault(); commit(); }

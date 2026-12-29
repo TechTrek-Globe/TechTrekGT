@@ -11,6 +11,8 @@ import {
   computeEffectiveLockBoundary,
   allocateEarnerCredit,
   applyBucketRoutingAndSpillover,
+  resolveBillMonthState,
+  resolveBillDayValue,
   isActiveTransaction
 } from './ledgerEngine.js';
 import {
@@ -141,12 +143,19 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
     earnerPlanCache.set(p.id, { planDeposit: planDep, planExtra });
   });
 
-  const lineItemsMap = new Map();
-  for (const li of lineItems) {
-    if (li && li.billId && li.monthKey) {
-      lineItemsMap.set(`${li.billId}_${li.monthKey}`, li.actualAmount);
+  const billMonthStateCache = new Map();
+  const getBillMonthState = (bill, mKey) => {
+    const cacheKey = `${bill.id}_${mKey}`;
+    if (!billMonthStateCache.has(cacheKey)) {
+      billMonthStateCache.set(cacheKey, resolveBillMonthState(bill, accountId, mKey, {
+        dailyMatrix,
+        lineItems,
+        transactions,
+        todayStr: today
+      }));
     }
-  }
+    return billMonthStateCache.get(cacheKey);
+  };
 
   const initial = calculateRunningBalanceAsOf({
     targetAccountId: accountId,
@@ -231,22 +240,14 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
 
       let dayBills = 0;
       bills.forEach(b => {
-        const bVal = dailyMatrix[`${accountId}_${mKey}_${d}_bill_${b.id}`];
-        let amt = 0;
-        const expectedBillAmt = round2(b.amount, 0);
-        if (bVal !== undefined && bVal !== null && bVal !== '') {
-          amt = parseMoney(bVal, 0);
-        } else if (!isLocked) {
-          const actualAmt = lineItemsMap.has(`${b.id}_${mKey}`) ? lineItemsMap.get(`${b.id}_${mKey}`) : null;
-          if (actualAmt !== null && effectiveDueDay(b, y, m) === d && isBillDueInMonth(b, m, true)) {
-            amt = parseMoney(actualAmt, 0);
-          } else if (actualAmt !== null) {
-            amt = 0;
-          } else if (!b.isArchived && effectiveDueDay(b, y, m) === d && isBillDueInMonth(b, m, true)) {
-            amt = expectedBillAmt;
-          }
-        }
-        dayBills = round2(dayBills + amt);
+        const monthState = getBillMonthState(b, mKey);
+        const resolved = resolveBillDayValue(b, accountId, y, m, d, {
+          dailyMatrix,
+          monthState,
+          isLockedDay: isLocked,
+          todayStr: today
+        });
+        dayBills = round2(dayBills + resolved.amount);
       });
 
       const routed = applyBucketRoutingAndSpillover({

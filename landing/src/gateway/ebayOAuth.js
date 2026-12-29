@@ -20,10 +20,20 @@ const EBAY_ACG_SCOPES = [
   'https://api.ebay.com/oauth/api_scope/sell.finances',
   'https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly',
   'https://api.ebay.com/oauth/api_scope/sell.inventory',
-  'https://api.ebay.com/oauth/api_scope/sell.marketing.readonly',
-  'https://api.ebay.com/oauth/api_scope/sell.analytics.readonly',
   'https://api.ebay.com/oauth/api_scope/sell.account.readonly',
-  'https://api.ebay.com/oauth/api_scope/commerce.identity.readonly'
+  'https://api.ebay.com/oauth/api_scope/commerce.identity.readonly',
+  'https://api.ebay.com/oauth/api_scope/sell.analytics.readonly',
+  'https://api.ebay.com/oauth/api_scope/sell.marketing',
+  'https://api.ebay.com/oauth/api_scope/sell.offer',
+  'https://api.ebay.com/oauth/api_scope/commerce.shipping',
+  'https://api.ebay.com/oauth/api_scope/commerce.notification.subscription',
+  'https://api.ebay.com/oauth/api_scope/sell.listing',
+  'https://api.ebay.com/oauth/api_scope/sell.return',
+  'https://api.ebay.com/oauth/api_scope/sell.cancellation',
+  'https://api.ebay.com/oauth/api_scope/sell.inquiry',
+  'https://api.ebay.com/oauth/api_scope/sell.payment.dispute',
+  'https://api.ebay.com/oauth/api_scope/commerce.catalog.readonly',
+  'https://api.ebay.com/oauth/api_scope/sell.inventory.mapping'
 ].join(' ');
 
 const KV_STATE_PREFIX = 'oauth_state_';
@@ -124,7 +134,8 @@ export async function getEbayUserToken(env, userId) {
       'Content-Type': 'application/x-www-form-urlencoded',
       'Authorization': `Basic ${credentials}`
     },
-    body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(refreshToken)}`
+    body: `grant_type=refresh_token&refresh_token=${encodeURIComponent(refreshToken)}`,
+    signal: AbortSignal.timeout(15000)
   });
 
   if (!res.ok) {
@@ -174,15 +185,17 @@ export async function onRequestGetStart(context) {
       return err('EBAY_RUNAME or EBAY_REDIRECT_URI secret is not configured in Cloudflare environment', 500);
     }
 
+    if (!env.GATEWAY_KV) {
+      return err('GATEWAY_KV binding not available', 500);
+    }
+
     const state = randomBase64Url(24);
 
-    if (env.GATEWAY_KV) {
-      await env.GATEWAY_KV.put(
-        `${KV_STATE_PREFIX}${state}`,
-        JSON.stringify({ userId }),
-        { expirationTtl: KV_STATE_TTL }
-      );
-    }
+    await env.GATEWAY_KV.put(
+      `${KV_STATE_PREFIX}${state}`,
+      JSON.stringify({ userId }),
+      { expirationTtl: KV_STATE_TTL }
+    );
 
     const params = new URLSearchParams({
       client_id: getClientId(env),
@@ -212,6 +225,11 @@ export async function onRequestGetCallback(context) {
   const redirectBase = 'https://techtrekgt.com/outpost/settings?tab=integrations';
 
   if (errorParam) {
+    if (state && env.GATEWAY_KV) {
+      try {
+        await env.GATEWAY_KV.delete(`${KV_STATE_PREFIX}${state}`);
+      } catch (_) { /* non-fatal */ }
+    }
     return Response.redirect(`${redirectBase}&ebay=error&reason=${encodeURIComponent(errorParam)}`, 302);
   }
   if (!code || !state) {
@@ -241,7 +259,7 @@ export async function onRequestGetCallback(context) {
     }
     const redirectUri = getRedirectUri(env);
 
-    const { oauthUrl } = getEbayEndpoints(env);
+    const { oauthUrl, identityUrl } = getEbayEndpoints(env);
     const credentials = btoa(`${getClientId(env)}:${getClientSecret(env)}`);
 
     const tokenRes = await fetch(oauthUrl, {
@@ -254,7 +272,8 @@ export async function onRequestGetCallback(context) {
         `grant_type=authorization_code`,
         `code=${encodeURIComponent(code)}`,
         `redirect_uri=${encodeURIComponent(redirectUri)}`
-      ].join('&')
+      ].join('&'),
+      signal: AbortSignal.timeout(15000)
     });
 
     if (!tokenRes.ok) {
@@ -285,8 +304,9 @@ export async function onRequestGetCallback(context) {
     let ebayUserId = null;
     let ebayUsername = null;
     try {
-      const idRes = await fetch('https://apiz.ebay.com/commerce/identity/v1/user/', {
-        headers: { Authorization: `Bearer ${accessToken}` }
+      const idRes = await fetch(identityUrl, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal: AbortSignal.timeout(15000)
       });
       if (idRes.ok) {
         const idData = await idRes.json();
@@ -295,9 +315,19 @@ export async function onRequestGetCallback(context) {
       }
     } catch (_) { /* non-fatal */ }
 
-    const scopesStr = typeof tokenData.scope === 'string'
-      ? tokenData.scope
-      : (Array.isArray(tokenData.scope) ? tokenData.scope.join(' ') : EBAY_ACG_SCOPES);
+    let scopesStr = '';
+    if (typeof tokenData.scope === 'string') {
+      scopesStr = tokenData.scope;
+    } else if (Array.isArray(tokenData.scope)) {
+      scopesStr = tokenData.scope.filter(s => typeof s === 'string').join(' ');
+    } else {
+      console.warn(JSON.stringify({
+        component: 'ebayOAuth',
+        route: '/api/ebay/oauth/callback',
+        outcome: 'missing_token_scope',
+        ts: new Date().toISOString()
+      }));
+    }
 
     const tokenId = (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function')
       ? crypto.randomUUID()
@@ -394,7 +424,8 @@ async function revokeEbayToken(env, encryptedRefreshToken) {
         'Content-Type': 'application/x-www-form-urlencoded',
         'Authorization': `Basic ${credentials}`
       },
-      body: `token=${encodeURIComponent(refreshToken)}&token_type_hint=refresh_token`
+      body: `token=${encodeURIComponent(refreshToken)}&token_type_hint=refresh_token`,
+      signal: AbortSignal.timeout(15000)
     });
 
     if (!res.ok) {

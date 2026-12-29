@@ -30,14 +30,15 @@ While the gateway is predominantly stateless, persistent eBay OAuth credentials 
 
 - Table ebay_oauth_tokens:
   - Columns: id, user_id, access_token, refresh_token, access_token_exp, refresh_token_exp, scopes, ebay_user_id, ebay_username, connected_at, last_refreshed_at.
-  - Encryption at Rest: Sensitive tokens are encrypted using AES-GCM via [landing/src/gateway/tokenCrypto.js](file:///e:/TechTrekGT/landing/src/gateway/tokenCrypto.js) before storage, utilizing TOKEN_ENCRYPTION_KEY (with a fallback to JWT_SECRET and diagnostic warnings if the dedicated key is missing).
+  - Encryption at Rest: Sensitive tokens are encrypted using AES-GCM via [landing/src/gateway/tokenCrypto.js](file:///e:/TechTrekGT/landing/src/gateway/tokenCrypto.js) before storage, strictly requiring `TOKEN_ENCRYPTION_KEY` (no `JWT_SECRET` fallback; missing binding fails closed).
   - Lifecycle Updates: Tokens are upserted upon successful OAuth callback execution and deleted upon user-initiated disconnect or RFC 7009 revocation.
 
 ## 5. Edge Static Asset Caching
 
 Static frontend assets (HTML, CSS, images, SVGs, web manifest) are managed by Cloudflare Workers Assets:
 
-- Content Delivery: The ASSETS binding in [landing/wrangler.jsonc](file:///e:/TechTrekGT/landing/wrangler.jsonc) serves static files directly from the edge cache nearest to the requesting user.
+- Content Delivery: The ASSETS binding in [landing/wrangler.jsonc](file:///e:/TechTrekGT/landing/wrangler.jsonc) serves static files directly from the edge cache nearest to the requesting user (`directory: "./"`).
+- Static Asset Exclusion (`.assetsignore`, 2026-12-29): Deployed `techtrek-landing` Version ID `66a2ec79-2dd3-46dc-a003-35edb3d29f2c`. [.assetsignore](file:///e:/TechTrekGT/landing/.assetsignore) excludes internal directories and config (`src/`, `tests/`, `docs/`, `scripts/`, `node_modules/`, `.wrangler/`, `.git/`, `.clinerules/`, `.agents/`, `package.json`, `package-lock.json`, `wrangler.jsonc`, `wrangler.toml`, `jsconfig.json`, `README.md`, `.dev.vars*`, `.env*`, `.gitignore`, `.assetsignore`) so only public web assets (`index.html`, `style.css`, `favicon.svg`, `manifest.webmanifest`, `public/`) are published.
 - Cache Invalidation: Cloudflare automatically computes asset manifest hashes during deployment (wrangler deploy), guaranteeing that updated stylesheets and markup are immediately propagated while preserving long-term edge caching for unchanged assets.
 - Clean Separation: Because run_worker_first is enabled, the worker intercepts /api/* requests before static asset evaluation, ensuring zero interference between dynamic API responses and cached static assets.
 
@@ -57,4 +58,41 @@ Static frontend assets (HTML, CSS, images, SVGs, web manifest) are managed by Cl
 - GDPR `MARKETPLACE_ACCOUNT_DELETION` alignment: `landing/src/gateway/ebayWebhook.js` collects `userId`, `UserId`, `user.userId`, `notification.data.userId`, `username`, `Username`, `user.username`, and `notification.data.username`, trims and deduplicates them, then deletes matching `ebay_oauth_tokens` rows with one positional `WHERE ebay_user_id IN (?, ...) OR ebay_username IN (?, ...)` statement (the identifier list bound twice). The deletion match therefore covers both stored identity columns.
 - Outpost side: `outpost/functions/api/ebay/oauth-status.js` selects `ebay_user_id, ebay_username` and returns `ebay_username: row.ebay_username || null` beside the unchanged `ebay_user_id`. `outpost/src/components/EbayConnectBanner.jsx` renders `ebay_username` as the primary `eBay Account` value with `ebay_user_id` as muted slate-400 subtext, falls back to whichever value is present, and finally to `Connected` when both are null; the cell and InfoCell wrapper use `min-w-0 break-words` so long handles wrap rather than overflow the card. `outpost/functions/api/ebay/webhook.js` still matches `userId` only and remains a reported follow-up rather than an edit in this turn.
 - Regression guard: `outpost/tests/ebay-phase2b-scope-guard.test.js` ("Landing gateway eBay identity scope alignment" and "Outpost eBay username display alignment") asserts the 8-scope list contains `commerce.identity.readonly`, that `ebay_username` is extracted and persisted beside `ebay_user_id`, that the deletion branch matches both columns with positional binds, and that `GET /api/ebay/oauth-status` returns `ebay_username` alongside `ebay_user_id`.
-- Existing tokens keep NULL `ebay_user_id` and `ebay_username` until the owner runs one reconnect. Post-deploy verification is a single reconnect followed by a read-only `ebay_oauth_tokens` check confirming both columns are non-null. No remote D1 write and no deploy were run in this turn.
+- Existing tokens keep NULL `ebay_user_id` and `ebay_username` until the owner runs one reconnect. Post-deploy verification is a single reconnect followed by a read-only `ebay_oauth_tokens` check confirming both columns are non-null.
+
+## 8. Tranche 1: Marketplace Insights Shutdown and OAuth Gateway Hardening (2026-12-29)
+
+- Decision recorded in [ADR-0001](file:///e:/TechTrekGT/landing/docs/adr/0001-ebay-insights-shutdown-and-oauth-scope-expansion.md); plan retired and deleted after Tranche 2 completion.
+- `/api/ebay/comps` retired fail-closed: `GET` and `POST` enforce `requireGatewayAuth` (401 unauthenticated) then return HTTP `410 Gone` (`code: "COMPS_ENDPOINT_RETIRED"`, `marketplace_insights: "blocked_unapproved_prod"`, `scraping: "disabled"`) with zero outbound fetch calls, zero KV/D1 reads, and one structured warning log. `insightsUrl`, `relaxQuery()`, `fetchEbaySoldHtmlScrape()`, and `fetchEbaySoldComps()` are deleted from `src/gateway/ebay.js`.
+- `getEbayEndpoints(env)` now exports `apizBase` and `identityUrl` (`https://apiz.sandbox.ebay.com` in Sandbox, `https://apiz.ebay.com` in Production). `src/gateway/ebayOAuth.js` routes identity lookups through `getEbayEndpoints(env).identityUrl` and enforces `AbortSignal.timeout(15000)` on refresh, exchange, identity, and revoke fetches; `fetchFreshEbayToken()` also enforces `AbortSignal.timeout(15000)`.
+- `GATEWAY_KV` CSRF state hardening: `onRequestGetStart` fails closed with HTTP `500` if `GATEWAY_KV` is unbound and stores `oauth_state_*` with 600s TTL; `onRequestGetCallback` deletes unused `oauth_state_*` keys on `?error=` responses with zero D1 writes/deletes.
+- Missing or non-string `tokenData.scope` now stores `""` and emits a structured warning instead of fabricating `EBAY_ACG_SCOPES`.
+- `EBAY_ACG_SCOPES` expanded in Tranche 2 (below). `wrangler secret list` confirmed no `EBAY_SCOPES` secret exists in `techtrek-landing`.
+- Unit and static guard tests added in `tests/ebay-insights-shutdown.test.js` and wired to `npm test` (`node --test tests/*.test.js`).
+
+## 9. Tranche 2: eBay OAuth 18-Scope Expansion (2026-12-29)
+
+- Deployed `techtrek-landing` Version ID: `da949c8a-d876-4b95-9d62-f54be609771a`.
+- `src/gateway/ebayOAuth.js` `EBAY_ACG_SCOPES` now requests exactly 18 unique portal-verified Production URIs (no `EBAY_SCOPES` secret override):
+  - `https://api.ebay.com/oauth/api_scope`
+  - `https://api.ebay.com/oauth/api_scope/sell.finances`
+  - `https://api.ebay.com/oauth/api_scope/sell.fulfillment.readonly`
+  - `https://api.ebay.com/oauth/api_scope/sell.inventory`
+  - `https://api.ebay.com/oauth/api_scope/sell.account.readonly`
+  - `https://api.ebay.com/oauth/api_scope/commerce.identity.readonly`
+  - `https://api.ebay.com/oauth/api_scope/sell.analytics.readonly`
+  - `https://api.ebay.com/oauth/api_scope/sell.marketing`
+  - `https://api.ebay.com/oauth/api_scope/sell.offer`
+  - `https://api.ebay.com/oauth/api_scope/commerce.shipping`
+  - `https://api.ebay.com/oauth/api_scope/commerce.notification.subscription`
+  - `https://api.ebay.com/oauth/api_scope/sell.listing`
+  - `https://api.ebay.com/oauth/api_scope/sell.return`
+  - `https://api.ebay.com/oauth/api_scope/sell.cancellation`
+  - `https://api.ebay.com/oauth/api_scope/sell.inquiry`
+  - `https://api.ebay.com/oauth/api_scope/sell.payment.dispute`
+  - `https://api.ebay.com/oauth/api_scope/commerce.catalog.readonly`
+  - `https://api.ebay.com/oauth/api_scope/sell.inventory.mapping`
+- Excluded variants: `sell.dispute`, `sell.marketing.readonly`, `buy.marketplace.insights`, `sell.marketplace.insights.readonly`, and `sell.marketplace.insights`.
+- `tests/ebay-insights-shutdown.test.js` updated to assert exact 18 unique URIs (both runtime redirect `Location` and static literal check) while preserving all Tranche 1 checks.
+- Plan file `docs/_plans/landing-ebay-insights-block-and-oauth-scopes.md` deleted after migrating decisions to [ADR-0001](file:///e:/TechTrekGT/landing/docs/adr/0001-ebay-insights-shutdown-and-oauth-scope-expansion.md) and [03_features.md](file:///e:/TechTrekGT/landing/docs/03_features.md).
+- Outpost follow-up: `outpost/tests/ebay-phase2b-scope-guard.test.js` must be updated from 8 scopes to these 18 verified scopes before flipping `EBAY_RECONSENT_READY=true` in Outpost.

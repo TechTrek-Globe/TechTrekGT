@@ -1,10 +1,20 @@
+src/
+tests/
+docs/
+scripts/
 node_modules/
 .wrangler/
+.git/
+.clinerules/
+.agents/
 package.json
 package-lock.json
 wrangler.jsonc
-.dev.vars.example
-.dev.vars
-.env
+wrangler.toml
+jsconfig.json
+README.md
+.dev.vars*
+.env*
 .gitignore
+.assetsignore
 

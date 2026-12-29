@@ -4,23 +4,25 @@
 
 The Central API Gateway layer within Landing Hub encapsulates critical external third-party integrations, eliminating duplicate credential storage and redundant network fetches across sub-applications.
 
-### 1.1 eBay Marketplace Insights and Comps Search
+### 1.1 Retired eBay Comps Endpoint (`/api/ebay/comps`)
 
-The eBay comps engine in [landing/src/gateway/ebay.js](file:///e:/TechTrekGT/landing/src/gateway/ebay.js) provides official, real-time sold comparable pricing for physical inventory:
+The legacy comps engine in [landing/src/gateway/ebay.js](file:///e:/TechTrekGT/landing/src/gateway/ebay.js) has been retired (Tranche 1, 2026-12-29; see [ADR-0001](file:///e:/TechTrekGT/landing/docs/adr/0001-ebay-insights-shutdown-and-oauth-scope-expansion.md)):
 
-- API Integration: Connects to the eBay Marketplace Insights API (buy/marketplace_insights/v1_beta/item_sales/search) with fallbacks to the eBay Browse API.
-- Query Normalization: Applies automated query relaxation via relaxQuery to remove noisy grading labels (gem mint, rc, patch auto, authenticated) and hashtags when initial exact searches return sparse results.
-- Price Normalization: Parses gross sale prices, shipping fees, transaction dates, and item conditions, converting raw eBay payloads into standardized schema objects matching the Outpost auction_comps structure.
-- Option A Persistence Contract: The gateway acts strictly as a retrieval and formatting pipeline, returning clean JSON to the client. The invoking application (such as Outpost) retains authority over persisting comps to D1 via its own local endpoints.
+- Structural Shutdown: Production Marketplace Insights (`insightsUrl`) and sold HTML scraping (`fetchEbaySoldHtmlScrape`, `fetchEbaySoldComps`, `relaxQuery`) are permanently deleted. Zero outbound calls to Marketplace Insights or eBay search HTML are possible.
+- Fail-Closed Response: `GET` and `POST /api/ebay/comps` enforce `requireGatewayAuth` (returning HTTP `401` when unauthenticated), emit one structured JSON warning log (no query text, PII, or tokens), and return HTTP `410 Gone` (`code: "COMPS_ENDPOINT_RETIRED"`, `marketplace_insights: "blocked_unapproved_prod"`, `scraping: "disabled"`) with zero KV/D1 reads.
+- Shared Exports Preserved: `isEbaySandbox(env)`, `getEbayEndpoints(env)` (now returning `apizBase` and `identityUrl` for Sandbox/Production routing), and `getCachedEbayToken(env)` (using `api_scope` only and `AbortSignal.timeout(15000)`) remain exported for sibling gateway handlers.
+- Active Comps Ownership: Outpost fetches active comps natively via `POST /outpost/api/comps/refresh`.
 
 ### 1.2 eBay OAuth Authorization Code Grant (ACG) Lifecycle
 
 The gateway manages the full user OAuth lifecycle in [landing/src/gateway/ebayOAuth.js](file:///e:/TechTrekGT/landing/src/gateway/ebayOAuth.js) for authenticated seller operations:
 
-- Authorization Initiation: The /api/ebay/oauth/start endpoint generates cryptographically secure state parameters containing user IDs and timestamps, encrypted using AES-GCM via [landing/src/gateway/tokenCrypto.js](file:///e:/TechTrekGT/landing/src/gateway/tokenCrypto.js).
-- Redirect Handling: The /api/ebay/oauth/callback endpoint decrypts and validates the state parameter, exchanges the authorization code for access and refresh tokens, and stores encrypted tokens in the D1 database table ebay_oauth_tokens.
-- Status Telemetry: The /api/ebay/oauth/status endpoint checks token validity and expiration without revealing secret values to the browser.
-- RFC 7009 Token Revocation: The /api/ebay/oauth/disconnect endpoint executes token revocation at eBay (identity/v1/oauth2/token/revoke) before purging credential records from D1, ensuring complete session termination.
+- Authorization Initiation: The `/api/ebay/oauth/start` endpoint fails closed with HTTP `500` if `GATEWAY_KV` is unbound, stores single-use CSRF state (`oauth_state_*`, 600s TTL) in `GATEWAY_KV`, and redirects to eBay consent with the 18 portal-verified Production `EBAY_ACG_SCOPES` (Tranche 2, 2026-12-29, `techtrek-landing` Version `da949c8a-d876-4b95-9d62-f54be609771a`; see [ADR-0001](file:///e:/TechTrekGT/landing/docs/adr/0001-ebay-insights-shutdown-and-oauth-scope-expansion.md)):
+  - `api_scope`, `sell.finances`, `sell.fulfillment.readonly`, `sell.inventory`, `sell.account.readonly`, `commerce.identity.readonly`, `sell.analytics.readonly`, `sell.marketing` (replaces `sell.marketing.readonly`), `sell.offer`, `commerce.shipping`, `commerce.notification.subscription`, `sell.listing`, `sell.return`, `sell.cancellation`, `sell.inquiry`, `sell.payment.dispute` (replaces unverified `sell.dispute`), `commerce.catalog.readonly`, `sell.inventory.mapping`.
+  - Excluded: `sell.dispute`, `sell.marketing.readonly`, `buy.marketplace.insights`, `sell.marketplace.insights.readonly`, and `sell.marketplace.insights`.
+- Redirect Handling: The `/api/ebay/oauth/callback` endpoint deletes unused `oauth_state_*` state on `?error=` responses with zero D1 writes/deletes, validates and consumes state on success, exchanges the authorization code, resolves user identity via `getEbayEndpoints(env).identityUrl` (Sandbox-safe `apiz.sandbox.ebay.com` vs Production `apiz.ebay.com`), enforces `AbortSignal.timeout(15000)` on all outbound fetches, stores `""` with a structured warning if `tokenData.scope` is absent/non-string, and persists AES-GCM encrypted tokens in `outpost-db.ebay_oauth_tokens`.
+- Status Telemetry: The `/api/ebay/oauth/status` endpoint checks token validity and expiration without revealing secret values to the browser.
+- RFC 7009 Token Revocation: The `/api/ebay/oauth/disconnect` endpoint executes token revocation at eBay (`identity/v1/oauth2/token/revoke`, `AbortSignal.timeout(15000)`) before purging credential records from D1, ensuring complete session termination.
 
 ### 1.3 eBay Webhook Verification and Notification Engine
 

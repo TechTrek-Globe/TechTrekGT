@@ -13,7 +13,7 @@ export const EVIDENCE_SKIP_KEYS = new Set([
   'items', 'pair', 'clears_when', 'grouped', 'bulk_edit_supported',
   'candidate_only', 'never_auto_merge', 'dismiss_snapshot',
   'last_member_cleared', 'source', 'safeguard', 'mode', 'image_url', 'deep_link',
-  'tab', 'summary', 'count', 'threshold_days', 'item_landed'
+  'tab', 'summary', 'count', 'threshold_days', 'item_landed', 'buyer_handle'
 ]);
 
 export const EVIDENCE_HUMAN_ORDER = [
@@ -44,7 +44,6 @@ export const EVIDENCE_HUMAN_ORDER = [
   'ebay_final_value_fee',
   'recorded_shipping_cost',
   'ebay_shipping_label_cost',
-  'buyer_handle',
   'platform',
   'sale_platform',
   'sale_date',
@@ -104,7 +103,6 @@ export const EVIDENCE_LABEL_OVERRIDES = Object.freeze({
   gross_item_amount: 'Item Price',
   gross_sale_price: 'Sale Price',
   buyer_shipping_amount: 'Buyer Shipping',
-  buyer_handle: 'Buyer',
   order_created_at: 'Order Date',
   ebay_listing_id: 'eBay Listing ID',
   ebay_order_id: 'eBay Order ID',

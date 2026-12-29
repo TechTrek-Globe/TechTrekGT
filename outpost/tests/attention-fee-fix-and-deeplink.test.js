@@ -24,7 +24,7 @@ import {
   previewFeeReconciliation,
   applyFeeReconciliation
 } from '../functions/utils/ebayOperations.js';
-import { buildFeesDeepLink, resolveAttentionOpenTarget } from '../src/utils/attentionHelpers.js';
+import { buildFeesDeepLink, resolveAttentionOpenTarget, formatEvidenceEntries } from '../src/utils/attentionHelpers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const financeSchema = fs.readFileSync(path.join(__dirname, '../../finance/schema.sql'), 'utf8');
@@ -435,6 +435,24 @@ describe('Attention Fee/Label Discrepancy Fix Path, Lockstep Counts & Deep Linki
     assert.ok(html.includes('$0.00 cost'));
     assert.equal(html.includes('\u2014'), false);
     assert.equal(/\bsell\.finances\b|\bHTTP\s*\d{3}\b/i.test(html), false);
+
+    // Regression: rendered Attention card evidence omits buyer: handle leaks while keeping order ID chips
+    const evidenceChips = formatEvidenceEntries({
+      sku: 'OP-FF-0001',
+      item_name: 'Signed Bat One',
+      ebay_order_id: '01-11111-11111',
+      sale_date: '2026-12-10',
+      gross_sale_price: 100,
+      recorded_platform_fees: 8.0,
+      recorded_shipping_cost: 5.0,
+      buyer_handle: 'private_buyer_handle_leak'
+    }, { skipHeaderDuplicates: true });
+    const renderedChips = evidenceChips.map(e => `${e.label}: ${e.value}`).join(' | ');
+    assert.equal(evidenceChips.some(e => e.key === 'buyer_handle'), false);
+    assert.equal(/private_buyer_handle_leak|\bbuyer:/i.test(renderedChips), false);
+    assert.ok(renderedChips.includes('eBay Order ID: 01-11111-11111'));
+    assert.ok(renderedChips.includes('Sale Date: 2026-12-10'));
+    assert.equal(renderedChips.includes('\u2014'), false);
 
     // Zero em dashes & OPS_TABS === 5 across touched files
     const salesSrc = fs.readFileSync(path.join(__dirname, '../src/components/SalesLogView.jsx'), 'utf8');

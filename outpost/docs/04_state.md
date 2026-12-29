@@ -1786,5 +1786,7 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm test`: PASS (`1,625 / 1,625` passing across `318` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 26004.3556`, including `4/4` in `tests/attention-fee-fix-and-deeplink.test.js`).
   - `npm run build`: PASS (`built in 5.91s`).
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3383.70 KiB / gzip: 719.41 KiB`, `3` modules).
-  - `npx wrangler deploy`: PASS (`techtrek-outpost` Version ID **`b6dc5319-412f-45bc-8727-38b8803ca220`**, superseding `ed7dceaa-d84a-4cbe-b8c7-9ffeb67d2a0a`, URL `https://techtrekgt.com/outpost/`).
-- **Rollback note**: Run `npx wrangler rollback ed7dceaa-d84a-4cbe-b8c7-9ffeb67d2a0a` from `e:/TechTrekGT/outpost` (zero D1 schema changes to revert).
+  - `npx wrangler deploy`: PASS (`techtrek-outpost` Version ID **`c71161b4-5acf-4dda-adc2-43e126b11fc5`**, superseding `b6dc5319-412f-45bc-8727-38b8803ca220` and `ed7dceaa-d84a-4cbe-b8c7-9ffeb67d2a0a`, URL `https://techtrekgt.com/outpost/`).
+- **Attention card buyer handle removal**: Removed `'buyer_handle'` from Attention evidence chip rendering in `src/utils/attentionHelpers.js` (`EVIDENCE_SKIP_KEYS`, `EVIDENCE_HUMAN_ORDER`, `EVIDENCE_LABEL_OVERRIDES`); regression assertion added in `tests/attention-fee-fix-and-deeplink.test.js`.
+- **Stage explicitly**: `docs/03_features.md`, `docs/04_state.md`, `tests/attention-fee-fix-and-deeplink.test.js`, `tests/migration-0033-sold-reconciliation.test.js` (alongside `src/utils/attentionHelpers.js`).
+- **Rollback note**: Run `npx wrangler rollback b6dc5319-412f-45bc-8727-38b8803ca220` (or `ed7dceaa-d84a-4cbe-b8c7-9ffeb67d2a0a`) from `e:/TechTrekGT/outpost` (zero D1 schema changes to revert).

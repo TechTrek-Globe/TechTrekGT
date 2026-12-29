@@ -91,7 +91,7 @@ export function EditTabNav({ activeTab, setActiveTab, form, completeness = null,
               ) : (
                 <span
                   className="hidden sm:inline-block w-2 h-2 rounded-full bg-emerald-400 shadow-sm flex-shrink-0"
-                  title="Listing completeness 100/100"
+                  title={`Listing completeness 100/100${completeness?.excluded_note ? ` (${completeness.excluded_note})` : ''}`}
                 />
               )
             )}

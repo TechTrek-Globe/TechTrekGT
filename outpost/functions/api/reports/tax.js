@@ -1,6 +1,7 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { round2 } from '../../utils/auction.js';
 import { computeTaxLedgerRow, summarizeTaxLedger } from '../../../src/utils/taxLedgerMath.js';
+import { getListedCountsBreakdown } from '../ebay/reconcile-inventory.js';
 
 /**
  * GET /api/reports/tax - Generates IRS Schedule C & Inventory Asset Valuation report
@@ -146,10 +147,12 @@ export async function onRequestGet(context) {
       };
     });
     const ledgerTotals = summarizeTaxLedger(sales);
+    const listedCounts = await getListedCountsBreakdown(env.DB, userId).catch(() => null);
 
     return ok({
       taxYear: requestedYear,
       availableYears,
+      listed_counts: listedCounts,
       scheduleC: {
         line1_grossReceipts: totalGrossRevenue,
         line2_returnsAndAllowances: 0,

@@ -1,5 +1,5 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
-import { cleanItemName, cleanAthleteName } from '../../utils/auction.js';
+import { cleanItemName, cleanAthleteName, computeDaysOnMarket } from '../../utils/auction.js';
 import {
   parseImageFromNotes,
   parseUserNote,
@@ -76,6 +76,7 @@ export async function onRequestGet(context) {
       }
     }
 
+    const LIVE_DAYS_ON_MARKET_SQL = "CASE WHEN i.status = 'Listed' THEN CAST(julianday('now') - julianday(COALESCE(NULLIF(TRIM(i.date_listed), ''), i.date_acquired, i.created_at)) AS INTEGER) ELSE COALESCE(i.days_on_market, 0) END";
     // Allowed sort columns (whitelist against SQL injection)
     const SORT_COLUMN_MAP = {
       'created_at': 'i.created_at',
@@ -90,7 +91,7 @@ export async function onRequestGet(context) {
       'target_margin_pct': 'i.target_margin_pct',
       'date_acquired': 'i.date_acquired',
       'date_listed': 'i.date_listed',
-      'days_on_market': 'i.days_on_market',
+      'days_on_market': LIVE_DAYS_ON_MARKET_SQL,
       'sku': 'i.sku',
       'listing_format': 'i.listing_format',
       'listing_status': 'i.listing_status',
@@ -103,7 +104,7 @@ export async function onRequestGet(context) {
       'source_vendor': 'i.source_vendor',
       'net_profit': 'COALESCE(s.net_profit, (COALESCE(i.current_list_price, i.suggested_list_price, 0) - i.true_total_cost))',
       'margin': 'COALESCE(i.target_margin_pct, 0)',
-      'days_in_inventory': 'COALESCE(i.days_on_market, 0)'
+      'days_in_inventory': LIVE_DAYS_ON_MARKET_SQL
     };
     const sortCol = SORT_COLUMN_MAP[sortByParam] || 'i.created_at';
     const STATUS_CASE_SQL = `CASE LOWER(TRIM(i.status))
@@ -126,8 +127,8 @@ export async function onRequestGet(context) {
       orderByClause = `ORDER BY COALESCE(s.net_profit, (COALESCE(i.current_list_price, i.suggested_list_price, 0) - i.true_total_cost)) ${sortDirParam}, i.created_at DESC`;
     } else if (sortByParam === 'margin') {
       orderByClause = `ORDER BY COALESCE(i.target_margin_pct, 0) ${sortDirParam}, i.created_at DESC`;
-    } else if (sortByParam === 'days_in_inventory') {
-      orderByClause = `ORDER BY COALESCE(i.days_on_market, 0) ${sortDirParam}, i.created_at DESC`;
+    } else if (sortByParam === 'days_in_inventory' || sortByParam === 'days_on_market') {
+      orderByClause = `ORDER BY ${LIVE_DAYS_ON_MARKET_SQL} ${sortDirParam}, i.created_at DESC`;
     } else if (sortByParam === 'created_at' && sortDirParam === 'DESC' && (!status || status === 'All')) {
       orderByClause = `ORDER BY ${STATUS_CASE_SQL} ASC, i.created_at DESC`;
     } else {
@@ -488,6 +489,7 @@ export async function onRequestGet(context) {
         storage_location: row.storage_location || null,
         item_type: effectiveItemType,
         est_shipping_cost: effectiveEstShip,
+        days_on_market: computeDaysOnMarket(row),
         addon_cost: Number(row.addon_cost) || 0,
         bundle_parent_id: row.bundle_parent_id || null,
         bundle_parent: row.bundle_parent_id ? (bundleParentsMap.get(row.bundle_parent_id) || null) : null,

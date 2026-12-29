@@ -99,12 +99,54 @@ function countImageUrlsField(field) {
   return 0;
 }
 
+export const LISTING_COMPLETENESS_LABEL = 'Listing completeness';
+
+const UNCERTIFIED_AUTH_NAMES = new Set([
+  '',
+  'raw',
+  'uncertified',
+  'none',
+  'other',
+  'n/a',
+  'unlabeled'
+]);
+
+/**
+ * Plain-language summary of fields excluded from the 0-100 Listing completeness score.
+ * Storage location is always excluded (tracked in Ops checklist).
+ * Shipping/package fields (weight, dimensions, outbound estimate) are excluded
+ * when trackShippingPackage is disabled.
+ */
+export function getCompletenessExcludedFields({ trackShippingPackage = true, trackStorageLocation = true } = {}) {
+  const excluded = [];
+  if (!trackShippingPackage) {
+    excluded.push('shipping/package fields (weight, dimensions, outbound estimate)');
+  }
+  excluded.push(trackStorageLocation ? 'storage location' : 'storage location (tracking disabled)');
+
+  let note = '';
+  if (!trackShippingPackage) {
+    note = trackStorageLocation
+      ? 'Excludes shipping/package fields (weight, dimensions, outbound estimate) and storage location (tracked in Ops checklist).'
+      : 'Excludes shipping/package fields (weight, dimensions, outbound estimate) and storage location (tracking disabled).';
+  } else {
+    note = trackStorageLocation
+      ? 'Excludes storage location (tracked in Ops checklist).'
+      : 'Excludes storage location (tracking disabled).';
+  }
+  return {
+    excluded_fields: excluded,
+    excluded_note: note
+  };
+}
+
 /**
  * Resolves photo count and authoritative source priority without eBay calls.
  * Priority:
  *   1. ebay_sync_snapshots.ebay_snapshot_json.image_urls (object { cover, set, ordered } or array)
  *   2. auction_items.attributes.image_urls (array)
  *   3. primary image_url field (counts as 1, flagged outpost_primary_only)
+ *   4. numeric item.image_count fallback (flagged outpost_image_count; never triggers photos_under_4)
  */
 export function resolveItemPhotoInfo(item = {}, snapshotJson = null) {
   const attrs = parseJsonObject(item?.attributes);
@@ -129,6 +171,12 @@ export function resolveItemPhotoInfo(item = {}, snapshotJson = null) {
   ).trim();
   if (primary) {
     return { photoCount: 1, photoSource: 'outpost_primary_only' };
+  }
+
+  // 4. Precomputed image_count fallback (readiness parity without triggering photos_under_4)
+  const numericCount = Number(item?.image_count || 0);
+  if (Number.isFinite(numericCount) && numericCount > 0) {
+    return { photoCount: Math.floor(numericCount), photoSource: 'outpost_image_count' };
   }
 
   return { photoCount: 0, photoSource: 'none' };
@@ -181,6 +229,38 @@ export function computeListingCompleteness(item = {}, options = {}) {
     : null;
 
   const categories = [];
+  const hasNotesImg = /\bhttps?:\/\/[^\s|]+\.(?:jpg|jpeg|png|webp)\b/i.test(String(item?.notes || ''));
+  const hasPhoto = photoInfo.photoCount > 0 || hasNotesImg;
+  const isVine = Boolean(
+    item?.is_vinescout ||
+    attrs?.is_vinescout ||
+    attrs?.source === 'amazon_vinescout' ||
+    (typeof item?.invoice_ref === 'string' && item.invoice_ref.startsWith('AMAZON-'))
+  );
+  const hasCost = (Number(item?.true_total_cost) > 0) || (Number(item?.unit_price) > 0) || isVine;
+  const weightOz = Number(attrs.weight_oz || 0);
+  const pkgLen = Number(attrs.pkg_length_in || 0);
+  const pkgWid = Number(attrs.pkg_width_in || 0);
+  const pkgHgt = Number(attrs.pkg_height_in || 0);
+  const hasPackageWeight = weightOz > 0;
+  const hasPackageDims = pkgLen > 0 && pkgWid > 0 && pkgHgt > 0;
+  const estShip = Number(item?.est_shipping_cost || 0);
+  const isLocal = isLocalPickupPlatform(item?.platform);
+  const hasShippingEstimate = isLocal || estShip >= MIN_EST_SHIPPING_COST;
+  const storageLocationSet = Boolean(String(item?.storage_location || '').trim());
+
+  let hasEbayTitle = false;
+  let hasCondition = false;
+  let authSummary = {
+    requiresNumber: false,
+    isNonNumbered: false,
+    hasCertNumber: false,
+    rawAuth: ''
+  };
+  let pricingSummary = {
+    floorCheckPass: false,
+    belowFloor: false
+  };
 
   // 1. eBay Title (15 pts)
   {
@@ -188,6 +268,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
     let earned = 0;
     const deductions = [];
     const ebayTitle = String(attrs.ebay_title || item?.ebay_title || '').trim();
+    hasEbayTitle = Boolean(ebayTitle);
     if (!ebayTitle) {
       deductions.push({
         code: 'missing_ebay_title',
@@ -357,6 +438,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
     let earned = 0;
     const deductions = [];
     const cond = String(item?.item_condition || item?.condition || attrs.condition || '').trim();
+    hasCondition = Boolean(cond);
     if (cond) {
       earned += 6;
     } else {
@@ -454,6 +536,14 @@ export function computeListingCompleteness(item = {}, options = {}) {
     const deductions = [];
     const rawAuth = String(item?.authenticator || attrs.authenticator || '').replace(/#.*$/, '').trim();
     const authPolicy = getAuthenticatorPolicy(rawAuth);
+    const certNumForHealth = String(item?.cert_number || attrs.cert_number || '').trim();
+    const requiresCertNumber = !authPolicy.isUncertified && !authPolicy.isNonNumbered && !UNCERTIFIED_AUTH_NAMES.has(rawAuth.toLowerCase());
+    authSummary = {
+      requiresNumber: requiresCertNumber,
+      isNonNumbered: authPolicy.isNonNumbered,
+      hasCertNumber: Boolean(certNumForHealth),
+      rawAuth
+    };
     let authMeta = null;
 
     if (authPolicy.isUncertified) {
@@ -519,14 +609,8 @@ export function computeListingCompleteness(item = {}, options = {}) {
     const max = 10;
     let earned = 0;
     const deductions = [];
-    const weightOz = Number(attrs.weight_oz || 0);
-    const len = Number(attrs.pkg_length_in || 0);
-    const wid = Number(attrs.pkg_width_in || 0);
-    const hgt = Number(attrs.pkg_height_in || 0);
-    const estShip = Number(item?.est_shipping_cost || 0);
-    const isLocal = isLocalPickupPlatform(item?.platform);
 
-    if (weightOz > 0) {
+    if (hasPackageWeight) {
       earned += 4;
     } else {
       deductions.push({
@@ -536,7 +620,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         fix: { tab: 'details', action: 'bulk_edit_shipping', anchor: 'fix-anchor-package-specs' }
       });
     }
-    if (len > 0 && wid > 0 && hgt > 0) {
+    if (hasPackageDims) {
       earned += 4;
     } else {
       deductions.push({
@@ -546,7 +630,7 @@ export function computeListingCompleteness(item = {}, options = {}) {
         fix: { tab: 'details', action: 'bulk_edit_shipping', anchor: 'fix-anchor-package-specs' }
       });
     }
-    if (isLocal || estShip >= MIN_EST_SHIPPING_COST) {
+    if (hasShippingEstimate) {
       earned += 2;
     } else {
       deductions.push({
@@ -566,6 +650,13 @@ export function computeListingCompleteness(item = {}, options = {}) {
     const deductions = [];
     const price = Number(item?.current_list_price || 0);
     const floor = resolveItemEffectiveFloor(item);
+    const floorVal = Number(floor) || 0;
+    const ask = price || Number(item?.suggested_list_price) || 0;
+    const belowFloor = floorVal > 0 && price > 0 && (Math.round(price * 100) < Math.round(floorVal * 100));
+    pricingSummary = {
+      floorCheckPass: !belowFloor && (floorVal <= 0 || (ask > 0 && Math.round(ask * 100) >= Math.round(floorVal * 100))),
+      belowFloor
+    };
 
     if (price > 0) {
       earned += 4;
@@ -611,21 +702,44 @@ export function computeListingCompleteness(item = {}, options = {}) {
     .sort((a, b) => b.points - a.points)
     .slice(0, 3);
 
+  const exclusionInfo = getCompletenessExcludedFields({ trackShippingPackage, trackStorageLocation });
+  const healthChecks = {
+    photo: hasPhoto,
+    cost: hasCost,
+    shipping: hasShippingEstimate,
+    is_local_pickup: isLocal,
+    condition: hasCondition,
+    cert: !authSummary.requiresNumber || authSummary.hasCertNumber,
+    cert_requires_number: authSummary.requiresNumber,
+    cert_is_non_numbered: authSummary.isNonNumbered,
+    authenticator: authSummary.rawAuth,
+    floor: pricingSummary.floorCheckPass,
+    belowFloor: pricingSummary.belowFloor,
+    package_weight: hasPackageWeight,
+    package_dims: hasPackageDims,
+    storage_location: storageLocationSet,
+    has_ebay_title: hasEbayTitle
+  };
+
   return {
     score,
+    score_label: LISTING_COMPLETENESS_LABEL,
     grade,
     max_raw_points: rawMax,
+    excluded_fields: exclusionInfo.excluded_fields,
+    excluded_note: exclusionInfo.excluded_note,
     settings: {
       track_shipping_package: trackShippingPackage,
       track_storage_location: trackStorageLocation
     },
+    health_checks: healthChecks,
     categories,
     top_deductions: topDeductions,
     photo_count: photoInfo.photoCount,
     photo_source: photoInfo.photoSource,
     ops_checklist: {
       storage_location_enabled: trackStorageLocation,
-      storage_location_set: Boolean(String(item?.storage_location || '').trim()),
+      storage_location_set: storageLocationSet,
       ...(pv ? {
         photo_health_status: pv.health_status || 'unchecked',
         photo_health_passed: pv.health_status === 'ok' || pv.health_status === 'warning',
@@ -634,6 +748,83 @@ export function computeListingCompleteness(item = {}, options = {}) {
       } : {})
     },
     scored_at: options.nowIso || new Date().toISOString().replace(/\.000Z$/, 'Z')
+  };
+}
+
+/**
+ * Derives the 6-check Listing Readiness summary directly from a
+ * computeListingCompleteness() result so Readiness and Completeness never diverge.
+ */
+export function deriveReadinessFromCompleteness(completeness) {
+  const hc = completeness?.health_checks || {};
+  const photo = Boolean(hc.photo);
+  const cost = Boolean(hc.cost);
+  const shipping = Boolean(hc.shipping);
+  const condition = Boolean(hc.condition);
+  const cert = Boolean(hc.cert);
+  const floor = Boolean(hc.floor);
+  const belowFloor = Boolean(hc.belowFloor);
+
+  const missing = [];
+  const passed = [];
+
+  if (photo) passed.push('Primary photo attached');
+  else missing.push('Missing primary photo');
+
+  if (cost) passed.push('Cost basis set');
+  else missing.push('Missing cost basis');
+
+  if (shipping) passed.push(hc.is_local_pickup ? 'Local pickup ($0 ship)' : `Outbound shipping >= $${MIN_EST_SHIPPING_COST.toFixed(2)}`);
+  else missing.push(`Shipping estimate below $${MIN_EST_SHIPPING_COST.toFixed(2)}`);
+
+  if (condition) passed.push('Condition assigned');
+  else missing.push('Missing condition');
+
+  if (cert) {
+    passed.push(hc.cert_requires_number ? 'COA cert # recorded' : (hc.cert_is_non_numbered ? 'Paper COA (no cert # required)' : 'No COA required'));
+  } else {
+    missing.push('Missing COA cert #');
+  }
+
+  if (floor) passed.push('Meets break-even floor');
+  else missing.push(belowFloor ? 'List price below break-even floor' : 'Target price below break-even floor');
+
+  const score = [photo, cost, shipping, condition, cert, floor].filter(Boolean).length;
+  const maxScore = 6;
+  const level = (belowFloor || score <= 2)
+    ? 'blocked'
+    : (score === maxScore ? 'ready' : 'needs_info');
+
+  return {
+    score,
+    maxScore,
+    level,
+    checks: { photo, cost, shipping, condition, cert, floor, belowFloor },
+    missing,
+    passed,
+    score_label: completeness?.score_label || LISTING_COMPLETENESS_LABEL,
+    excluded_note: completeness?.excluded_note || '',
+    excluded_fields: completeness?.excluded_fields || []
+  };
+}
+
+/**
+ * Derives operational Attention alerts directly from a computeListingCompleteness()
+ * result so Attention alerts, Readiness deductions, and completeness score share
+ * one rule evaluation.
+ */
+export function getAttentionHealthAlerts(completeness, { trackShippingPackage = true, trackStorageLocation = true, isBundleChild = false } = {}) {
+  const hc = completeness?.health_checks || {};
+  const missingWeight = !hc.package_weight;
+  const missingDims = !hc.package_dims;
+  return {
+    missing_package_weight_dims: Boolean(trackShippingPackage && (missingWeight || missingDims)),
+    missing_weight: missingWeight,
+    missing_dimensions: missingDims,
+    missing_storage_location: Boolean(trackStorageLocation && !hc.storage_location),
+    missing_cert_on_signed: Boolean(hc.cert_requires_number && !hc.cert),
+    authenticator: hc.authenticator || '',
+    missing_ebay_title: Boolean(!isBundleChild && !hc.has_ebay_title)
   };
 }
 

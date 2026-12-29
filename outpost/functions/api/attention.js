@@ -16,6 +16,7 @@ import {
   runAttentionDetection,
   getAttentionQueue
 } from '../utils/attentionEngine.js';
+import { getListedCountsBreakdown } from './ebay/reconcile-inventory.js';
 
 function safeParseJson(raw, fallback = {}) {
   if (raw && typeof raw === 'object') return raw;
@@ -48,16 +49,20 @@ export async function onRequestGet(context) {
     await wakeExpiredSnoozes(env.DB, payload.userId, actor);
 
     const url = new URL(request.url);
-    const queue = await getAttentionQueue(env.DB, payload.userId, {
-      status: url.searchParams.get('status') || 'open',
-      severity: url.searchParams.get('severity') || 'all',
-      rule: url.searchParams.get('rule') || '',
-      item_id: url.searchParams.get('item_id') || ''
-    });
+    const [queue, listedCounts] = await Promise.all([
+      getAttentionQueue(env.DB, payload.userId, {
+        status: url.searchParams.get('status') || 'open',
+        severity: url.searchParams.get('severity') || 'all',
+        rule: url.searchParams.get('rule') || '',
+        item_id: url.searchParams.get('item_id') || ''
+      }),
+      getListedCountsBreakdown(env.DB, payload.userId).catch(() => null)
+    ]);
 
     return ok({
       success: true,
-      ...queue
+      ...queue,
+      listed_counts: listedCounts
     });
   });
 }

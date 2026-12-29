@@ -1162,6 +1162,7 @@ export function EditItemModal({
           reconciliation={reconData || item.reconciliation}
           livePricing={livePricing}
           completeness={snapshotData?.completeness || null}
+          syncSettings={syncSettings}
           onSelectReadiness={() => selectTab('readiness')}
         />
 

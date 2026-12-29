@@ -26,6 +26,11 @@ export function CompletenessBreakdownCard({
   );
 
   const rawDeductions = categories.flatMap(c => c.deductions || []);
+  const excludedNote = completeness.excluded_note || (
+    completeness.settings?.track_shipping_package === false
+      ? 'Excludes shipping/package fields (weight, dimensions, outbound estimate) and storage location.'
+      : 'Excludes storage location (tracked in Ops checklist).'
+  );
   const sortedDeductions = [...rawDeductions].sort((a, b) => {
     const aHit = highlightSet.has(a.code) ? 1 : 0;
     const bHit = highlightSet.has(b.code) ? 1 : 0;
@@ -41,7 +46,7 @@ export function CompletenessBreakdownCard({
         <div className="flex items-center gap-2">
           <ClipboardCheck className="w-4 h-4 text-cyan-400 shrink-0" />
           <h4 className="text-xs font-bold uppercase tracking-wider text-slate-200">
-            Listing Completeness
+            {completeness.score_label || 'Listing completeness'}
           </h4>
         </div>
         <div className="flex items-center gap-2">
@@ -60,6 +65,15 @@ export function CompletenessBreakdownCard({
           </span>
         </div>
       </div>
+
+      {excludedNote && (
+        <p
+          data-testid="completeness-excluded-note"
+          className="text-[11px] text-slate-400 bg-slate-950/60 border border-slate-800/80 rounded-lg px-2.5 py-1.5"
+        >
+          <strong className="text-slate-300">Scope:</strong> {excludedNote}
+        </p>
+      )}
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
         {categories.map((cat) => {

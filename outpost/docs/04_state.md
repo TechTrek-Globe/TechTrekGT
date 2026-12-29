@@ -1487,3 +1487,23 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 
 - **Backend retry & fallback state (`functions/api/ai/generate-ebay-details.js`)**: `generateScopedAiListing` sets `_gracefulGuardFallback: true` and a `correlation_id` for `scope: 'full_optimize'`. On `TITLE_VERIFIED_TOKEN_MISSING`, `generateAiPlatformListing` performs 1 retry with missing verified tokens as hard constraints; on persistent drop or other title guard rejections, it restores `baseline.title`, returns HTTP 200 with the valid partial diff, attaches `guard_notes` (plain language via `formatOwnerTitleGuardNote`), and sets `title_kept`, `title_retry_attempted`, `title_retry_succeeded`, and `correlation_id`. Emits structured JSON logs for `retry_succeeded`, `fallback_kept_title`, and `partial_diff_guard_note`. Zero D1 schema, migration, or route changes.
 - **Frontend proposal state (`EditTabListing.jsx` & `WorkspaceAiPanel.jsx`)**: `aiPendingProposal` stores `guard_notes`, `quarantined_fields`, `title_kept`, and `correlation_id`. `WorkspaceAiPanel.jsx` renders `guard_notes` (`workspace-ai-guard-notes`), omits raw `reason_code` brackets, and sanitizes owner-facing copy to strip raw HTTP status codes and internal guard codes. Deployed on `techtrek-outpost` Version ID **`e6c0382f-8e93-47ff-a933-5870a6fef652`** (`https://techtrekgt.com/outpost/`).
+
+## Overlap and Correctness Sweep State (Tranche 4A: 4a, 4e, 4f)
+
+- **Zero D1 schema changes / zero migrations / zero new routes / zero new npm dependencies / zero live data edits**: `outpost-db` remains at `43` tables and `src/worker.js` remains at `150` routes.
+- **Single owner surfaces**:
+  - `4a` (One health story per item): `functions/utils/listingCompleteness.js` (`computeListingCompleteness`, `deriveReadinessFromCompleteness`, `getAttentionHealthAlerts`, `getCompletenessExcludedFields`).
+  - `4e` (Dashboard vs Reports vs Attention counts parity): `functions/api/ebay/reconcile-inventory.js` (`getListedCountsBreakdown`) + `src/components/ui/ListedCountsBadge.jsx`.
+  - `4f` (`days_on_market` calculation): `functions/utils/auction.js` (`computeDaysOnMarket`).
+- **State changes**:
+  - `GET /api/items/completeness` returns `score_label`, `excluded_fields`, and `excluded_note` per item.
+  - `GET /api/dashboard`, `GET /api/attention`, `GET /api/reports/tax`, and `GET /api/reports/non-vine-pnl` return additive `listed_counts`. `DashboardView.jsx`, `AttentionView.jsx`, and `TaxReportModal.jsx` render `ListedCountsBadge`.
+  - `GET /api/items/enriched`, `GET /api/items`, `GET /api/items/:id`, `PUT /api/items/:id` (Listed status), and `GET /api/dashboard` (`stagnant_listings`) compute `days_on_market` via `computeDaysOnMarket`.
+  - `EditItemModal.jsx` passes `syncSettings` into `EditModalSummaryBar.jsx` so the Ready pill respects `track_shipping_package` / `track_storage_location`.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`287 files syntax-checked, 298 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1505 / 1505` passing across `297` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 28358.0769`, including `tests/tranche4a-overlap-correctness.test.js`).
+  - `npm run build`: PASS (SSR `5.03s`, client `7.22s`; deploy build SSR `4.91s`, client `6.17s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3094.88 KiB / gzip: 666.28 KiB`, `3` Worker modules).
+  - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`dfb06eb7-757d-45ef-a4dd-97e5b1a4cb69`**, superseding `e6c0382f-8e93-47ff-a933-5870a6fef652`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.

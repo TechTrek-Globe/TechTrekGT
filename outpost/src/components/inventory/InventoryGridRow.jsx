@@ -15,7 +15,7 @@ import { ITEM_CONDITIONS, PREP_STATUSES, FRAMING_STATUSES, SOURCE_VENDORS } from
 import { resolvePlatformSaleDefaults } from '../../utils/platformSaleDefaults';
 import { computeListingReadiness } from '../../utils/listingReadiness';
 import { useInventory } from '../../context/InventoryContext';
-import { daysBetween } from '../../../functions/utils/auction.js';
+import { computeDaysOnMarket } from '../../../functions/utils/auction.js';
 
 function ItemThumbnailCell({ item, photoStatus, onShowTooltip, onHideTooltip, onClick }) {
   const [imgError, setImgError] = useState(false);
@@ -155,10 +155,10 @@ export function InventoryGridRow({
     (item.attributes && (typeof item.attributes === 'string' ? item.attributes.includes('amazon_vinescout') : item.attributes?.source === 'amazon_vinescout'))
   );
 
-  // Compute aging in inventory - only for actively listed items
+  // Compute aging in inventory - only for actively listed items (single owner computeDaysOnMarket)
   const isListed = item.status === 'Listed';
   const listedDate = isListed ? (item.date_listed || item.date_acquired || item.purchase_date || item.created_at) : null;
-  const daysListed = listedDate ? (daysBetween(listedDate, new Date().toISOString()) ?? 0) : 0;
+  const daysListed = isListed ? (computeDaysOnMarket(item) ?? 0) : 0;
 
   return (
     <tr className={`border-b border-slate-800/70 transition-colors group ${rowBg} hover:bg-amber-500/[0.08]`}>
@@ -453,7 +453,7 @@ export function InventoryGridRow({
                 </span>
                 {compInfo && (
                   <span
-                    title={`Listing Completeness: ${compInfo.score}/100 (${compInfo.grade})${compInfo.position && compInfo.position !== 'insufficient_data' ? ` | Market: ${compInfo.position.replace(/_/g, ' ')}` : ''}`}
+                    title={`Listing completeness: ${compInfo.score}/100 (${compInfo.grade})${compInfo.excluded_note ? ` | ${compInfo.excluded_note}` : ''}${compInfo.position && compInfo.position !== 'insufficient_data' ? ` | Market: ${compInfo.position.replace(/_/g, ' ')}` : ''}`}
                     className={`inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-mono font-bold border ${
                       compInfo.score >= 90
                         ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'

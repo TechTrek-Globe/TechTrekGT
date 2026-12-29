@@ -414,6 +414,50 @@ export function daysBetween(fromDate, toDate) {
   return days;
 }
 
+function toUtcDateOnly(value) {
+  if (!value) return null;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? null : value.toISOString().slice(0, 10);
+  }
+  const s = String(value).trim();
+  if (!s) return null;
+  const isoPrefix = s.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (isoPrefix) return isoPrefix[1];
+  const parsed = new Date(s);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString().slice(0, 10);
+}
+
+/**
+ * Single owner computation for elapsed days on market.
+ * - Listed items: calendar days from date_listed (fallback date_acquired / purchase_date / created_at)
+ *   to referenceDate (default today UTC YYYY-MM-DD). Never returns stale stored 0.
+ * - Sold items: calendar days from date_listed (fallback date_acquired / purchase_date) to date_sold,
+ *   else falls back to stored item.days_on_market ?? null.
+ * - Other statuses: returns stored item.days_on_market ?? null.
+ *
+ * @param {object} item
+ * @param {string|Date|null} [referenceDate=null]
+ * @returns {number|null}
+ */
+export function computeDaysOnMarket(item = {}, referenceDate = null) {
+  if (!item || typeof item !== 'object') return null;
+  const status = String(item.status || '').trim();
+  if (status === 'Sold') {
+    const soldTo = toUtcDateOnly(item.date_sold);
+    const soldFrom = toUtcDateOnly(item.date_listed || item.date_acquired || item.purchase_date);
+    if (soldFrom && soldTo) {
+      return daysBetween(soldFrom, soldTo);
+    }
+    return item.days_on_market != null ? item.days_on_market : null;
+  }
+  if (status === 'Listed') {
+    const from = toUtcDateOnly(item.date_listed || item.date_acquired || item.purchase_date || item.created_at);
+    const to = toUtcDateOnly(referenceDate || new Date());
+    return (from && to) ? daysBetween(from, to) : null;
+  }
+  return item.days_on_market != null ? item.days_on_market : null;
+}
+
 export function cleanItemName(title) {
   if (!title || typeof title !== 'string') return '';
   let cleaned = title.trim();
@@ -571,9 +615,8 @@ export function computeAgingDecaySuggestion(item = {}, platformSchedule = {}, op
     };
   }
 
-  // Determine intake/listed date - prioritize date_listed
-  const listedDate = item.date_listed || item.date_acquired || item.purchase_date || item.created_at;
-  const daysListed = listedDate ? (daysBetween(listedDate, refIso) ?? 0) : 0;
+  // Determine intake/listed date - prioritize date_listed via single owner computeDaysOnMarket
+  const daysListed = computeDaysOnMarket({ ...item, status: 'Listed' }, refIso) ?? 0;
 
   // Current active price
   const currentPrice = Number(item.current_list_price ?? item.suggested_list_price ?? item.unit_price ?? 0) || 0;

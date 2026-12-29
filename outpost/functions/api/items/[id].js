@@ -1,5 +1,5 @@
 import { requireAuth, withAuth, ok, err, isValidPrefixedId, assertAllowedKeys } from '../../utils/guard.js';
-import { computePricingFloors, daysBetween, markItemSold, round2, round2Nullable, validateNonNegativeMoney, validatePercentage } from '../../utils/auction.js';
+import { computeDaysOnMarket, computePricingFloors, daysBetween, markItemSold, round2, round2Nullable, validateNonNegativeMoney, validatePercentage } from '../../utils/auction.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,
   DEFAULT_PLATFORM_FLAT_FEE,
@@ -194,6 +194,7 @@ export async function onRequestGet(context) {
     unpackedItem.bundle_parent = bundleParent || null;
     unpackedItem.bundle_landed_cost = bundleLandedCost;
     unpackedItem.bundle_floor_price = bundleFloorPrice;
+    unpackedItem.days_on_market = computeDaysOnMarket(unpackedItem);
 
     return ok({ item: unpackedItem, sale, reconciliation });
   });
@@ -562,6 +563,8 @@ export async function onRequestPut(context) {
       const from = updated.date_listed || item.date_listed || item.date_acquired;
       const to = updated.date_sold || new Date().toISOString().split('T')[0];
       days_on_market = daysBetween(from, to);
+    } else if (updated.status === 'Listed') {
+      days_on_market = computeDaysOnMarket({ ...item, ...updated });
     } else if (item.status === 'Sold') {
       // Reverted out of Sold: days on market has no meaning without a sale.
       days_on_market = null;

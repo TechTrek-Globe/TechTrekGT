@@ -19,6 +19,7 @@ export function EditModalSummaryBar({
   reconciliation,
   livePricing,
   completeness = null,
+  syncSettings = null,
   onSelectReadiness
 }) {
   const [mobileExpanded, setMobileExpanded] = useState(false);
@@ -38,10 +39,15 @@ export function EditModalSummaryBar({
   } = metrics;
 
   const statusMeta = STATUS_META[form?.status] || STATUS_META['Available'];
-  const readiness = !isSold ? computeListingReadiness({ ...item, ...form }) : null;
+  const trackShippingPackage = Number(syncSettings?.track_shipping_package ?? 1) !== 0;
+  const trackStorageLocation = Number(syncSettings?.track_storage_location ?? 1) !== 0;
+  const readiness = !isSold
+    ? computeListingReadiness({ ...item, ...form }, { trackShippingPackage, trackStorageLocation })
+    : null;
   const completenessScore = !isSold && completeness && Number.isFinite(Number(completeness.score))
     ? Number(completeness.score)
     : null;
+  const excludedNote = completeness?.excluded_note || readiness?.excluded_note || '';
 
   const displayNet = isSold ? actualNetProfit : (effectiveLiveFees?.netProfit ?? 0);
   const displayMargin = isSold ? actualMarginPct : effectiveLiveFees?.marginPct;
@@ -91,8 +97,8 @@ export function EditModalSummaryBar({
       type="button"
       onClick={() => onSelectReadiness?.()}
       className={`inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold border transition-colors cursor-pointer whitespace-nowrap flex-shrink-0 ${getCompletenessChipClass(completenessScore)}`}
-      title="Open Readiness tab for completeness breakdown"
-      aria-label={`Completeness score ${completenessScore} out of 100`}
+      title={`Listing completeness ${completenessScore}/100${excludedNote ? ` (${excludedNote})` : ''}`}
+      aria-label={`Listing completeness score ${completenessScore} out of 100${excludedNote ? `. ${excludedNote}` : ''}`}
     >
       <span>{completenessScore}/100</span>
     </button>

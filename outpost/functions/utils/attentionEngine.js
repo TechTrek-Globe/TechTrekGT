@@ -17,7 +17,12 @@ import { stampPipelineFreshness } from './syncLogger.js';
 import { normalizeAuthenticatorForSnapshot, normalizeListingStatusForSnapshot } from './syncSnapshot.js';
 import { parseAttributesObject, buildEbayComparableState } from './syncPreview.js';
 import { toIsoUtc, parseUtcDate } from '../../src/utils/dateFormat.js';
-import { computeListingCompleteness, resolveItemPhotoInfo, getNonOverlappingSpecificsDetails } from './listingCompleteness.js';
+import {
+  computeListingCompleteness,
+  resolveItemPhotoInfo,
+  getNonOverlappingSpecificsDetails,
+  getAttentionHealthAlerts
+} from './listingCompleteness.js';
 import { isNonNumberedAuthenticator } from './authenticatorPolicy.js';
 import { findDuplicatePrimaryPhotos, reconstructEbayDisplayUrl } from './photoVerification.js';
 import { evaluatePricingGuidance } from './pricingComps.js';
@@ -480,6 +485,22 @@ export function evaluateAttentionRules({
       if (vr?.item_id) photoVerifByItem.set(vr.item_id, vr);
     }
   }
+  const trackShippingPackage = Number(syncSettings?.track_shipping_package ?? 1) !== 0;
+  const trackStorageLocation = Number(syncSettings?.track_storage_location ?? 1) !== 0;
+  const completenessByItemId = new Map();
+  const getSharedCompleteness = (it) => {
+    if (it?.id && completenessByItemId.has(it.id)) return completenessByItemId.get(it.id);
+    const photoInfo = resolveItemPhotoInfo(it, itemSnapRawById.get(it.id) || null);
+    const comp = computeListingCompleteness(it, {
+      ...photoInfo,
+      photoVerification: photoVerifByItem.get(it.id) || null,
+      trackShippingPackage,
+      trackStorageLocation,
+      nowIso: new Date(nowMs).toISOString().replace(/\.000Z$/, 'Z')
+    });
+    if (it?.id) completenessByItemId.set(it.id, comp);
+    return comp;
+  };
   const getItemImageUrl = (item) => {
     if (!item || !item.id) return resolvePrimaryImageUrl(item, null);
     return resolvePrimaryImageUrl(item, itemSnapRawById.get(item.id) || null);
@@ -1274,8 +1295,6 @@ export function evaluateAttentionRules({
     // ------------------------------------------------------------------
     // 5. INFO RULES (grouped + mode-switching)
     // ------------------------------------------------------------------
-    const trackShippingPackage = Number(syncSettings?.track_shipping_package ?? 1) !== 0;
-    const trackStorageLocation = Number(syncSettings?.track_storage_location ?? 1) !== 0;
     evaluatedRules.add(ATTENTION_RULES.MISSING_PACKAGE_WEIGHT_DIMS);
     evaluatedRules.add(ATTENTION_RULES.MISSING_STORAGE_LOCATION);
     evaluatedRules.add(ATTENTION_RULES.AGING_LISTED_180D);
@@ -1291,21 +1310,24 @@ export function evaluateAttentionRules({
     const missingEbayTitleRows = [];
 
     for (const it of listedItems) {
-      const attrs = parseAttributesObject(it.attributes).value || {};
-      const weight = Number(attrs.weight_oz || 0);
-      const hasDims = Number(attrs.pkg_length_in || 0) > 0 && Number(attrs.pkg_width_in || 0) > 0 && Number(attrs.pkg_height_in || 0) > 0;
-      if (trackShippingPackage && (!(weight > 0) || !hasDims)) {
+      const comp = getSharedCompleteness(it);
+      const healthAlerts = getAttentionHealthAlerts(comp, {
+        trackShippingPackage,
+        trackStorageLocation,
+        isBundleChild: Boolean(it.bundle_parent_id)
+      });
+      if (healthAlerts.missing_package_weight_dims) {
         missingPkgRows.push({
           item_id: it.id,
           sku: it.sku || null,
           item_name: it.item_name || null,
           ebay_listing_id: it.ebay_listing_id || null,
           image_url: getItemImageUrl(it),
-          missing_weight: !(weight > 0),
-          missing_dimensions: !hasDims
+          missing_weight: healthAlerts.missing_weight,
+          missing_dimensions: healthAlerts.missing_dimensions
         });
       }
-      if (trackStorageLocation && !String(it.storage_location || '').trim()) {
+      if (healthAlerts.missing_storage_location) {
         missingStorageRows.push({
           item_id: it.id,
           sku: it.sku || null,
@@ -1333,20 +1355,18 @@ export function evaluateAttentionRules({
         aging90Rows.push(agingRow);
       }
 
-      const authStr = String(it.authenticator || '').trim();
-      const hasCert = String(it.cert_number || '').trim() !== '';
-      if (authStr && !UNCERTIFIED_AUTH_SET.has(authStr.toLowerCase()) && !isNonNumberedAuthenticator(authStr) && !hasCert) {
+      if (healthAlerts.missing_cert_on_signed) {
         missingCertRows.push({
           item_id: it.id,
           sku: it.sku || null,
           item_name: it.item_name || null,
           ebay_listing_id: it.ebay_listing_id || null,
           image_url: getItemImageUrl(it),
-          authenticator: authStr
+          authenticator: healthAlerts.authenticator
         });
       }
 
-      if (!it.bundle_parent_id && !String(attrs.ebay_title || '').trim()) {
+      if (healthAlerts.missing_ebay_title) {
         missingEbayTitleRows.push({
           item_id: it.id,
           sku: it.sku || null,
@@ -1915,21 +1935,12 @@ export function evaluateAttentionRules({
       }
     }
 
-    // 7a. listing_specifics_incomplete (always grouped, non-overlapping with Rec #2)
-    const trackShippingPackageForComp = Number(syncSettings?.track_shipping_package ?? 1) !== 0;
-    const trackStorageLocationForComp = Number(syncSettings?.track_storage_location ?? 1) !== 0;
+    // 7a. listing_specifics_incomplete (always grouped, non-overlapping with Rec #2, reusing shared health evaluation)
     evaluatedRules.add(ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE);
     const specificsRows = [];
     for (const it of listedItems) {
       if (it.bundle_parent_id) continue;
-      const photoInfo = resolveItemPhotoInfo(it, syncSnapByItem.get(it.id) || null);
-      const comp = computeListingCompleteness(it, {
-        ...photoInfo,
-        photoVerification: photoVerifByItem.get(it.id) || null,
-        trackShippingPackage: trackShippingPackageForComp,
-        trackStorageLocation: trackStorageLocationForComp,
-        nowIso: new Date(nowMs).toISOString().replace(/\.000Z$/, 'Z')
-      });
+      const comp = getSharedCompleteness(it);
       const details = getNonOverlappingSpecificsDetails(comp);
       if (details.missing_codes.length > 0) {
         specificsRows.push({

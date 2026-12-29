@@ -211,7 +211,7 @@ export function PricingCard({
               <StatusBadge status={item.status} />
               {compInfo && (
                 <span
-                  title={`Listing Completeness: ${compInfo.score}/100 (${compInfo.grade})`}
+                  title={`Listing completeness: ${compInfo.score}/100 (${compInfo.grade})${compInfo.excluded_note ? ` | ${compInfo.excluded_note}` : ''}`}
                   className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold border ${
                     compInfo.score >= 90
                       ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'

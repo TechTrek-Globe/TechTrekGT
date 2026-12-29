@@ -4,6 +4,7 @@ import {
   buildNonVinePnlStatements,
   formatNonVinePnlSummary
 } from '../../utils/nonVinePnl.js';
+import { getListedCountsBreakdown } from '../ebay/reconcile-inventory.js';
 
 /**
  * GET /api/reports/non-vine-pnl
@@ -37,6 +38,7 @@ export async function onRequestGet(context) {
     }
 
     const summary = formatNonVinePnlSummary(spendRow, salesRow, vineRow, range, startDate);
-    return ok({ summary });
+    const listedCounts = await getListedCountsBreakdown(env.DB, userId).catch(() => null);
+    return ok({ summary, listed_counts: listedCounts });
   });
 }

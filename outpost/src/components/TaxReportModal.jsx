@@ -8,6 +8,8 @@ import { escapeCsvCell } from '../utils/csvExport';
 import { formatEasternDateTime } from '../utils/dateFormat';
 import { computeTaxLedgerRow, summarizeTaxLedger } from '../utils/taxLedgerMath';
 import { SuppliesLedgerModal } from './SuppliesLedgerModal';
+import { ListedCountsBadge } from './ui/ListedCountsBadge';
+import { useInventory } from '../context/InventoryContext';
 
 export function TaxReportModal({ isOpen, onClose }) {
   const [selectedYear, setSelectedYear] = useState(String(new Date().getFullYear()));
@@ -15,6 +17,12 @@ export function TaxReportModal({ isOpen, onClose }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [suppliesModalOpen, setSuppliesModalOpen] = useState(false);
+  let inventoryCtx = null;
+  try {
+    inventoryCtx = useInventory();
+  } catch (_) {
+    // Rendered outside InventoryProvider (e.g. isolated test)
+  }
 
   const loadReport = async (year) => {
     setLoading(true);
@@ -201,6 +209,12 @@ export function TaxReportModal({ isOpen, onClose }) {
             </div>
           ) : reportData ? (
             <>
+              {(reportData.listed_counts || inventoryCtx?.listedCounts) && (
+                <ListedCountsBadge
+                  listedCounts={reportData.listed_counts || inventoryCtx?.listedCounts}
+                  testId="reports-listed-counts"
+                />
+              )}
               {/* Primary KPI Highlights */}
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                 <div className="p-4 rounded-xl glass-card-light border border-slate-800 bg-slate-900/50">

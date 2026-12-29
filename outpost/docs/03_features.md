@@ -2406,3 +2406,26 @@ Eliminated raw database jargon across Attention Queue cards, hid internal routin
 - **Graceful title fallback & partial diff**: If the retry still drops a verified token (or if another title guard such as `TITLE_INVENTED_SIZE` or `TITLE_GENERIC_COA_FORBIDDEN` triggers), Full Optimize keeps the baseline title unchanged, returns the rest of the valid AI diff with HTTP 200, and attaches a plain owner-facing note in `guard_notes` (for example `Title kept, AI draft dropped cert/tier/color.`). Direct `mode: 'platform_listing'` callers preserve strict HTTP 422 behavior unless `_gracefulGuardFallback` is set.
 - **Structured observability**: Every retry success (`retry_succeeded`), kept-title fallback (`fallback_kept_title`), and partial-diff guard note (`partial_diff_guard_note`) emits a structured JSON log with `correlation_id` and outcome.
 - **Plain owner-facing UI copy (`WorkspaceAiPanel.jsx` & `EditTabListing.jsx`)**: Renders `guard_notes` in an amber notice (`workspace-ai-guard-notes`), removes raw `[{qf.reason_code}]` tags from quarantine rows, and strips raw HTTP status codes and internal guard codes from error/note text via `sanitizeOwnerAiCopy` / `sanitizeOwnerAiMessage`. Deployed on `techtrek-outpost` Version ID **`e6c0382f-8e93-47ff-a933-5870a6fef652`**.
+
+## Overlap and Correctness Sweep (Tranche 4A: 4a, 4e, 4f)
+
+### Single Owner Surfaces
+
+- **(4a) One health story per item**: Single owner surface is `functions/utils/listingCompleteness.js` (`computeListingCompleteness`, `deriveReadinessFromCompleteness`, `getAttentionHealthAlerts`, `getCompletenessExcludedFields`).
+- **(4e) Dashboard vs Reports vs Attention counts parity**: Single owner surface is `functions/api/ebay/reconcile-inventory.js` (`getListedCountsBreakdown`). Shared UI component is `src/components/ui/ListedCountsBadge.jsx`.
+- **(4f) `days_on_market` calculation**: Single owner surface is `functions/utils/auction.js` (`computeDaysOnMarket`).
+
+### Details
+
+- **(4a) Shared health checklist & explicit exclusions**:
+  - `computeListingCompleteness()` emits `score_label: 'Listing completeness'`, `excluded_fields`, `excluded_note`, and `health_checks` alongside the 0-100 score and category deductions.
+  - `src/utils/listingReadiness.js` (`computeListingReadiness`) delegates directly to `deriveReadinessFromCompleteness(computeListingCompleteness(item, options))`.
+  - `functions/utils/attentionEngine.js` caches one `computeListingCompleteness` evaluation per listed item per detection run (`getSharedCompleteness`) and drives `missing_package_weight_dims`, `missing_storage_location`, `missing_cert_on_signed`, `missing_ebay_title`, and `listing_specifics_incomplete` from that single result.
+  - When `track_shipping_package` is ON (default), blank weight/dimensions/outbound estimate deduct below 100%; when OFF, the score re-normalizes over 90 active points under the label `Listing completeness` and plainly notes that shipping/package fields (weight, dimensions, outbound estimate) and storage location are excluded. Storage location is always excluded from the 0-100 score and stated plainly in `CompletenessBreakdownCard.jsx` (`data-testid="completeness-excluded-note"`), `EditModalSummaryBar.jsx`, `EditTabNav.jsx`, `InventoryGridRow.jsx`, and `PricingCard.jsx`.
+- **(4e) Canonical `listed_counts` parity**:
+  - `GET /api/dashboard`, `GET /api/attention`, `GET /api/reports/tax`, and `GET /api/reports/non-vine-pnl` all return `listed_counts` from `getListedCountsBreakdown(db, userId)` (matching `GET /api/items/enriched`, `GET /api/sync/settings`, and Reconcile).
+  - On Dashboard, `inventory.listed_items` equals `listed_counts.listed_total` (e.g. `30`), `channels_summary.ebay_active` equals `listed_counts.listed_with_ebay_id` (e.g. `29`), and the Aging Radar subtitle notes when bundle children are excluded.
+  - `DashboardView.jsx`, `TaxReportModal.jsx` (Reports), and `AttentionView.jsx` render the shared `ListedCountsBadge` showing total, with eBay ID, without eBay ID, and named bundle children (e.g. `OP-261107-S3G9 (bundle child)`).
+- **(4f) Dynamic `days_on_market` computation**:
+  - `computeDaysOnMarket(item, referenceDate)` computes UTC calendar-day elapsed duration from `date_listed` for Listed items (never returning stale stored `0`; for Fred McGriff bat `OP-260727-PBHM` listed `2026-11-15`, `43` days on `2026-12-28`).
+  - Wired into `GET /api/items/enriched` (including live SQL sorting for `days_on_market` / `days_in_inventory`), `GET /api/items`, `GET /api/items/:id`, `PUT /api/items/:id` (for `Listed` updates), `GET /api/dashboard` (`stagnant_listings`), `computeAgingDecaySuggestion()`, and `InventoryGridRow.jsx`.

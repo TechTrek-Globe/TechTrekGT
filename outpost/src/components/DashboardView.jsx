@@ -12,6 +12,7 @@ import { MarketAlertsPanel } from './dashboard/MarketAlertsPanel';
 import { AgingMarkdownModal } from './inventory/AgingMarkdownModal';
 import { NonVinePnlCard } from './dashboard/NonVinePnlCard';
 import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
+import { ListedCountsBadge } from './ui/ListedCountsBadge';
 import { useInventory } from '../context/InventoryContext';
 
 export function DashboardView({ onNavigate }) {
@@ -37,6 +38,7 @@ export function DashboardView({ onNavigate }) {
   const attentionSummary = inventoryCtx?.attentionSummary || null;
   const refreshAttentionSummary = inventoryCtx?.refreshAttentionSummary;
   const completenessSummary = inventoryCtx?.completenessSummary || null;
+  const listedCounts = data?.listed_counts || inventoryCtx?.listedCounts || null;
   const photoSummary = inventoryCtx?.photoSummary || null;
   const refreshPhotoSummary = inventoryCtx?.refreshPhotoSummary;
   const setDataHealthFilter = inventoryCtx?.setDataHealthFilter;
@@ -727,6 +729,11 @@ export function DashboardView({ onNavigate }) {
           </p>
           <p className="text-[10.5px] text-slate-400 mt-1">
             <strong className="text-slate-200">{fmtPct(listingCoveragePct)}</strong> active for sale
+            {listedCounts && listedCounts.listed_without_ebay_id > 0 && (
+              <span className="block text-[10px] text-amber-300/90 mt-0.5">
+                {listedCounts.listed_with_ebay_id} w/ eBay ID, {listedCounts.listed_without_ebay_id} w/o
+              </span>
+            )}
           </p>
         </div>
 
@@ -760,7 +767,12 @@ export function DashboardView({ onNavigate }) {
         </div>
       </div>
 
-      {/* 2b. Non-Vine Invoice Spend vs. Sold Net Standing */}
+      {/* 2b. Canonical Listed Counts Parity Strip (single contract shared with Reports & Attention) */}
+      {listedCounts && (
+        <ListedCountsBadge listedCounts={listedCounts} testId="dashboard-listed-counts" />
+      )}
+
+      {/* 2c. Non-Vine Invoice Spend vs. Sold Net Standing */}
       <NonVinePnlCard initialSummary={data?.non_vine_pnl} />
 
       {/* 3. Operational Action Center: Aging Radar & Unlisted Intake Queue */}
@@ -783,12 +795,15 @@ export function DashboardView({ onNavigate }) {
                       const reviewCount = d10 + d20 + liq;
                       const totalListed = (Number(agingSummary.fresh_count) || 0) + reviewCount;
                       const lockedAged = Number(agingSummary.locked_aged_count) || 0;
+                      const bundleNote = listedCounts && listedCounts.listed_total !== totalListed
+                        ? ` (excl. ${listedCounts.listed_total - totalListed} bundle child)`
+                        : '';
                       if (reviewCount <= 0) {
-                        return `0 items >30d - all ${totalListed} listed items are fresh (0-30d)`;
+                        return `0 items >30d - all ${totalListed} listed items${bundleNote} are fresh (0-30d)`;
                       }
                       return (
                         <span className="text-amber-400 font-semibold">
-                          {reviewCount} of {totalListed} listed items &gt;30d ({d10} at 31-60d + {d20} at 61-90d + {liq} at 90d+){lockedAged > 0 ? ` | ${lockedAged} price-locked` : ''}
+                          {reviewCount} of {totalListed} listed items{bundleNote} &gt;30d ({d10} at 31-60d + {d20} at 61-90d + {liq} at 90d+){lockedAged > 0 ? ` | ${lockedAged} price-locked` : ''}
                         </span>
                       );
                     })()}

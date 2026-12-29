@@ -1,8 +1,9 @@
 import { requireAuth, withAuth, ok, err } from '../utils/guard.js';
-import { round2 } from '../utils/auction.js';
+import { round2, computeDaysOnMarket } from '../utils/auction.js';
 import { buildNonVinePnlStatements, formatNonVinePnlSummary } from '../utils/nonVinePnl.js';
 import { readPipelineFreshness } from '../utils/syncLogger.js';
 import { normalizeAuthenticatorForSnapshot } from '../utils/syncSnapshot.js';
+import { getListedCountsBreakdown } from './ebay/reconcile-inventory.js';
 
 const UNCATEGORIZED_LABEL = 'Uncategorized';
 const UNCERTIFIED_LABEL = 'Uncertified / Raw';
@@ -467,14 +468,27 @@ export async function onRequestGet(context) {
     } catch (_) {}
 
     const freshness = await readPipelineFreshness(db, userId).catch(() => null);
+    const listedCounts = await getListedCountsBreakdown(db, userId).catch(() => null);
+    if (listedCounts) {
+      channelsSummary.ebay_active = listedCounts.listed_with_ebay_id;
+    }
+    const stagnantListings = (stagnantListingsRes?.results || []).map((row) => {
+      const dom = computeDaysOnMarket({ ...row, status: 'Listed' });
+      return {
+        ...row,
+        days_on_market: dom,
+        days_listed: dom ?? row.days_listed
+      };
+    });
 
     return ok({
       freshness,
+      listed_counts: listedCounts,
       channels_summary: channelsSummary,
       inventory: {
         total_items: invStats?.total_items || 0,
         available_items: invStats?.available_items || 0,
-        listed_items: invStats?.listed_items || 0,
+        listed_items: listedCounts ? listedCounts.listed_total : (invStats?.listed_items || 0),
         sold_items: invStats?.sold_items || 0,
         returned_items: invStats?.returned_items || 0,
         capital_tied_up: invStats?.capital_tied_up || 0,
@@ -496,7 +510,7 @@ export async function onRequestGet(context) {
         unlocked_review_count: Math.max(0, agingCandidatesCount - lockedAged),
         total_listed_aged: totalListedAged
       },
-      stagnant_listings: stagnantListingsRes?.results || [],
+      stagnant_listings: stagnantListings,
       unlisted_queue: unlistedQueueRes?.results || [],
       sales: {
         total_sales: salesStats?.total_sales || 0,

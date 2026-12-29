@@ -24,6 +24,7 @@ import { useInventory } from '../context/InventoryContext';
 import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
 import { ReviewPriceChangeModal } from './comps/ReviewPriceChangeModal';
 import { FixUnmatchedOrderModal } from './attention/FixUnmatchedOrderModal';
+import { ListedCountsBadge } from './ui/ListedCountsBadge';
 
 const STATUS_OPTIONS = [
   { id: 'open', label: 'Open' },
@@ -130,6 +131,7 @@ export function AttentionView({ onNavigate }) {
 
   const [items, setItems] = useState([]);
   const [counts, setCounts] = useState({ open_total: 0, critical: 0, warning: 0, info: 0, snoozed: 0, dismissed: 0, resolved: 0, by_rule: {} });
+  const [listedCounts, setListedCounts] = useState(null);
   const [latestRun, setLatestRun] = useState(null);
   const [loading, setLoading] = useState(true);
   const [running, setRunning] = useState(false);
@@ -190,6 +192,7 @@ export function AttentionView({ onNavigate }) {
       if (reqId === fetchReqIdRef.current) {
         setItems(res.items || []);
         if (res.counts) setCounts(res.counts);
+        if (res.listed_counts) setListedCounts(res.listed_counts);
         setLatestRun(res.latest_run || null);
       }
       refreshAttentionSummary?.();
@@ -471,6 +474,11 @@ export function AttentionView({ onNavigate }) {
           </button>
         </div>
       </div>
+
+      {/* Canonical Listed Counts Parity Strip (shared with Dashboard & Reports) */}
+      {(listedCounts || inventoryCtx?.listedCounts) && (
+        <ListedCountsBadge listedCounts={listedCounts || inventoryCtx?.listedCounts} testId="attention-listed-counts" />
+      )}
 
       {/* Summary Severity Pills */}
       <div className="grid grid-cols-3 gap-2 sm:gap-3">

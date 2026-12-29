@@ -2,6 +2,7 @@ import { requireAuth, withAuth, ok, err, assertAllowedKeys } from '../../utils/g
 import {
   cleanItemName,
   cleanAthleteName,
+  computeDaysOnMarket,
   computePricingFloors,
   round2,
   round2Nullable,
@@ -124,6 +125,7 @@ export async function onRequestGet(context) {
           row.est_shipping_cost,
           getSmartShippingDefault(effType, row.category, row.framing_status).est_shipping_cost
         ),
+        days_on_market: computeDaysOnMarket(row),
         item_name: cleanItemName(row.item_name),
         athlete_person: cleanAthleteName(row.athlete_person)
       };

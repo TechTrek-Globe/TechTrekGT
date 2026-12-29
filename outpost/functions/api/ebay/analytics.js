@@ -5,6 +5,30 @@ import { recordSyncRun, ensureSyncHistoryTable } from '../../utils/syncLogger.js
 import { chunkedBatch } from '../../utils/d1Batch.js';
 import { SYNC_OPERATIONS } from '../../utils/syncModel.js';
 import { resolveActor, createOperationId, writeSyncAuditSafe } from '../../utils/syncAudit.js';
+import { evaluateEbayConnectionCapabilities, hasSellAnalyticsReadScope } from '../../utils/ebayScopes.js';
+
+export function createTrafficCorrelationId() {
+  return `trf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function formatPlainQuotaSummary(quota) {
+  const limit = Number(quota?.daily_limit ?? 100);
+  const remaining = Math.max(0, Number(quota?.remaining ?? limit));
+  if (remaining <= 0) {
+    return 'Daily limit reached, resets soon';
+  }
+  return `Daily checks left: ${remaining} of ${limit}`;
+}
+
+function logTrafficEvent(event) {
+  try {
+    console.log(JSON.stringify({
+      scope: 'ebay_traffic',
+      timestamp: new Date().toISOString(),
+      ...event
+    }));
+  } catch (_) {}
+}
 
 /**
  * Calculates start of current Pacific day in UTC ISO format (midnight America/Los_Angeles).
@@ -431,7 +455,7 @@ export function parseEbayRangeTotals(ebayData) {
  * @param {number} rangeDays
  * @returns {Promise<{ success: boolean, needsReauth?: boolean, rows_upserted?: number, range?: string, fetched_at?: string, error?: string, status?: number }>}
  */
-export function ingestListingTraffic(env, userId, itemId, listingId, rangeDays = 30) {
+export function ingestListingTraffic(env, userId, itemId, listingId, rangeDays = 30, correlationId = createTrafficCorrelationId()) {
   return (async () => {
     if (!env.DB) return { success: false, error: 'Database not available', status: 500 };
 
@@ -439,11 +463,45 @@ export function ingestListingTraffic(env, userId, itemId, listingId, rangeDays =
       'SELECT scopes FROM ebay_oauth_tokens WHERE user_id = ?'
     ).bind(userId).first();
     const scopes = tokenRow?.scopes || '';
-    if (!scopes.includes('sell.analytics.readonly')) {
+    const capabilities = evaluateEbayConnectionCapabilities(scopes);
+    if (!capabilities.capability_flags.traffic || !hasSellAnalyticsReadScope(scopes)) {
+      logTrafficEvent({
+        correlation_id: correlationId,
+        outcome: 'degraded',
+        reason: 'traffic_scope_missing',
+        range_days: rangeDays,
+        listing_count: listingId ? 1 : 0
+      });
       return {
         success: false,
         needsReauth: true,
-        error: 'sell.analytics.readonly scope not granted. Re-authorize eBay account.'
+        degraded: true,
+        degraded_reason: 'permission_missing',
+        capability_flags: capabilities.capability_flags,
+        error: 'Listing traffic access is not enabled yet. Update your eBay permissions in Settings to view traffic numbers.'
+      };
+    }
+
+    const preQuota = await getEbayAnalyticsQuota(env, userId);
+    if (preQuota.remaining <= 0) {
+      logTrafficEvent({
+        correlation_id: correlationId,
+        outcome: 'skipped',
+        reason: 'quota_exhausted',
+        used: preQuota.used,
+        daily_limit: preQuota.daily_limit,
+        range_days: rangeDays,
+        listing_count: listingId ? 1 : 0
+      });
+      return {
+        success: false,
+        status: 429,
+        quota_limited: true,
+        degraded: true,
+        degraded_reason: 'quota_limited',
+        capability_flags: capabilities.capability_flags,
+        quota: preQuota,
+        error: 'Daily limit reached, resets soon. Saved traffic numbers remain available.'
       };
     }
 
@@ -452,6 +510,13 @@ export function ingestListingTraffic(env, userId, itemId, listingId, rangeDays =
       accessToken = await getEbayUserToken(env, userId);
     } catch (e) {
       console.error('[analytics] eBay authentication failed:', e);
+      logTrafficEvent({
+        correlation_id: correlationId,
+        outcome: 'degraded',
+        reason: e?.statusCode === 503 ? 'auth_unavailable' : 'auth_failed',
+        range_days: rangeDays,
+        listing_count: listingId ? 1 : 0
+      });
       if (e?.statusCode === 503) return { success: false, error: e.message, status: 503 };
       return { success: false, error: 'eBay authentication failed. Please reconnect your eBay account.', status: 401 };
     }
@@ -558,26 +623,68 @@ export function ingestListingTraffic(env, userId, itemId, listingId, rangeDays =
         const errText = await res.text().catch(() => '');
         console.error(`[analytics] eBay Analytics API error (${res.status}):`, errText);
         if (res.status === 429) {
+          logTrafficEvent({
+            correlation_id: correlationId,
+            outcome: 'degraded',
+            reason: 'upstream_rate_limited',
+            range_days: rangeDays,
+            listing_count: targetItemsMap.size
+          });
           return {
             success: false,
-            error: 'eBay Sell Analytics daily quota reached (100 calls/day limit). Quota resets at midnight Pacific Time (07:00 UTC / 3:00 AM EDT).',
+            quota_limited: true,
+            degraded: true,
+            degraded_reason: 'quota_limited',
+            capability_flags: capabilities.capability_flags,
+            error: 'Daily limit reached, resets soon. Saved traffic numbers remain available.',
             status: 429
           };
         }
         if (res.status === 403 || errText.includes('scope') || errText.includes('Unauthorized')) {
+          logTrafficEvent({
+            correlation_id: correlationId,
+            outcome: 'degraded',
+            reason: 'upstream_permission_denied',
+            range_days: rangeDays,
+            listing_count: targetItemsMap.size
+          });
           return {
             success: false,
             needsReauth: true,
-            error: 'eBay Analytics scope approval required. Please re-authorize your eBay account.'
+            degraded: true,
+            degraded_reason: 'permission_missing',
+            capability_flags: { ...capabilities.capability_flags, traffic: false },
+            error: 'Listing traffic access is not enabled yet. Update your eBay permissions in Settings to view traffic numbers.'
           };
         }
+        logTrafficEvent({
+          correlation_id: correlationId,
+          outcome: 'degraded',
+          reason: 'upstream_error',
+          range_days: rangeDays,
+          listing_count: targetItemsMap.size
+        });
         return { success: false, error: 'eBay Analytics request failed. Please try reconnecting your account.', status: res.status };
       }
       ebayData = await res.json();
+      logTrafficEvent({
+        correlation_id: correlationId,
+        outcome: 'success',
+        reason: 'upstream_fetched',
+        range_days: rangeDays,
+        listing_count: targetItemsMap.size
+      });
     } catch (e) {
       console.error('[analytics] Failed to fetch traffic from eBay:', e);
+      logTrafficEvent({
+        correlation_id: correlationId,
+        outcome: 'degraded',
+        reason: (e.isTimeout || e.statusCode === 504) ? 'upstream_timeout' : 'upstream_exception',
+        range_days: rangeDays,
+        listing_count: targetItemsMap.size
+      });
       if (e.isTimeout || e.statusCode === 504) {
-        return { success: false, error: 'eBay Analytics request timed out. Please try again later.', status: 504 };
+        return { success: false, error: 'eBay traffic request timed out. Please try again later.', status: 504 };
       }
       return { success: false, error: 'Failed to fetch traffic from eBay. Please try again.', status: 500 };
     }
@@ -872,9 +979,21 @@ export async function onRequestGet(context) {
     if (!env.DB) return err('Database not available', 500);
 
     const url = new URL(request.url);
+    const correlationId = request.headers.get('x-correlation-id') || createTrafficCorrelationId();
     if (url.pathname.endsWith('/quota') || url.searchParams.get('quota_only') === '1') {
       const quota = await getEbayAnalyticsQuota(env, payload.userId);
-      return ok({ success: true, quota });
+      logTrafficEvent({
+        correlation_id: correlationId,
+        outcome: 'success',
+        reason: 'quota_only_read',
+        remaining: quota.remaining
+      });
+      return ok({
+        success: true,
+        correlation_id: correlationId,
+        quota,
+        quota_summary: formatPlainQuotaSummary(quota)
+      });
     }
 
     const itemId = url.searchParams.get('item_id');
@@ -939,16 +1058,27 @@ export async function onRequestGet(context) {
 
     let quotaLimited = false;
     let quotaWarning = '';
+    let degraded = false;
+    let degradedReason = null;
+    let degradedMessage = '';
+    let capabilityFlags = null;
 
     if (needsIngestion) {
-      const ingestRes = await ingestListingTraffic(env, payload.userId, itemId, cleanListingId, rangeDays);
+      const ingestRes = await ingestListingTraffic(env, payload.userId, itemId, cleanListingId, rangeDays, correlationId);
+      if (ingestRes.capability_flags) {
+        capabilityFlags = ingestRes.capability_flags;
+      }
       if (ingestRes.needsReauth) {
         return ok({
           success: false,
           needsReauth: true,
+          degraded: true,
+          degraded_reason: 'permission_missing',
+          capability_flags: capabilityFlags || { traffic: false },
+          correlation_id: correlationId,
           item_id: itemId,
           ebay_listing_id: cleanListingId,
-          error: ingestRes.error || 'eBay Sell Analytics scope (sell.analytics.readonly) is not granted. Please re-authorize your eBay account.'
+          error: ingestRes.error || 'Listing traffic access is not enabled yet. Update your eBay permissions in Settings to view traffic numbers.'
         });
       }
       if (!ingestRes.success) {
@@ -957,7 +1087,10 @@ export async function onRequestGet(context) {
           // Backfill any missing dates in the requested range with 0-baseline rows using INSERT OR IGNORE so the seller is not
           // locked out of the UI and subsequent 60d/90d views do not repeatedly re-trigger ingestListingTraffic.
           quotaLimited = true;
-          quotaWarning = ingestRes.error;
+          quotaWarning = 'Daily limit reached, resets soon. Saved traffic numbers remain available below.';
+          degraded = true;
+          degradedReason = 'quota_limited';
+          degradedMessage = quotaWarning;
 
           const existingDatesSet = new Set(rows.map(r => String(r.traffic_date)));
           const fallbackStatements = [];
@@ -978,6 +1111,16 @@ export async function onRequestGet(context) {
             await chunkedBatch(env.DB, fallbackStatements, 80);
           }
         } else if (rows.length > 0) {
+          degraded = true;
+          degradedReason = 'upstream_unavailable';
+          degradedMessage = 'Traffic numbers could not be refreshed right now. Showing saved figures below.';
+          logTrafficEvent({
+            correlation_id: correlationId,
+            outcome: 'degraded',
+            reason: 'serving_stale_cache',
+            range_days: rangeDays,
+            row_count: rows.length
+          });
           console.warn('[analytics] Upstream refresh failed; serving cached telemetry:', ingestRes.error);
         } else {
           return err(ingestRes.error || 'Failed to fetch traffic report from eBay. Please try again.', ingestRes.status || 500);
@@ -998,6 +1141,14 @@ export async function onRequestGet(context) {
         const firstRes = await requeryStmt.first();
         rows = firstRes ? [firstRes] : [];
       }
+    } else {
+      logTrafficEvent({
+        correlation_id: correlationId,
+        outcome: 'skipped',
+        reason: 'cache_fresh',
+        range_days: rangeDays,
+        row_count: rows.length
+      });
     }
 
     // Build list of expected calendar dates in Pacific Time
@@ -1128,13 +1279,51 @@ export async function onRequestGet(context) {
       });
     }
 
+    if (!capabilityFlags) {
+      try {
+        const scopeRow = await env.DB.prepare(
+          'SELECT scopes FROM ebay_oauth_tokens WHERE user_id = ?'
+        ).bind(payload.userId).first();
+        capabilityFlags = evaluateEbayConnectionCapabilities(scopeRow?.scopes || '').capability_flags;
+      } catch (_) {
+        capabilityFlags = null;
+      }
+    }
+
     const quota = await getEbayAnalyticsQuota(env, payload.userId);
+    const analyticsCacheTtlMs = ANALYTICS_CACHE_TTL_HOURS * 60 * 60 * 1000;
+    const fetchedAtMs = Date.parse(fetchedAt);
+    const isStale = degradedReason === 'upstream_unavailable' ||
+      (rows.length > 0 && Number.isFinite(fetchedAtMs) && (Date.now() - fetchedAtMs > analyticsCacheTtlMs));
+    const effectiveQuotaLimited = quotaLimited || (quota.remaining <= 0);
+    if (capabilityFlags && capabilityFlags.traffic === false && !degraded) {
+      degraded = true;
+      degradedReason = 'permission_missing';
+      degradedMessage = 'Listing traffic access is not enabled yet. Update your eBay permissions in Settings to view fresh traffic numbers.';
+    } else if (effectiveQuotaLimited && !degraded) {
+      degraded = true;
+      degradedReason = 'quota_limited';
+      degradedMessage = 'Daily limit reached, resets soon. Saved traffic numbers remain available below.';
+    } else if (isStale && !degraded) {
+      degraded = true;
+      degradedReason = 'stale_cache';
+      degradedMessage = 'Showing saved traffic numbers from earlier. eBay updates traffic numbers about one day behind.';
+    }
+
     const preListingOnly = Boolean(listingStartYMD && listingStartYMD > endYMD);
     const hasTraffic = totalImpressions > 0 || totalPageViews > 0;
 
     return ok({
       success: true,
+      correlation_id: correlationId,
       cached: !needsIngestion,
+      stale: isStale,
+      degraded,
+      degraded_reason: degradedReason,
+      degraded_message: degradedMessage,
+      capability_flags: capabilityFlags,
+      reporting_delay_note: 'eBay updates traffic numbers about one day behind.',
+      quota_summary: formatPlainQuotaSummary(quota),
       item_id: itemId,
       ebay_listing_id: cleanListingId,
       range_days: rangeDays,
@@ -1164,8 +1353,8 @@ export async function onRequestGet(context) {
       data_complete,
       missing_dates,
       quota,
-      quota_limited: quotaLimited || (quota.remaining <= 0),
-      quota_warning: quotaWarning || (quota.remaining <= 0 ? 'eBay Sell Analytics daily quota reached (100 calls/day limit). Quota resets at midnight Pacific Time (07:00 UTC / 3:00 AM EDT).' : '')
+      quota_limited: effectiveQuotaLimited,
+      quota_warning: quotaWarning || (quota.remaining <= 0 ? 'Daily limit reached, resets soon. Saved traffic numbers remain available below.' : '')
     });
   });
 }
@@ -1202,12 +1391,17 @@ export async function onRequestPost(context) {
 
     const cleanListingId = String(item.ebay_listing_id).trim();
 
-    const result = await ingestListingTraffic(env, payload.userId, itemId, cleanListingId, rangeDays);
+    const correlationId = request.headers.get('x-correlation-id') || createTrafficCorrelationId();
+    const result = await ingestListingTraffic(env, payload.userId, itemId, cleanListingId, rangeDays, correlationId);
     if (result.needsReauth) {
       return ok({
         success: false,
         needsReauth: true,
-        error: result.error || 'sell.analytics.readonly scope not granted. Re-authorize eBay account.'
+        degraded: true,
+        degraded_reason: 'permission_missing',
+        capability_flags: result.capability_flags || { traffic: false },
+        correlation_id: correlationId,
+        error: result.error || 'Listing traffic access is not enabled yet. Update your eBay permissions in Settings to view traffic numbers.'
       });
     }
 
@@ -1217,6 +1411,7 @@ export async function onRequestPost(context) {
 
     return ok({
       success: true,
+      correlation_id: correlationId,
       rows_upserted: result.rows_upserted,
       listing_id: cleanListingId,
       range: result.range,

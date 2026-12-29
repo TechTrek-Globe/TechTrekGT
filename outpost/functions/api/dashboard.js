@@ -472,6 +472,35 @@ export async function onRequestGet(context) {
     if (listedCounts) {
       channelsSummary.ebay_active = listedCounts.listed_with_ebay_id;
     }
+    let trafficSummary = null;
+    try {
+      const tRow = await db.prepare(`
+        SELECT
+          COUNT(*) as tracked_listings,
+          SUM(CASE WHEN analytics_fetched_at IS NOT NULL THEN 1 ELSE 0 END) as refreshed_listings,
+          COALESCE(SUM(COALESCE(total_impressions_30d, 0)), 0) as total_impressions_30d,
+          COALESCE(SUM(COALESCE(total_page_views_30d, 0)), 0) as total_page_views_30d,
+          MAX(analytics_fetched_at) as last_fetched_at
+        FROM auction_items
+        WHERE user_id = ? AND status = 'Listed' AND ebay_listing_id IS NOT NULL AND ebay_listing_id != ''
+      `).bind(userId).first();
+      if (tRow) {
+        const lastFetchedAt = tRow.last_fetched_at || null;
+        const ageMs = lastFetchedAt ? (Date.now() - Date.parse(lastFetchedAt)) : Infinity;
+        const isFresh = Boolean(lastFetchedAt) && Number.isFinite(ageMs) && ageMs <= (12 * 60 * 60 * 1000);
+        trafficSummary = {
+          tracked_listings: Number(tRow.tracked_listings) || 0,
+          refreshed_listings: Number(tRow.refreshed_listings) || 0,
+          total_impressions_30d: Number(tRow.total_impressions_30d) || 0,
+          total_page_views_30d: Number(tRow.total_page_views_30d) || 0,
+          last_fetched_at: lastFetchedAt,
+          is_fresh: isFresh,
+          reporting_delay_note: 'eBay updates traffic numbers about one day behind.'
+        };
+      }
+    } catch (_) {
+      trafficSummary = null;
+    }
     const stagnantListings = (stagnantListingsRes?.results || []).map((row) => {
       const dom = computeDaysOnMarket({ ...row, status: 'Listed' });
       return {
@@ -484,6 +513,7 @@ export async function onRequestGet(context) {
     return ok({
       freshness,
       listed_counts: listedCounts,
+      traffic_summary: trafficSummary,
       channels_summary: channelsSummary,
       inventory: {
         total_items: invStats?.total_items || 0,

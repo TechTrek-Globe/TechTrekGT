@@ -1606,3 +1606,25 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3121.95 KiB / gzip: 672.56 KiB`, `3` modules).
   - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`b8e78969-8b53-41ea-8942-cdb12eb890f2`**, superseding `44e103f2-a40b-4808-867d-32bb4c6f9046`, URL `https://techtrekgt.com/outpost/`).
 - **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.
+
+## Phase 2.3 State: Traffic and Listing Performance Enhancements
+
+- **Zero D1 schema migrations / zero new routes / zero new tabs / zero live data edits**: `outpost-db` remains at `43` tables, `src/worker.js` remains at `150` routes, and `ITEM_MODAL_TABS` remains at `6` entries (net tab count change: `0`). Production Marketplace Insights remains hard-blocked at `0` outbound fetch calls; `wrangler.jsonc` and `functions/utils/ebayInsightsGuard.js` untouched.
+- **Traffic endpoint state (`functions/api/ebay/analytics.js`)**:
+  - Token-exact `evaluateEbayConnectionCapabilities()` / `hasSellAnalyticsReadScope()` gate on both `GET` and `POST`; ungranted requests return plain degraded payload (`needsReauth: true`, `degraded: true`, `degraded_reason: 'permission_missing'`, `capability_flags.traffic: false`, zero raw scope name leakage).
+  - Pre-fetch quota guard skips outbound eBay calls when `remaining <= 0` (`outcome: 'skipped'`, `reason: 'quota_exhausted'`); cache-fresh reads emit `outcome: 'skipped'`, `reason: 'cache_fresh'`.
+  - Additive response metadata: `correlation_id`, `capability_flags`, `stale`, `degraded`, `degraded_reason`, `degraded_message`, `reporting_delay_note`, `quota_summary`.
+  - Preserves `15000` ms timeout on outbound fetch and positional `.bind()` bindings on D1 queries.
+- **Dashboard cached summary state (`functions/api/dashboard.js` & `src/components/DashboardView.jsx`)**:
+  - `GET /api/dashboard` returns read-only `traffic_summary` (`tracked_listings`, `refreshed_listings`, `total_impressions_30d`, `total_page_views_30d`, `last_fetched_at`, `is_fresh`, `reporting_delay_note`) from existing `auction_items` columns with `0` outbound eBay calls.
+  - `DashboardView.jsx` renders compact `data-testid="dashboard-traffic-summary"` strip linking back to Listed Inventory.
+- **Activity > Performance UI state (`src/components/edit/EditTabPerformance.jsx`)**:
+  - Renders plain-English what/happens/costs (`$0.00`) owner header, plain quota badge (`Daily checks left: X of Y` or `Daily limit reached, resets soon`), T-1 delay note (`eBay updates traffic numbers about one day behind.`), plain last-checked freshness (`Fresh`/`Stale`/`Not checked yet`), and non-blocking banners for permission-missing, quota-exhausted, stale/degraded, and empty/unavailable states.
+  - Existing `EditTabHistory` timeline merge (Tranche 4C) untouched.
+- **Local gates & deploy**:
+  - `npm run lint`: PASS (`295 files syntax-checked, 302 files em-dash scanned, 0 errors.`).
+  - `npm test`: PASS (`1,542 / 1,542` passing across `308` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 25194.0158`, including `5/5` in `tests/phase23-traffic-performance.test.js`).
+  - `npm run build`: PASS (SSR `5.51s`, client `6.05s`; deploy build SSR `5.47s`, client `5.99s`).
+  - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3130.57 KiB / gzip: 673.93 KiB`, `3` modules).
+  - `npm run deploy`: PASS (`techtrek-outpost` Version ID **`c40e0073-827a-49c2-8b26-c76823c38193`**, superseding `b8e78969-8b53-41ea-8942-cdb12eb890f2`, URL `https://techtrekgt.com/outpost/`).
+- **Live verification**: `GET https://techtrekgt.com/outpost/api/version` -> `200`, `GET https://techtrekgt.com/outpost/` -> `200`.

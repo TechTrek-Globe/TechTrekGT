@@ -772,6 +772,50 @@ export function DashboardView({ onNavigate }) {
         <ListedCountsBadge listedCounts={listedCounts} testId="dashboard-listed-counts" />
       )}
 
+      {/* 2b2. Compact Cached Listing Traffic Summary (0 live eBay calls on load) */}
+      {data?.traffic_summary && data.traffic_summary.tracked_listings > 0 && (() => {
+        const ts = data.traffic_summary;
+        const lastCheckedLabel = ts.last_fetched_at
+          ? `${formatEasternDateTime(ts.last_fetched_at)} (${ts.is_fresh ? 'Fresh' : 'Stale'})`
+          : 'Not checked yet';
+        return (
+          <div
+            data-testid="dashboard-traffic-summary"
+            className="rounded-xl px-4 py-2.5 bg-slate-900/60 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
+          >
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-300">
+              <span className="font-bold text-slate-100 flex items-center gap-1.5">
+                <BarChart2 className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+                <span>Listing Traffic (30d saved)</span>
+              </span>
+              <span className="font-mono text-sky-300">
+                <strong className="text-white">{(ts.total_page_views_30d || 0).toLocaleString()}</strong> views
+              </span>
+              <span className="font-mono text-amber-300">
+                <strong className="text-white">{(ts.total_impressions_30d || 0).toLocaleString()}</strong> search appearances
+              </span>
+              <span className="text-slate-400">
+                Last checked: <strong className={ts.is_fresh ? 'text-emerald-300 font-semibold' : 'text-amber-300 font-semibold'}>{lastCheckedLabel}</strong>
+              </span>
+              <span className="text-slate-500">
+                {ts.reporting_delay_note || 'eBay updates traffic numbers about one day behind.'}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                if (setStatusFilter) setStatusFilter('Listed');
+                if (onNavigate) onNavigate('inventory');
+              }}
+              className="text-xs font-semibold text-amber-400 hover:text-amber-300 inline-flex items-center gap-1 cursor-pointer"
+            >
+              <span>Open Listed Items</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        );
+      })()}
+
       {/* 2c. Non-Vine Invoice Spend vs. Sold Net Standing */}
       <NonVinePnlCard initialSummary={data?.non_vine_pnl} />
 

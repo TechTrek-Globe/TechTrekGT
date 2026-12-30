@@ -1919,3 +1919,14 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run build`: PASS (`built in 11.70s` SSR, `built in 23.18s` client).
 - **Deploy**: Deployed live as `techtrek-outpost` Version ID **`66d5e6bb-1469-4b23-98bc-a3ac87792bb5`** (commit `adf220af`, superseding `524e91ef-f5e5-41c9-ab61-25c264c2ee34`, URL `https://techtrekgt.com/outpost/`, Total Upload `3467.67 KiB / gzip: 737.48 KiB`, startup `5 ms`, `19` assets uploaded). Live read-only smoke checks: `GET /outpost/api/version` -> `200`, `GET /outpost/` -> `200` (`len=2834`), unauthenticated `POST /outpost/api/v1/ebay/sync-preview` -> `401`. Rollback target: `npx wrangler rollback 524e91ef-f5e5-41c9-ab61-25c264c2ee34`.
 - **Pending verification**: Playwright is not installed locally (`NO_LOCAL_PLAYWRIGHT`), so `1920x800` zero horizontal scroll check on Sales Log Ledger and Settings height verification remain pending CI/post-deploy Playwright verification.
+
+## Authenticated Render Recovery & ErrorBoundary State [ACTION ID: UI-RECOVERY-001]
+
+- **Root cause**: `src/components/AppLayout.jsx` line 52 referenced `visibleNavItems` before `const visibleNavItems = [...NAV_ITEMS]` on line 60, causing a Temporal Dead Zone `ReferenceError` on every authenticated render. Because `AppLayout` was outside the inline `ErrorBoundary` in `src/App.jsx`, the React tree unmounted to a blank white screen.
+- **Frontend-only fix**: Zero `functions/*`, `src/worker.js`, D1 schema, migration, route, `wrangler.jsonc`, auth, cookie, or dependency changes.
+- **Error isolation state**:
+  - `src/components/ui/ErrorBoundary.jsx` exports `AppErrorBoundary` (mounted above `MainContent` and per `activeView` in `src/App.jsx`) and `TileErrorBoundary` (wrapping 6 major sections in `src/components/DashboardView.jsx`).
+  - `AppErrorBoundary` generates a `ui-*` `correlation_id`, logs structured error metadata with zero secrets/PII, and renders a plain-English recovery card with `Reload` and `Sign out` buttons.
+  - `TileErrorBoundary` generates a `tile-*` `correlation_id` and isolates individual section failures with a `Retry` button so the rest of Dashboard remains usable.
+- **Previous live Worker Version ID (rollback target)**: `66d5e6bb-1469-4b23-98bc-a3ac87792bb5` (`npx wrangler rollback 66d5e6bb-1469-4b23-98bc-a3ac87792bb5`).
+- **Regression test**: `tests/dashboard-auth-render-regression.test.js` covers signed-in owner-shaped `AppLayout` + `DashboardView`, null/missing dashboard fields, `AppErrorBoundary` fallback/logging, and `TileErrorBoundary` isolation.

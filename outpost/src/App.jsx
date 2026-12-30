@@ -4,6 +4,7 @@ import { InventoryProvider } from './context/InventoryContext';
 import { CommandPaletteProvider } from './context/CommandPaletteContext';
 import { AuthPage } from './components/AuthPage';
 import { AppLayout } from './components/AppLayout';
+import { AppErrorBoundary } from './components/ui/ErrorBoundary';
 function lazyWithRetry(componentImport) {
   return React.lazy(async () => {
     try {
@@ -61,61 +62,8 @@ export function getViewFromPathname(pathname) {
   return 'dashboard';
 }
 
-class ErrorBoundary extends React.Component {
-  constructor(props) {
-    super(props);
-    this.state = { hasError: false, error: null };
-  }
-  static getDerivedStateFromError(error) {
-    return { hasError: true, error };
-  }
-  componentDidCatch(error, errorInfo) {
-    console.error("ErrorBoundary caught error:", error, errorInfo);
-    const isChunkError =
-      error?.message?.includes('dynamically imported module') ||
-      error?.message?.includes('Failed to fetch') ||
-      error?.name === 'ChunkLoadError';
-    if (isChunkError && typeof window !== 'undefined') {
-      const lastAttempt = Number(sessionStorage.getItem('outpost_chunk_reload_attempt') || '0');
-      const now = Date.now();
-      if (!lastAttempt || now - lastAttempt > 10000) {
-        sessionStorage.setItem('outpost_chunk_reload_attempt', String(now));
-        window.location.reload();
-      }
-    }
-  }
-  render() {
-    if (this.state.hasError) {
-      const isChunkError =
-        this.state.error?.message?.includes('dynamically imported module') ||
-        this.state.error?.message?.includes('Failed to fetch') ||
-        this.state.error?.name === 'ChunkLoadError';
-
-      return (
-        <div className="p-6 max-w-xl mx-auto my-8 glass-card rounded-2xl border border-red-500/30 text-slate-200">
-          <div className="flex items-center gap-3 text-red-400 font-bold text-lg mb-2">
-            <span>{isChunkError ? 'New Outpost Version Available' : 'Component Rendering Error'}</span>
-          </div>
-          <p className="text-xs font-mono text-red-300 bg-red-950/60 p-3 rounded-lg mb-4 overflow-x-auto">
-            {isChunkError
-              ? 'A newer version of Outpost was deployed while this tab was open. Refreshing to load the latest components.'
-              : (this.state.error?.toString() || 'Unknown error occurred')}
-          </p>
-          <button
-            onClick={() => { this.setState({ hasError: false }); window.location.reload(); }}
-            className="btn-primary py-2 px-4 text-xs font-semibold"
-          >
-            {isChunkError ? 'Refresh Outpost' : 'Reload Page'}
-          </button>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
-
 function MainContent({ pathname, navigateTo }) {
-  const { user, isAuthenticated, isLoading } = useAuth();
+  const { user, isAuthenticated, isLoading, logout } = useAuth();
   const [activeView, setActiveView] = useState(() => getViewFromPathname(pathname));
   const [verifyNotification, setVerifyNotification] = useState(null);
 
@@ -253,7 +201,7 @@ function MainContent({ pathname, navigateTo }) {
             </div>
           </div>
         )}
-        <ErrorBoundary key={activeView}>
+        <AppErrorBoundary key={activeView} onSignOut={logout}>
           <React.Suspense fallback={
             <div className="flex items-center justify-center p-12">
               <div className="w-8 h-8 border-2 border-amber-500/30 border-t-amber-400 rounded-full animate-spin" />
@@ -266,7 +214,7 @@ function MainContent({ pathname, navigateTo }) {
             {activeView === 'settings' && <SettingsView />}
             {activeView === 'admin' && <AdminView />}
           </React.Suspense>
-        </ErrorBoundary>
+        </AppErrorBoundary>
       </AppLayout>
     </InventoryProvider>
   );
@@ -296,7 +244,9 @@ export default function App() {
   return (
     <AuthProvider>
       <CommandPaletteProvider>
-        <MainContent pathname={pathname} navigateTo={navigateTo} />
+        <AppErrorBoundary>
+          <MainContent pathname={pathname} navigateTo={navigateTo} />
+        </AppErrorBoundary>
       </CommandPaletteProvider>
     </AuthProvider>
   );

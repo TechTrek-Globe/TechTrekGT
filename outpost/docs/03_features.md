@@ -2853,3 +2853,15 @@ Fixes three eBay condition defects: the push preview omitting condition, revise-
   - Reordered Data & Reports tab into read-only `Exports & Reports (read-only)` plus a separated `Import / Danger Zone` (`settings-import-danger-zone`) gating `Launch Importer` behind `ConfirmModal`.
   - Added `Display Density` control (`settings-density-control`) in View & Categories wired to `useInventory()` (`density`/`setDensity`) and listening to `outpost-settings-updated` so it stays bidirectionally synced with T1's global header density toggle.
 - **Chrome Deleted**: Removed duplicate `All Platforms` dropdown, `All: -` Fees subline, unlabeled icon-only Ledger row actions, `showAllHistory` slice toggle in Offers, and `docs/_plans/outpost-ui-redesign-t4.md`.
+
+## Authenticated Render Recovery & Error Isolation [ACTION ID: UI-RECOVERY-001]
+
+- **AppLayout TDZ Fix (`src/components/AppLayout.jsx`)**: Moved `activeViewLabel` computation below `const visibleNavItems = [...NAV_ITEMS]` and the admin nav entry push, resolving the authenticated `ReferenceError: Cannot access 'visibleNavItems' before initialization` blank white screen on `/outpost/dashboard`.
+- **Top-Level Error Boundary (`src/components/ui/ErrorBoundary.jsx`, `src/App.jsx`)**:
+  - Added `AppErrorBoundary` wrapping `MainContent` inside `App` (above `AppLayout`, `InventoryProvider`, and view routes) and replacing the inline `ErrorBoundary` inside `MainContent`.
+  - Emits structured `console.error` logs with `scope: 'outpost_ui_error_boundary'`, `correlation_id`, `error_name`, and sanitized `error_message` (zero secrets, tokens, cookies, or PII).
+  - Displays a plain-English recovery card with working `Reload` and `Sign out` buttons and the `correlation_id`, while preserving chunk-load auto-reload behavior.
+- **Per-Tile Dashboard Isolation & Null Guards (`src/components/DashboardView.jsx`)**:
+  - Added `TileErrorBoundary` wrappers around Attention & Operations bar, Portfolio KPIs, Unlisted Stock to List, Photo & Listing Quality Health, Traffic summary, and Secondary Reports.
+  - Added defensive null/missing guards for `inventory`, `sales`, `listed_counts`, `monthly_trend`, `categories`, `authenticators`, `platforms`, `recent_sales`, `recent_acquisitions`, `attribution`, `store_reports`, `freshness`, and `opsSummary` plus optional `initialData` prop for deterministic SSR regression tests.
+- **Regression Coverage (`tests/dashboard-auth-render-regression.test.js`)**: Covers signed-in owner-shaped `AppLayout` + `DashboardView` rendering, null/missing dashboard fields, `AppErrorBoundary` recovery card + structured log sanitization, and `TileErrorBoundary` isolation.

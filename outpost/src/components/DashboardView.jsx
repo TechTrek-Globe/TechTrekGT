@@ -31,6 +31,7 @@ import { MarketAlertsPanel } from './dashboard/MarketAlertsPanel';
 import { AgingMarkdownModal } from './inventory/AgingMarkdownModal';
 import { NonVinePnlCard } from './dashboard/NonVinePnlCard';
 import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
+import { TileErrorBoundary } from './ui/ErrorBoundary';
 import { useInventory } from '../context/InventoryContext';
 
 const REPORT_TABS = [
@@ -42,9 +43,9 @@ const REPORT_TABS = [
   { id: 'activity', label: 'Recent Activity' }
 ];
 
-export function DashboardView({ onNavigate }) {
-  const [data, setData] = useState(null);
-  const [loading, setLoading] = useState(true);
+export function DashboardView({ onNavigate, initialData = null }) {
+  const [data, setData] = useState(initialData);
+  const [loading, setLoading] = useState(!initialData);
   const [error, setError] = useState('');
   const [degradedNotices, setDegradedNotices] = useState([]);
   const [freshnessOpen, setFreshnessOpen] = useState(false);
@@ -234,34 +235,44 @@ export function DashboardView({ onNavigate }) {
     );
   }
 
-  const inv = data?.inventory || {};
-  const sales = data?.sales || {};
+  const inv = data?.inventory && typeof data.inventory === 'object' ? data.inventory : {};
+  const sales = data?.sales && typeof data.sales === 'object' ? data.sales : {};
   const aging = selectAgingRepriceCount(data?.aging_summary);
   const portfolio = selectPortfolioValue({ dashboardInventory: inv });
   const attention = selectAttentionCounts(attentionSummary);
   const quality = selectCompletenessCounts(completenessSummary);
   const photoHealth = selectPhotoHealth(photoSummary, completenessMap || completenessSummary);
 
-  const stagnantListings = data?.stagnant_listings || [];
-  const unlistedQueue = data?.unlisted_queue || [];
-  const categories = data?.categories || [];
-  const authenticators = data?.authenticators || [];
-  const platformStats = data?.platforms || [];
-  const monthlyTrend = data?.monthly_trend || [];
-  const recentSales = data?.recent_sales || [];
-  const recentAcquisitions = data?.recent_acquisitions || [];
-  const attribution = data?.attribution || { by_category: [], by_authenticator: [], by_source_vendor: [] };
+  const stagnantListings = Array.isArray(data?.stagnant_listings) ? data.stagnant_listings : [];
+  const unlistedQueue = Array.isArray(data?.unlisted_queue) ? data.unlisted_queue : [];
+  const categories = Array.isArray(data?.categories) ? data.categories : [];
+  const authenticators = Array.isArray(data?.authenticators) ? data.authenticators : [];
+  const platformStats = Array.isArray(data?.platforms) ? data.platforms : [];
+  const monthlyTrend = Array.isArray(data?.monthly_trend) ? data.monthly_trend : [];
+  const recentSales = Array.isArray(data?.recent_sales) ? data.recent_sales : [];
+  const recentAcquisitions = Array.isArray(data?.recent_acquisitions) ? data.recent_acquisitions : [];
+  const rawAttribution = data?.attribution && typeof data.attribution === 'object' ? data.attribution : {};
+  const attribution = {
+    by_category: Array.isArray(rawAttribution.by_category) ? rawAttribution.by_category : [],
+    by_authenticator: Array.isArray(rawAttribution.by_authenticator) ? rawAttribution.by_authenticator : [],
+    by_source_vendor: Array.isArray(rawAttribution.by_source_vendor) ? rawAttribution.by_source_vendor : []
+  };
   const storeReports = Array.isArray(data?.store_reports) && data.store_reports.length > 0
     ? data.store_reports
     : (Array.isArray(attentionSummary?.store_reports) ? attentionSummary.store_reports : []);
 
-  const activeCount = (inv.available_items || 0) + (inv.listed_items || 0);
-  const listingCoveragePct = activeCount > 0 ? (inv.listed_items || 0) / activeCount : 0;
-  const maxMonthlyGross = Math.max(...monthlyTrend.map(m => m.gross_volume || 0), 100);
-  const freshness = data?.freshness || {};
+  const listedItemsCount = Number(inv.listed_items) || 0;
+  const availableItemsCount = Number(inv.available_items) || 0;
+  const activeCount = availableItemsCount + listedItemsCount;
+  const listingCoveragePct = activeCount > 0 ? listedItemsCount / activeCount : 0;
+  const maxMonthlyGross = Math.max(...monthlyTrend.map(m => Number(m?.gross_volume) || 0), 100);
+  const freshness = data?.freshness && typeof data.freshness === 'object' ? data.freshness : {};
   const fmtTs = (ts) => (ts ? formatEasternDateTime(ts) : 'Not yet run');
-  const oc = opsSummary?.counts || {};
-  const funds = opsSummary?.funds || null;
+  const oc = opsSummary?.counts && typeof opsSummary.counts === 'object' ? opsSummary.counts : {};
+  const funds = opsSummary?.funds && typeof opsSummary.funds === 'object' ? opsSummary.funds : null;
+  const totalNetProfit = Number(sales.total_net_profit) || 0;
+  const blendedRoi = Number(sales.blended_roi) || 0;
+  const avgDaysToSell = sales.avg_days_to_sell ?? 0;
 
   const openReportItems = (report) => {
     const ev = report?.evidence || {};
@@ -391,6 +402,7 @@ export function DashboardView({ onNavigate }) {
         )}
 
         {/* 2. Unified Attention & Operations Bar (single canonical Attention count) */}
+        <TileErrorBoundary title="Attention & Operations bar">
         <div className="rounded-xl px-3 py-2 bg-slate-900/70 border border-slate-800 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="font-bold text-slate-100 flex items-center gap-1.5" title={attention.basis}>
@@ -475,8 +487,10 @@ export function DashboardView({ onNavigate }) {
             </button>
           </div>
         </div>
+        </TileErrorBoundary>
 
         {/* 3. Single 6-Card Portfolio KPI Row (zero duplicate KPIs elsewhere on Dashboard) */}
+        <TileErrorBoundary title="Portfolio KPIs">
         <div className="grid grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-2.5">
           {/* Active Stock Cost */}
           <div className="glass-card rounded-xl p-[var(--card-p)] border border-blue-500/20">
@@ -508,8 +522,8 @@ export function DashboardView({ onNavigate }) {
               <span className="text-[10px] font-bold text-emerald-400 uppercase tracking-wider">Realized Net Profit</span>
               <TrendingUp className="w-3.5 h-3.5 text-emerald-400" />
             </div>
-            <p className={`text-lg font-black mt-1 font-mono ${sales.total_net_profit >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
-              {sales.total_net_profit >= 0 ? '+' : ''}{fmtCurrency(sales.total_net_profit)}
+            <p className={`text-lg font-black mt-1 font-mono ${totalNetProfit >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+              {totalNetProfit >= 0 ? '+' : ''}{fmtCurrency(totalNetProfit)}
             </p>
             <p className="text-[10px] text-slate-400 mt-0.5">
               {sales.total_sales || 0} sold {(sales.total_sales || 0) === 1 ? 'item' : 'items'}
@@ -522,10 +536,10 @@ export function DashboardView({ onNavigate }) {
               <span className="text-[10px] font-bold text-cyan-400 uppercase tracking-wider">{PLAIN_ENGLISH_LABELS.blendedRoi}</span>
               <BarChart2 className="w-3.5 h-3.5 text-cyan-400" />
             </div>
-            <p className={`text-lg font-black mt-1 font-mono ${sales.blended_roi >= 0 ? 'text-cyan-300' : 'text-red-400'}`}>
-              {fmtPct(sales.blended_roi)}
+            <p className={`text-lg font-black mt-1 font-mono ${blendedRoi >= 0 ? 'text-cyan-300' : 'text-red-400'}`}>
+              {fmtPct(blendedRoi)}
             </p>
-            <p className="text-[10px] text-slate-400 mt-0.5">Avg turn: {sales.avg_days_to_sell} days</p>
+            <p className="text-[10px] text-slate-400 mt-0.5">Avg turn: {avgDaysToSell} days</p>
           </div>
 
           {/* Listed Coverage (merges canonical eBay ID parity basis inline) */}
@@ -535,11 +549,11 @@ export function DashboardView({ onNavigate }) {
               <Gavel className="w-3.5 h-3.5 text-purple-400" />
             </div>
             <p className="text-lg font-black text-purple-300 mt-1 font-mono">
-              {inv.listed_items} <span className="text-xs font-normal text-slate-400">/ {activeCount} ({fmtPct(listingCoveragePct)})</span>
+              {listedItemsCount} <span className="text-xs font-normal text-slate-400">/ {activeCount} ({fmtPct(listingCoveragePct)})</span>
             </p>
             <p className="text-[10px] text-slate-400 mt-0.5 truncate">
               {listedCounts
-                ? `${listedCounts.listed_with_ebay_id} w/ eBay ID, ${listedCounts.listed_without_ebay_id} w/o`
+                ? `${listedCounts.listed_with_ebay_id ?? 0} w/ eBay ID, ${listedCounts.listed_without_ebay_id ?? 0} w/o`
                 : 'Active for sale'}
             </p>
           </div>
@@ -573,10 +587,12 @@ export function DashboardView({ onNavigate }) {
             </p>
           </div>
         </div>
+        </TileErrorBoundary>
 
         {/* 4. Compact 2-Column Action Focus Row */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           {/* Left: Unlisted Stock to List (top 3 items) */}
+          <TileErrorBoundary title="Unlisted Stock to List">
           <div className="glass-card rounded-xl p-3.5 border border-slate-800 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -633,8 +649,10 @@ export function DashboardView({ onNavigate }) {
               </div>
             )}
           </div>
+          </TileErrorBoundary>
 
           {/* Right: Photo Link & Listing Quality Health (strictly separates link/match vs <4 photo count gaps) */}
+          <TileErrorBoundary title="Photo & Listing Quality Health">
           <div className="glass-card rounded-xl p-3.5 border border-slate-800 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <div className="min-w-0">
@@ -746,9 +764,11 @@ export function DashboardView({ onNavigate }) {
               </div>
             </div>
           </div>
+          </TileErrorBoundary>
         </div>
 
         {/* 5. Ultra-compact 1-line cached Listing Traffic Summary (0 live eBay calls on load) */}
+        <TileErrorBoundary title="Traffic summary">
         {data?.traffic_summary && data.traffic_summary.tracked_listings > 0 && (() => {
           const ts = data.traffic_summary;
           const lastCheckedLabel = ts.last_fetched_at
@@ -780,9 +800,11 @@ export function DashboardView({ onNavigate }) {
             </div>
           );
         })()}
+        </TileErrorBoundary>
       </section>
 
       {/* Screen 2: Secondary Reports (cleanly separated tabbed container) */}
+      <TileErrorBoundary title="Secondary Reports">
       <section
         data-testid="dashboard-secondary-reports"
         className="pt-2 border-t border-slate-800/80 space-y-3"
@@ -836,16 +858,19 @@ export function DashboardView({ onNavigate }) {
                 <div className="h-36 flex items-center justify-center text-xs text-slate-400">No historical monthly sales logged yet.</div>
               ) : (
                 <div className="h-40 flex items-end gap-3 pt-4 pb-1 px-2 overflow-x-auto">
-                  {monthlyTrend.map(m => {
-                    const grossHeight = Math.max(8, Math.min(100, (m.gross_volume / maxMonthlyGross) * 100));
-                    const profitHeight = Math.max(4, Math.min(100, (Math.max(0, m.net_profit) / maxMonthlyGross) * 100));
+                  {monthlyTrend.map((m, idx) => {
+                    const monthStr = String(m?.month || '');
+                    const grossVol = Number(m?.gross_volume) || 0;
+                    const netProf = Number(m?.net_profit) || 0;
+                    const grossHeight = Math.max(8, Math.min(100, (grossVol / maxMonthlyGross) * 100));
+                    const profitHeight = Math.max(4, Math.min(100, (Math.max(0, netProf) / maxMonthlyGross) * 100));
                     return (
-                      <div key={m.month} className="flex-1 min-w-[44px] flex flex-col items-center gap-1">
+                      <div key={monthStr || idx} className="flex-1 min-w-[44px] flex flex-col items-center gap-1">
                         <div className="w-full flex items-end justify-center gap-1 h-28">
-                          <div style={{ height: `${grossHeight}%` }} className="w-3 rounded-t bg-purple-500/60" title={`Gross: ${fmtCurrency(m.gross_volume)}`} />
-                          <div style={{ height: `${profitHeight}%` }} className={`w-3 rounded-t ${m.net_profit >= 0 ? 'bg-emerald-500' : 'bg-red-500'}`} title={`Profit: ${fmtCurrency(m.net_profit)}`} />
+                          <div style={{ height: `${grossHeight}%` }} className="w-3 rounded-t bg-purple-500/60" title={`Gross: ${fmtCurrency(grossVol)}`} />
+                          <div style={{ height: `${profitHeight}%` }} className={`w-3 rounded-t ${netProf >= 0 ? 'bg-emerald-500' : 'bg-red-500'}`} title={`Profit: ${fmtCurrency(netProf)}`} />
                         </div>
-                        <span className="text-[10px] text-slate-400 font-mono">{m.month.slice(5)}/{m.month.slice(2, 4)}</span>
+                        <span className="text-[10px] text-slate-400 font-mono">{monthStr.length >= 7 ? `${monthStr.slice(5)}/${monthStr.slice(2, 4)}` : (monthStr || 'N/A')}</span>
                       </div>
                     );
                   })}
@@ -1176,6 +1201,7 @@ export function DashboardView({ onNavigate }) {
           </div>
         )}
       </section>
+      </TileErrorBoundary>
 
       <AgingMarkdownModal
         isOpen={repriceModalOpen}

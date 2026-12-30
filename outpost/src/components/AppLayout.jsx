@@ -49,7 +49,6 @@ export function AppLayout({ activeView, onNavigate, children }) {
       : 'bg-slate-800 text-slate-200 border-slate-700';
   const density = inventoryCtx?.density === 'comfortable' ? 'comfortable' : 'compact';
   const setDensity = inventoryCtx?.setDensity;
-  const activeViewLabel = visibleNavItems.find(item => item.id === activeView)?.label || 'Outpost';
 
   const handleMobileEbaySync = () => {
     setReconcileOpen(true);
@@ -61,6 +60,7 @@ export function AppLayout({ activeView, onNavigate, children }) {
   if (isAdmin) {
     visibleNavItems.push({ id: 'admin', label: 'Admin', icon: ShieldCheck });
   }
+  const activeViewLabel = visibleNavItems.find(item => item.id === activeView)?.label || 'Outpost';
   const [taxReportOpen, setTaxReportOpen] = useState(false);
   const {
     isOpen: commandPaletteOpen,

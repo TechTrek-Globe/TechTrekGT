@@ -1889,7 +1889,7 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 
 ## Outpost UI Redesign Tranche 3 (T3) State [ACTION ID: UI-REDESIGN-T3]
 
-- **Status**: Local implementation complete, 100% green across all local gates, and built; **NOT deployed** (stopped before live deploy per instruction). `docs/_plans/outpost-ui-redesign-t3.md` deleted.
+- **Status**: Local implementation complete, 100% green across all local gates, committed (`adf220af`), and **DEPLOYED live** with T4. `docs/_plans/outpost-ui-redesign-t3.md` deleted.
 - **Schema / Routes / Config unchanged**: `outpost-db` remains at `43` tables, `src/worker.js` remains at `168` routes, zero D1 migrations, zero `wrangler.jsonc` / auth / cookie changes, zero new dependencies.
 - **Dead code deleted**: `src/components/listing/ListingPricingBar.jsx`, `src/components/listing/EbayIntelligenceDrawer.jsx`, `src/components/listing/LiveCompsMarginDrawer.jsx` removed with zero remaining references in `src/`, `functions/`, or `tests/`.
 - **Backend additive changes**: `correlation_id` added to `sync-preview`, `sync-apply`, and `revise-item` responses plus structured JSON logs (`scope: 'ebay_sync'`). `sync-preview` also returns additive `field_sync_status`, `baseline_present`, `ebay_offer_metadata`, and `fields[].sync_status`. `executePushWrite` now updates `auction_items.item_condition` in D1 and advances `ebay_sync_snapshots` baseline when `condition` is pushed. `PUSH_SUPPORTED_SNAPSHOT_FIELDS` in `functions/utils/syncSnapshot.js` now includes `'condition'` so `reconcile-inventory.js` matches direct push capability.
@@ -1898,13 +1898,13 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm test`: PASS (`1691 / 1691` passing across `337` suites, `0` failures, `0` cancelled, `0` skipped).
   - `npm run build`: PASS (`built in 10.22s`).
   - `npx wrangler deploy --dry-run`: PASS (`Total Upload: 3467.67 KiB / gzip: 737.48 KiB`).
-- **Deploy**: Not deployed (stopped before live deploy). Last live Worker Version ID remains `524e91ef-f5e5-41c9-ab61-25c264c2ee34` (T2).
+- **Deploy**: Deployed live with T4 in `techtrek-outpost` Version ID **`66d5e6bb-1469-4b23-98bc-a3ac87792bb5`** (commit `adf220af`, superseding `524e91ef-f5e5-41c9-ab61-25c264c2ee34`). Rollback target: `npx wrangler rollback 524e91ef-f5e5-41c9-ab61-25c264c2ee34`.
 - **Pending verification**: Playwright is not installed locally (`NO_LOCAL_PLAYWRIGHT`), so `1920x800` browser height checks (`<= 1600px`) and live Simpsons `OP-261116-PG6L` click-flow checks remain pending CI/post-deploy Playwright verification.
 
 
 ## Outpost UI Redesign Tranche 4 (T4) State [ACTION ID: UI-REDESIGN-T4]
 
-- **Status**: Local implementation complete, 100% green across all local gates, and built; **NOT deployed** (stopped before live deploy per instruction). `docs/_plans/outpost-ui-redesign-t4.md` deleted.
+- **Status**: Local implementation complete, 100% green across all local gates, committed (`adf220af`), and **DEPLOYED live**. `docs/_plans/outpost-ui-redesign-t4.md` deleted.
 - **Frontend-only scope**: Zero `functions/*`, `src/worker.js` (`168` routes unchanged), D1 schema/migrations (`43` tables unchanged), auth/cookies, `wrangler.jsonc`, T1/T2/T3 internals, or dependency changes.
 - **Key T4 changes**:
   - `DEFAULT_SALES_COLUMNS` (`src/utils/userSettings.js`): `actions` `120/128`, total `defaultWidth` `980px`, total `minWidth` `880px` (passes both T4 `<= 1620px` and existing `audit-tranche-3-regressions.test.js` `<= 980px / <= 880px`).
@@ -1917,5 +1917,5 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `npm run lint`: PASS (`Lint PASS: 319 files syntax-checked, 322 files em-dash scanned, 0 errors.`)
   - `npm test`: PASS (`1699 / 1699` passing across `338` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 69682.2198`).
   - `npm run build`: PASS (`built in 11.70s` SSR, `built in 23.18s` client).
-- **Deploy**: Not deployed (stopped before live deploy per instruction). Last live Worker Version ID remains `524e91ef-f5e5-41c9-ab61-25c264c2ee34` (T2).
+- **Deploy**: Deployed live as `techtrek-outpost` Version ID **`66d5e6bb-1469-4b23-98bc-a3ac87792bb5`** (commit `adf220af`, superseding `524e91ef-f5e5-41c9-ab61-25c264c2ee34`, URL `https://techtrekgt.com/outpost/`, Total Upload `3467.67 KiB / gzip: 737.48 KiB`, startup `5 ms`, `19` assets uploaded). Live read-only smoke checks: `GET /outpost/api/version` -> `200`, `GET /outpost/` -> `200` (`len=2834`), unauthenticated `POST /outpost/api/v1/ebay/sync-preview` -> `401`. Rollback target: `npx wrangler rollback 524e91ef-f5e5-41c9-ab61-25c264c2ee34`.
 - **Pending verification**: Playwright is not installed locally (`NO_LOCAL_PLAYWRIGHT`), so `1920x800` zero horizontal scroll check on Sales Log Ledger and Settings height verification remain pending CI/post-deploy Playwright verification.

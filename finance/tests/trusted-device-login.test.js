@@ -134,8 +134,10 @@ describe('Trusted-device cookie & returning-user backend (Tranche 1)', () => {
     const asTd = await verifyTrustedDeviceToken(sessionJwt, TEST_JWT_SECRET);
     assert.strictEqual(asTd, null, 'verifyTrustedDeviceToken must reject session JWT');
 
-    // Tampered token rejected
-    const tampered = `${token.slice(0, -1)}${token.endsWith('a') ? 'b' : 'a'}`;
+    // Tampered token rejected (flip a non-padding character in the signature)
+    const parts = token.split('.');
+    const sigFirst = parts[2][0] === 'A' ? 'B' : 'A';
+    const tampered = `${parts[0]}.${parts[1]}.${sigFirst}${parts[2].slice(1)}`;
     assert.strictEqual(await verifyTrustedDeviceToken(tampered, TEST_JWT_SECRET), null);
 
     // Expired token rejected

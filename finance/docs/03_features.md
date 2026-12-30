@@ -53,7 +53,9 @@ All serverless API routes execute in Cloudflare Workers ESM format (`src/worker.
 | `/api/finance/invites/claim` | POST | Yes (CSRF) | Atomically claims invitation and inserts `ledger_shares` record |
 | `/api/verify-sync-code` | POST | Yes (CSRF) | Constant-time validation of cloud vault passcode |
 | `/api/auth/register` | POST | No | User registration with Turnstile verification and compensating rollback |
-| `/api/auth/login` | POST | No | User login with Turnstile verification and transparent password rehashing |
+| `/api/auth/login` | POST | No | User login with Turnstile verification (or valid `tt_trusted_device` cookie skipping in-app Turnstile only), transparent password rehashing, and fail-closed cookie clear on wrong password |
+| `/api/auth/remembered-user` | GET | No (cookie-only) | Validates `tt_trusted_device` cookie and returns `{ remembered, displayName, maskedEmail }`; rejects `X-Muse-Api-Key` with 403 and clears invalid/expired cookies |
+| `/api/auth/forget-device` | POST | No (cookie-only) | Clears `tt_trusted_device` cookie across all emitted paths (`Max-Age=0`); rejects `X-Muse-Api-Key` with 403 |
 | `/api/auth/turnstile-config` | GET | No | Returns Turnstile active state and public site key |
 | `/api/auth/me` | GET | Yes | Restores user session state without cookie clobbering |
 | `/api/auth/refresh` | POST | Yes (CSRF) | Renews access tokens within the existing session expiration window |
@@ -86,6 +88,7 @@ All serverless API routes execute in Cloudflare Workers ESM format (`src/worker.
 - **Multi-Cookie Resolution:** Handles browser cookie multi-path collisions by evaluating all candidate `auth_token` cookies in sequence (`getAllTokensFromRequest`), preventing subpath cookie shadowing. Rejects mixed-credential requests (Cookie + Bearer) with HTTP 400.
 - **Standardized Route Guards:** Shared `requireAuth` and `withAuth` guards enforce session validity and reject invalid or revoked states with standardized error codes without exposing backend internals.
 - **Fail-Closed Security Headers & Origin Strictness (FIX-12):** Removed `http://techtrekgt.com` from `PRODUCTION_ORIGINS` to reject unencrypted HTTP origins. Removed `Boolean(url.port)` from the `isLocalhost` check. Enforced fail-closed security header posture: CSP and HSTS are applied by default across all requests (including unset `ENVIRONMENT` or port-bearing URLs) unless `ENVIRONMENT` is explicitly 'development' and the request hostname is `localhost` or `127.0.0.1`.
+- **Returning-User Trusted-Device Login (`tt_trusted_device`):** Server-signed HS256 token (`typ: "TDV"`, `purpose: "trusted_device"`) derived from `HMAC-SHA256(env.JWT_SECRET, "finance:trusted-device:v1")`, strictly rejected by `verifyToken()` for session auth. Stored in `HttpOnly; Secure; SameSite=Strict; Max-Age=2592000` cookie scoped to `/finance/api/auth` and `/api/auth` (zero `localStorage` `techtrek_saved_email` usage). Preserved across voluntary logout so returning users see `"Welcome Back"` + display name, `"This is not me"` reset, password-only input with accessible `Eye`/`EyeOff` Show/Hide toggle, and no Turnstile widget (skips in-app Turnstile only, never Cloudflare Access/WAF). Fails closed immediately on invalid/expired cookie, any failed password attempt (401 `trustedDeviceCleared: true`, `requireTurnstile: true`), `"This is not me"`, suspension, forced reset, password reset, and profile password/email changes. Rate limits and `POST /api/auth/register` Turnstile remain unconditional.
 
 ## 5. Financial Math Engine & Calculation Safety (FIN-AUDIT-003)
 

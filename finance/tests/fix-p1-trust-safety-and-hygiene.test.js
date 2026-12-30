@@ -81,10 +81,11 @@ describe('P1 Trust, Safety, and Hygiene', () => {
   });
 
   describe('P1-3 & P1-4: Signup prefill after sign-out, Remember me default, and autofill attributes', () => {
-    it('AuthContext removes techtrek_saved_email on explicit logout', () => {
+    it('AuthContext does not store techtrek_saved_email in localStorage and refreshes server-signed rememberedUser on logout', () => {
       const src = readRel('src/context/AuthContext.jsx');
+      assert.doesNotMatch(src, /techtrek_saved_email/);
       const logoutBlock = src.slice(src.indexOf('const logout = async'), src.indexOf('logoutRef.current = logout'));
-      assert.match(logoutBlock, /localStorage\.removeItem\('techtrek_saved_email'\)/);
+      assert.match(logoutBlock, /fetchRememberedUser\(\)/);
     });
 
     it('AuthPage and AuthModal default rememberMe to false, clear credentials on register switch, and set autocomplete/id/htmlFor', () => {

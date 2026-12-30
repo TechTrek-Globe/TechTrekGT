@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
-import { X, Lock, Mail, User, ShieldCheck, ArrowRight, Loader2, KeyRound, CheckCircle2, HelpCircle } from 'lucide-react';
+import { X, Lock, Mail, User, ShieldCheck, ArrowRight, Loader2, KeyRound, CheckCircle2, HelpCircle, Eye, EyeOff } from 'lucide-react';
 import { TurnstileWidget } from './TurnstileWidget';
 import { formatErrorMessage } from '../utils/formatters';
 
@@ -26,23 +26,22 @@ export default function AuthModal() {
     resetPassword,
     verifyEmail,
     resendVerification,
+    rememberedUser,
+    forgetDevice,
+    clearRememberedUser,
     turnstileConfig 
   } = useAuth();
   
   // mode: 'signin' | 'register' | 'forgot' | 'reset' | 'verify'
   const [mode, setMode] = useState('signin');
   const [turnstileToken, setTurnstileToken] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const isReturningUser = mode === 'signin' && Boolean(rememberedUser);
   
   // Form fields (P1-4: Remember me defaults to unchecked)
   const [name, setName] = useState('');
   const [rememberMe, setRememberMe] = useState(false);
-  const [email, setEmail] = useState(() => {
-    try {
-      return localStorage.getItem('techtrek_saved_email') || '';
-    } catch (e) {
-      return '';
-    }
-  });
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [securityQuestion, setSecurityQuestion] = useState(PRESET_SECURITY_QUESTIONS[0]);
   const [securityAnswer, setSecurityAnswer] = useState('');
@@ -99,6 +98,7 @@ export default function AuthModal() {
     setVerificationCode('');
     setSecurityAnswer('');
     setTurnstileToken('');
+    setShowPassword(false);
     if (newMode === 'register') {
       setEmail('');
       setPassword('');
@@ -108,6 +108,17 @@ export default function AuthModal() {
       setPassword('');
       setRememberMe(false);
     }
+  };
+
+  const handleForgetDevice = async () => {
+    setError('');
+    setInfoMessage('');
+    setPassword('');
+    setEmail('');
+    setShowPassword(false);
+    setTurnstileToken('');
+    setRememberMe(false);
+    await forgetDevice();
   };
 
   const handleResendVerification = async () => {
@@ -143,20 +154,25 @@ export default function AuthModal() {
           return;
         }
         await register(name, email, password, securityQuestion, securityAnswer, rememberMe, turnstileToken);
-        if (rememberMe && email) {
-          try { localStorage.setItem('techtrek_saved_email', email); } catch (e) {}
-        } else {
-          try { localStorage.removeItem('techtrek_saved_email'); } catch (e) {}
-        }
+        setPassword('');
       } else if (mode === 'signin') {
         try {
-          await login(email, password, rememberMe, turnstileToken);
-          if (rememberMe && email) {
-            try { localStorage.setItem('techtrek_saved_email', email); } catch (e) {}
+          if (isReturningUser) {
+            await login(null, password, true, null, { useTrustedDevice: true });
           } else {
-            try { localStorage.removeItem('techtrek_saved_email'); } catch (e) {}
+            await login(email, password, rememberMe, turnstileToken);
           }
+          setPassword('');
+          setShowPassword(false);
         } catch (loginErr) {
+          if (loginErr?.trustedDeviceCleared || loginErr?.requireTurnstile) {
+            clearRememberedUser();
+            setPassword('');
+            setShowPassword(false);
+            setTurnstileToken('');
+            setError(loginErr.message || 'Invalid password. Please sign in with your email and password.');
+            return;
+          }
           if (loginErr?.requiresVerification || loginErr?.code === 'EMAIL_VERIFICATION_REQUIRED') {
             setMode('verify');
             if (loginErr.email) setEmail(loginErr.email);
@@ -172,9 +188,6 @@ export default function AuthModal() {
           return;
         }
         await verifyEmail(verificationCode.trim(), email, rememberMe);
-        if (rememberMe && email) {
-          try { localStorage.setItem('techtrek_saved_email', email); } catch (e) {}
-        }
       } else if (mode === 'forgot') {
         const res = await forgotPassword(email);
         setInfoMessage(res.message || 'If an account exists for that address, a reset code has been sent to it.');
@@ -305,7 +318,28 @@ export default function AuthModal() {
             </div>
           )}
 
-          {(mode === 'signin' || mode === 'register' || mode === 'forgot' || mode === 'reset' || mode === 'verify') && (
+          {isReturningUser && (
+            <div className="p-4 rounded-2xl bg-slate-950/70 border border-slate-800 space-y-2">
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs font-semibold uppercase tracking-wider text-emerald-400">Welcome Back</p>
+                  <p className="text-lg font-bold text-white leading-snug">{rememberedUser.displayName}</p>
+                  {rememberedUser.maskedEmail && (
+                    <p className="text-xs text-slate-400">{rememberedUser.maskedEmail}</p>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleForgetDevice}
+                  className="text-xs text-slate-400 hover:text-emerald-300 underline whitespace-nowrap pt-0.5 cursor-pointer"
+                >
+                  This is not me
+                </button>
+              </div>
+            </div>
+          )}
+
+          {((mode === 'signin' && !isReturningUser) || mode === 'register' || mode === 'forgot' || mode === 'reset' || mode === 'verify') && (
             <div>
               <label htmlFor={mode === 'register' ? 'auth-modal-register-email' : 'auth-modal-email'} className="block text-xs font-medium text-slate-300 mb-1.5">Email Address</label>
               <div className="relative">
@@ -376,15 +410,24 @@ export default function AuthModal() {
                 <input
                   id={mode === 'register' ? 'auth-modal-register-password' : 'auth-modal-password'}
                   name={mode === 'register' ? 'new-password' : 'password'}
-                  type="password"
+                  type={showPassword ? 'text' : 'password'}
                   required
                   minLength={8}
                   autoComplete={mode === 'register' ? 'new-password' : 'current-password'}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="••••••••"
-                  className="w-full pl-10 pr-4 py-2.5 bg-slate-950/80 border border-slate-800 rounded-xl text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500/80 focus:ring-1 focus:ring-emerald-500/80 transition-all"
+                  className="w-full pl-10 pr-10 py-2.5 bg-slate-950/80 border border-slate-800 rounded-xl text-sm text-slate-100 placeholder-slate-500 focus:outline-none focus:border-emerald-500/80 focus:ring-1 focus:ring-emerald-500/80 transition-all"
                 />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  aria-pressed={showPassword}
+                  className="absolute right-3 top-2.5 p-0.5 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer"
+                >
+                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
               </div>
             </div>
           )}
@@ -512,7 +555,7 @@ export default function AuthModal() {
             </>
           )}
 
-          {(mode === 'signin' || mode === 'register' || mode === 'verify') && (
+          {((mode === 'signin' && !isReturningUser) || mode === 'register' || mode === 'verify') && (
             <div className="flex items-center pt-1">
               <input
                 id="remember_me"
@@ -523,12 +566,12 @@ export default function AuthModal() {
                 className="h-4 w-4 rounded border-slate-800 bg-slate-950/80 text-emerald-600 focus:ring-emerald-500 focus:ring-opacity-25 accent-emerald-600 cursor-pointer"
               />
               <label htmlFor="remember_me" className="ml-2 block text-xs text-slate-300 select-none cursor-pointer">
-                Remember me
+                Remember this device
               </label>
             </div>
           )}
 
-          {turnstileConfig?.enabled && turnstileConfig?.siteKey && (mode === 'signin' || mode === 'register') && (
+          {turnstileConfig?.enabled && turnstileConfig?.siteKey && ((mode === 'signin' && !isReturningUser) || mode === 'register') && (
             <TurnstileWidget
               siteKey={turnstileConfig.siteKey}
               action={mode === 'register' ? 'register' : 'login'}

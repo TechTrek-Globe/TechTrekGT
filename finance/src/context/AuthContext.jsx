@@ -18,8 +18,42 @@ export function AuthProvider({ children }) {
   const [isLoading, setIsLoading] = useState(true);
   const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [currentUserId, setCurrentUserId] = useState(null);
+  const [rememberedUser, setRememberedUser] = useState(null);
   const [turnstileConfig, setTurnstileConfig] = useState({ enabled: false, siteKey: null });
   const logoutRef = useRef(null);
+
+  const fetchRememberedUser = async () => {
+    try {
+      const res = await apiFetch('/api/auth/remembered-user');
+      if (res.ok) {
+        const data = await res.json().catch(() => ({}));
+        if (data?.remembered === true) {
+          setRememberedUser({
+            displayName: data.displayName || '',
+            maskedEmail: data.maskedEmail || ''
+          });
+          return;
+        }
+      }
+      setRememberedUser(null);
+    } catch {
+      setRememberedUser(null);
+    }
+  };
+
+  const clearRememberedUser = () => {
+    setRememberedUser(null);
+  };
+
+  const forgetDevice = async () => {
+    try {
+      await apiFetch('/api/auth/forget-device', { method: 'POST' });
+    } catch {
+      // ignore network failure and fail closed locally
+    } finally {
+      setRememberedUser(null);
+    }
+  };
 
   // Fetch Turnstile bot verification configuration
   useEffect(() => {
@@ -35,6 +69,11 @@ export function AuthProvider({ children }) {
     return () => { isMounted = false; };
   }, []);
 
+  // Fetch server-signed returning-user trusted-device info on mount
+  useEffect(() => {
+    fetchRememberedUser();
+  }, []);
+
   // CRIT-002: Track the signed-in user id so budget/sync state can be scoped.
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -48,7 +87,6 @@ export function AuthProvider({ children }) {
       console.warn('[auth] Session expired event received:', e.detail);
       sessionStorage.removeItem('personal_budget_last_activity');
       try { window.sessionStorage.removeItem('tt_signed_in_user_id'); } catch {}
-      try { localStorage.removeItem('techtrek_saved_email'); } catch {}
       setIsAuthenticated(false);
       setUser(null);
       setCsrfTokenState(null);
@@ -174,19 +212,19 @@ export function AuthProvider({ children }) {
   }, [isAuthenticated]);
 
   /**
-   * @param {string} email
+   * @param {string | null} email
    * @param {string} password
    * @param {boolean} rememberMe
+   * @param {string | null} [turnstileToken]
+   * @param {{ useTrustedDevice?: boolean }} [options]
    */
-  /**
-   * @param {string} email
-   * @param {string} password
-   * @param {boolean} rememberMe
-   */
-  const login = async (email, password, rememberMe = false, turnstileToken = null) => {
+  const login = async (email, password, rememberMe = false, turnstileToken = null, options = {}) => {
     try {
-      const payload = { email, password, rememberMe };
-      if (turnstileToken) {
+      const useTrustedDevice = Boolean(options?.useTrustedDevice);
+      const payload = useTrustedDevice
+        ? { password, rememberMe: true, useTrustedDevice: true }
+        : { email, password, rememberMe };
+      if (!useTrustedDevice && turnstileToken) {
         payload.turnstileToken = turnstileToken;
       }
       const res = await apiFetch('/api/auth/login', {
@@ -197,10 +235,15 @@ export function AuthProvider({ children }) {
 
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
+        if (data.trustedDeviceCleared || data.requireTurnstile) {
+          setRememberedUser(null);
+        }
         const error = new Error(data.error || `Login failed (HTTP ${res.status})`);
         error.code = data.code;
         error.requiresVerification = data.requiresVerification;
         error.email = data.email || email;
+        error.trustedDeviceCleared = Boolean(data.trustedDeviceCleared);
+        error.requireTurnstile = Boolean(data.requireTurnstile);
         throw error;
       }
 
@@ -440,12 +483,12 @@ export function AuthProvider({ children }) {
       window.dispatchEvent(new CustomEvent('techtrek:user-logout', { detail: { userId: signedInUserId, reason: 'logout' } }));
       sessionStorage.removeItem('personal_budget_last_activity');
       try { window.sessionStorage.removeItem('tt_signed_in_user_id'); } catch {}
-      try { localStorage.removeItem('techtrek_saved_email'); } catch {}
       setIsAuthenticated(false);
       setUser(null);
       setCsrfTokenState(null);
       setCsrfToken(null);
       setCurrentUserId(null);
+      fetchRememberedUser();
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('techtrek:navigate', { detail: { path: '/finance' } }));
       }
@@ -474,6 +517,10 @@ export function AuthProvider({ children }) {
       resendVerification,
       confirmEmailChange,
       logout,
+      rememberedUser,
+      forgetDevice,
+      clearRememberedUser,
+      refreshRememberedUser: fetchRememberedUser,
       turnstileConfig
     }}>
       {children}

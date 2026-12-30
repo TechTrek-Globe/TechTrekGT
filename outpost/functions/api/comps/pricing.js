@@ -35,7 +35,8 @@ import {
 } from '../../utils/pricingComps.js';
 import {
   computeListingCompleteness,
-  resolveItemPhotoInfo
+  resolveItemPhotoInfo,
+  isListedPhotoUnder4
 } from '../../utils/listingCompleteness.js';
 import { computeDescriptionSyncStatus, computeAspectsSyncStatus, computeConditionDescriptionSyncStatus } from '../../utils/syncSnapshot.js';
 import { SYNC_OPERATIONS, resolveItemEffectiveFloor } from '../../utils/syncModel.js';
@@ -1133,12 +1134,15 @@ export async function onRequestCompletenessGet(context) {
     let competitive = 0;
     let noSnapshot = 0;
     let staleCount = 0;
+    let listedPhotosUnder4Count = 0;
 
     const nowMs = Date.now();
     const itemsOut = rows.map((row) => {
       const baselineJson = row.ebay_snapshot_json ? safeJsonParse(row.ebay_snapshot_json) : null;
       const photoInfo = resolveItemPhotoInfo(row, baselineJson);
       const comp = computeListingCompleteness(row, { ...photoInfo, photoVerification: photoVerifByItem.get(row.id) || null, ...trackingPrefs });
+      const listedPhotosUnder4 = isListedPhotoUnder4(row, comp);
+      if (listedPhotosUnder4) listedPhotosUnder4Count += 1;
       scoreSum += comp.score;
       byGrade[comp.grade] = (byGrade[comp.grade] || 0) + 1;
 
@@ -1178,6 +1182,7 @@ export async function onRequestCompletenessGet(context) {
         excluded_note: comp.excluded_note,
         photo_count: comp.photo_count,
         photo_source: comp.photo_source,
+        listed_photos_under_4: listedPhotosUnder4,
         top_deductions: comp.top_deductions,
         position: guidance.position,
         benchmark: guidance.benchmark,
@@ -1200,7 +1205,8 @@ export async function onRequestCompletenessGet(context) {
         below_market: belowMarket,
         competitive,
         no_snapshot: noSnapshot,
-        stale: staleCount
+        stale: staleCount,
+        listed_photos_under_4_count: listedPhotosUnder4Count
       },
       subrequest_count: 0
     });

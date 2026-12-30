@@ -139,6 +139,7 @@ const READINESS_RULE_DEFAULTS = Object.freeze({
 });
 
 const DETAILS_GUIDED_FIX_RULES = new Set([
+  'listed_photos_under_4',
   'photo_url_broken',
   'photo_duplicate_across_items',
   'photo_ebay_parity_drift',
@@ -205,10 +206,11 @@ export function resolveAttentionOpenTarget(rule, rowOrItem = {}) {
   }
 
   if (DETAILS_GUIDED_FIX_RULES.has(key)) {
+    const isUnder4 = key === 'listed_photos_under_4';
     return {
       tab: 'details',
-      highlightDeductionCodes: [],
-      initialFixGuide: resolveGuidedFixTarget(key)
+      highlightDeductionCodes: isUnder4 ? ['photos_under_4', 'missing_photos'] : [],
+      initialFixGuide: resolveGuidedFixTarget(isUnder4 ? 'photos_under_4' : key)
     };
   }
 
@@ -275,6 +277,75 @@ export function resolveAttentionOpenTarget(rule, rowOrItem = {}) {
     tab: 'pricing',
     highlightDeductionCodes: [],
     initialFixGuide: null
+  };
+}
+
+/**
+ * Extracts normalized actionable card display fields (item name, SKU, reason,
+ * current vs target value, retained dismiss/snooze reason, and in-app Fix now label).
+ */
+export function resolveActionableCardMeta(item = {}) {
+  const ev = item?.evidence && typeof item.evidence === 'object' ? item.evidence : {};
+  const rule = String(item?.rule || '');
+  const sku = ev.sku || item?.sku || null;
+  const itemName = ev.item_name || item?.item_name || null;
+  let reason = ev.reason || ev.summary || null;
+  let currentValue = ev.current_value || null;
+  let targetValue = ev.target_value || null;
+
+  if (!reason) {
+    if (rule === 'listed_photos_under_4') {
+      const cnt = Number(ev.photo_count ?? 0);
+      reason = cnt === 0
+        ? 'No photos attached to this active listing.'
+        : `Only ${cnt} photo(s) attached (4+ recommended for buyer trust and search rank).`;
+    } else if (rule === 'aging_listed_180d' || rule === 'aging_listed_90d') {
+      reason = ev.clears_when || 'Listed item is aging without selling; review price or refresh listing.';
+    } else if (rule === 'price_above_market' || rule === 'price_below_market') {
+      reason = ev.delta_pct != null
+        ? `Priced ${Number(ev.delta_pct) > 0 ? '+' : ''}${ev.delta_pct}% vs recent market comps.`
+        : 'Listed price is outside recent market comp band.';
+    } else if (rule === 'listing_specifics_incomplete') {
+      reason = ev.clears_when || 'Add missing category, required item specifics, or photos.';
+    } else if (rule === 'comp_snapshot_stale') {
+      reason = ev.clears_when || 'Refresh pricing comps for $25+ listed items.';
+    }
+  }
+
+  if (!currentValue) {
+    if (rule === 'listed_photos_under_4') currentValue = `${Number(ev.photo_count ?? 0)} photo(s)`;
+    else if (ev.price != null && (rule === 'price_above_market' || rule === 'price_below_market')) currentValue = fmtCurrency(Number(ev.price));
+    else if (ev.days_listed != null) currentValue = `${ev.days_listed}d listed`;
+    else if (ev.count != null) currentValue = `${ev.count} item(s)`;
+  }
+
+  if (!targetValue) {
+    if (rule === 'listed_photos_under_4') targetValue = '4+ photos';
+    else if (ev.suggested_price != null && (rule === 'price_above_market' || rule === 'price_below_market')) targetValue = fmtCurrency(Number(ev.suggested_price));
+    else if (rule === 'aging_listed_180d') targetValue = 'Reprice or relist (<=180d)';
+    else if (rule === 'aging_listed_90d') targetValue = 'Reprice or refresh (<=90d)';
+    else if (rule === 'listing_specifics_incomplete') targetValue = 'Complete specifics';
+    else if (rule === 'comp_snapshot_stale') targetValue = 'Fresh comps (<=30d)';
+  }
+
+  const retainedReason = item?.dismissed_reason || ev.snooze_reason || ev.last_dismiss_reason || ev.last_snooze_reason || null;
+
+  let fixLabel = 'Fix now';
+  if (rule === 'listed_photos_under_4') fixLabel = 'Fix now: Add photos';
+  else if (rule === 'listing_specifics_incomplete') fixLabel = 'Fix now: Edit specifics';
+  else if (rule === 'comp_snapshot_stale') fixLabel = 'Fix now: Refresh comps';
+  else if (rule === 'price_above_market' || rule === 'price_below_market' || rule === 'aging_listed_90d' || rule === 'aging_listed_180d') {
+    fixLabel = 'Fix now: Review price';
+  }
+
+  return {
+    itemName,
+    sku,
+    reason,
+    currentValue,
+    targetValue,
+    retainedReason,
+    fixLabel
   };
 }
 

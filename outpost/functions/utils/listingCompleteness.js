@@ -182,6 +182,23 @@ export function resolveItemPhotoInfo(item = {}, snapshotJson = null) {
   return { photoCount: 0, photoSource: 'none' };
 }
 
+/**
+ * Canonical rule for whether a Listed non-bundle item has fewer than 4 photos.
+ * Shared between Attention Engine (listed_photos_under_4), completeness API summary,
+ * and Dashboard Photo issues count so all surfaces agree by construction.
+ */
+export function isListedPhotoUnder4(item = {}, completenessOrPhotoInfo = null) {
+  if (String(item?.status || '') !== 'Listed') return false;
+  if (item?.bundle_parent_id) return false;
+  const info = completenessOrPhotoInfo && typeof completenessOrPhotoInfo === 'object'
+    ? completenessOrPhotoInfo
+    : resolveItemPhotoInfo(item, null);
+  const photoSource = String(info?.photo_source ?? info?.photoSource ?? 'none');
+  if (photoSource === 'outpost_image_count') return false;
+  const photoCount = Number(info?.photo_count ?? info?.photoCount ?? 0);
+  return Number.isFinite(photoCount) && photoCount < 4;
+}
+
 export function getCompletenessGrade(score) {
   const s = Number(score) || 0;
   if (s >= COMPLETENESS_EXCELLENT_THRESHOLD) return 'Excellent';

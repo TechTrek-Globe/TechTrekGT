@@ -2883,3 +2883,23 @@ Fixes three eBay condition defects: the push preview omitting condition, revise-
 - **Phantom conflict cleanup migration (`migrations/0035_clear_condition_description_phantom_conflicts.sql`)**: appends one `sync_audit` row (`operation = 'phantom_conflict_cleared'`) per stale item, reclassifies `conflict` items whose only conflict field is `condition_description` to `no_changes` (empty `conflict_fields`, `phantom_conflict_cleared: true`), decrements run `conflict_count`, and resolves the open `reconcile_conflict_or_error` attention card that referenced `condition_description`.
 - **Dashboard Unlisted Stock rows (`functions/api/dashboard.js`, `src/components/DashboardView.jsx`)**: `unlisted_queue` now returns `status` and `source` (`attributes.source`, then `source_vendor`, then `Unknown`) alongside `sku` and `created_at`; each row renders SKU, status, created date, and source.
 - **Regression coverage (`tests/duplicate-guard-and-merge.test.js`)**: ASIN / order ID / normalized title + source blocking, `duplicate_blocked` audit with both SKUs, Available re-import creating 0 new items, `add_another_unit`, merge preview/apply token gating, Aug 25 sale preservation, empty duplicate + invoice deletion, `duplicate_merged` audit, sale-bearing duplicate rejection, and stale token rejection.
+
+## Actionable Attention Tiers, Honest Sync Badges & Pull/Push Mode Toggle (2026-12-30)
+
+1. **4-tier Attention classification (zero D1 schema changes)**:
+   - Restored `actionable` as a first-class derived tier (`resolveAttentionTier` in `functions/utils/attentionEngine.js`) while keeping D1 `severity` strictly `'critical' | 'warning' | 'info'`.
+   - `ACTIONABLE_RULES`: `aging_listed_180d`, `aging_listed_90d`, `price_above_market`, `price_below_market`, `listed_photos_under_4`, `listing_specifics_incomplete`, `comp_snapshot_stale`. Included in default `Open` queue and badge (`Critical + Warning + Actionable`).
+   - `STORE_REPORT_RULES`: reduced strictly to passive reference reports with no owner action (`missing_package_weight_dims`, `missing_storage_location`).
+   - Fixed `functions/api/dashboard.js` (`payload.userId` -> `userId`) so `store_reports` actually loads.
+2. **Shared Listed `<4` photo rule (`isListedPhotoUnder4`)**:
+   - Exported from `functions/utils/listingCompleteness.js` and reused across `attentionEngine.js` (`listed_photos_under_4`), `functions/api/comps/pricing.js` (`listed_photos_under_4`, `listed_photos_under_4_count`), and `src/utils/canonicalMetrics.js` (`selectPhotoHealth`).
+   - Simpsons `OP-261116-PG6L` (2 photos) surfaces in both Attention (`listed_photos_under_4`) and Dashboard Photo issues.
+3. **Actionable card completeness & retained snooze/dismiss reasons**:
+   - `functions/api/attention.js` persists `snooze_reason`, `last_snooze_reason`, and `last_dismiss_reason` in `evidence_json` and preserves history on reopen.
+   - `src/utils/attentionHelpers.js` adds `resolveActionableCardMeta` and maps `listed_photos_under_4` to the in-app Details photo uploader (`fix-anchor-photos`). Zero new browser tabs for in-app `Fix now` actions.
+   - `DashboardView.jsx` renders all 3 open buckets (`Critical`, `Warning`, `Actionable`) in the Attention strip. `AttentionView.jsx` renders a 4-card summary strip (`Critical`, `Warning`, `Actionable`, `Store Reports`) and displays reason, current vs target values, retained dismiss/snooze note, and in-app `Fix now` actions.
+4. **Pull/Push mode toggle & honest `Not compared` sync badges**:
+   - `src/components/sync/SyncDiffModal.jsx`: removed `isPull` from the initialization `useEffect` dependencies so toggling Pull <-> Push switches in place in both directions via monotonic `handleSwitchDirection`.
+   - `src/utils/listingSections.js`, `ListingSectionCard.jsx`, and `EditTabListing.jsx`: linked items now show `Not compared` before live diff fetch (never `In sync`), updating strictly from the last fetched live diff (`Differs`, `Outpost newer`, `eBay newer`, `In sync`).
+   - `src/utils/aiGuardrails.js`: `isBlankSyncFieldValue('description', ...)` treats empty strings, whitespace, and empty HTML tags (`<p><br></p>`, `<p>&nbsp;</p>`) as blank for the Pull blank-overwrite guard.
+5. **Settings cron wording**: Confirmed `src/components/SettingsView.jsx` displays Cloudflare Worker cron wording with zero Vercel references.

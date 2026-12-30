@@ -119,6 +119,7 @@ export function SyncDiffModal({
 
   useEffect(() => {
     if (!isOpen) return;
+    const initialIsPull = direction === 'pull';
     setActiveDirection(direction);
     setFinalDrafts({});
     setSectionBusyKey('');
@@ -130,7 +131,7 @@ export function SyncDiffModal({
     setShowUnchanged(false);
     setShowProtected(false);
     setRefreshingPreview(false);
-    setIdemKey(makeClientIdempotencyKey(direction === 'pull' ? 'pull' : 'push'));
+    setIdemKey(makeClientIdempotencyKey(initialIsPull ? 'pull' : 'push'));
     previewRefreshReqIdRef.current += 1;
 
     if (initialPreview) {
@@ -153,7 +154,7 @@ export function SyncDiffModal({
     previewEbaySync({
       item_id: item.id,
       direction,
-      ...(pushPatch && !isPull ? { patch: pushPatch } : {})
+      ...(pushPatch && !initialIsPull ? { patch: pushPatch } : {})
     })
       .then(async (res) => {
         if (!active || reqId !== previewRefreshReqIdRef.current) return;
@@ -161,8 +162,8 @@ export function SyncDiffModal({
         const nextSelected = Array.isArray(res.selected_fields_default)
           ? res.selected_fields_default.filter(f => validNames.has(f))
           : [];
-        if (!isPull && pushPatch && nextSelected.length > 0 && doesPushPatchDifferFromSelection(pushPatch, nextSelected)) {
-          const scopedPatch = buildPatchForSelection(res, nextSelected, pushPatch, isPull);
+        if (!initialIsPull && pushPatch && nextSelected.length > 0 && doesPushPatchDifferFromSelection(pushPatch, nextSelected)) {
+          const scopedPatch = buildPatchForSelection(res, nextSelected, pushPatch, initialIsPull);
           const aligned = await previewEbaySync({
             item_id: item.id,
             direction,
@@ -187,7 +188,7 @@ export function SyncDiffModal({
         if (active && reqId === previewRefreshReqIdRef.current) setLoading(false);
       });
     return () => { active = false; };
-  }, [isOpen, item?.id, direction, initialPreview, pushPatch, isPull]);
+  }, [isOpen, item?.id, direction, initialPreview, pushPatch]);
 
   const changedFields = useMemo(() => (Array.isArray(preview?.changed_fields) ? preview.changed_fields : []), [preview]);
   const unchangedFields = useMemo(() => (Array.isArray(preview?.unchanged_fields) ? preview.unchanged_fields : []), [preview]);
@@ -457,6 +458,43 @@ export function SyncDiffModal({
     }
   };
 
+  const handleSwitchDirection = (nextDirection) => {
+    if (!item?.id || (nextDirection !== 'pull' && nextDirection !== 'push')) return;
+    if (activeDirection === nextDirection) return;
+    const reqId = ++previewRefreshReqIdRef.current;
+    setActiveDirection(nextDirection);
+    setLoading(true);
+    setPreview(null);
+    setSelectedFields([]);
+    setError('');
+    setStaleNotice('');
+    setAckDescriptionDowngrade(false);
+    setIdemKey(makeClientIdempotencyKey(nextDirection));
+    tokenSelectedFieldsKeyRef.current = '';
+    previewEbaySync({
+      item_id: item.id,
+      direction: nextDirection,
+      ...(nextDirection === 'push' && pushPatch ? { patch: pushPatch } : {})
+    })
+      .then((res) => {
+        if (reqId !== previewRefreshReqIdRef.current) return;
+        const validNames = new Set((res?.changed_fields || []).map(f => f.field));
+        const nextSelected = Array.isArray(res?.selected_fields_default)
+          ? res.selected_fields_default.filter(f => validNames.has(f))
+          : [];
+        setPreview(res);
+        setSelectedFields(nextSelected);
+        tokenSelectedFieldsKeyRef.current = (canonicalizeSelectedFields(nextSelected) || []).join(',');
+      })
+      .catch((e) => {
+        if (reqId !== previewRefreshReqIdRef.current) return;
+        setError(e?.message || `Failed to load ${nextDirection} preview.`);
+      })
+      .finally(() => {
+        if (reqId === previewRefreshReqIdRef.current) setLoading(false);
+      });
+  };
+
   const modalNode = (
     <div
       className="fixed inset-0 z-[70] flex items-center justify-center p-2 sm:p-4 bg-slate-950/85 backdrop-blur-sm"
@@ -494,19 +532,8 @@ export function SyncDiffModal({
               <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    if (activeDirection === 'pull') return;
-                    setActiveDirection('pull');
-                    setPreview(null);
-                    setError('');
-                    previewEbaySync({ item_id: item.id, direction: 'pull' })
-                      .then(res => {
-                        setPreview(res);
-                        setSelectedFields(Array.isArray(res?.selected_fields_default) ? res.selected_fields_default : []);
-                        tokenSelectedFieldsKeyRef.current = (canonicalizeSelectedFields(res?.selected_fields_default || []) || []).join(',');
-                      })
-                      .catch(e => setError(e?.message || 'Failed to load pull preview.'));
-                  }}
+                  data-testid="sync-mode-pull-btn"
+                  onClick={() => handleSwitchDirection('pull')}
                   className={`px-2 py-0.5 rounded text-[10.5px] font-bold border cursor-pointer ${
                     isPull ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/40' : 'bg-slate-800 text-slate-300 border-slate-700'
                   }`}
@@ -515,19 +542,8 @@ export function SyncDiffModal({
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    if (activeDirection === 'push') return;
-                    setActiveDirection('push');
-                    setPreview(null);
-                    setError('');
-                    previewEbaySync({ item_id: item.id, direction: 'push' })
-                      .then(res => {
-                        setPreview(res);
-                        setSelectedFields(Array.isArray(res?.selected_fields_default) ? res.selected_fields_default : []);
-                        tokenSelectedFieldsKeyRef.current = (canonicalizeSelectedFields(res?.selected_fields_default || []) || []).join(',');
-                      })
-                      .catch(e => setError(e?.message || 'Failed to load push preview.'));
-                  }}
+                  data-testid="sync-mode-push-btn"
+                  onClick={() => handleSwitchDirection('push')}
                   className={`px-2 py-0.5 rounded text-[10.5px] font-bold border cursor-pointer ${
                     !isPull ? 'bg-amber-500/20 text-amber-200 border-amber-500/40' : 'bg-slate-800 text-slate-300 border-slate-700'
                   }`}

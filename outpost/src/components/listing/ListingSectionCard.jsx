@@ -9,11 +9,13 @@ import {
   FileText,
   ArrowDownLeft,
   ArrowUpRight,
-  Loader2
+  Loader2,
+  HelpCircle
 } from 'lucide-react';
 import { SECTION_STATUS_META } from '../../utils/listingSections';
 
 const STATUS_ICONS = {
+  not_compared: HelpCircle,
   in_sync: CheckCircle2,
   differs: AlertTriangle,
   outpost_newer: ArrowUp,
@@ -28,7 +30,7 @@ const STATUS_ICONS = {
  */
 export function ListingSectionCard({
   section,
-  status = 'draft',
+  status = 'not_compared',
   summaryText = '',
   isOpen = false,
   onToggle,
@@ -51,8 +53,8 @@ export function ListingSectionCard({
   className = '',
   children
 }) {
-  const meta = SECTION_STATUS_META[status] || SECTION_STATUS_META.in_sync;
-  const StatusIcon = STATUS_ICONS[status] || CheckCircle2;
+  const meta = SECTION_STATUS_META[status] || SECTION_STATUS_META.not_compared;
+  const StatusIcon = STATUS_ICONS[status] || HelpCircle;
 
   return (
     <section

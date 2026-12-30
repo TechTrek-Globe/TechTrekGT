@@ -59,6 +59,10 @@ export const ATTENTION_SEVERITY_COPY = Object.freeze({
     badge: 'Warning - Review soon',
     explanation: 'Needs a quick decision so your records and margins stay accurate.'
   }),
+  actionable: Object.freeze({
+    badge: 'Actionable - Improve listing',
+    explanation: 'Owner action improves sell-through, pricing, photos, or listing quality.'
+  }),
   info: Object.freeze({
     badge: 'Info - Store report',
     explanation: 'Standing store report for routine review.'
@@ -66,6 +70,7 @@ export const ATTENTION_SEVERITY_COPY = Object.freeze({
 });
 
 export const LISTING_SYNC_STATUS_LABELS = Object.freeze({
+  not_compared: 'Not compared',
   in_sync: 'In sync',
   differs: 'Differs',
   outpost_newer: 'Outpost newer',

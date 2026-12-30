@@ -46,7 +46,9 @@ export function AppLayout({ activeView, onNavigate, children }) {
     ? 'bg-red-500/20 text-red-200 border-red-500/40'
     : attention.warning > 0
       ? 'bg-amber-500/20 text-amber-200 border-amber-500/40'
-      : 'bg-slate-800 text-slate-200 border-slate-700';
+      : attention.actionable > 0
+        ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/40'
+        : 'bg-slate-800 text-slate-200 border-slate-700';
   const density = inventoryCtx?.density === 'comfortable' ? 'comfortable' : 'compact';
   const setDensity = inventoryCtx?.setDensity;
 

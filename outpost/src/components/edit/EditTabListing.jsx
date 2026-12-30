@@ -448,6 +448,7 @@ export function EditTabListing({
   ebaySearch = '',
   setEbaySearch,
   fetchActiveListings,
+  initialLivePreview = null,
   handlePairEbayListing,
   platformListings = [],
   setPlatformListings,
@@ -486,7 +487,7 @@ export function EditTabListing({
 
   // Non-mutating live eBay preview & policy cache (NEVER writes into form so isDirty stays false)
   const [livePreviewState, setLivePreviewState] = useState({
-    data: null,
+    data: initialLivePreview,
     loading: false,
     error: '',
     policies: null
@@ -564,10 +565,12 @@ export function EditTabListing({
     const changedSet = new Set(
       (livePreviewState.data?.changed_fields || []).map(f => f.field)
     );
+    const hasLiveComparison = Boolean(livePreviewState.data);
     const out = {};
     for (const sec of LISTING_SECTIONS) {
       out[sec.key] = resolveSectionSyncStatus(sec, {
         isLinked: isEbaySynced,
+        hasLiveComparison,
         fieldSyncStatus: livePreviewState.data?.field_sync_status || null,
         changedFieldSet: changedSet
       });
@@ -597,6 +600,7 @@ export function EditTabListing({
         for (const sec of LISTING_SECTIONS) {
           nextStatuses[sec.key] = resolveSectionSyncStatus(sec, {
             isLinked: true,
+            hasLiveComparison: true,
             fieldSyncStatus: data.field_sync_status || null,
             changedFieldSet: changedSet
           });

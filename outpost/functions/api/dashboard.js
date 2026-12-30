@@ -519,7 +519,7 @@ export async function onRequestGet(context) {
 
     let storeReportsPayload = { store_reports: [], store_reports_count: 0 };
     try {
-      storeReportsPayload = await getStoreReports(env.DB, payload.userId);
+      storeReportsPayload = await getStoreReports(env.DB, userId);
     } catch (_) {
       storeReportsPayload = { store_reports: [], store_reports_count: 0 };
     }

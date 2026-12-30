@@ -21,7 +21,8 @@ import {
   computeListingCompleteness,
   resolveItemPhotoInfo,
   getNonOverlappingSpecificsDetails,
-  getAttentionHealthAlerts
+  getAttentionHealthAlerts,
+  isListedPhotoUnder4
 } from './listingCompleteness.js';
 import { isNonNumberedAuthenticator } from './authenticatorPolicy.js';
 import { findDuplicatePrimaryPhotos, reconstructEbayDisplayUrl } from './photoVerification.js';
@@ -95,11 +96,12 @@ export const ATTENTION_RULES = Object.freeze({
   OFFER_EXPIRING_SOON: 'offer_expiring_soon',
   SALE_FEE_DISCREPANCY: 'sale_fee_discrepancy',
   UNMATCHED_EBAY_ORDER: 'unmatched_ebay_order',
-  // Recommendation #4 (Pricing Comps & Listing Completeness - severity 'info')
+  // Recommendation #4 (Pricing Comps & Listing Completeness - tier 'actionable')
   PRICE_ABOVE_MARKET: 'price_above_market',
   PRICE_BELOW_MARKET: 'price_below_market',
   COMP_SNAPSHOT_STALE: 'comp_snapshot_stale',
   LISTING_SPECIFICS_INCOMPLETE: 'listing_specifics_incomplete',
+  LISTED_PHOTOS_UNDER_4: 'listed_photos_under_4',
   // Recommendation #5 (Photo Verification - all D1-only, +0 nightly subrequests)
   PHOTO_URL_BROKEN: 'photo_url_broken',
   PHOTO_DUPLICATE_ACROSS_ITEMS: 'photo_duplicate_across_items',
@@ -161,6 +163,7 @@ export const RULE_LABELS = Object.freeze({
   [ATTENTION_RULES.PRICE_BELOW_MARKET]: 'Priced Below Market Comps',
   [ATTENTION_RULES.COMP_SNAPSHOT_STALE]: 'Stale or Missing Pricing Comps',
   [ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE]: 'Listing Specifics Incomplete',
+  [ATTENTION_RULES.LISTED_PHOTOS_UNDER_4]: 'Listed Photos Under 4',
   [ATTENTION_RULES.PHOTO_URL_BROKEN]: 'Broken Listing Photo URL',
   [ATTENTION_RULES.PHOTO_DUPLICATE_ACROSS_ITEMS]: 'Duplicate Primary Photo Across Items',
   [ATTENTION_RULES.PHOTO_EBAY_PARITY_DRIFT]: 'Outpost vs eBay Photo Parity Drift',
@@ -183,26 +186,44 @@ const GROUPED_MEMBER_RULES = new Set([
   ATTENTION_RULES.OUTPOST_DESCRIPTION_EMPTY_EBAY_PRESENT,
   ATTENTION_RULES.COMP_SNAPSHOT_STALE,
   ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE,
+  ATTENTION_RULES.LISTED_PHOTOS_UNDER_4,
   ATTENTION_RULES.PHOTO_URL_BROKEN,
   ATTENTION_RULES.PHOTO_EBAY_PARITY_DRIFT,
   ATTENTION_RULES.FB_LISTING_STALE_NEEDS_RENEW
 ]);
 
-export const STORE_REPORT_RULES = new Set([
+export const ACTIONABLE_RULES = new Set([
   ATTENTION_RULES.AGING_LISTED_180D,
   ATTENTION_RULES.AGING_LISTED_90D,
-  ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE,
   ATTENTION_RULES.PRICE_ABOVE_MARKET,
-  ATTENTION_RULES.PRICE_BELOW_MARKET
+  ATTENTION_RULES.PRICE_BELOW_MARKET,
+  ATTENTION_RULES.LISTED_PHOTOS_UNDER_4,
+  ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE,
+  ATTENTION_RULES.COMP_SNAPSHOT_STALE
+]);
+
+export const STORE_REPORT_RULES = new Set([
+  ATTENTION_RULES.MISSING_PACKAGE_WEIGHT_DIMS,
+  ATTENTION_RULES.MISSING_STORAGE_LOCATION
 ]);
 
 const STORE_REPORT_BASIS = Object.freeze({
-  [ATTENTION_RULES.AGING_LISTED_180D]: 'Listed more than 180 days without selling.',
-  [ATTENTION_RULES.AGING_LISTED_90D]: 'Listed 91 to 180 days without selling.',
-  [ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE]: 'Missing category, required item specifics, condition details, photos, or description.',
-  [ATTENTION_RULES.PRICE_BELOW_MARKET]: 'Listed more than 20% below recent market comps.',
-  [ATTENTION_RULES.PRICE_ABOVE_MARKET]: 'Listed more than 25% above recent market comps.'
+  [ATTENTION_RULES.MISSING_PACKAGE_WEIGHT_DIMS]: 'Passive packaging reference report with no immediate listing blocker.',
+  [ATTENTION_RULES.MISSING_STORAGE_LOCATION]: 'Passive storage bin reference report with no immediate listing blocker.'
 });
+
+export function resolveAttentionTier(rowOrRule, severityOpt = null) {
+  const rule = typeof rowOrRule === 'object' && rowOrRule !== null
+    ? String(rowOrRule.rule || '')
+    : String(rowOrRule || '');
+  const severity = String(
+    severityOpt ?? (typeof rowOrRule === 'object' && rowOrRule !== null ? rowOrRule.severity : 'info')
+  ).toLowerCase();
+  if (severity === 'critical') return 'critical';
+  if (severity === 'warning') return 'warning';
+  if (ACTIONABLE_RULES.has(rule)) return 'actionable';
+  return 'info';
+}
 
 const D1_ONLY_RULES = new Set([
   ATTENTION_RULES.SCHEDULED_PULL_OVERDUE,
@@ -241,6 +262,7 @@ const D1_ONLY_RULES = new Set([
   ATTENTION_RULES.PRICE_BELOW_MARKET,
   ATTENTION_RULES.COMP_SNAPSHOT_STALE,
   ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE,
+  ATTENTION_RULES.LISTED_PHOTOS_UNDER_4,
   ATTENTION_RULES.PHOTO_URL_BROKEN,
   ATTENTION_RULES.PHOTO_DUPLICATE_ACROSS_ITEMS,
   ATTENTION_RULES.PHOTO_EBAY_PARITY_DRIFT,
@@ -1540,7 +1562,12 @@ export function evaluateAttentionRules({
         price: it.current_list_price != null ? Number(it.current_list_price) : null,
         floor: resolveItemEffectiveFloor(it),
         views_30d: it.total_page_views_30d != null ? Number(it.total_page_views_30d) : null,
-        impressions_30d: it.total_impressions_30d != null ? Number(it.total_impressions_30d) : null
+        impressions_30d: it.total_impressions_30d != null ? Number(it.total_impressions_30d) : null,
+        reason: daysListed > 180
+          ? 'Listed over 180 days without selling; review price or refresh listing.'
+          : 'Listed 91 to 180 days without selling; review price for sell-through.',
+        current_value: `${daysListed}d listed`,
+        target_value: daysListed > 180 ? 'Reprice or relist (<=180d)' : 'Reprice or refresh (<=90d)'
       };
       if (daysListed > 180) {
         aging180Rows.push(agingRow);
@@ -2194,10 +2221,32 @@ export function evaluateAttentionRules({
 
     // 7a. listing_specifics_incomplete (always grouped, non-overlapping with Rec #2, reusing shared health evaluation)
     evaluatedRules.add(ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE);
+    evaluatedRules.add(ATTENTION_RULES.LISTED_PHOTOS_UNDER_4);
     const specificsRows = [];
+    const under4PhotoRows = [];
     for (const it of listedItems) {
       if (it.bundle_parent_id) continue;
       const comp = getSharedCompleteness(it);
+      if (isListedPhotoUnder4(it, comp)) {
+        const photoCount = Number(comp.photo_count || 0);
+        under4PhotoRows.push({
+          item_id: it.id,
+          sku: it.sku || null,
+          item_name: it.item_name || null,
+          ebay_listing_id: it.ebay_listing_id || null,
+          image_url: getItemImageUrl(it),
+          photo_count: photoCount,
+          target_photo_count: 4,
+          photo_source: comp.photo_source || 'none',
+          score: comp.score,
+          grade: comp.grade,
+          reason: photoCount === 0
+            ? 'No photos attached to this active listing.'
+            : `Only ${photoCount} photo(s) attached (4+ recommended for buyer trust and search rank).`,
+          current_value: `${photoCount} photo(s)`,
+          target_value: '4+ photos'
+        });
+      }
       const details = getNonOverlappingSpecificsDetails(comp);
       if (details.missing_codes.length > 0) {
         specificsRows.push({
@@ -2218,7 +2267,45 @@ export function evaluateAttentionRules({
           missing_fields: details.missing_fields,
           missing_required_aspects: details.missing_required_aspects,
           missing_condition_descriptors: details.missing_condition_descriptors,
-          missing_details: details.missing_messages
+          missing_details: details.missing_messages,
+          reason: details.missing_messages[0] || `Incomplete listing specifics (${details.missing_fields.join(', ')}).`,
+          current_value: `${comp.score}/100 (${details.missing_fields.length} gap${details.missing_fields.length === 1 ? '' : 's'})`,
+          target_value: 'Complete specifics'
+        });
+      }
+    }
+    if (under4PhotoRows.length >= GROUP_SWITCH_THRESHOLD) {
+      under4PhotoRows.sort((a, b) => a.photo_count - b.photo_count);
+      pushFinding({
+        rule: ATTENTION_RULES.LISTED_PHOTOS_UNDER_4,
+        severity: 'info',
+        fingerprint: `group:${ATTENTION_RULES.LISTED_PHOTOS_UNDER_4}`,
+        item_id: null,
+        title: `${under4PhotoRows.length} Listed item(s) have fewer than 4 photos`,
+        evidence: {
+          grouped: true,
+          mode: 'grouped',
+          count: under4PhotoRows.length,
+          reason: 'Active listed items with fewer than 4 photos convert worse and miss search quality standards.',
+          current_value: `${under4PhotoRows.length} item(s) < 4 photos`,
+          target_value: '4+ photos each',
+          items: under4PhotoRows,
+          clears_when: 'Upload at least 4 photos per listed item.'
+        }
+      });
+    } else {
+      for (const row of under4PhotoRows) {
+        pushFinding({
+          rule: ATTENTION_RULES.LISTED_PHOTOS_UNDER_4,
+          severity: 'info',
+          fingerprint: `item:${ATTENTION_RULES.LISTED_PHOTOS_UNDER_4}:${row.item_id}`,
+          item_id: row.item_id,
+          title: `${row.sku || row.item_id}: Only ${row.photo_count} photo(s) (target 4+)`,
+          evidence: {
+            mode: 'per_item',
+            ...row,
+            clears_when: 'Upload at least 4 photos to this listed item.'
+          }
         });
       }
     }
@@ -2283,7 +2370,10 @@ export function evaluateAttentionRules({
             image_url: getItemImageUrl(it),
             current_list_price: price,
             last_fetched_at: snap?.fetched_at || null,
-            days_stale: Number.isFinite(snapAgeDays) ? snapAgeDays : null
+            days_stale: Number.isFinite(snapAgeDays) ? snapAgeDays : null,
+            reason: snap ? `Pricing comps are ${snapAgeDays} days old (>30d limit).` : 'No pricing comp snapshot recorded yet for this $25+ item.',
+            current_value: Number.isFinite(snapAgeDays) ? `${snapAgeDays}d old` : 'No snapshot',
+            target_value: 'Fresh comps (<=30d)'
           });
         }
 
@@ -2316,6 +2406,11 @@ export function evaluateAttentionRules({
           snapshot_id: g.snapshot_id,
           fetched_at: g.fetched_at,
           reprice_locked: g.reprice_locked,
+          reason: g.position === 'above_market'
+            ? `Priced +${g.delta_pct}% above recent market comps.`
+            : (g.position === 'below_market' ? `Priced ${g.delta_pct}% below recent market comps.` : 'Review price against market comps.'),
+          current_value: `$${Number(g.item_price || 0).toFixed(2)}`,
+          target_value: `$${Number(g.suggested_price || g.benchmark || 0).toFixed(2)}`,
           deep_link: {
             type: 'review_price_change',
             item_id: it.id,
@@ -3805,6 +3900,7 @@ export async function getAttentionQueue(db, userId, filters = {}) {
     actionable_total: 0,
     critical: 0,
     warning: 0,
+    actionable: 0,
     info: 0,
     store_reports_count: 0,
     snoozed: 0,
@@ -3816,8 +3912,8 @@ export async function getAttentionQueue(db, userId, filters = {}) {
 
   for (const row of allRows) {
     if (row.status === 'open') {
-      const isStoreReport = STORE_REPORT_RULES.has(row.rule);
-      if (row.severity === 'critical') {
+      const tier = resolveAttentionTier(row);
+      if (tier === 'critical') {
         counts.critical++;
         if (!oldestCritical) {
           oldestCritical = {
@@ -3828,14 +3924,15 @@ export async function getAttentionQueue(db, userId, filters = {}) {
             first_seen_at: toIsoUtc(row.first_seen_at)
           };
         }
-      } else if (row.severity === 'warning') {
+      } else if (tier === 'warning') {
         counts.warning++;
+      } else if (tier === 'actionable') {
+        counts.actionable++;
       } else {
         counts.info++;
-      }
-      if (isStoreReport) {
         counts.store_reports_count++;
-      } else if (row.severity === 'critical' || row.severity === 'warning') {
+      }
+      if (tier === 'critical' || tier === 'warning' || tier === 'actionable') {
         counts.open_total++;
         counts.actionable_total++;
       }
@@ -3893,11 +3990,13 @@ export async function getAttentionQueue(db, userId, filters = {}) {
         conflicts_resolved: Number(latestReconcileRun.conflict_count || 0) === 0 && Number(latestReconcileRun.error_count || 0) === 0
       }
       : null;
+    const tier = resolveAttentionTier(r);
     return {
       ...r,
+      tier,
       title: hydratedTitle,
       rule_label: RULE_LABELS[r.rule] || r.rule,
-      report_basis: STORE_REPORT_RULES.has(r.rule) ? (STORE_REPORT_BASIS[r.rule] || null) : null,
+      report_basis: tier === 'info' ? (STORE_REPORT_BASIS[r.rule] || null) : null,
       evidence,
       resolution_evidence: r.resolution_evidence ? safeJsonParse(r.resolution_evidence, null) : null,
       first_seen_at: toIsoUtc(r.first_seen_at),
@@ -3914,8 +4013,9 @@ export async function getAttentionQueue(db, userId, filters = {}) {
     };
   };
 
+  const TIER_SORT_RANK = { critical: 1, warning: 2, actionable: 3, info: 4 };
   const storeReports = allRows
-    .filter(r => r.status === 'open' && STORE_REPORT_RULES.has(r.rule))
+    .filter(r => r.status === 'open' && resolveAttentionTier(r) === 'info')
     .map(hydrateRow);
 
   const includeInfoInOpen = severityFilter === 'info' || Boolean(ruleFilter);
@@ -3923,13 +4023,23 @@ export async function getAttentionQueue(db, userId, filters = {}) {
     .filter(r => statusFilter === 'all' || r.status === statusFilter)
     .filter(r => {
       if (statusFilter === 'open' && !includeInfoInOpen) {
-        return !STORE_REPORT_RULES.has(r.rule) && (r.severity === 'critical' || r.severity === 'warning');
+        const tier = resolveAttentionTier(r);
+        return tier === 'critical' || tier === 'warning' || tier === 'actionable';
       }
       return true;
     })
-    .filter(r => severityFilter === 'all' || r.severity === severityFilter)
+    .filter(r => {
+      if (severityFilter === 'all') return true;
+      return resolveAttentionTier(r) === severityFilter;
+    })
     .filter(r => !ruleFilter || r.rule === ruleFilter)
     .filter(r => !itemIdFilter || r.item_id === itemIdFilter)
+    .sort((a, b) => {
+      const ra = TIER_SORT_RANK[resolveAttentionTier(a)] ?? 9;
+      const rb = TIER_SORT_RANK[resolveAttentionTier(b)] ?? 9;
+      if (ra !== rb) return ra - rb;
+      return String(a.first_seen_at || '').localeCompare(String(b.first_seen_at || ''));
+    })
     .map(hydrateRow);
 
   const rawRun = latestRunRes?.results?.[0] || null;

@@ -1946,3 +1946,17 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Live merge (YWGK into 3Z88)**: preview then apply via `POST /outpost/api/v1/items/merge-duplicate` (operation `merge_46f154c7-de99-4805-958e-1113b20680e1`) deleted `OP-261222-YWGK` and empty invoice `inv-271c1d78-0d92-4545-b01c-3f2062824b38`, filled `order_id 113-9792290-8645029` plus Amazon URL and Vine attributes onto `OP-260820-3Z88`, preserved sale `sale-c4a2c813-02b7-4f51-87b0-1239759d4387` (2026-08-25, $19.99), and wrote one `duplicate_merged` audit row. Dashboard Unlisted Stock returned 0 rows and 0 TUBR entries after the merge.
 - **Live Raven re-import**: `POST /outpost/api/import/amazon` returned HTTP 409 `duplicate_blocked` (matched_by `order_id`, existing Sold `OP-260820-3Z88`, attempted SKU `OP-261230-GNEF`), item count unchanged at 65, audit `aud_10daa122-eebe-4af6-847d-fd0bb62930f0` (`local_only`, `conflict`).
 - **Simpsons critical state**: full reconcile run `rec_faaf9050-e44a-4264-aa6a-81da8875c6b7` still reports `OP-261116-PG6L` with `conflict_fields: ["condition"]` (local `Excellent` vs eBay `(blank)`); `condition_description` is excluded as `known_non_persistence`, so the remaining conflict is a genuine `condition` disagreement that needs an owner pull/push decision. Attention open critical count remains 1.
+
+## Actionable Attention Tiers, Honest Sync Badges & Pull/Push Toggle State (2026-12-30)
+
+- **Zero D1 schema changes / zero new routes / zero new dependencies**: `outpost-db` stays at `43` tables; `severity` CHECK constraint stays `'critical' | 'warning' | 'info'`.
+- **Single source of truth**:
+  - `resolveAttentionTier` (`functions/utils/attentionEngine.js`): maps open rows into `critical`, `warning`, `actionable` (`ACTIONABLE_RULES`), and `info` (`STORE_REPORT_RULES`: `missing_package_weight_dims`, `missing_storage_location`).
+  - Badge, `open_total`, and `actionable_total` equal `critical + warning + actionable` across API, `selectAttentionCounts`, `AppLayout`, `DashboardView`, and `AttentionView`.
+  - `isListedPhotoUnder4` (`functions/utils/listingCompleteness.js`): single rule shared by Attention (`listed_photos_under_4`), completeness API (`listed_photos_under_4_count`), and `selectPhotoHealth`.
+- **Sync modal & badge honesty**:
+  - `SyncDiffModal.jsx` toggles Pull <-> Push in place both directions (`handleSwitchDirection`, `isPull` removed from init `useEffect` deps).
+  - `resolveSectionSyncStatus` returns `'not_compared'` before live diff fetch (never `'in_sync'`).
+  - `isBlankSyncFieldValue('description', ...)` catches empty/HTML-blank eBay descriptions so Pull defaults unchecked with warning and accurate apply-button count.
+- **Dashboard bug fix**: `functions/api/dashboard.js` line 521 fixed `payload.userId` -> `userId` for `getStoreReports`.
+- **Settings cron copy**: Confirmed Cloudflare Worker cron wording in `SettingsView.jsx` with zero Vercel references.

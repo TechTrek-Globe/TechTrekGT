@@ -145,9 +145,10 @@ describe('Outpost UI Redesign T3: Per-Section Listing Builder and Unified Reconc
       assert.equal(mapReconcileFieldToSection('cert_number'), null);
     });
 
-    it('resolves all 5 section statuses and default open sections cleanly', () => {
+    it('resolves all 6 section statuses (including not_compared) and default open sections cleanly', () => {
       assert.equal(resolveSectionSyncStatus('title', { isLinked: false }), 'draft');
-      assert.equal(resolveSectionSyncStatus('title', { isLinked: true }), 'in_sync');
+      assert.equal(resolveSectionSyncStatus('title', { isLinked: true }), 'not_compared');
+      assert.equal(resolveSectionSyncStatus('title', { isLinked: true, hasLiveComparison: true }), 'in_sync');
       assert.equal(
         resolveSectionSyncStatus('condition', {
           isLinked: true,

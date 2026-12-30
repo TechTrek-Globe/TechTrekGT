@@ -125,6 +125,7 @@ export async function onRequestDismiss(context) {
     if (!row) return err('Attention item not found', 404);
 
     const evidence = safeParseJson(row.evidence_json, {});
+    evidence.last_dismiss_reason = reason;
     if (row.rule === ATTENTION_RULES.PRICE_BELOW_FLOOR) {
       evidence.dismiss_snapshot = {
         price: evidence.price ?? null,
@@ -227,6 +228,9 @@ export async function onRequestSnooze(context) {
     const sqliteWake = toSqliteUtcDateTime(wakeDate);
     const isoWake = wakeDate.toISOString().replace(/\.\d{3}Z$/, 'Z');
     const reason = rawReason || `Snoozed until ${isoWake}`;
+    const evidence = safeParseJson(row.evidence_json, {});
+    evidence.snooze_reason = reason;
+    evidence.last_snooze_reason = reason;
     const opId = createOperationId('attsnz');
 
     await env.DB.batch([
@@ -234,9 +238,10 @@ export async function onRequestSnooze(context) {
         UPDATE attention_items
         SET status = 'snoozed',
             snoozed_until = ?,
+            evidence_json = ?,
             updated_at = datetime('now')
         WHERE id = ? AND user_id = ?
-      `).bind(sqliteWake, id, payload.userId),
+      `).bind(sqliteWake, JSON.stringify(evidence), id, payload.userId),
       buildAuditStatement(env.DB, {
         operation_id: opId,
         phase: 'single',
@@ -290,6 +295,13 @@ export async function onRequestReopen(context) {
 
     const evidence = safeParseJson(row.evidence_json, {});
     if (evidence.dismiss_snapshot) delete evidence.dismiss_snapshot;
+    if (row.dismissed_reason && !evidence.last_dismiss_reason) {
+      evidence.last_dismiss_reason = row.dismissed_reason;
+    }
+    if (evidence.snooze_reason && !evidence.last_snooze_reason) {
+      evidence.last_snooze_reason = evidence.snooze_reason;
+    }
+    delete evidence.snooze_reason;
 
     const opId = createOperationId('attrop');
     await env.DB.batch([

@@ -34,16 +34,17 @@ function readRel(rel) {
 
 describe('Outpost UI Redesign T1: Density, Duplicates, and Plain English', () => {
   describe('canonicalMetrics.js single-source selectors', () => {
-    it('computes Attention actionableTotal from critical + warning only', () => {
+    it('computes Attention actionableTotal from critical + warning + actionable only', () => {
       const res = selectAttentionCounts({
-        counts: { critical: 2, warning: 5, info: 9, store_reports_count: 4 }
+        counts: { critical: 2, warning: 5, actionable: 3, info: 9, store_reports_count: 4 }
       });
       assert.equal(res.critical, 2);
       assert.equal(res.warning, 5);
-      assert.equal(res.actionableTotal, 7);
+      assert.equal(res.actionable, 3);
+      assert.equal(res.actionableTotal, 10);
       assert.equal(res.info, 9);
       assert.equal(res.storeReportsCount, 4);
-      assert.ok(res.basis.includes('excludes info'));
+      assert.ok(res.basis.includes('excludes passive info'));
     });
 
     it('separates Listing Quality Poor (<60) and Needs Work (60-74)', () => {

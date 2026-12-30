@@ -22,7 +22,7 @@ import {
 import { formatEasternDateTime } from '../utils/dateFormat';
 import { fmtCurrency } from '../utils/formulaPreview';
 import { resolveSingleSuggestedPrice } from '../utils/listingPrice';
-import { formatEvidenceEntries, getEbayItemUrl, resolveAttentionOpenTarget, runCompRefreshFlow, buildFeesDeepLink } from '../utils/attentionHelpers';
+import { formatEvidenceEntries, getEbayItemUrl, resolveAttentionOpenTarget, resolveActionableCardMeta, runCompRefreshFlow, buildFeesDeepLink } from '../utils/attentionHelpers';
 import { useInventory } from '../context/InventoryContext';
 import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
 import { SyncDiffModal } from './sync/SyncDiffModal';
@@ -44,7 +44,8 @@ const SEVERITY_OPTIONS = [
   { id: 'all', label: 'All Severities' },
   { id: 'critical', label: 'Critical' },
   { id: 'warning', label: 'Warning' },
-  { id: 'info', label: 'Info' }
+  { id: 'actionable', label: 'Actionable' },
+  { id: 'info', label: 'Store Reports (Info)' }
 ];
 
 const SEVERITY_STYLES = {
@@ -60,11 +61,17 @@ const SEVERITY_STYLES = {
     icon: AlertTriangle,
     iconCls: 'text-amber-400'
   },
+  actionable: {
+    badge: 'bg-cyan-500/15 text-cyan-200 border-cyan-500/40',
+    border: 'border-cyan-500/30',
+    icon: Wrench,
+    iconCls: 'text-cyan-400'
+  },
   info: {
-    badge: 'bg-cyan-500/15 text-cyan-200 border-cyan-500/35',
+    badge: 'bg-slate-800 text-slate-200 border-slate-700',
     border: 'border-slate-700/80',
     icon: Info,
-    iconCls: 'text-cyan-400'
+    iconCls: 'text-slate-400'
   }
 };
 
@@ -137,7 +144,7 @@ export function AttentionView({ onNavigate }) {
   const [itemIdFilter, setItemIdFilter] = useState(initial.item_id);
 
   const [items, setItems] = useState([]);
-  const [counts, setCounts] = useState({ open_total: 0, critical: 0, warning: 0, info: 0, snoozed: 0, dismissed: 0, resolved: 0, by_rule: {} });
+  const [counts, setCounts] = useState({ open_total: 0, critical: 0, warning: 0, actionable: 0, info: 0, store_reports_count: 0, snoozed: 0, dismissed: 0, resolved: 0, by_rule: {} });
   const [listedCounts, setListedCounts] = useState(null);
   const [latestRun, setLatestRun] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -609,7 +616,7 @@ export function AttentionView({ onNavigate }) {
       )}
 
       {/* Summary Severity Pills */}
-      <div className="grid grid-cols-3 gap-2 sm:gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 sm:gap-3">
         <button
           type="button"
           onClick={() => { setStatusFilter('open'); setSeverityFilter('critical'); }}
@@ -636,11 +643,23 @@ export function AttentionView({ onNavigate }) {
         </button>
         <button
           type="button"
-          onClick={() => onNavigate?.('dashboard')}
-          className="p-3 rounded-xl border bg-slate-900/60 border-slate-800 hover:border-cyan-500/40 text-slate-200 text-left transition-all cursor-pointer"
-          title="Standing aging, specifics, and pricing reports live on the Dashboard and do not count toward Attention."
+          onClick={() => { setStatusFilter('open'); setSeverityFilter('actionable'); }}
+          className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+            (counts.actionable || 0) > 0
+              ? 'bg-cyan-500/10 border-cyan-500/40 text-cyan-200'
+              : 'bg-slate-900/60 border-slate-800 text-slate-300'
+          }`}
         >
-          <div className="text-[10px] font-bold uppercase tracking-wider text-cyan-300">Store Reports</div>
+          <div className="text-[10px] font-bold uppercase tracking-wider">Actionable</div>
+          <div className="text-xl font-black font-mono mt-0.5">{counts.actionable ?? 0}</div>
+        </button>
+        <button
+          type="button"
+          onClick={() => onNavigate?.('dashboard')}
+          className="p-3 rounded-xl border bg-slate-900/60 border-slate-800 hover:border-slate-600 text-slate-200 text-left transition-all cursor-pointer"
+          title="Passive info reports with no owner action live on the Dashboard and do not count toward Attention."
+        >
+          <div className="text-[10px] font-bold uppercase tracking-wider text-slate-300">Store Reports</div>
           <div className="text-xl font-black font-mono mt-0.5">{counts.store_reports_count ?? 0}</div>
         </button>
       </div>
@@ -745,7 +764,8 @@ export function AttentionView({ onNavigate }) {
       ) : (
         <div className="space-y-2">
           {items.map(item => {
-            const st = SEVERITY_STYLES[item.severity] || SEVERITY_STYLES.info;
+            const tierKey = item.tier || item.severity;
+            const st = SEVERITY_STYLES[tierKey] || SEVERITY_STYLES.info;
             const SevIcon = st.icon;
             const ev = item.evidence || {};
             const isGrouped = Boolean(ev.grouped && Array.isArray(ev.items));
@@ -756,6 +776,8 @@ export function AttentionView({ onNavigate }) {
             const singleItemSku = ev.sku || item.sku;
             const singleItemName = ev.item_name || item.item_name;
             const singleItemListingId = ev.ebay_listing_id || item.ebay_listing_id;
+            const actionMeta = resolveActionableCardMeta(item);
+            const isActionableTier = tierKey === 'actionable';
 
             return (
               <div
@@ -777,7 +799,7 @@ export function AttentionView({ onNavigate }) {
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                         <span className={`px-1.5 py-0 rounded border text-[9.5px] font-bold uppercase leading-4 ${st.badge}`}>
-                          {getAttentionSeverityCopy(item.severity).badge}
+                          {getAttentionSeverityCopy(tierKey).badge}
                         </span>
                         <span className="px-1.5 py-0 rounded bg-slate-800 border border-slate-700 text-[9.5px] font-semibold text-slate-200 leading-4">
                           {item.rule_label}
@@ -813,10 +835,21 @@ export function AttentionView({ onNavigate }) {
                           )}
                         </div>
                       )}
-                      {(ev.summary || item.rule === 'unmatched_ebay_order') && (
+                      {(ev.summary || actionMeta.reason || item.rule === 'unmatched_ebay_order') && (
                         <p className="text-[11px] text-slate-300 leading-snug break-words">
-                          {ev.summary || 'eBay shows this order was paid, but no matching sale is recorded in your Outpost Sales Log yet.'}
+                          {ev.summary || actionMeta.reason || 'eBay shows this order was paid, but no matching sale is recorded in your Outpost Sales Log yet.'}
                         </p>
+                      )}
+                      {isActionableTier && (actionMeta.currentValue || actionMeta.targetValue) && (
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10.5px] font-mono">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-950/70 border border-slate-800 text-slate-200">
+                            Current: <strong className="text-white">{actionMeta.currentValue || '--'}</strong>
+                          </span>
+                          <span className="text-slate-500">vs</span>
+                          <span className="px-1.5 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/30 text-cyan-200">
+                            Target: <strong className="text-cyan-100">{actionMeta.targetValue || '--'}</strong>
+                          </span>
+                        </div>
                       )}
                     </div>
                   </div>
@@ -976,6 +1009,33 @@ export function AttentionView({ onNavigate }) {
                         className="px-2.5 py-1 rounded-md text-[11px] leading-tight font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer shadow-sm"
                       >
                         <Wrench className="w-3 h-3" /> Fix now
+                      </button>
+                    )}
+                    {isActionableTier && item.rule === 'listed_photos_under_4' && item.status === 'open' && isSingleItem && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenItemInModal(item.rule, item.item_id, singleItemSku, ev)}
+                        className="px-2.5 py-1 rounded-md text-[11px] leading-tight font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer shadow-sm"
+                      >
+                        <Wrench className="w-3 h-3" /> {actionMeta.fixLabel}
+                      </button>
+                    )}
+                    {isActionableTier && (item.rule === 'aging_listed_90d' || item.rule === 'aging_listed_180d' || item.rule === 'price_above_market' || item.rule === 'price_below_market') && item.status === 'open' && isSingleItem && !(ev?.deep_link?.type === 'review_price_change' && !ev.reprice_locked && ev.suggested_price > 0) && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenItemInModal(item.rule, item.item_id, singleItemSku, ev)}
+                        className="px-2.5 py-1 rounded-md text-[11px] leading-tight font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer shadow-sm"
+                      >
+                        <Wrench className="w-3 h-3" /> {actionMeta.fixLabel}
+                      </button>
+                    )}
+                    {isActionableTier && item.rule === 'listing_specifics_incomplete' && item.status === 'open' && isSingleItem && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenItemInModal(item.rule, item.item_id, singleItemSku, ev)}
+                        className="px-2.5 py-1 rounded-md text-[11px] leading-tight font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer shadow-sm"
+                      >
+                        <Wrench className="w-3 h-3" /> {actionMeta.fixLabel}
                       </button>
                     )}
                     {ev.tab && ['shipping', 'returns', 'fees', 'offers'].includes(ev.tab) && (
@@ -1175,6 +1235,11 @@ export function AttentionView({ onNavigate }) {
                 {item.status === 'dismissed' && item.dismissed_reason && (
                   <div className="px-2 py-1.5 rounded-md bg-slate-950/70 border border-slate-700 text-[11px] text-slate-200">
                     <strong>Dismissed ({item.dismissed_by || 'unknown'}):</strong> {item.dismissed_reason}
+                  </div>
+                )}
+                {item.status !== 'dismissed' && actionMeta.retainedReason && (
+                  <div className="px-2 py-1.5 rounded-md bg-slate-950/70 border border-slate-700 text-[11px] text-slate-200">
+                    <strong>Retained note:</strong> {actionMeta.retainedReason}
                   </div>
                 )}
 

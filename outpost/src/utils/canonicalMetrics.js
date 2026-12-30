@@ -170,22 +170,24 @@ export function selectItemReadiness({
 
 /**
  * Canonical Attention count selector.
- * Source: GET /api/attention?status=open -> counts.critical + counts.warning
- * Excludes info alerts and standing store reports.
+ * Source: GET /api/attention?status=open -> counts.critical + counts.warning + counts.actionable
+ * Excludes passive info store reports.
  */
 export function selectAttentionCounts(attentionSummary) {
   const counts = attentionSummary?.counts || {};
   const critical = Number(counts.critical || 0);
   const warning = Number(counts.warning || 0);
+  const actionable = Number(counts.actionable || 0);
   const info = Number(counts.info || 0);
   const storeReportsCount = Number(counts.store_reports_count || 0);
   return {
     critical,
     warning,
-    actionableTotal: critical + warning,
+    actionable,
+    actionableTotal: critical + warning + actionable,
     info,
     storeReportsCount,
-    basis: 'Open critical + warning items (excludes info and store reports)'
+    basis: 'Open critical + warning + actionable items (excludes passive info store reports)'
   };
 }
 
@@ -265,18 +267,32 @@ export function selectPhotoHealth(photoSummary = null, completenessMapOrSummary 
 
   let lowOrMissingPhotoCount = 0;
   if (completenessMapOrSummary && typeof completenessMapOrSummary === 'object') {
-    if (typeof completenessMapOrSummary.low_or_missing_photos === 'number') {
+    if (typeof completenessMapOrSummary.listed_photos_under_4_count === 'number') {
+      lowOrMissingPhotoCount = completenessMapOrSummary.listed_photos_under_4_count;
+    } else if (typeof completenessMapOrSummary.low_or_missing_photos === 'number') {
       lowOrMissingPhotoCount = completenessMapOrSummary.low_or_missing_photos;
     } else if (typeof completenessMapOrSummary.total === 'number' && completenessMapOrSummary.by_grade) {
       // Summary object without per-item map
       lowOrMissingPhotoCount = Number(completenessMapOrSummary.missing_photo || 0) + Number(completenessMapOrSummary.under_4_photos || 0);
     } else {
-      // Per-item completenessMap { [itemId]: { deductions: [...] } }
+      // Per-item completenessMap { [itemId]: { status, deductions/top_deductions, photo_count, photo_source, listed_photos_under_4 } }
       for (const row of Object.values(completenessMapOrSummary)) {
         if (!row || typeof row !== 'object') continue;
-        const deductions = Array.isArray(row.deductions) ? row.deductions : [];
+        if (row.bundle_parent_id) continue;
+        if (typeof row.status === 'string' && row.status !== 'Listed') continue;
+        if (typeof row.listed_photos_under_4 === 'boolean') {
+          if (row.listed_photos_under_4) lowOrMissingPhotoCount += 1;
+          continue;
+        }
+        const photoSource = String(row.photo_source ?? row.photoSource ?? '');
+        if (photoSource === 'outpost_image_count') continue;
+        const deductions = [
+          ...(Array.isArray(row.deductions) ? row.deductions : []),
+          ...(Array.isArray(row.top_deductions) ? row.top_deductions : [])
+        ];
         const hasPhotoGap = deductions.some(d => isLowOrMissingPhotoDeduction(d?.code || d));
-        const photoCount = Number(row.photo_count ?? row.photoCount);
+        const rawPhotoCount = row.photo_count ?? row.photoCount;
+        const photoCount = rawPhotoCount === undefined || rawPhotoCount === null ? NaN : Number(rawPhotoCount);
         if (hasPhotoGap || (Number.isFinite(photoCount) && photoCount < 4)) {
           lowOrMissingPhotoCount += 1;
         }
@@ -293,7 +309,7 @@ export function selectPhotoHealth(photoSummary = null, completenessMapOrSummary 
     linkIssuesTotal,
     lowOrMissingPhotoCount,
     linkBasis: `${checked} checked`,
-    countBasis: 'Listed + Available (<4 photos or 0 photos)'
+    countBasis: 'Listed items (<4 photos or 0 photos)'
   };
 }
 

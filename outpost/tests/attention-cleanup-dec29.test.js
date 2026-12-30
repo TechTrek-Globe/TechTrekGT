@@ -444,7 +444,7 @@ describe('Outpost Attention Cleanup & Auto-Repair (Dec 29, 2026)', () => {
     assert.equal(db._tables.attention_items[0].occurrence_count, 2);
   });
 
-  it('moves 6 info report cards to store_reports, keeps open queue critical/warning only, and badge ignores info reports', async () => {
+  it('restores actionable tiers in open queue & badge while isolating passive info rows in store_reports', async () => {
     const db = createSqliteLikeDb({
       attention_items: [
         { id: 'c1', user_id: 'u1', rule: ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR, severity: 'critical', status: 'open', fingerprint: 'p:rec', title: 'OP-1: Reconcile conflict on condition', evidence_json: '{}' },
@@ -454,27 +454,30 @@ describe('Outpost Attention Cleanup & Auto-Repair (Dec 29, 2026)', () => {
         { id: 'i3', user_id: 'u1', rule: ATTENTION_RULES.LISTING_SPECIFICS_INCOMPLETE, severity: 'info', status: 'open', fingerprint: 'g:spec', title: '4 Listed item(s) have incomplete listing specifics', evidence_json: JSON.stringify({ grouped: true, count: 4, items: [] }) },
         { id: 'i4', user_id: 'u1', rule: ATTENTION_RULES.PRICE_BELOW_MARKET, severity: 'info', status: 'open', fingerprint: 'g:below', title: '19 Listed item(s) priced below market comps (<-20%)', evidence_json: JSON.stringify({ grouped: true, count: 19, items: [] }) },
         { id: 'i5', user_id: 'u1', rule: ATTENTION_RULES.PRICE_ABOVE_MARKET, severity: 'info', status: 'open', fingerprint: 'i:above1', item_id: 'a5', title: 'OP-SR2B: above', evidence_json: JSON.stringify({ sku: 'OP-SR2B' }) },
-        { id: 'i6', user_id: 'u1', rule: ATTENTION_RULES.PRICE_ABOVE_MARKET, severity: 'info', status: 'open', fingerprint: 'i:above2', item_id: 'a6', title: 'OP-MGUP: above', evidence_json: JSON.stringify({ sku: 'OP-MGUP' }) }
+        { id: 'i6', user_id: 'u1', rule: ATTENTION_RULES.PRICE_ABOVE_MARKET, severity: 'info', status: 'open', fingerprint: 'i:above2', item_id: 'a6', title: 'OP-MGUP: above', evidence_json: JSON.stringify({ sku: 'OP-MGUP' }) },
+        { id: 'p1', user_id: 'u1', rule: ATTENTION_RULES.MISSING_STORAGE_LOCATION, severity: 'info', status: 'open', fingerprint: 'g:stor', title: '2 Listed item(s) missing storage location', evidence_json: JSON.stringify({ grouped: true, count: 2, items: [] }) }
       ]
     });
 
     const queue = await getAttentionQueue(db, 'u1', { status: 'open' });
-    assert.equal(queue.items.length, 2, 'open queue must only show critical + warning');
-    assert.ok(queue.items.every(i => i.severity === 'critical' || i.severity === 'warning'));
-    assert.equal(queue.counts.open_total, 2);
+    assert.equal(queue.items.length, 8, 'open queue must include critical + warning + actionable');
+    assert.ok(queue.items.every(i => ['critical', 'warning', 'actionable'].includes(i.tier)));
+    assert.equal(queue.counts.open_total, 8);
     assert.equal(queue.counts.critical, 1);
     assert.equal(queue.counts.warning, 1);
-    assert.equal(queue.counts.store_reports_count, 6);
-    assert.equal(queue.store_reports.length, 6);
+    assert.equal(queue.counts.actionable, 6);
+    assert.equal(queue.counts.info, 1);
+    assert.equal(queue.counts.store_reports_count, 1);
+    assert.equal(queue.store_reports.length, 1);
     for (const rep of queue.store_reports) {
       assert.ok(STORE_REPORT_RULES.has(rep.rule));
       assert.ok(rep.report_basis, 'each store report row must carry plain-English basis');
     }
 
-    // Verify AppLayout badge source delegates to canonical selector counting critical + warning only
+    // Verify AppLayout badge source delegates to canonical selector counting critical + warning + actionable
     const appLayoutSrc = fs.readFileSync('src/components/AppLayout.jsx', 'utf8');
     const canonicalSrc = fs.readFileSync('src/utils/canonicalMetrics.js', 'utf8');
     assert.match(appLayoutSrc, /selectAttentionCounts\(inventoryCtx\?\.attentionSummary\)/);
-    assert.match(canonicalSrc, /actionableTotal:\s*critical \+ warning/);
+    assert.match(canonicalSrc, /actionableTotal:\s*critical \+ warning \+ actionable/);
   });
 });

@@ -591,7 +591,17 @@ export function isBlankSyncFieldValue(field, val) {
     return val == null || typeof val !== 'object' || Array.isArray(val) || Object.keys(val).length === 0;
   }
   if (Array.isArray(val)) return val.length === 0;
-  return String(val ?? '').trim().length === 0;
+  const raw = String(val ?? '').trim();
+  if (raw.length === 0) return true;
+  if (field === 'description') {
+    const stripped = raw
+      .replace(/<[^>]*>/g, ' ')
+      .replace(/&nbsp;/gi, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    return stripped.length === 0;
+  }
+  return false;
 }
 
 const VAGUE_DIMENSION_SET = new Set([

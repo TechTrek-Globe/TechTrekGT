@@ -101,6 +101,11 @@ export const SECTION_BY_KEY = Object.freeze(
 );
 
 export const SECTION_STATUS_META = Object.freeze({
+  not_compared: Object.freeze({
+    key: 'not_compared',
+    label: 'Not compared',
+    badgeClass: 'bg-slate-800/90 text-slate-300 border-slate-700'
+  }),
   in_sync: Object.freeze({
     key: 'in_sync',
     label: 'In sync',
@@ -209,17 +214,22 @@ const STATUS_PRIORITY = Object.freeze({
 });
 
 /**
- * Computes the single section status key ('in_sync' | 'differs' | 'outpost_newer' | 'ebay_newer' | 'draft').
+ * Computes the single section status key ('not_compared' | 'in_sync' | 'differs' | 'outpost_newer' | 'ebay_newer' | 'draft').
  */
 export function resolveSectionSyncStatus(sectionOrKey, {
   isLinked = true,
+  hasLiveComparison,
   fieldSyncStatus = null,
   changedFieldSet = null
 } = {}) {
   if (!isLinked) return 'draft';
   const section = typeof sectionOrKey === 'string' ? SECTION_BY_KEY[sectionOrKey] : sectionOrKey;
-  if (!section) return 'in_sync';
   const statusMap = fieldSyncStatus && typeof fieldSyncStatus === 'object' ? fieldSyncStatus : {};
+  const compared = hasLiveComparison !== undefined
+    ? Boolean(hasLiveComparison)
+    : Object.keys(statusMap).length > 0;
+  if (!compared) return 'not_compared';
+  if (!section) return 'in_sync';
   const changed = changedFieldSet instanceof Set
     ? changedFieldSet
     : new Set(Array.isArray(changedFieldSet) ? changedFieldSet : []);
@@ -313,17 +323,19 @@ export function buildSectionComparisonModel({
   );
   const statusMap = fieldSyncStatus || preview?.field_sync_status || {};
 
+  const hasLiveComparison = Boolean(preview || Object.keys(statusMap).length > 0);
   return LISTING_SECTIONS.map(section => {
     const entries = section.fields.map(f => fieldByName.get(f)).filter(Boolean);
     const status = resolveSectionSyncStatus(section, {
       isLinked,
+      hasLiveComparison,
       fieldSyncStatus: statusMap,
       changedFieldSet: changedSet
     });
     return {
       section,
       status,
-      statusMeta: SECTION_STATUS_META[status] || SECTION_STATUS_META.in_sync,
+      statusMeta: SECTION_STATUS_META[status] || SECTION_STATUS_META.not_compared,
       entries,
       hasDiff: entries.some(e => e.changed) || ['differs', 'ebay_newer', 'outpost_newer'].includes(status)
     };

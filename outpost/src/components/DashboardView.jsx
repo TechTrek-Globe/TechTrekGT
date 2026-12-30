@@ -435,6 +435,16 @@ export function DashboardView({ onNavigate, initialData = null }) {
             </button>
             <button
               type="button"
+              onClick={() => onNavigate?.('attention?severity=actionable')}
+              className={`px-2 py-0.5 rounded-full text-[11px] font-mono font-bold border cursor-pointer ${
+                attention.actionable > 0 ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/40' : 'bg-slate-800 text-slate-300 border-slate-700'
+              }`}
+              title={attention.basis}
+            >
+              {attention.actionable} Actionable
+            </button>
+            <button
+              type="button"
               onClick={handleRunAttentionFromDashboard}
               disabled={runningAttention}
               className="px-2 py-0.5 rounded-md text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 flex items-center gap-1 disabled:opacity-50 cursor-pointer"

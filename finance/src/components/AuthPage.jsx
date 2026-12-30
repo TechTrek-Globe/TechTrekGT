@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { 
   ShieldCheck, 
@@ -44,6 +44,8 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
   // mode: 'signin' | 'register' | 'forgot' | 'reset' | 'verify'
   const [mode, setMode] = useState('signin');
   const [turnstileToken, setTurnstileToken] = useState('');
+  const handleTurnstileVerify = useCallback((token) => setTurnstileToken(token), []);
+  const handleTurnstileExpire = useCallback(() => setTurnstileToken(''), []);
   
   // Form fields (P1-4: Remember me defaults to unchecked)
   const [name, setName] = useState('');
@@ -621,8 +623,8 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                   {turnstileConfig?.enabled && turnstileConfig?.siteKey && (mode === 'signin' || mode === 'register') && (
                     <TurnstileWidget
                       siteKey={turnstileConfig.siteKey}
-                      onVerify={(token) => setTurnstileToken(token)}
-                      onExpire={() => setTurnstileToken('')}
+                      onVerify={handleTurnstileVerify}
+                      onExpire={handleTurnstileExpire}
                     />
                   )}
 

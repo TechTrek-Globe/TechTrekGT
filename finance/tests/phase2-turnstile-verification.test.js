@@ -319,3 +319,25 @@ describe('Phase 2: Cloudflare Turnstile Server-Side Verification Tests', () => {
     assert.strictEqual(body.siteKey, '0x4AAAAAAA-test-sitekey');
   });
 });
+
+describe('TurnstileWidget lifecycle stability (reset-loop regression)', () => {
+  test('TurnstileWidget stores callbacks in refs and effect depends only on siteKey', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../src/components/TurnstileWidget.jsx'), 'utf8');
+    assert.match(src, /onVerifyRef\s*=\s*useRef\(onVerify\)/);
+    assert.match(src, /onExpireRef\s*=\s*useRef\(onExpire\)/);
+    assert.match(src, /onErrorRef\s*=\s*useRef\(onError\)/);
+    assert.match(src, /onVerifyRef\.current\(token\)/);
+    assert.match(src, /onExpireRef\.current\(\)/);
+    assert.match(src, /onErrorRef\.current\(\)/);
+    assert.match(src, /\},\s*\[siteKey\]\s*\);/);
+    assert.doesNotMatch(src, /\},\s*\[siteKey,\s*onVerify/);
+  });
+
+  test('AuthPage stabilizes Turnstile callbacks with useCallback', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../src/components/AuthPage.jsx'), 'utf8');
+    assert.match(src, /const handleTurnstileVerify = useCallback\(\(token\) => setTurnstileToken\(token\), \[\]\);/);
+    assert.match(src, /const handleTurnstileExpire = useCallback\(\(\) => setTurnstileToken\(''\), \[\]\);/);
+    assert.match(src, /onVerify=\{handleTurnstileVerify\}/);
+    assert.match(src, /onExpire=\{handleTurnstileExpire\}/);
+  });
+});

@@ -15,6 +15,13 @@ import React, { useEffect, useRef } from 'react';
 export function TurnstileWidget({ siteKey, onVerify, onExpire, onError, className = '' }) {
   const containerRef = useRef(null);
   const widgetIdRef = useRef(null);
+  const onVerifyRef = useRef(onVerify);
+  const onExpireRef = useRef(onExpire);
+  const onErrorRef = useRef(onError);
+
+  onVerifyRef.current = onVerify;
+  onExpireRef.current = onExpire;
+  onErrorRef.current = onError;
 
   useEffect(() => {
     if (!siteKey || !containerRef.current) return;
@@ -30,13 +37,13 @@ export function TurnstileWidget({ siteKey, onVerify, onExpire, onError, classNam
           sitekey: siteKey,
           theme: 'dark',
           callback: (token) => {
-            if (isMounted) onVerify(token);
+            if (isMounted && onVerifyRef.current) onVerifyRef.current(token);
           },
           'expired-callback': () => {
-            if (isMounted && onExpire) onExpire();
+            if (isMounted && onExpireRef.current) onExpireRef.current();
           },
           'error-callback': () => {
-            if (isMounted && onError) onError();
+            if (isMounted && onErrorRef.current) onErrorRef.current();
           }
         });
       } catch (err) {
@@ -68,7 +75,7 @@ export function TurnstileWidget({ siteKey, onVerify, onExpire, onError, classNam
         if (!isMounted || errorReported) return;
         errorReported = true;
         clearLoadTimers();
-        if (onError) onError();
+        if (onErrorRef.current) onErrorRef.current();
       };
 
       const handleScriptLoad = () => {
@@ -131,7 +138,7 @@ export function TurnstileWidget({ siteKey, onVerify, onExpire, onError, classNam
         } catch {}
       }
     };
-  }, [siteKey, onVerify, onExpire, onError]);
+  }, [siteKey]);
 
   if (!siteKey) return null;
 

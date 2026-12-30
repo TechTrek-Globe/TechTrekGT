@@ -45,6 +45,11 @@ import {
   evaluateConditionDescriptionNonPersistence
 } from './syncSnapshot.js';
 import {
+  INVENTORY_CONDITION_ENUMS,
+  OUTPOST_LABEL_BY_ENUM,
+  resolveInventoryConditionEnum
+} from './ebayConditionPolicy.js';
+import {
   getInventoryItemBySku,
   getInventoryOffersBySku,
   createOrReplaceInventoryItem,
@@ -248,6 +253,9 @@ export function normalizePatchForHash(patch = {}) {
   if (src.description !== undefined) {
     out.description = String(src.description);
   }
+  if (src.condition !== undefined) {
+    out.condition = String(src.condition).trim();
+  }
   if (src.condition_description !== undefined) {
     out.condition_description = String(src.condition_description).trim();
   }
@@ -325,6 +333,19 @@ export function extractPushPatchFromBody(body = {}) {
       }
     }
     patch.description = firstDesc;
+  }
+
+  // condition / ebay_condition
+  if (patchSource.condition !== undefined || patchSource.ebay_condition !== undefined) {
+    const rawCondition = patchSource.condition !== undefined
+      ? patchSource.condition
+      : patchSource.ebay_condition;
+    if (rawCondition !== null && typeof rawCondition !== 'string') {
+      return { ok: false, error: 'condition must be a string' };
+    }
+    const condVal = rawCondition == null ? '' : rawCondition.trim();
+    if (!condVal) return { ok: false, error: 'condition must not be empty' };
+    patch.condition = condVal;
   }
 
   // condition_description / ebay_condition_description
@@ -422,6 +443,9 @@ export function resolveCanonicalPushPatch({ selectedFields = null, explicitPatch
     } else if (field === 'description') {
       const d = outpostState.description != null ? String(outpostState.description) : '';
       if (d.trim().length > 0) out.description = d;
+    } else if (field === 'condition') {
+      const c = outpostState.condition != null ? String(outpostState.condition).trim() : '';
+      if (c.length > 0) out.condition = c;
     } else if (field === 'condition_description') {
       const cd = outpostState.condition_description != null ? String(outpostState.condition_description).trim() : '';
       if (cd.length > 0) out.condition_description = cd;
@@ -1382,6 +1406,36 @@ export async function buildPushPreview({
   fields.push(titleDiff);
   allRiskFlags.push(...titleRisk);
 
+  // Condition field - normalized diff using valuesEqualNormalized logic
+  const outpostCondition = String(outpostState.condition || '').trim() || null;
+  const liveCondition = String(ebayState.condition || '').trim() || null;
+  const conditionEqual = valuesEqualNormalized('condition', outpostCondition, liveCondition);
+  const conditionDiffers = !conditionEqual;
+  const conditionRisk = evaluateFieldRiskFlags('condition', {
+    outpostValue: outpostCondition,
+    ebayValue: liveCondition,
+    proposedValue: outpostCondition,
+  });
+  // Derive allowed eBay condition enums from known inventory enums
+  const allAllowed = INVENTORY_CONDITION_ENUMS.filter(e => typeof e === 'string');
+  const conditionField = makeDiffField({
+    field: 'condition',
+    outpost_value: outpostCondition,
+    ebay_value: liveCondition,
+    proposed_value: conditionDiffers ? outpostCondition : liveCondition,
+    winning_side: conditionDiffers ? 'outpost' : 'none',
+    direction: 'push',
+    risk_flags: conditionRisk,
+    default_selected: conditionDiffers && (!explicitSelectedSet || explicitSelectedSet.has('condition')),
+    meta: {
+      category_valid: conditionEqual || liveCondition == null,
+      allowed_values: allAllowed,
+    },
+  });
+  if (isImplicitCompare && !conditionDiffers) conditionField.changed = false;
+  fields.push(conditionField);
+  allRiskFlags.push(...conditionRisk);
+
   // AI-008 Issues 5 & 6: Sealed overclaim, cert-with-placeholder block, and materially richer live copy downgrade guard
   let blockedByGuard = false;
   let pushBlockedReason = null;
@@ -2044,6 +2098,13 @@ export async function executePushWrite({
     : {};
 
   const titleChanged = canonSelectedFields.includes('title') && patch.title !== undefined && String(patch.title).trim() !== liveTitle;
+  const liveConditionEnum = String(liveInventory?.condition || '').trim().toUpperCase() || null;
+  const nextConditionEnum = patch.condition !== undefined
+    ? resolveInventoryConditionEnum(null, String(patch.condition).trim())
+    : liveConditionEnum;
+  const conditionChanged = canonSelectedFields.includes('condition') &&
+    patch.condition !== undefined &&
+    !valuesEqualNormalized('condition', nextConditionEnum, liveConditionEnum);
   const liveConditionDescription = String(liveInventory?.conditionDescription || '').trim();
   const rawNextCondDesc = patch.condition_description !== undefined ? String(patch.condition_description).trim() : liveConditionDescription;
   const nextConditionDescription = rawNextCondDesc.length > CONDITION_DESCRIPTION_MAX_CHARS
@@ -2128,6 +2189,7 @@ export async function executePushWrite({
 
   const changes = [];
   if (titleChanged) changes.push({ field: 'title', before: liveTitle, after: String(patch.title).trim() });
+  if (conditionChanged) changes.push({ field: 'condition', before: liveConditionEnum, after: nextConditionEnum });
   if (descriptionChanged) changes.push({ field: 'description', before: liveDescription, after: nextDescription });
   if (conditionDescriptionChanged) changes.push({ field: 'condition_description', before: liveConditionDescription, after: nextConditionDescription });
   if (aspectsChanged) {
@@ -2231,7 +2293,7 @@ export async function executePushWrite({
   });
 
   // 2. Build selective Inventory + Offer payloads (never call publishOffer!)
-  const needInventoryWrite = titleChanged || conditionDescriptionChanged || (descriptionChanged && !inventoryDescriptionSkipped) || aspectsChanged || qtyChanged || photosChanged || descriptionChanged;
+  const needInventoryWrite = titleChanged || conditionChanged || conditionDescriptionChanged || (descriptionChanged && !inventoryDescriptionSkipped) || aspectsChanged || qtyChanged || photosChanged || descriptionChanged;
   const needOfferWrite = descriptionChanged || priceChanged || qtyChanged;
 
   const mergedProduct = { ...(liveInventory.product || {}) };
@@ -2248,6 +2310,9 @@ export async function executePushWrite({
   if (conditionDescriptionChanged) {
     if (nextConditionDescription) inventoryPayload.conditionDescription = nextConditionDescription;
     else delete inventoryPayload.conditionDescription;
+  }
+  if (conditionChanged) {
+    inventoryPayload.condition = nextConditionEnum;
   }
   if (qtyChanged) {
     inventoryPayload.availability = {
@@ -2316,6 +2381,7 @@ export async function executePushWrite({
 
   const invFieldsRequested = [];
   if (titleChanged) invFieldsRequested.push('title');
+  if (conditionChanged) invFieldsRequested.push('condition');
   if (conditionDescriptionChanged) invFieldsRequested.push('condition_description');
   if (aspectsChanged) invFieldsRequested.push('aspects');
   if (photosChanged) invFieldsRequested.push('image_urls');
@@ -2516,6 +2582,7 @@ export async function executePushWrite({
     }
   };
   checkReadBack('title', titleChanged, readBackInvOk, String(patch.title || '').trim(), readBackEbayState.title, 'eBay did not persist title after write (read-back value differs from proposed).');
+  checkReadBack('condition', conditionChanged, readBackInvOk, nextConditionEnum, readBackEbayState.condition, 'eBay did not persist condition after write (read-back value differs from proposed).');
   checkReadBack('condition_description', conditionDescriptionChanged, readBackInvOk, nextConditionDescription, readBackEbayState.condition_description, 'eBay did not persist condition_description after write (read-back value differs from proposed). Verify the category/condition supports conditionDescription.');
   checkReadBack('description', descriptionChanged, readBackOfferOk || (!inventoryDescriptionSkipped && readBackInvOk), nextDescription, readBackEbayState.description, 'eBay did not persist description after write (read-back value differs from proposed).');
   checkReadBack('aspects', aspectsChanged, readBackInvOk, mergedAspects, readBackEbayState.aspects, 'eBay did not persist aspects after write (read-back value differs from proposed).');

@@ -3783,7 +3783,7 @@ export async function fetchEbayItemSnapshot(env, { listingId, userId = null } = 
             title: inventoryData.title || '',
             price: invPrice,
             price_formatted: invPrice != null ? `$${invPrice.toFixed(2)}` : null,
-            condition: inventoryData.condition || inventoryData.raw_status || null,
+            condition: inventoryData.condition || null,
             conditionDescription: inventoryData.condition_description || null,
             categoryId: inventoryData.category_id ? String(inventoryData.category_id) : null,
             categoryPath: inventoryData.category_path || inventoryData.category_name || null,

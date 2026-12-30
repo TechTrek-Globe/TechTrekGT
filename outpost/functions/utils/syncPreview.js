@@ -1406,33 +1406,48 @@ export async function buildPushPreview({
   fields.push(titleDiff);
   allRiskFlags.push(...titleRisk);
 
-  // Condition field - normalized diff using valuesEqualNormalized logic
+  // Condition field - normalized diff using valuesEqualNormalized logic.
+  // Condition is push-protected: it is only surfaced as a push diff when the caller explicitly
+  // requests it via patch.condition or selected_fields including 'condition'. Otherwise the field
+  // is still listed for visibility with changed=false so a title/description/aspects push never
+  // silently rewrites the live eBay condition.
+  const hasCondition = patch.condition !== undefined;
+  const conditionExplicitlySelected = explicitSelectedSet !== null && explicitSelectedSet.has('condition');
+  const conditionRequested = hasCondition || conditionExplicitlySelected;
   const outpostCondition = String(outpostState.condition || '').trim() || null;
+  // When a condition patch is supplied, the requested value is what the preview proposes and
+  // compares against live eBay. Otherwise the stored Outpost condition is the reference value.
+  const requestedCondition = hasCondition
+    ? (String(patch.condition == null ? '' : patch.condition).trim() || null)
+    : outpostCondition;
   const liveCondition = String(ebayState.condition || '').trim() || null;
-  const conditionEqual = valuesEqualNormalized('condition', outpostCondition, liveCondition);
+  const conditionEqual = valuesEqualNormalized('condition', requestedCondition, liveCondition);
   const conditionDiffers = !conditionEqual;
-  const conditionRisk = evaluateFieldRiskFlags('condition', {
-    outpostValue: outpostCondition,
-    ebayValue: liveCondition,
-    proposedValue: outpostCondition,
-  });
+  const conditionChanged = conditionRequested && conditionDiffers;
+  const conditionRisk = conditionChanged
+    ? evaluateFieldRiskFlags('condition', {
+      outpostValue: requestedCondition,
+      ebayValue: liveCondition,
+      proposedValue: requestedCondition,
+    })
+    : [];
   // Derive allowed eBay condition enums from known inventory enums
   const allAllowed = INVENTORY_CONDITION_ENUMS.filter(e => typeof e === 'string');
   const conditionField = makeDiffField({
     field: 'condition',
-    outpost_value: outpostCondition,
+    outpost_value: requestedCondition,
     ebay_value: liveCondition,
-    proposed_value: conditionDiffers ? outpostCondition : liveCondition,
-    winning_side: conditionDiffers ? 'outpost' : 'none',
+    proposed_value: conditionChanged ? requestedCondition : liveCondition,
+    winning_side: conditionChanged ? 'outpost' : 'none',
     direction: 'push',
     risk_flags: conditionRisk,
-    default_selected: conditionDiffers && (!explicitSelectedSet || explicitSelectedSet.has('condition')),
+    default_selected: conditionChanged && (!explicitSelectedSet || explicitSelectedSet.has('condition')),
+    isChanged: conditionChanged,
     meta: {
       category_valid: conditionEqual || liveCondition == null,
       allowed_values: allAllowed,
     },
   });
-  if (isImplicitCompare && !conditionDiffers) conditionField.changed = false;
   fields.push(conditionField);
   allRiskFlags.push(...conditionRisk);
 
@@ -1918,8 +1933,8 @@ export async function buildPushPreview({
     title: { from: liveTitle, to: hasTitle ? requestedTitle : liveTitle },
     condition: {
       from: liveCondition,
-      to: conditionDiffers ? outpostCondition : liveCondition,
-      changed: conditionDiffers
+      to: conditionChanged ? requestedCondition : liveCondition,
+      changed: conditionChanged
     },
     description: {
       from_length: liveDescription.length,

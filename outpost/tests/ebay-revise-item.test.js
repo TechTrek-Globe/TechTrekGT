@@ -838,6 +838,38 @@ describe('POST /api/ebay/revise-item', () => {
       } finally { stub.restore(); }
     });
 
+    test('condition-only dry_run returns 200 with condition surfaced as a revisable diff', async () => {
+      const fixture = await buildFixture();
+      insertItem(fixture.db);
+      const stub = stubEbayRest();
+      try {
+        const res = await postRevise(fixture, { item_id: ITEM_ID, condition: 'Used', dry_run: true });
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        assert.equal(body.success, true);
+        assert.equal(body.dry_run, true);
+        assert.equal(putsOf(stub).length, 0);
+        assert.ok(body.changed.includes('condition'), 'condition must be surfaced as a changed field');
+        assert.equal(body.diff.condition.changed, true);
+        assert.equal(body.diff.condition.to, 'Used');
+      } finally { stub.restore(); }
+    });
+
+    test('a title-only push never surfaces the condition field as a diff', async () => {
+      const fixture = await buildFixture();
+      insertItem(fixture.db);
+      const stub = stubEbayRest();
+      try {
+        const res = await postReviseLive(fixture, { item_id: ITEM_ID, title: 'Condition Untouched Title' });
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        assert.equal(body.success, true);
+        assert.ok(!body.changed.includes('condition'), 'condition must not be surfaced for a title-only push');
+        assert.equal(body.diff.condition.changed, false);
+        assert.equal(putsOf(stub)[0].body.condition, 'NEW');
+      } finally { stub.restore(); }
+    });
+
   });
 
   describe('eBay failure handling', () => {

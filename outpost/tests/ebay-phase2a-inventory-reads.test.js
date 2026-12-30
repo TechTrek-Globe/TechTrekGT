@@ -371,6 +371,73 @@ describe('eBay Trading API Phase 2A: Sell Inventory reads with zero Trading XML 
     assert.strictEqual(xmlCalls, 0, 'ws/api.dll must never be called');
   });
 
+  test('fetchEbayItemSnapshot keeps condition separate from listing status when the inventory condition is absent', async () => {
+    const db = createMockD1();
+    seedUser(db, 'usr_p2a_cond');
+    db._raw.exec(`
+      INSERT INTO auction_invoices (id, user_id, invoice_ref, base_total)
+      VALUES ('inv_p2a_3', 'usr_p2a_cond', 'INV-P2A-3', 50.0)
+    `);
+    db._raw.exec(`
+      INSERT INTO auction_items (id, user_id, invoice_id, item_name, status, platform, ebay_listing_id, sku)
+      VALUES ('item_p2a_3', 'usr_p2a_cond', 'inv_p2a_3', 'Conditionless Active Item', 'Listed', 'eBay', '500000000003', 'LOCAL-SKU-3')
+    `);
+    const encAccess = await encryptToken('phase2a-access-token-3', TEST_TOKEN_ENCRYPTION_KEY);
+    const encRefresh = await encryptToken('phase2a-refresh-token-3', TEST_TOKEN_ENCRYPTION_KEY);
+    const futureExp = new Date(Date.now() + 3600 * 1000).toISOString();
+    db._raw.exec(`
+      INSERT INTO ebay_oauth_tokens (id, user_id, access_token, refresh_token, access_token_exp, refresh_token_exp, scopes)
+      VALUES ('tok_p2a_3', 'usr_p2a_cond', '${encAccess}', '${encRefresh}', '${futureExp}', '${futureExp}', 'sell.inventory.readonly')
+    `);
+    const env = {
+      DB: db,
+      TOKEN_ENCRYPTION_KEY: TEST_TOKEN_ENCRYPTION_KEY,
+      EBAY_CLIENT_ID: 'phase2a-client-0003dddd',
+      EBAY_CLIENT_SECRET: 'phase2a-secret-0003'
+    };
+
+    globalThis.fetch = async (url) => {
+      const urlStr = String(url);
+      if (urlStr.includes('/identity/v1/oauth2/token')) {
+        return jsonResponse({ access_token: 'phase2a-app-token', expires_in: 7200 });
+      }
+      if (urlStr.includes('/buy/browse/v1/item/get_item_by_legacy_id')) {
+        return jsonResponse({ errors: [{ errorId: 11001, message: 'Item not found or ended' }] }, 404);
+      }
+      if (urlStr.includes('/sell/inventory/v1/offer?')) {
+        return jsonResponse({ offers: [{
+          sku: 'LOCAL-SKU-3',
+          status: 'PUBLISHED',
+          availableQuantity: 1,
+          pricingSummary: { price: { value: '42.00' } },
+          listing: { listingId: '500000000003', listingStatus: 'ACTIVE', soldQuantity: 0 }
+        }] });
+      }
+      if (urlStr.includes('/sell/inventory/v1/inventory_item/LOCAL-SKU-3')) {
+        return jsonResponse({
+          sku: 'LOCAL-SKU-3',
+          product: {
+            title: 'Conditionless Active Item',
+            imageUrls: ['https://i.ebayimg.com/cond-3.jpg'],
+            aspects: {}
+          }
+        });
+      }
+      if (urlStr.includes('/sell/marketing/v1/ad_campaign')) return jsonResponse({ campaigns: [] });
+      if (urlStr.includes('/sell/account/v1/fulfillment_policy')) return jsonResponse({ fulfillmentPolicies: [] });
+      return jsonResponse({}, 404);
+    };
+
+    const snapshot = await fetchEbayItemSnapshot(env, { listingId: '500000000003', userId: 'usr_p2a_cond' });
+
+    assert.strictEqual(snapshot.success, true);
+    assert.strictEqual(snapshot.source, 'inventory');
+    assert.strictEqual(snapshot.condition, null, 'condition must be null when eBay has no inventory condition, never the listing status');
+    assert.notStrictEqual(snapshot.condition, 'Active');
+    assert.strictEqual(snapshot.status, 'Listed');
+    assert.strictEqual(snapshot.raw_status, 'Active');
+  });
+
 
   test('fetchEbayItemSnapshot returns 404 when neither Browse nor Sell Inventory resolves the listing', async () => {
     const db = createMockD1();

@@ -428,6 +428,59 @@ describe('Tranche 1 #2: Push/Pull Diff header accuracy', () => {
     assert.equal(preview.no_changes, false);
     assert.match(preview.confirm_summary, /1 field differs/);
   });
+
+  it('lists the condition field on push preview but only surfaces it as a diff when explicitly requested', async () => {
+    const db = createMockD1();
+    const env = { DB: db, JWT_SECRET };
+    const item = {
+      id: 'item-push-cond',
+      user_id: USER_ID,
+      sku: 'OP-COND-PUSH',
+      item_name: 'Condition Push Card',
+      status: 'Listed',
+      listing_status: 'Active',
+      ebay_listing_id: '336900000030',
+      ebay_offer_id: '426900000030',
+      ebay_inventory_sku: 'OP-COND-PUSH',
+      item_condition: 'New / Unopened',
+      current_list_price: 30,
+      quantity: 1,
+      attributes: JSON.stringify({ ebay_title: 'Condition Push Card' })
+    };
+    const liveInventory = {
+      sku: 'OP-COND-PUSH',
+      condition: 'USED_GOOD',
+      availability: { shipToLocationAvailability: { quantity: 1 } },
+      product: { title: 'Condition Push Card', description: '', aspects: {}, imageUrls: [] }
+    };
+    const liveOffer = {
+      offerId: '426900000030',
+      sku: 'OP-COND-PUSH',
+      status: 'PUBLISHED',
+      availableQuantity: 1,
+      pricingSummary: { price: { value: '30.00', currency: 'USD' } },
+      listing: { listingId: '336900000030', listingStatus: 'ACTIVE', soldQuantity: 0 }
+    };
+
+    // 1. Title-only patch: condition is listed for visibility but is not a reported diff
+    const titleOnly = await buildPushPreview({
+      env, userId: USER_ID, actor: 'jon_ui', item, liveInventory, liveOffer,
+      patch: { title: 'Condition Push Card v2' }
+    });
+    const condField = titleOnly.fields.find(f => f.field === 'condition');
+    assert.ok(condField, 'condition must be present in push preview fields');
+    assert.equal(condField.changed, false);
+    assert.equal(titleOnly.changed_fields.some(f => f.field === 'condition'), false);
+
+    // 2. Explicit condition patch: condition is surfaced as a changed diff
+    const condOnly = await buildPushPreview({
+      env, userId: USER_ID, actor: 'jon_ui', item, liveInventory, liveOffer,
+      patch: { condition: 'New / Unopened' }
+    });
+    assert.equal(condOnly.changed_fields.some(f => f.field === 'condition'), true);
+    assert.equal(condOnly.revise_diff.condition.changed, true);
+    assert.equal(condOnly.revise_diff.condition.to, 'New / Unopened');
+  });
 });
 
 describe('Tranche 1 #3: Comp outlier rejection & floor / negative-margin apply guard', () => {

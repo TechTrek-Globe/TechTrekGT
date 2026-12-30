@@ -2752,3 +2752,20 @@ Fixed two canonical cost and payout defects traced on item `OP-260902-UNFX` / eB
    - Exported `STORE_REPORT_RULES` (`aging_listed_180d`, `aging_listed_90d`, `listing_specifics_incomplete`, `price_below_market`, `price_above_market`) and `getStoreReports`.
    - Zero data loss: open report rows stay persisted in `attention_items` and are returned in `store_reports` on `GET /api/attention` and `GET /api/dashboard`. Default `GET /api/attention` (`status=open`) returns only `critical` + `warning` items, `counts.open_total` counts `critical + warning` only, and `AppLayout` badge counts `critical + warning` only.
    - Added **Store reports** section to `DashboardView` with plain-English basis, count pill, and deep link (`View items`) into filtered Inventory & Pricing (zero new tabs).
+
+## eBay Condition Push Parity, Preview Accuracy & Snapshot Field Separation [ACTION ID: COND-003 / EBAY-019]
+
+Fixes three eBay condition defects: the push preview omitting condition, revise-item rejecting condition-only payloads, and the item snapshot returning a listing status as the item condition.
+
+1. **Push preview condition field (`functions/utils/syncPreview.js`)**:
+   - `buildPushPreview` always lists a `condition` field in `fields`, so every push preview exposes it alongside title, description, condition_description, aspects, price, quantity, shipping, and photos.
+   - The field is surfaced as a real diff (`changed=true`, `default_selected=true`, present in `changed_fields`, and `revise_diff.condition.changed=true`) only when the caller explicitly requests condition via `patch.condition` or `selected_fields` containing `condition`.
+   - When a condition patch is supplied, `proposed_value` is the requested condition compared against live eBay with `valuesEqualNormalized('condition', ...)` (synonyms such as `New with tags` and `NEW` stay equal). Otherwise the stored Outpost condition is the reference value and `changed` stays `false`.
+   - Result: title/description/aspects-only pushes and implicit compares (`patch: {}`) never report a false condition diff and never silently rewrite the live eBay condition, while an explicit condition push reports `from` (live) and `to` (requested) accurately.
+2. **revise-item condition support (`functions/api/ebay/revise-item.js`)**:
+   - `POST /api/ebay/revise-item` accepts `condition` (or `ebay_condition`) as a first-class revisable field. A `dry_run: true` call with only `condition` returns `200` with `condition` in `changed` and `diff.condition`, replacing the previous `400` "provide at least one of title, description, description_replace, or aspects".
+   - `condition` is validated (`condition must be a string`, non-empty, alias-consistent), mapped into the push patch, and applied through the shared `executePushWrite` path (preview token, idempotency, and read-back) exactly like title, description, and aspects.
+3. **Item snapshot condition vs listing status (`functions/api/ebay/tokenHelper.js`)**:
+   - `fetchEbayItemSnapshot` no longer falls back to the Sell Inventory `raw_status` (listing status, for example `Active`) when the inventory condition is absent. The `inventory` fallback returns the real item condition or `null`.
+   - `condition` is now strictly separate from `status` (`Listed`/`Sold`/`Unsold`) and `raw_status` (`Active`/`Ended`/`Completed`), so consumers never read a listing status as an item condition.
+

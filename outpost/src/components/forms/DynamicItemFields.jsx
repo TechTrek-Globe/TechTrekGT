@@ -61,7 +61,8 @@ export function DynamicItemFields({
   onDismissFixGuide,
   onBackToReadiness,
   hidePackage = false,
-  hideAddons = false
+  hideAddons = false,
+  compact = false
 }) {
   const uid = useId();
   const excluded = new Set(excludeKeys);
@@ -313,7 +314,7 @@ export function DynamicItemFields({
       {showPackage && (
       <div
         data-fix-anchor="fix-anchor-package-specs"
-        className={`p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3 ${
+        className={`${compact ? 'space-y-2 rounded-lg' : 'p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3'} ${
           pkgAnchorActive ? 'ring-2 ring-amber-400/90 border-amber-400/80 shadow-lg shadow-amber-500/15 transition-all' : ''
         }`}
       >
@@ -323,17 +324,19 @@ export function DynamicItemFields({
           onDismiss={onDismissFixGuide}
           onBackToReadiness={onBackToReadiness}
         />
-        <div className="flex items-center justify-between flex-wrap gap-2 border-b border-slate-800 pb-2">
-          <div className="flex items-center gap-2">
-            <Package className="w-4 h-4 text-cyan-400" />
-            <span className="text-xs font-bold text-white uppercase tracking-wider">
-              Package Dimensions &amp; Shipping Specs
+        {!compact && (
+          <div className="flex items-center justify-between flex-wrap gap-2 border-b border-slate-800 pb-2">
+            <div className="flex items-center gap-2">
+              <Package className="w-4 h-4 text-cyan-400" />
+              <span className="text-xs font-bold text-white uppercase tracking-wider">
+                Package Dimensions &amp; Shipping Specs
+              </span>
+            </div>
+            <span className="text-[10px] text-slate-400">
+              Profile: {profile.label}
             </span>
           </div>
-          <span className="text-[10px] text-slate-400">
-            Profile: {profile.label}
-          </span>
-        </div>
+        )}
 
         <div className={`grid grid-cols-2 sm:grid-cols-4 ${showUpc ? 'lg:grid-cols-5' : ''} gap-3`}>
           {showUpc && (
@@ -418,18 +421,20 @@ export function DynamicItemFields({
       )}
 
       {showAddons && (
-        <div className="p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3">
-          <div className="flex items-center justify-between flex-wrap gap-2 border-b border-slate-800 pb-2">
+        <details open={addonTotal > 0 || !compact} className={compact ? 'rounded-lg bg-slate-950/60 border border-slate-800/80 px-3 py-2' : 'p-4 rounded-xl bg-slate-900/80 border border-slate-800 space-y-3'}>
+          <summary className="flex items-center justify-between flex-wrap gap-2 cursor-pointer select-none list-none">
             <div className="flex items-center gap-2">
-              <DollarSign className="w-4 h-4 text-amber-400" />
-              <span className="text-xs font-bold text-white uppercase tracking-wider">
+              <DollarSign className="w-3.5 h-3.5 text-amber-400" />
+              <span className="text-[11px] font-bold text-white uppercase tracking-wider">
                 Post-Acquisition Add-On Costs
               </span>
             </div>
             <span className="text-[11px] font-mono font-bold text-amber-300">
               Total Add-Ons: ${addonTotal.toFixed(2)}
             </span>
-          </div>
+          </summary>
+
+          <div className="pt-2.5 mt-2 border-t border-slate-800 space-y-2.5">
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div>
@@ -492,7 +497,8 @@ export function DynamicItemFields({
               placeholder="e.g. JSA mail-in submission + UV jersey display case"
             />
           </div>
-        </div>
+          </div>
+        </details>
       )}
     </div>
   );

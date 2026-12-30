@@ -48,9 +48,9 @@ export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime
   const imageUrl = normalizeHttps(rawImg);
 
   return (
-    <div className="flex items-center justify-between px-4 py-3 sm:px-6 sm:py-4 border-b border-slate-800 bg-slate-950/90 backdrop-blur-md flex-shrink-0">
-      <div className="flex items-center gap-3 flex-1 min-w-0 pr-4">
-        <div className="w-12 h-12 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-center text-amber-400 flex-shrink-0 shadow-inner overflow-hidden relative">
+    <div className="flex items-center justify-between px-3 py-2 sm:px-4 sm:py-2 border-b border-slate-800 bg-slate-950/90 backdrop-blur-md flex-shrink-0">
+      <div className="flex items-center gap-2.5 flex-1 min-w-0 pr-3">
+        <div className="w-8 h-8 sm:w-9 sm:h-9 rounded-lg bg-slate-900 border border-slate-800 flex items-center justify-center text-amber-400 flex-shrink-0 shadow-inner overflow-hidden relative">
           {imageUrl && !imgError ? (
             <img
               src={imageUrl}
@@ -59,11 +59,11 @@ export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime
               onError={() => setImgError(true)}
             />
           ) : (
-            <Package className="w-5 h-5 text-amber-400/80" />
+            <Package className="w-4 h-4 text-amber-400/80" />
           )}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center gap-1.5 flex-wrap">
             {editingTitle ? (
               <div className="flex items-center gap-1.5 flex-1 min-w-0 max-w-xl">
                 <input
@@ -133,72 +133,48 @@ export function EditModalHeader({ form, item, isDirty, autoSaving, autoSavedTime
               </span>
             ) : null}
           </div>
-          <div className="flex items-center gap-2 mt-1 text-xs text-slate-400 flex-wrap">
-            <span className="font-mono text-slate-400">
-              ID: <span className="text-slate-200">{item?.id ? item.id.slice(0, 8) : '--'}</span>
-            </span>
+          <div className="flex items-center gap-1.5 mt-0.5 text-[11px] text-slate-400 flex-wrap" title={item?.id ? `ID: ${item.id}` : undefined}>
             {form.sku && (
-              <>
-                <span className="text-slate-600">•</span>
-                <span className="font-mono text-amber-400/90 font-semibold bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20 text-[11px]">
-                  SKU: {form.sku}
-                </span>
-              </>
+              <span className="font-mono text-amber-400/90 font-semibold bg-amber-500/10 px-1.5 py-0 rounded border border-amber-500/20 text-[10.5px]">
+                {form.sku}
+              </span>
             )}
             {form.ebay_listing_id && (
-              <>
-                <span className="text-slate-600">•</span>
-                <a
-                  href={`https://www.ebay.com/itm/${form.ebay_listing_id}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-[11px] text-amber-400 hover:text-amber-300 font-mono bg-amber-500/10 px-1.5 py-0.5 rounded border border-amber-500/20 hover:border-amber-500/40 transition-colors"
-                  title="Open live eBay listing"
-                >
-                  <ExternalLink className="w-2.5 h-2.5" />
-                  eBay #{form.ebay_listing_id}
-                </a>
-              </>
+              <a
+                href={`https://www.ebay.com/itm/${form.ebay_listing_id}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1 text-[10.5px] text-amber-400 hover:text-amber-300 font-mono bg-amber-500/10 px-1.5 py-0 rounded border border-amber-500/20 hover:border-amber-500/40 transition-colors"
+                title="Open live eBay listing"
+              >
+                <ExternalLink className="w-2.5 h-2.5" />
+                #{form.ebay_listing_id}
+              </a>
             )}
             {form.category && (
-              <>
-                <span className="text-slate-600">•</span>
-                <span className="text-slate-300 font-medium">
-                  {form.category}{form.item_subtype ? ` (${form.item_subtype})` : ''}
-                </span>
-              </>
+              <span className="text-slate-300 font-medium truncate max-w-[200px]">
+                {form.category}{form.item_subtype ? ` (${form.item_subtype})` : ''}
+              </span>
             )}
             {form.item_condition && (
-              <>
-                <span className="text-slate-600">•</span>
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-800 text-slate-200 border border-slate-700">
-                  {form.item_condition}
-                </span>
-              </>
+              <span className="px-1.5 py-0 rounded text-[10px] font-semibold bg-slate-800 text-slate-200 border border-slate-700">
+                {form.item_condition}
+              </span>
             )}
             {form.prep_status && form.prep_status !== 'Ready' && (
-              <>
-                <span className="text-slate-600">•</span>
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35">
-                  Prep: {form.prep_status}
-                </span>
-              </>
+              <span className="px-1.5 py-0 rounded text-[10px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/35">
+                Prep: {form.prep_status}
+              </span>
             )}
             {form.framing_status && form.framing_status !== 'Unframed' && (
-              <>
-                <span className="text-slate-600">•</span>
-                <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-cyan-500/10 text-cyan-300 border border-cyan-500/25">
-                  {form.framing_status}
-                </span>
-              </>
+              <span className="px-1.5 py-0 rounded text-[10px] font-semibold bg-cyan-500/10 text-cyan-300 border border-cyan-500/25">
+                {form.framing_status}
+              </span>
             )}
             {trackStorageLocation && form.storage_location && (
-              <>
-                <span className="text-slate-600">•</span>
-                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-slate-900 text-slate-300 border border-slate-700/80">
-                  Bin: {form.storage_location}
-                </span>
-              </>
+              <span className="font-mono text-[10px] px-1.5 py-0 rounded bg-slate-900 text-slate-300 border border-slate-700/80">
+                Bin: {form.storage_location}
+              </span>
             )}
           </div>
         </div>

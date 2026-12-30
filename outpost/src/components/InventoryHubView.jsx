@@ -107,7 +107,7 @@ export function InventoryHubView({ onNavigate }) {
   const [importerOpen, setImporterOpen] = useState(false);
   const [agingModalOpen, setAgingModalOpen] = useState(false);
   const [editModalItem, setEditModalItem] = useState(null);
-  const [editModalTab, setEditModalTab] = useState('financial');
+  const [editModalTab, setEditModalTab] = useState(null);
   const [editModalFixGuide, setEditModalFixGuide] = useState(null);
   const [editModalHighlightCodes, setEditModalHighlightCodes] = useState([]);
   const [editSyncVersion, setEditSyncVersion] = useState(0);
@@ -140,7 +140,7 @@ export function InventoryHubView({ onNavigate }) {
       setPendingCommandAction(null);
     } else if (pendingCommandAction.type === 'open_edit_item' && pendingCommandAction.item) {
       deepLinkReqIdRef.current += 1;
-      setEditModalTab('financial');
+      setEditModalTab(null);
       setEditModalFixGuide(null);
       setEditModalHighlightCodes([]);
       setEditModalItem(pendingCommandAction.item);
@@ -565,7 +565,7 @@ export function InventoryHubView({ onNavigate }) {
             deleting={deleting}
             onUpdateItem={handleItemLocalUpdate}
             onDelete={handleDelete}
-            onOpenEditModal={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
+            onOpenEditModal={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab(null); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
             onOpenFixTarget={(it, tab = 'readiness', fixGuide = null, highlightCodes = []) => {
               deepLinkReqIdRef.current += 1;
               setEditModalTab(tab);
@@ -573,7 +573,7 @@ export function InventoryHubView({ onNavigate }) {
               setEditModalHighlightCodes(Array.isArray(highlightCodes) ? highlightCodes : []);
               setEditModalItem(it);
             }}
-            onOpenQuickEdit={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
+            onOpenQuickEdit={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab(null); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
             onOpenCopyModal={(it) => {
               deepLinkReqIdRef.current += 1;
               setEditModalTab('listing');
@@ -611,8 +611,8 @@ export function InventoryHubView({ onNavigate }) {
             }}
             onOpenQueryEdit={handleOpenQueryEdit}
             onItemUpdated={handleItemLocalUpdate}
-            onOpenQuickEdit={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
-            onOpenEditModal={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
+            onOpenQuickEdit={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab(null); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
+            onOpenEditModal={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab(null); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
             onOpenFixTarget={(it, tab = 'readiness', fixGuide = null, highlightCodes = []) => {
               deepLinkReqIdRef.current += 1;
               setEditModalTab(tab);

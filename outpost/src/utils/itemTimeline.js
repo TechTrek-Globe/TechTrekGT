@@ -25,6 +25,140 @@ export const TIMELINE_SOURCE_LABELS = Object.freeze({
   price_comp: 'Price/Comp'
 });
 
+export const TIMELINE_EVENT_TYPES = Object.freeze({
+  PRICE_COMP: 'price_comp',
+  SYNC: 'sync',
+  LOCAL_EDIT: 'local_edit',
+  RECONCILE_SALE: 'reconcile_sale',
+  CHECKS: 'checks'
+});
+
+export const TIMELINE_EVENT_TYPE_LABELS = Object.freeze({
+  price_comp: 'Price & Comps',
+  sync: 'eBay Sync',
+  local_edit: 'Item Edits',
+  reconcile_sale: 'Reconcile & Sales',
+  checks: 'Routine Checks'
+});
+
+export const UNDOABLE_TIMELINE_OPERATIONS = new Set([
+  SYNC_OPERATIONS.LOCAL_EDIT,
+  SYNC_OPERATIONS.BULK_UPDATE,
+  SYNC_OPERATIONS.REPRICE_APPLY,
+  SYNC_OPERATIONS.PULL_FROM_EBAY,
+  SYNC_OPERATIONS.PUSH_TO_EBAY,
+  SYNC_OPERATIONS.RECONCILE
+]);
+
+const CHECKS_OPERATIONS = new Set([
+  SYNC_OPERATIONS.PULL_EBAY_ANALYTICS,
+  SYNC_OPERATIONS.PULL_EBAY_LISTINGS_CACHE,
+  SYNC_OPERATIONS.PULL_ITEM_IMAGE,
+  SYNC_OPERATIONS.PHOTO_HEALTH_CHECKED,
+  SYNC_OPERATIONS.PHOTO_HEALTH_BATCH_CHECKED,
+  SYNC_OPERATIONS.PHOTO_REVIEW_UPDATED,
+  SYNC_OPERATIONS.ATTENTION_DISMISSED,
+  SYNC_OPERATIONS.ATTENTION_SNOOZED,
+  SYNC_OPERATIONS.ATTENTION_REOPENED,
+  SYNC_OPERATIONS.ATTENTION_AUTO_RESOLVED,
+  SYNC_OPERATIONS.ATTENTION_MEMBER_CLEARED,
+  SYNC_OPERATIONS.ATTENTION_DETECTION_RUN,
+  SYNC_OPERATIONS.ATTENTION_RUN_FAILED,
+  SYNC_OPERATIONS.SYNC_ALL,
+  SYNC_OPERATIONS.BASELINE_ESTABLISHED
+]);
+
+const RECONCILE_SALE_OPERATIONS = new Set([
+  SYNC_OPERATIONS.RECONCILE,
+  SYNC_OPERATIONS.SOLD_RECONCILE,
+  SYNC_OPERATIONS.SALE_CREATE,
+  SYNC_OPERATIONS.SALE_UPDATE,
+  SYNC_OPERATIONS.SALE_DELETE,
+  SYNC_OPERATIONS.PULL_EBAY_FEES,
+  SYNC_OPERATIONS.PULL_EBAY_OPERATIONS,
+  SYNC_OPERATIONS.RECONCILE_RETURN_LOCAL,
+  SYNC_OPERATIONS.AUTO_REPAIR_LISTING_STATUS
+]);
+
+const EBAY_SYNC_OPERATIONS = new Set([
+  SYNC_OPERATIONS.PUSH_TO_EBAY,
+  SYNC_OPERATIONS.PULL_FROM_EBAY,
+  SYNC_OPERATIONS.PUBLISH_TO_EBAY,
+  SYNC_OPERATIONS.RELIST_ON_EBAY,
+  SYNC_OPERATIONS.MIGRATE_LISTING
+]);
+
+/**
+ * Classifies any unified timeline entry into a coarse event-type filter bucket.
+ * @param {object} entry
+ * @returns {'price_comp'|'sync'|'local_edit'|'reconcile_sale'|'checks'}
+ */
+export function classifyTimelineEventType(entry) {
+  if (!entry) return TIMELINE_EVENT_TYPES.CHECKS;
+  if (entry.entry_type === 'comp_snapshot') return TIMELINE_EVENT_TYPES.PRICE_COMP;
+  const op = String(entry.operation || '').trim().toLowerCase();
+  if (PRICE_COMP_OPERATIONS.has(op)) return TIMELINE_EVENT_TYPES.PRICE_COMP;
+  if (
+    (op === SYNC_OPERATIONS.LOCAL_EDIT || op === SYNC_OPERATIONS.BULK_UPDATE) &&
+    Array.isArray(entry.changes) &&
+    entry.changes.some(ch => PRICE_CHANGE_FIELDS.has(String(ch?.field || '').trim()))
+  ) {
+    return TIMELINE_EVENT_TYPES.PRICE_COMP;
+  }
+  if (EBAY_SYNC_OPERATIONS.has(op)) return TIMELINE_EVENT_TYPES.SYNC;
+  if (RECONCILE_SALE_OPERATIONS.has(op)) return TIMELINE_EVENT_TYPES.RECONCILE_SALE;
+  if (CHECKS_OPERATIONS.has(op)) return TIMELINE_EVENT_TYPES.CHECKS;
+  return TIMELINE_EVENT_TYPES.LOCAL_EDIT;
+}
+
+/**
+ * Strictly scopes Undo visibility to genuinely reversible, applied audit edits
+ * with concrete field changes and an allowlisted operation.
+ * @param {object} entry
+ * @returns {boolean}
+ */
+export function isTimelineEntryUndoable(entry) {
+  if (!entry || entry.entry_type !== 'audit') return false;
+  if (!entry.reversible || entry.needs_attention || entry.already_undone) return false;
+  if (entry.display_result !== 'applied') return false;
+  if (!Array.isArray(entry.changes) || entry.changes.length === 0) return false;
+  const op = String(entry.operation || '').trim().toLowerCase();
+  return UNDOABLE_TIMELINE_OPERATIONS.has(op);
+}
+
+/**
+ * Computes comparison flags between historical snapshot price/floor values and
+ * the item's live current price/floor values (using >= $0.01 threshold).
+ */
+export function formatHistoricalVsCurrentBasis({
+  historicalPrice = null,
+  historicalFloor = null,
+  currentPrice = null,
+  currentFloor = null
+} = {}) {
+  const toNum = (v) => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  };
+  const hPrice = toNum(historicalPrice);
+  const hFloor = toNum(historicalFloor);
+  const cPrice = toNum(currentPrice);
+  const cFloor = toNum(currentFloor);
+  const priceDiffers = hPrice !== null && cPrice !== null && Math.abs(hPrice - cPrice) >= 0.01;
+  const floorDiffers = hFloor !== null && cFloor !== null && Math.abs(hFloor - cFloor) >= 0.01;
+  return {
+    historicalPrice: hPrice,
+    historicalFloor: hFloor,
+    currentPrice: cPrice,
+    currentFloor: cFloor,
+    priceDiffers,
+    floorDiffers,
+    historicalLabel: 'Historical',
+    currentLabel: 'Current'
+  };
+}
+
 export const VALID_TIMELINE_SOURCES = new Set([
   TIMELINE_SOURCES.ACTIVITY,
   TIMELINE_SOURCES.SYNC_AUDIT,

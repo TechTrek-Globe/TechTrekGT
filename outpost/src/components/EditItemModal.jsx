@@ -48,9 +48,13 @@ import {
   DEFAULT_ITEM_MODAL_TAB,
   VINE_TOGGLE_GUIDE,
   resolveItemModalTab,
+  resolveInitialItemModalNav,
+  getLastVisitedModalTab,
+  setLastVisitedModalTab,
   isTrackingOn,
   sanitizeFixGuideForSettings
 } from '../utils/itemModalTabs';
+import { selectItemReadiness } from '../utils/canonicalMetrics';
 import { resolveItemType, ITEM_TYPE_PROFILES, ITEM_TYPES } from '../../functions/utils/itemTypeSchema.js';
 
 const PLATFORM_FEE_PRESETS = {
@@ -74,7 +78,7 @@ export function EditItemModal({
   platformOptions = [],
   onClose,
   onUpdated,
-  initialTab = DEFAULT_ITEM_MODAL_TAB,
+  initialTab = null,
   initialFixGuide = null,
   highlightDeductionCodes = [],
   externalSyncVersion = 0,
@@ -89,15 +93,15 @@ export function EditItemModal({
   const initialIsVine = Boolean(initialSeedForm.is_vinescout);
 
   const computeInitialNavState = useCallback((reqTab, reqGuide, soldFlag, vineFlag) => {
-    const sanitizedGuide = sanitizeFixGuideForSettings(reqGuide, { trackShippingPackage, trackStorageLocation });
-    if (reqGuide && !sanitizedGuide) {
-      return { tab: 'details', guide: null };
-    }
-    const resolved = resolveItemModalTab(reqTab, { isSold: soldFlag, isVine: vineFlag });
-    if (resolved.redirectedFromVine) {
-      return { tab: 'details', guide: VINE_TOGGLE_GUIDE };
-    }
-    return { tab: resolved.tab, guide: sanitizedGuide };
+    return resolveInitialItemModalNav({
+      initialTab: reqTab,
+      initialFixGuide: reqGuide,
+      lastVisitedTab: getLastVisitedModalTab(),
+      isSold: soldFlag,
+      isVine: vineFlag,
+      trackShippingPackage,
+      trackStorageLocation
+    });
   }, [trackShippingPackage, trackStorageLocation]);
 
   const initialNav = computeInitialNavState(initialTab, initialFixGuide, initialIsSold, initialIsVine);
@@ -142,6 +146,7 @@ export function EditItemModal({
       return;
     }
     setActiveTab(resolved.tab);
+    setLastVisitedModalTab(resolved.tab);
   }, [isSold, isVine]);
 
   useEffect(() => {
@@ -391,22 +396,27 @@ export function EditItemModal({
   }, []);
 
   useEffect(() => {
-    if (!isOpen || !activeFixGuide?.anchorId) return;
-    const anchorId = activeFixGuide.anchorId;
+    if (!isOpen || !activeFixGuide) return;
+    const anchorId = activeFixGuide.anchorId || '';
+    const rawAnchorId = activeFixGuide.rawAnchorId || '';
     const focusInputId = activeFixGuide.focusInputId || '';
+    if (!anchorId && !rawAnchorId && !focusInputId) return;
+    const expandAncestors = (node, root) => {
+      let ancestor = node?.parentElement;
+      while (ancestor && ancestor !== root) {
+        if (ancestor.tagName === 'DETAILS' && !ancestor.open) {
+          ancestor.open = true;
+        }
+        ancestor = ancestor.parentElement;
+      }
+    };
     const scrollToAnchor = () => {
       const container = typeof document !== 'undefined' ? document.getElementById('edit-item-form') : null;
       if (!container) return false;
       if (focusInputId && /^[a-z0-9-]+$/i.test(focusInputId)) {
         const directInput = container.querySelector(`#${focusInputId}`);
         if (directInput) {
-          let ancestor = directInput.parentElement;
-          while (ancestor && ancestor !== container) {
-            if (ancestor.tagName === 'DETAILS' && !ancestor.open) {
-              ancestor.open = true;
-            }
-            ancestor = ancestor.parentElement;
-          }
+          expandAncestors(directInput, container);
           if (typeof directInput.scrollIntoView === 'function') {
             directInput.scrollIntoView({ behavior: 'smooth', block: 'center' });
           }
@@ -416,8 +426,11 @@ export function EditItemModal({
           return true;
         }
       }
-      const el = container.querySelector(`[data-fix-anchor="${anchorId}"]`);
+      const el = (anchorId ? container.querySelector(`[data-fix-anchor="${anchorId}"]`) : null)
+        || (rawAnchorId && /^[a-z0-9-]+$/i.test(rawAnchorId) ? container.querySelector(`#${rawAnchorId}`) : null)
+        || (anchorId && /^[a-z0-9-]+$/i.test(anchorId) ? container.querySelector(`#${anchorId}`) : null);
       if (!el) return false;
+      expandAncestors(el, container);
       if (typeof el.scrollIntoView === 'function') {
         el.scrollIntoView({ behavior: 'smooth', block: 'center' });
       }
@@ -433,7 +446,7 @@ export function EditItemModal({
       if (rafId != null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
       clearTimeout(timerId);
     };
-  }, [isOpen, activeTab, activeFixGuide?.anchorId, activeFixGuide?.focusInputId]);
+  }, [isOpen, activeTab, activeFixGuide?.anchorId, activeFixGuide?.rawAnchorId, activeFixGuide?.focusInputId]);
 
   // Completed sale & reconciled fee ledger state
   const [saleData, setSaleData] = useState(null);
@@ -1275,6 +1288,17 @@ export function EditItemModal({
     }
   }, [isVineLocked, activeTab]);
 
+  // Single canonical readiness state shared across SummaryBar, TabNav, and Readiness tab
+  const canonicalReadiness = useMemo(() => {
+    return selectItemReadiness({
+      completeness: snapshotData?.completeness || null,
+      item,
+      form,
+      syncSettings,
+      isSold
+    });
+  }, [snapshotData?.completeness, item, form, syncSettings, isSold]);
+
   if (!isOpen || !item) return null;
 
   const allCategories = Array.from(new Set([
@@ -1329,6 +1353,7 @@ export function EditItemModal({
           reconciliation={reconData || item.reconciliation}
           livePricing={livePricing}
           completeness={snapshotData?.completeness || null}
+          canonicalReadiness={canonicalReadiness}
           syncSettings={syncSettings}
           onSelectReadiness={() => selectTab('readiness')}
         />
@@ -1339,6 +1364,7 @@ export function EditItemModal({
           setActiveTab={selectTab}
           form={form}
           completeness={snapshotData?.completeness || null}
+          canonicalReadiness={canonicalReadiness}
           isVine={isVine}
         />
 
@@ -1346,7 +1372,7 @@ export function EditItemModal({
         <form
           id="edit-item-form"
           onSubmit={handleSubmit}
-          className="p-3.5 sm:p-6 overflow-y-auto flex-1 space-y-4 scrollbar-thin scrollbar-thumb-slate-800"
+          className="p-3 sm:p-4 overflow-y-auto flex-1 space-y-[var(--section-gap)] scrollbar-thin scrollbar-thumb-slate-800"
         >
           {activeTab === 'details' && (
             <EditTabDetails
@@ -1428,7 +1454,8 @@ export function EditItemModal({
               aspectsLoading={aspectsLoading}
               categoryConditions={categoryConditions}
               capabilityFlags={oauthCapabilities}
-              completeness={snapshotData?.completeness || null}
+              completeness={canonicalReadiness.completeness || snapshotData?.completeness || null}
+              canonicalReadiness={canonicalReadiness}
               descriptionSync={snapshotData?.description_sync || null}
               loading={snapshotLoading}
               error={snapshotError}
@@ -1548,6 +1575,10 @@ export function EditItemModal({
               />
               <EditTabHistory
                 item={item}
+                currentPricing={{
+                  listPrice: livePricing.listPrice,
+                  breakEvenFloor: livePricing.breakEvenFloor
+                }}
                 onAfterUndo={async () => {
                   try {
                     const res = await getItem(item.id);

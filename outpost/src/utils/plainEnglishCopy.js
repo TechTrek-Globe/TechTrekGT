@@ -21,7 +21,12 @@ export const PLAIN_ENGLISH_LABELS = Object.freeze({
   floorMargin: 'Break-Even & Profit',
   cogs: 'Item Cost',
   photoLinkChecks: 'Broken / Mismatched Photos',
-  photoCountGaps: 'Low / Missing Photos'
+  photoCountGaps: 'Low / Missing Photos',
+  fvf: 'eBay fee',
+  etv: 'Estimated Tax Value',
+  pillarProfit: 'Profit Breakdown',
+  pillarCost: 'Item Cost & Sourcing',
+  pillarFloors: 'Break-Even & Target Margin'
 });
 
 export const PLAIN_ENGLISH_TOOLTIPS = Object.freeze({
@@ -37,7 +42,12 @@ export const PLAIN_ENGLISH_TOOLTIPS = Object.freeze({
   floorMargin: 'Shows your break-even price alongside estimated net profit after fees and shipping.',
   cogs: 'Total landed cost including purchase price, tax, shipping, and add-ons.',
   photoLinkChecks: 'Checks whether saved photo URLs load and match your live eBay listing.',
-  photoCountGaps: 'Active items with 0 photos or fewer than 4 photos attached.'
+  photoCountGaps: 'Active items with 0 photos or fewer than 4 photos attached.',
+  fvf: 'Final Value Fee charged by eBay as a percentage of total buyer payment (item + buyer shipping), plus the flat per-order fee.',
+  etv: 'Amazon Vine reportable value (ETV) used to estimate your tax cost basis on Vine items.',
+  pillarProfit: 'Step-by-step math from listing price to take-home profit after eBay fee, shipping, and item cost.',
+  pillarCost: 'Total landed item cost including purchase price, prorated tax/shipping/discounts, and add-ons.',
+  pillarFloors: 'Compares Break-Even Price ($0 profit, matching computePricingFloors) with Target Margin Price (meets your margin goal).'
 });
 
 /**

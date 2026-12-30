@@ -503,6 +503,8 @@ export function EditTabPerformance({
   setAnalyticsRange,
   onFetchAnalytics
 }) {
+  const [showCharts, setShowCharts] = React.useState(false);
+  const [chartView, setChartView] = React.useState('traffic');
   const isLinked = Boolean(form.ebay_listing_id);
 
   if (!isLinked) {
@@ -537,9 +539,9 @@ export function EditTabPerformance({
   const hasWatchers = rawWatchers !== undefined && rawWatchers !== null && Number.isFinite(Number(rawWatchers));
 
   return (
-    <div className="space-y-5">
-      {/* 1. Header Toolbar & Range Filter */}
-      <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
+    <div className="space-y-3">
+      {/* 1. Compact Header Toolbar & Range Filter */}
+      <div className="p-3 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
         <div className="flex items-center justify-between flex-wrap gap-3">
           <div className="flex items-center gap-3 flex-wrap">
             <div className="flex items-center gap-1.5">
@@ -825,9 +827,9 @@ export function EditTabPerformance({
       {/* 5. Analytics KPI Cards Grid */}
       {analytics && (
         <>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
             {/* Search Appearances Card */}
-            <div className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
+            <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1.5">
               <div className="flex items-center justify-between text-xs text-slate-400">
                 <span className="font-semibold uppercase tracking-wider text-[10px] flex items-center gap-0.5">
                   <span>Search Appearances</span>
@@ -869,7 +871,7 @@ export function EditTabPerformance({
             </div>
 
             {/* Total Views Card */}
-            <div className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
+            <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1.5">
               <div className="flex items-center justify-between text-xs text-slate-400">
                 <span className="font-semibold uppercase tracking-wider text-[10px] flex items-center gap-0.5">
                   <span>Views</span>
@@ -904,7 +906,7 @@ export function EditTabPerformance({
             </div>
 
             {/* Click Rate Card */}
-            <div className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
+            <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1.5">
               <div className="flex items-center justify-between text-xs text-slate-400">
                 <span className="font-semibold uppercase tracking-wider text-[10px] flex items-center gap-0.5">
                   <span>Click Rate</span>
@@ -932,7 +934,7 @@ export function EditTabPerformance({
             </div>
 
             {/* Purchase Rate Card */}
-            <div className="p-3.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-2">
+            <div className="p-2.5 rounded-xl bg-slate-900/90 border border-slate-800 space-y-1.5">
               <div className="flex items-center justify-between text-xs text-slate-400">
                 <span className="font-semibold uppercase tracking-wider text-[10px] flex items-center gap-0.5">
                   <span>Purchase Rate</span>
@@ -983,8 +985,42 @@ export function EditTabPerformance({
             const showEmptyState = analytics.pre_listing_only || !hasAnyTraffic;
 
             return (
-              <>
-                <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
+              <div className="rounded-xl bg-slate-900/90 border border-slate-800 overflow-hidden">
+                <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    aria-expanded={showCharts}
+                    onClick={() => setShowCharts(v => !v)}
+                    className="text-xs font-bold text-slate-200 hover:text-amber-300 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <BarChart2 className="w-3.5 h-3.5 text-amber-400" />
+                    <span>{showCharts ? 'Hide Daily Traffic Charts' : 'Show Daily Traffic Charts'}</span>
+                    <span className="text-[10px] text-slate-500 font-normal">({analytics.range_days || analyticsRange || 30}d)</span>
+                  </button>
+                  {showCharts && !showEmptyState && (
+                    <div className="flex items-center bg-slate-950 p-0.5 rounded-lg border border-slate-800 text-[10.5px]">
+                      <button
+                        type="button"
+                        onClick={() => setChartView('traffic')}
+                        className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${chartView === 'traffic' ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-white'}`}
+                      >
+                        Appearances &amp; Views
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setChartView('rates')}
+                        className={`px-2 py-0.5 rounded font-semibold cursor-pointer ${chartView === 'rates' ? 'bg-amber-500 text-slate-950' : 'text-slate-400 hover:text-white'}`}
+                      >
+                        Click &amp; Purchase Rates
+                      </button>
+                    </div>
+                  )}
+                </div>
+
+                {showCharts && (
+                <div className="p-3 pt-2 border-t border-slate-800 space-y-2.5">
+                {chartView === 'traffic' ? (
+                <div className="space-y-2">
                   <div className="flex items-center justify-between flex-wrap gap-2">
                     <div className="space-y-0.5">
                       <h5 className="text-xs font-bold text-white flex items-center gap-2 flex-wrap">
@@ -1032,7 +1068,7 @@ export function EditTabPerformance({
                   </div>
 
                   {analytics.daily_is_estimated && (
-                    <div className="px-3 py-2 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200 flex items-start gap-2">
+                    <div className="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[11px] text-amber-200 flex items-start gap-2">
                       <Info className="w-3.5 h-3.5 text-amber-400 flex-shrink-0 mt-0.5" />
                       <span>
                         <strong>Estimated daily split:</strong> eBay provides period totals for listings, so bars spread those totals across active days{listingStartIso ? ` since ${listingStartIso}` : ''}. Pre-listing dates stay at zero.
@@ -1041,8 +1077,8 @@ export function EditTabPerformance({
                   )}
 
                   {showEmptyState ? (
-                    <div className="h-44 rounded-xl bg-slate-950/60 border border-slate-800 flex flex-col items-center justify-center text-center px-4 gap-1.5">
-                      <BarChart2 className="w-7 h-7 text-slate-600" />
+                    <div className="h-36 rounded-xl bg-slate-950/60 border border-slate-800 flex flex-col items-center justify-center text-center px-4 gap-1.5">
+                      <BarChart2 className="w-6 h-6 text-slate-600" />
                       <p className="text-xs font-semibold text-slate-300">No listing traffic recorded yet for this window</p>
                       <p className="text-[11px] text-slate-500 max-w-md">
                         {analytics.pre_listing_only
@@ -1059,10 +1095,9 @@ export function EditTabPerformance({
                     />
                   )}
                 </div>
-
-                {/* 7. Chart 2: Click Rate & Purchase Rate Trends */}
-                {!showEmptyState && (
-                  <div className="p-4 rounded-xl bg-slate-900/90 border border-slate-800 space-y-3">
+                ) : (
+                  !showEmptyState && (
+                  <div className="space-y-2">
                     <div className="flex items-center justify-between flex-wrap gap-2">
                       <h5 className="text-xs font-bold text-white flex items-center gap-2">
                         <span>Click Rate &amp; Purchase Rate</span>
@@ -1100,8 +1135,11 @@ export function EditTabPerformance({
                       conversionSeries={safeConv}
                     />
                   </div>
+                  )
                 )}
-              </>
+                </div>
+                )}
+              </div>
             );
           })()}
 

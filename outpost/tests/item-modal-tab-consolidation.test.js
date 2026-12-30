@@ -869,7 +869,8 @@ describe('Attention Open deep-link hydration and FROM ATTENTION highlight matchi
 
       const modalText = modalHtml.replace(/<!--[\s\S]*?-->/g, '');
       assert.ok(modalText.includes('>Listed<'), 'Expected Listed status pill');
-      assert.ok(modalText.includes('Ready 6/6'), 'Expected Ready 6/6 pill');
+      assert.ok(modalText.includes('data-testid="canonical-readiness-pill"'), 'Expected unified canonical readiness pill');
+      assert.equal(modalText.includes('Ready 6/6'), false, 'Must not show contradictory Ready 6/6 pill');
       assert.ok(modalText.includes('$33.82'), 'Expected $33.82 asking price');
       assert.ok(modalText.includes(fmtCurrency(expectedPricing.landedCost)), 'Expected Inventory-matching COGS');
       assert.ok(modalText.includes(fmtCurrency(expectedPricing.breakEvenFloor)), 'Expected Inventory-matching Floor');

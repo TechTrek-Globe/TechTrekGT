@@ -1,9 +1,172 @@
 /**
  * canonicalMetrics.js - Single canonical selector layer for Dashboard,
- * Sidebar, and Inventory counts so conflicting labels become impossible
- * by construction (T1).
+ * Sidebar, Inventory, and Item Edit Modal counts so conflicting labels
+ * become impossible by construction (T1 + T2).
  * Pure ESM (zero React/DOM imports).
  */
+
+import { computeListingCompleteness } from '../../functions/utils/listingCompleteness.js';
+
+export const BLOCKER_DEDUCTION_CODES = new Set([
+  'missing_ebay_title',
+  'title_too_long',
+  'missing_photos',
+  'missing_condition',
+  'missing_category_id',
+  'missing_required_aspects',
+  'missing_condition_descriptors',
+  'missing_cert_number',
+  'price_zero_or_missing',
+  'price_below_floor'
+]);
+
+/**
+ * Canonical single-item Readiness selector for EditModalSummaryBar,
+ * EditTabNav, and EditTabReadiness so verdict, score, check count, badge,
+ * and Fix now CTA cannot contradict each other (T2).
+ *
+ * Examples:
+ *   - OP-261116-PG6L (score 89, Photos 5/15 with 2 photos, photos_under_4):
+ *     verdict: 'Can Improve', grade: 'Good', passedChecks: 7, totalChecks: 8,
+ *     blockerCount: 0, recommendedCount: 1, badgeCount: 1, ctaLabel: 'Fix now',
+ *     summaryPill: '89/100 - 1 fix' (never 'Ready 6/6').
+ *   - 100/100 with zero deductions:
+ *     verdict: 'Ready', badgeCount: 0, ctaLabel: null, summaryPill: 'Ready 100/100'.
+ */
+export function selectItemReadiness({
+  completeness = null,
+  item = null,
+  form = null,
+  syncSettings = null,
+  isSold = false
+} = {}) {
+  const sold = Boolean(isSold || form?.status === 'Sold' || item?.status === 'Sold');
+  if (sold) {
+    return {
+      isSold: true,
+      verdict: 'Sold',
+      tone: 'slate',
+      score: null,
+      grade: null,
+      passedChecks: 0,
+      totalChecks: 0,
+      blockerCount: 0,
+      recommendedCount: 0,
+      totalIssues: 0,
+      badgeCount: 0,
+      ctaLabel: null,
+      summaryPill: 'Sold',
+      deductions: [],
+      categories: [],
+      excludedNote: '',
+      completeness: null
+    };
+  }
+
+  let effectiveCompleteness = completeness && Array.isArray(completeness.categories)
+    ? completeness
+    : null;
+
+  if (!effectiveCompleteness && (item || form)) {
+    const trackShippingPackage = Number(syncSettings?.track_shipping_package ?? 1) !== 0;
+    const trackStorageLocation = Number(syncSettings?.track_storage_location ?? 1) !== 0;
+    effectiveCompleteness = computeListingCompleteness(
+      { ...(item || {}), ...(form || {}) },
+      { trackShippingPackage, trackStorageLocation }
+    );
+  }
+
+  if (!effectiveCompleteness) {
+    return {
+      isSold: false,
+      verdict: 'Loading',
+      tone: 'slate',
+      score: null,
+      grade: null,
+      passedChecks: 0,
+      totalChecks: 0,
+      blockerCount: 0,
+      recommendedCount: 0,
+      totalIssues: 0,
+      badgeCount: 0,
+      ctaLabel: null,
+      summaryPill: '--/100',
+      deductions: [],
+      categories: [],
+      excludedNote: '',
+      completeness: null
+    };
+  }
+
+  const categories = Array.isArray(effectiveCompleteness.categories)
+    ? effectiveCompleteness.categories
+    : [];
+  const score = Number.isFinite(Number(effectiveCompleteness.score))
+    ? Math.round(Number(effectiveCompleteness.score))
+    : 0;
+  const grade = effectiveCompleteness.grade || 'Poor';
+  const belowFloor = Boolean(effectiveCompleteness?.health_checks?.belowFloor);
+  const totalChecks = categories.length;
+  const passedChecks = categories.filter(c => Number(c.earned || 0) >= Number(c.max || 0)).length;
+
+  const rawDeductions = categories.flatMap(c =>
+    (Array.isArray(c.deductions) ? c.deductions : []).map(d => ({
+      ...d,
+      categoryKey: c.key || '',
+      categoryLabel: c.label || '',
+      severity: BLOCKER_DEDUCTION_CODES.has(d?.code) ? 'blocker' : 'recommended'
+    }))
+  );
+
+  rawDeductions.sort((a, b) => {
+    const aBlk = a.severity === 'blocker' ? 1 : 0;
+    const bBlk = b.severity === 'blocker' ? 1 : 0;
+    if (bBlk !== aBlk) return bBlk - aBlk;
+    return (Number(b.points) || 0) - (Number(a.points) || 0);
+  });
+
+  const blockerCount = rawDeductions.filter(d => d.severity === 'blocker').length;
+  const recommendedCount = rawDeductions.length - blockerCount;
+  const totalIssues = rawDeductions.length;
+  const fixWord = totalIssues === 1 ? 'fix' : 'fixes';
+
+  let verdict = 'Ready';
+  let tone = 'emerald';
+  let ctaLabel = null;
+  let summaryPill = `Ready ${score}/100`;
+
+  if (blockerCount > 0) {
+    verdict = 'Needs Fixes';
+    tone = (score < 60 || belowFloor) ? 'rose' : 'amber';
+    ctaLabel = 'Fix now';
+    summaryPill = `${score}/100 - ${totalIssues} ${fixWord}`;
+  } else if (recommendedCount > 0) {
+    verdict = 'Can Improve';
+    tone = score >= 80 ? 'cyan' : 'amber';
+    ctaLabel = 'Fix now';
+    summaryPill = `${score}/100 - ${totalIssues} ${fixWord}`;
+  }
+
+  return {
+    isSold: false,
+    verdict,
+    tone,
+    score,
+    grade,
+    passedChecks,
+    totalChecks,
+    blockerCount,
+    recommendedCount,
+    totalIssues,
+    badgeCount: totalIssues,
+    ctaLabel,
+    summaryPill,
+    deductions: rawDeductions,
+    categories,
+    excludedNote: effectiveCompleteness.excluded_note || '',
+    completeness: effectiveCompleteness
+  };
+}
 
 /**
  * Canonical Attention count selector.

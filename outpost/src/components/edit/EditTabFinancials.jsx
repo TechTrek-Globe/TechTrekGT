@@ -20,14 +20,14 @@ import {
 } from '../../../functions/utils/constants.js';
 import { previewMigrateEbayListing, executeMigrateEbayListing, previewRelistEbayItem, executeRelistEbayItem } from '../../utils/auctionApi';
 import { getEbayPublishAction } from '../../../functions/utils/syncModel';
-import { filterCompOutliers, evaluateApplyPriceGuard } from '../../../functions/utils/pricingComps.js';
+import { filterCompOutliers } from '../../../functions/utils/pricingComps.js';
+import { PLAIN_ENGLISH_LABELS, PLAIN_ENGLISH_TOOLTIPS } from '../../utils/plainEnglishCopy';
 import { BundleTieCard } from './BundleTieCard';
 import { PlatformListingsCard } from './PlatformListingsCard';
 import { GuidedFixBanner } from './GuidedFixBanner';
 
 export function EditTabFinancials({
   section = 'pricing',
-  compsSlot = null,
   acquisitionSlot = null,
   listingCopySlot = null,
   listingWindowSlot = null,
@@ -71,9 +71,6 @@ export function EditTabFinancials({
       ? 'ring-2 ring-amber-400/90 border-amber-400/80 shadow-lg shadow-amber-500/15 transition-all'
       : ''
   );
-  const [showFormulas, setShowFormulas] = useState(false);
-  const [appliedSuggested, setAppliedSuggested] = useState(false);
-
   // Pairing workflow states
   const [pairingMode, setPairingMode] = useState('browse'); // 'browse' | 'manual'
   const [manualInput, setManualInput] = useState('');
@@ -284,31 +281,7 @@ export function EditTabFinancials({
     targetMarginPct: parseFloat(form.target_margin_pct) || 15
   });
   const effectiveSuggestedPrice = singleSuggested.price;
-  const suggestedVariance = sellPrice > 0 && effectiveSuggestedPrice > 0 ? sellPrice - effectiveSuggestedPrice : null;
-
-  const soldFilteredForGuard = filterCompOutliers(soldVals, { anchorPrice: item?.current_list_price, dedupe: true });
-  const suggestedApplyGuard = evaluateApplyPriceGuard({
-    targetPrice: compsRecommended || targetAskingPrice || 0,
-    item: { ...item, ...form },
-    minSellPrice: breakEvenFloor || item?.min_sell_price,
-    soldAvg: soldFilteredForGuard.avg,
-    median: soldFilteredForGuard.median
-  });
-
-  const handleApplySuggestedOrTarget = () => {
-    if (compsRecommended && compsRecommended > 0) {
-      if (suggestedApplyGuard.blocked) return;
-      if (handleSaveComps) handleSaveComps(true);
-      setAppliedSuggested(true);
-      setTimeout(() => setAppliedSuggested(false), 3000);
-      return;
-    }
-    if (targetAskingPrice > 0) {
-      updateField('current_list_price', targetAskingPrice.toFixed(2));
-      setAppliedSuggested(true);
-      setTimeout(() => setAppliedSuggested(false), 3000);
-    }
-  };
+  const targetMarginFloor = canonicalPricing?.targetMarginFloor ?? targetAskingPrice;
 
   // Channel Routing Economics (eBay vs Local FB Marketplace)
   const channelEconomics = useMemo(() => {
@@ -525,22 +498,7 @@ export function EditTabFinancials({
   }
 
   return (
-    <div className="space-y-4">
-      {/* Compact Show Math toolbar (Hero Bar moved to EditModalSummaryBar) */}
-      {(isPricingSection || (isListingSection && isSold)) && (
-        <div className="flex items-center justify-end">
-          <button
-            type="button"
-            onClick={() => setShowFormulas(!showFormulas)}
-            className="text-xs font-semibold px-2.5 py-1.5 min-h-[36px] sm:min-h-0 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 border border-slate-700 transition-colors flex items-center gap-1.5 cursor-pointer"
-          >
-            <Calculator className="w-3.5 h-3.5 text-amber-400" />
-            <span>{showFormulas ? 'Hide Formulas' : 'Show Math'}</span>
-            {showFormulas ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
-          </button>
-        </div>
-      )}
-
+    <div className="space-y-[var(--section-gap)]">
       {/* ========================================================================= */}
       {/* 2. MARKETPLACE CHANNEL & EBAY LISTING CONNECTION HUB (LISTING SECTION)    */}
       {/* ========================================================================= */}
@@ -1412,97 +1370,70 @@ export function EditTabFinancials({
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* 3. READ-ONLY PRICE SNAPSHOT (PRICING SECTION - EDITS LIVE ON LISTING TAB) */}
-      {/* ========================================================================= */}
+      {/* 3. SLIM PRICE HANDOFF STRIP (PRICING SECTION - EDITS LIVE ON LISTING TAB) */}
       {isPricingSection && !isSold && (
-        <div className="p-4 rounded-2xl bg-slate-900/80 border border-slate-800 space-y-3" data-testid="pricing-readonly-snapshot">
-          <div className="flex items-center justify-between flex-wrap gap-2">
-            <div className="flex items-center gap-2">
-              <DollarSign className="w-4 h-4 text-emerald-400" />
-              <span className="text-xs font-bold text-white uppercase tracking-wider">
-                Price Summary (Read-Only)
-              </span>
-            </div>
-            {onSwitchTab && (
-              <button
-                type="button"
-                onClick={() => onSwitchTab('listing')}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 cursor-pointer"
-              >
-                <span>Edit Price &amp; Comps on Listing tab</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            )}
+        <div
+          className="px-3 py-2 rounded-xl bg-slate-900/80 border border-slate-800 flex flex-wrap items-center justify-between gap-2 text-xs"
+          data-testid="pricing-readonly-snapshot"
+        >
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono min-w-0">
+            <span className="inline-flex items-center gap-1">
+              <span className="font-sans text-[10.5px] uppercase text-slate-400">Listing</span>
+              <strong className="text-emerald-300">{sellPrice > 0 ? fmtCurrency(sellPrice) : '--'}</strong>
+            </span>
+            <span className="inline-flex items-center gap-1" data-testid="financials-suggested-snapshot" title={singleSuggested.basis}>
+              <span className="font-sans text-[10.5px] uppercase text-amber-300">Suggested</span>
+              <strong className="text-amber-300">{effectiveSuggestedPrice > 0 ? fmtCurrency(effectiveSuggestedPrice) : '--'}</strong>
+            </span>
+            <span className="inline-flex items-center gap-1" title={PLAIN_ENGLISH_TOOLTIPS.breakEvenFloor}>
+              <span className="font-sans text-[10.5px] uppercase text-cyan-300">{PLAIN_ENGLISH_LABELS.breakEvenFloor}</span>
+              <strong className="text-cyan-300">{breakEvenFloor > 0 ? fmtCurrency(breakEvenFloor) : '--'}</strong>
+            </span>
+            <span className="inline-flex items-center gap-1" title={PLAIN_ENGLISH_TOOLTIPS.targetMarginFloor}>
+              <span className="font-sans text-[10.5px] uppercase text-slate-300">{PLAIN_ENGLISH_LABELS.targetMarginFloor}</span>
+              <strong className="text-slate-100">{targetMarginFloor > 0 ? fmtCurrency(targetMarginFloor) : '--'}</strong>
+            </span>
+            <span className="font-sans text-[10.5px] text-slate-400 truncate max-w-md">{singleSuggested.basis}</span>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs font-mono">
-            <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-              <span className="block text-[10px] font-sans uppercase text-slate-400">Listing Price</span>
-              <strong className="text-emerald-300 font-black">{sellPrice > 0 ? fmtCurrency(sellPrice) : '--'}</strong>
-            </div>
-            <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-              <span className="block text-[10px] font-sans uppercase text-slate-400">Break-Even Floor</span>
-              <strong className="text-cyan-300 font-bold">{breakEvenFloor > 0 ? fmtCurrency(breakEvenFloor) : '--'}</strong>
-            </div>
-            <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-              <span className="block text-[10px] font-sans uppercase text-slate-400">Safety Spread</span>
-              <strong className={floorSpread != null && floorSpread < 0 ? 'text-rose-400 font-bold' : 'text-emerald-300 font-bold'}>
-                {floorSpread != null ? `${floorSpread >= 0 ? '+' : '-'}${fmtCurrency(Math.abs(floorSpread))}` : '--'}
-              </strong>
-            </div>
-            <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800">
-              <span className="block text-[10px] font-sans uppercase text-slate-400">Landed COGS</span>
-              <strong className="text-blue-300 font-bold">{fmtCurrency(landedCost)}</strong>
-            </div>
-          </div>
-          <div className="p-2.5 rounded-xl bg-slate-950/70 border border-amber-500/30 flex flex-wrap items-baseline justify-between gap-2" data-testid="financials-suggested-snapshot">
-            <div className="flex items-baseline gap-2">
-              <span className="text-[10px] font-sans font-bold uppercase text-amber-300">Suggested Price</span>
-              <strong className="text-sm font-mono font-black text-amber-300">
-                {singleSuggested.price > 0 ? fmtCurrency(singleSuggested.price) : '--'}
-              </strong>
-            </div>
-            <span className="text-[11px] text-slate-300">{singleSuggested.basis}</span>
-          </div>
-          <p className="text-[11px] text-slate-400">
-            Price controls, suggested price, shipping assumptions, and market comps moved to the merged Listing tab so no field is editable in two places.
-          </p>
+          {onSwitchTab && (
+            <button
+              type="button"
+              onClick={() => onSwitchTab('listing')}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/35 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <span>Edit Price &amp; Shipping on Listing tab</span>
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          )}
         </div>
       )}
 
-      {/* ========================================================================= */}
-      {/* 4. THE FOUR IN-DEPTH FINANCIAL PILLARS                                    */}
-      {/* ========================================================================= */}
-
-      {/* PILLAR 1: NET PROFIT & WATERFALL BREAKDOWN (Listing/Sale when Sold, Pricing when Unsold) */}
+      {/* 4. PROFIT BREAKDOWN + BREAK-EVEN & TARGET MARGIN (SIDE BY SIDE ON DESKTOP) */}
+      <div className={isPricingSection && !isSold ? 'grid grid-cols-1 lg:grid-cols-12 gap-3 items-start' : 'space-y-3'}>
       {((isPricingSection && !isSold) || (isListingSection && isSold)) && (
-      <div className="p-4 rounded-2xl bg-slate-900/80 border border-emerald-500/30 space-y-3.5 shadow-md">
-        <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-800">
+      <div className={`${isPricingSection && !isSold ? 'lg:col-span-7 ' : ''}p-3 rounded-xl bg-slate-900/80 border border-emerald-500/30 space-y-2 shadow-sm`}>
+        <div className="flex items-center justify-between flex-wrap gap-2 pb-1.5 border-b border-slate-800">
           <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-xl bg-emerald-500/10 border border-emerald-500/20 flex items-center justify-center text-emerald-400">
-              <DollarSign className="w-4 h-4" />
-            </div>
+            <DollarSign className="w-4 h-4 text-emerald-400 shrink-0" />
             <div>
-              <span className="text-xs font-bold text-emerald-300 uppercase tracking-wider block">
-                {isSold ? 'Pillar 1: Completed Sale & Fee Ledger' : 'Pillar 1: Net Profit & Margin Breakdown'}
+              <span className="text-[11px] font-bold text-emerald-300 uppercase tracking-wider block">
+                {isSold ? 'Completed Sale & Fee Ledger' : PLAIN_ENGLISH_LABELS.pillarProfit}
               </span>
-              <span className="text-[10.5px] text-slate-400">
-                {isSold ? 'Actual accounting waterfall from buyer checkout to bank payout' : 'End-to-end accounting waterfall from buyer checkout to bank payout'}
+              <span className="text-[10px] text-slate-400" title={PLAIN_ENGLISH_TOOLTIPS.pillarProfit}>
+                {isSold ? 'Actual payout from buyer checkout to bank' : PLAIN_ENGLISH_TOOLTIPS.pillarProfit}
               </span>
             </div>
           </div>
-          <div className="flex items-center gap-2 font-mono text-xs">
-            <span className="text-slate-400">Gross: <strong className="text-slate-200">{fmtCurrency(isSold ? actualTotalGross : liveFees?.grossRevenue)}</strong></span>
-            <span>→</span>
-            <span className="text-slate-400">Proceeds: <strong className="text-slate-200">{fmtCurrency(isSold ? actualNetProceeds : liveFees?.netProceeds)}</strong></span>
-            <span>→</span>
-            <span className="text-emerald-400 font-bold">Profit: {fmtCurrency(isSold ? actualNetProfit : liveFees?.netProfit)}</span>
+          <div className="flex items-center gap-1.5 font-mono text-[11px]">
+            <span className="text-slate-400">Gross <strong className="text-slate-200">{fmtCurrency(isSold ? actualTotalGross : liveFees?.grossRevenue)}</strong></span>
+            <span className="text-slate-600">-&gt;</span>
+            <span className="text-emerald-400 font-bold">Profit {fmtCurrency(isSold ? actualNetProfit : liveFees?.netProfit)}</span>
           </div>
         </div>
 
         {/* Step-by-Step Accounting Waterfall Table */}
-        <div className="rounded-xl overflow-hidden border border-slate-800 bg-slate-950/60 text-xs">
-          <div className="grid grid-cols-12 px-3 py-2 bg-slate-950 font-semibold text-slate-400 border-b border-slate-800 text-[11px]">
+        <div className="rounded-lg overflow-hidden border border-slate-800 bg-slate-950/60 text-xs">
+          <div className="grid grid-cols-12 px-2.5 py-1.5 bg-slate-950 font-semibold text-slate-400 border-b border-slate-800 text-[10.5px]">
             <span className="col-span-7 sm:col-span-6">Financial Line Item</span>
             <span className="hidden sm:block sm:col-span-3 text-right">Calculation Basis</span>
             <span className="col-span-5 sm:col-span-3 text-right">Amount</span>
@@ -1545,9 +1476,9 @@ export function EditTabFinancials({
             </div>
 
             {/* 3. Marketplace Final Value Fee */}
-            <div className="grid grid-cols-12 px-3 py-2 items-center hover:bg-slate-900/30">
+            <div className="grid grid-cols-12 px-2.5 py-1.5 items-center hover:bg-slate-900/30" title={PLAIN_ENGLISH_TOOLTIPS.fvf}>
               <span className="col-span-7 sm:col-span-6 text-slate-300 flex items-center gap-1.5 truncate">
-                <span className="text-red-400 font-bold">-</span> eBay Final Value Fee (FVF)
+                <span className="text-red-400 font-bold">-</span> {PLAIN_ENGLISH_LABELS.fvf} <span className="text-[10px] text-slate-500">(FVF)</span>
               </span>
               <span className="hidden sm:block sm:col-span-3 text-right text-slate-400 font-mono text-[11px]">
                 {isSold ? (isReconciled ? 'Reconciled from eBay' : `${(platformFeePct * 100).toFixed(2)}% on gross`) : `${(platformFeePct * 100).toFixed(2)}% on gross`}
@@ -1620,22 +1551,21 @@ export function EditTabFinancials({
               <span className="col-span-5 sm:col-span-3 text-right font-mono font-bold text-cyan-300">{fmtCurrency(isSold ? actualNetProceeds : liveFees?.netProceeds)}</span>
             </div>
 
-            {/* 7. Landed Cost (COGS) */}
-            <div className="grid grid-cols-12 px-3 py-2 items-center hover:bg-slate-900/30 bg-blue-950/10">
+            {/* 7. Item Cost (COGS) */}
+            <div className="grid grid-cols-12 px-2.5 py-1.5 items-center hover:bg-slate-900/30 bg-blue-950/10" title={PLAIN_ENGLISH_TOOLTIPS.cogs}>
               <span className="col-span-7 sm:col-span-6 text-blue-300 font-semibold flex items-center gap-1.5 truncate">
-                <span className="text-red-400 font-bold">-</span> Landed Cost of Goods Sold (COGS)
+                <span className="text-red-400 font-bold">-</span> {PLAIN_ENGLISH_LABELS.cogs}
               </span>
-              <span className="hidden sm:block sm:col-span-3 text-right text-blue-400/80 font-mono text-[11px]">Pillar 2 Cost</span>
+              <span className="hidden sm:block sm:col-span-3 text-right text-blue-400/80 font-mono text-[10.5px]">From {PLAIN_ENGLISH_LABELS.pillarCost}</span>
               <span className="col-span-5 sm:col-span-3 text-right font-mono font-bold text-red-300">
                 -{fmtCurrency(landedCost)}
               </span>
             </div>
 
             {/* Final Bottom Line */}
-            <div className="grid grid-cols-12 px-3 py-2.5 items-center bg-emerald-950/30 border-t border-emerald-500/30 font-bold">
+            <div className="grid grid-cols-12 px-2.5 py-2 items-center bg-emerald-950/30 border-t border-emerald-500/30 font-bold">
               <div className="col-span-7 sm:col-span-6">
-                <span className="text-emerald-300 uppercase tracking-wider text-xs block">Bottom-Line Net Profit</span>
-                <span className="text-[10px] text-slate-400 font-normal">Take-home profit after all expenses</span>
+                <span className="text-emerald-300 uppercase tracking-wider text-xs block">Take-Home Net Profit</span>
                 <span className="block sm:hidden text-[10px] text-slate-300 font-mono mt-0.5">
                   {formatPercent(isSold ? actualMarginPct : liveFees?.marginPct, 1)} Margin · {formatPercent(isSold ? actualRoiPct : liveFees?.roiPct, 1)} ROI
                 </span>
@@ -1656,142 +1586,123 @@ export function EditTabFinancials({
       </div>
       )}
 
-      {/* PILLAR 2: LANDED COST & ACQUISITION BREAKDOWN (PRICING SECTION) */}
-      {isPricingSection && (
-      <div className="p-4 rounded-2xl bg-slate-900/80 border border-blue-500/30 space-y-3.5 shadow-md">
-        <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-800">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-xl bg-blue-500/10 border border-blue-500/20 flex items-center justify-center text-blue-400">
-              <Receipt className="w-4 h-4" />
+      {/* BREAK-EVEN & TARGET MARGIN (SIDE BY SIDE WITH PROFIT BREAKDOWN) */}
+      {isPricingSection && !isSold && (
+        <div className="lg:col-span-5 p-3 rounded-xl bg-slate-900/80 border border-cyan-500/30 space-y-2.5 shadow-sm">
+          <div className="flex items-center justify-between flex-wrap gap-2 pb-1.5 border-b border-slate-800">
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 text-cyan-400 shrink-0" />
+              <div>
+                <span className="text-[11px] font-bold text-cyan-300 uppercase tracking-wider block">
+                  {PLAIN_ENGLISH_LABELS.pillarFloors}
+                </span>
+                <span className="text-[10px] text-slate-400">
+                  $0 profit floor vs your {Math.round(targetMarginPct * 100)}% margin target
+                </span>
+              </div>
             </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2 text-xs">
+            <div className="p-2.5 rounded-lg bg-slate-950/75 border border-cyan-500/25 space-y-0.5">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[10px] font-bold uppercase text-cyan-300">{PLAIN_ENGLISH_LABELS.breakEvenFloor}</span>
+                {canonicalPricing?.hasManualFloorOverride && (
+                  <span className="px-1 py-0 rounded text-[9px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30">Manual</span>
+                )}
+              </div>
+              <div className="text-lg font-black font-mono text-cyan-300">{fmtCurrency(breakEvenFloor)}</div>
+              <p className="text-[10px] text-slate-400 leading-snug">
+                {PLAIN_ENGLISH_TOOLTIPS.breakEvenFloor}
+              </p>
+            </div>
+
+            <div className="p-2.5 rounded-lg bg-slate-950/75 border border-amber-500/25 space-y-0.5">
+              <span className="text-[10px] font-bold uppercase text-amber-300 block">{PLAIN_ENGLISH_LABELS.targetMarginFloor}</span>
+              <div className="text-lg font-black font-mono text-amber-300">
+                {targetMarginFloor > 0 ? fmtCurrency(targetMarginFloor) : '--'}
+              </div>
+              <p className="text-[10px] text-slate-400 leading-snug">
+                {PLAIN_ENGLISH_TOOLTIPS.targetMarginFloor}
+              </p>
+            </div>
+          </div>
+
+          <div className={`px-3 py-2 rounded-lg border flex items-center justify-between gap-2 text-xs ${
+            floorSpread != null && floorSpread >= 0
+              ? 'bg-emerald-950/20 border-emerald-500/30'
+              : 'bg-red-950/20 border-red-500/30'
+          }`}>
             <div>
-              <span className="text-xs font-bold text-blue-300 uppercase tracking-wider block">
-                Pillar 2: Landed Cost (COGS) Breakdown
+              <span className="text-[10.5px] font-bold text-slate-300 block">Safety Buffer vs Break-Even</span>
+              <span className="text-[10px] text-slate-400">
+                {floorSpread != null && floorSpread >= 0
+                  ? `${fmtCurrency(floorSpread)} cushion before losing money.`
+                  : 'Listed below break-even. Adjust price on Listing tab.'}
               </span>
-              <span className="text-[10.5px] text-slate-400">
-                Fully absorbed purchase acquisition cost per unit from invoice
+            </div>
+            <div className="text-right font-mono shrink-0">
+              <div className={`text-sm font-black ${
+                floorSpread != null && floorSpread >= 0 ? 'text-emerald-400' : 'text-red-400'
+              }`}>
+                {floorSpread != null
+                  ? (floorSpread >= 0 ? `+${fmtCurrency(floorSpread)}` : `-${fmtCurrency(Math.abs(floorSpread))}`)
+                  : '--'}
+              </div>
+              {floorSpreadPct != null && (
+                <div className={`text-[10px] font-bold ${floorSpread >= 0 ? 'text-emerald-300' : 'text-red-300'}`}>
+                  {floorSpread >= 0 ? `+${(floorSpreadPct * 100).toFixed(1)}%` : 'Below floor'}
+                </div>
+              )}
+            </div>
+          </div>
+
+          <details className="rounded-lg bg-slate-950/70 border border-slate-800 px-2.5 py-1.5 text-[11px]">
+            <summary className="cursor-pointer font-semibold text-slate-300 select-none">
+              Formula math (computePricingFloors)
+            </summary>
+            <div className="mt-2 pt-2 border-t border-slate-800 space-y-1 text-slate-400 font-mono text-[10.5px]">
+              <div className="flex justify-between gap-2">
+                <span>Cash Burden:</span>
+                <span className="text-slate-200">{fmtCurrency(landedCost)} + {fmtCurrency(estShippingCost)} + {fmtCurrency(platformFlatFee)}</span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span>Retention Rate:</span>
+                <span className="text-slate-200">1 - {(platformFeePct * 100).toFixed(1)}% ({PLAIN_ENGLISH_LABELS.fvf}) - {promotedRate}% (Ad) = {((1 - platformFeePct - (promotedRate / 100)) * 100).toFixed(2)}%</span>
+              </div>
+              <div className="flex justify-between gap-2 text-cyan-300 font-bold">
+                <span>Break-Even:</span>
+                <span>(Burden - Ship Kept) / Retention</span>
+              </div>
+            </div>
+          </details>
+        </div>
+      )}
+      </div>
+
+      {/* ITEM COST & SOURCING (SINGLE HEADER, NO DUPLICATE FORMULA BAR) */}
+      {isPricingSection && (
+      <div className="p-3 rounded-xl bg-slate-900/80 border border-blue-500/30 space-y-2.5 shadow-sm">
+        <div className="flex items-center justify-between flex-wrap gap-2 pb-1.5 border-b border-slate-800">
+          <div className="flex items-center gap-2">
+            <Receipt className="w-4 h-4 text-blue-400 shrink-0" />
+            <div>
+              <span className="text-[11px] font-bold text-blue-300 uppercase tracking-wider block">
+                {PLAIN_ENGLISH_LABELS.pillarCost}
+              </span>
+              <span className="text-[10px] text-slate-400" title={PLAIN_ENGLISH_TOOLTIPS.pillarCost}>
+                {PLAIN_ENGLISH_TOOLTIPS.pillarCost}
               </span>
             </div>
           </div>
           <div className="text-right">
-            <span className="text-xs font-bold text-slate-400 block">Total Landed Cost</span>
-            <span className="text-base font-black text-blue-400 font-mono">{fmtCurrency(landedCost)}</span>
+            <span className="text-[10px] font-bold text-slate-400 block uppercase">Total {PLAIN_ENGLISH_LABELS.cogs}</span>
+            <span className="text-sm font-black text-blue-400 font-mono">{fmtCurrency(landedCost)}</span>
           </div>
         </div>
 
         {acquisitionSlot}
-
-        {/* Landed Cost Formula Bar */}
-        <div className="p-3 rounded-xl bg-slate-950/90 border border-blue-500/20 text-xs flex items-center justify-between flex-wrap gap-2">
-          <div className="flex items-center gap-2 flex-wrap text-slate-300 font-mono">
-            <span className="text-slate-400 font-sans font-bold">Landed Cost =</span>
-            <span>{fmtCurrency(basePrice)} (Base)</span>
-            <span className="text-blue-400">+{fmtCurrency(proratedShipping)} (Ship)</span>
-            <span className="text-blue-400">+{fmtCurrency(proratedTax)} (Tax)</span>
-            {proratedDiscount > 0 && <span className="text-emerald-400">-{fmtCurrency(proratedDiscount)} (Disc)</span>}
-            <span className="text-slate-400">=</span>
-            <strong className="text-blue-400 font-bold">{fmtCurrency(landedCost)}</strong>
-          </div>
-
-          <div className="flex items-center gap-2 text-[11px] text-slate-400">
-            {item?.invoice_ref && (
-              <span className="px-2 py-0.5 rounded bg-slate-900 border border-slate-800 font-mono">
-                Invoice #{item.invoice_ref}
-              </span>
-            )}
-            {form.purchase_date && (
-              <span className="text-slate-400">Acquired: {form.purchase_date.slice(0, 10)}</span>
-            )}
-          </div>
-        </div>
       </div>
-      )}
-
-      {/* PILLAR 3: FLOOR COST & BREAK-EVEN SAFETY SPREAD (PRICING SECTION, ONLY WHEN NOT SOLD) */}
-      {isPricingSection && !isSold && (
-        <div className="p-4 rounded-2xl bg-slate-900/80 border border-cyan-500/30 space-y-3.5 shadow-md">
-          <div className="flex items-center justify-between flex-wrap gap-2 pb-2 border-b border-slate-800">
-            <div className="flex items-center gap-2">
-              <div className="w-7 h-7 rounded-xl bg-cyan-500/10 border border-cyan-500/20 flex items-center justify-center text-cyan-400">
-                <ShieldAlert className="w-4 h-4" />
-              </div>
-              <div>
-                <span className="text-xs font-bold text-cyan-300 uppercase tracking-wider block">
-                  Pillar 3: Floor Cost (Break-Even Price) & Safety Buffer
-                </span>
-                <span className="text-[10.5px] text-slate-400">
-                  Absolute minimum list price to guarantee $0.00 loss after all fees and shipping
-                </span>
-              </div>
-            </div>
-            <div className="text-right">
-              <span className="text-xs font-bold text-slate-400 block">Break-Even Floor</span>
-              <span className="text-base font-black text-cyan-400 font-mono">{fmtCurrency(breakEvenFloor)}</span>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            {/* Floor Equation Variables */}
-            <div className="p-3.5 rounded-xl bg-slate-950/70 border border-slate-800 space-y-2">
-              <span className="text-[11px] font-bold text-slate-300 block uppercase tracking-wider">
-                Break-Even Math Breakdown:
-              </span>
-              <div className="space-y-1.5 text-slate-400 font-mono text-[11px]">
-                <div className="flex justify-between">
-                  <span>1. Fixed Cash Burden:</span>
-                  <span className="text-slate-200">
-                    {fmtCurrency(landedCost)} (COGS) + {fmtCurrency(estShippingCost)} (Label) + {fmtCurrency(platformFlatFee)} (Flat)
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span>2. Fee Retention Divisor:</span>
-                  <span className="text-slate-200">
-                    1 - {(platformFeePct * 100).toFixed(1)}% (FVF) - {promotedRate}% (Ad) = {((1 - platformFeePct - (promotedRate / 100)) * 100).toFixed(2)}%
-                  </span>
-                </div>
-                <div className="pt-1 border-t border-slate-800 flex justify-between font-bold text-cyan-300">
-                  <span>Floor Formula:</span>
-                  <span>(Burden - Shipping Kept) / Retention Rate</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Safety Buffer vs Current List Price */}
-            <div className={`p-3.5 rounded-xl border space-y-2 flex flex-col justify-between ${
-              floorSpread != null && floorSpread >= 0
-                ? 'bg-emerald-950/20 border-emerald-500/30'
-                : 'bg-red-950/20 border-red-500/30'
-            }`}>
-              <div>
-                <span className="text-[11px] font-bold uppercase tracking-wider block text-slate-300">
-                  Safety Spread Over Floor:
-                </span>
-                <div className="flex items-center gap-2 mt-1">
-                  <span className={`text-xl font-black font-mono ${
-                    floorSpread != null && floorSpread >= 0 ? 'text-emerald-400' : 'text-red-400'
-                  }`}>
-                    {floorSpread != null
-                      ? floorSpread >= 0 ? `+${fmtCurrency(floorSpread)}` : `-${fmtCurrency(Math.abs(floorSpread))}`
-                      : '--'}
-                  </span>
-                  {floorSpreadPct != null && (
-                    <span className={`text-xs font-bold px-2 py-0.5 rounded ${
-                      floorSpread >= 0 ? 'bg-emerald-500/20 text-emerald-300' : 'bg-red-500/20 text-red-300'
-                    }`}>
-                      {floorSpread >= 0 ? `+${(floorSpreadPct * 100).toFixed(1)}% Buffer` : 'Below Floor Risk!'}
-                    </span>
-                  )}
-                </div>
-              </div>
-
-              <p className="text-[10.5px] text-slate-400">
-                {floorSpread != null && floorSpread >= 0
-                  ? `You have a healthy ${fmtCurrency(floorSpread)} cushion before this listing enters negative return territory.`
-                  : 'Listing price is currently below total cost burden. Adjust list price upward to avoid taking a loss.'}
-              </p>
-            </div>
-          </div>
-        </div>
       )}
 
       {/* Pillar 4 (Suggested Price & Comps) consolidated into the merged Listing tab Price section */}

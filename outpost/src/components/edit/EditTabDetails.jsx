@@ -34,6 +34,7 @@ import { DynamicItemFields } from '../forms/DynamicItemFields';
 import { PhotoDropExtractor } from '../listing/PhotoDropExtractor';
 import { PhotoVerificationPanel } from '../photos/PhotoVerificationPanel';
 import { GuidedFixBanner } from './GuidedFixBanner';
+import { CollapsibleSection } from './CollapsibleSection';
 import { mergeAspectsIntoSpecs } from '../../utils/ebayEnrichment';
 
 function normalizeHttps(url) {
@@ -499,19 +500,26 @@ export function EditTabDetails({
   };
 
   return (
-    <div className="space-y-4">
-      {/* CARD 1: Single Unified Item Photo Manager (upload, reorder, delete, AI interpret, eBay photo sync state) */}
-      <div
-        id="item-photo-manager"
-        data-testid="item-photo-manager"
-        className="rounded-xl bg-slate-900/70 border border-slate-800 overflow-hidden"
+    <div className="space-y-[var(--section-gap)]">
+      {/* SECTION 1: Photos & Verification (id="item-photo-manager") */}
+      <CollapsibleSection
+        title="Photos & Verification"
+        icon={ImageIcon}
+        defaultOpen={true}
+        forceOpen={Boolean(isAnchorActive('fix-anchor-photos') || isAnchorActive('fix-anchor-photo-verification'))}
+        summary={`${galleryImages.length || (imageUrl ? 1 : 0)} photo(s)${imageSource ? ` - ${imageSource}` : ''}`}
+        bodyClassName="space-y-2 p-0"
       >
+        <div
+          id="item-photo-manager"
+          data-testid="item-photo-manager"
+        >
         <div
           data-fix-anchor="fix-anchor-photos"
           className={`space-y-0 ${anchorHighlightCls('fix-anchor-photos')}`}
         >
           {isAnchorActive('fix-anchor-photos') && (
-            <div className="p-3 pb-0">
+            <div className="p-2.5 pb-0">
               <GuidedFixBanner
                 guide={activeFixGuide}
                 anchorId="fix-anchor-photos"
@@ -520,8 +528,8 @@ export function EditTabDetails({
               />
             </div>
           )}
-          <div className="flex flex-col sm:flex-row gap-4 p-3.5">
-            <div className="w-full sm:w-28 h-28 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center overflow-hidden flex-shrink-0 relative">
+          <div className="flex flex-col sm:flex-row gap-3 p-2.5">
+            <div className="w-full sm:w-20 h-20 rounded-lg bg-slate-950 border border-slate-800 flex items-center justify-center overflow-hidden flex-shrink-0 relative">
               {activePrimaryImageUrl && !imgError ? (
                 <img
                   src={activePrimaryImageUrl}
@@ -638,7 +646,7 @@ export function EditTabDetails({
         {/* eBay Photo Sync State, Health Check & Memorabilia Hologram Review */}
         <div
           data-fix-anchor="fix-anchor-photo-verification"
-          className={`p-3.5 pt-2.5 border-t border-slate-800/80 space-y-2 ${anchorHighlightCls('fix-anchor-photo-verification')}`}
+          className={`px-3 py-2 border-t border-slate-800/80 space-y-1.5 ${anchorHighlightCls('fix-anchor-photo-verification')}`}
         >
           <GuidedFixBanner
             guide={activeFixGuide}
@@ -648,7 +656,8 @@ export function EditTabDetails({
           />
           <PhotoVerificationPanel item={item} form={form} onStatusChange={handlePhotoStatusUpdate} />
         </div>
-      </div>
+        </div>
+      </CollapsibleSection>
 
       {/* Auto-fill banner when fields were recently populated */}
       {recentlyAutoFilled.size > 0 && (
@@ -667,20 +676,20 @@ export function EditTabDetails({
         </div>
       )}
 
-      {/* CARD 2: Classification, Identity & Storage */}
-      <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-3.5">
-        <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-800 pb-2">
-          <div className="flex items-center gap-2">
-            <Tag className="w-4 h-4 text-amber-400" />
-            <span className="text-xs font-bold text-white uppercase tracking-wider">
-              Classification, Identity &amp; Storage
-            </span>
-          </div>
+      {/* SECTION 2: Identity & Classification */}
+      <CollapsibleSection
+        title="Identity & Classification"
+        icon={Tag}
+        defaultOpen={true}
+        forceOpen={Boolean(isAnchorActive('fix-anchor-ebay-title') || isAnchorActive('fix-anchor-storage-location') || isAnchorActive('fix-anchor-vine-toggle'))}
+        summary={`${form.sku || 'No SKU'}${form.category ? ` - ${form.category}` : ''}`}
+      >
+        <div className="flex items-center justify-end gap-2 flex-wrap">
           {!activeProfile.isMemorabilia && (
             <button
               type="button"
               onClick={() => setForceShowMemorabilia(v => !v)}
-              className={`min-h-[36px] sm:min-h-0 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition-colors cursor-pointer ${
+              className={`min-h-[32px] sm:min-h-0 px-2.5 py-0.5 rounded-lg text-[10.5px] font-semibold border transition-colors cursor-pointer ${
                 forceShowMemorabilia
                   ? 'bg-amber-500/20 text-amber-300 border-amber-500/40'
                   : 'bg-slate-800/80 text-slate-400 hover:text-slate-200 border-slate-700'
@@ -971,21 +980,23 @@ export function EditTabDetails({
             )}
           </div>
         </div>
-      </div>
+      </CollapsibleSection>
 
-      {/* CARD 3: Category-Specific Attributes (Dynamic Profile Card) */}
-      <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-3.5">
-        <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-800 pb-2">
-          <div className="flex items-center gap-2">
-            <Sparkles className="w-4 h-4 text-amber-400" />
-            <span className="text-xs font-bold text-white uppercase tracking-wider">
-              {activeProfile.label}
-            </span>
-          </div>
-          <span className="text-[10px] text-slate-400">
-            Drives eBay Specifics, Comps &amp; Multi-Channel Copy
+      {/* SECTION 3: Specifics & Profile Attributes */}
+      <CollapsibleSection
+        fixAnchor="fix-anchor-ebay-specifics"
+        title={`Specifics & Profile (${activeProfile.label})`}
+        icon={Sparkles}
+        defaultOpen={Boolean(ebayCategoryId)}
+        forceOpen={Boolean(isAnchorActive('fix-anchor-ebay-specifics') || recentlyAutoFilled.size > 0)}
+        summary={`${ebayCategoryId ? `Cat #${ebayCategoryId}` : 'No category'} - ${filledAspectsCount} filled${hasLoadedRequiredList && loadedRequiredAspects.length > 0 ? ` - ${loadedRequiredAspects.length} required loaded` : ''}`}
+        badge={hasLoadedRequiredList && loadedRequiredAspects.length === 0 ? (
+          <span className="px-1.5 py-0 rounded text-[10px] font-semibold bg-emerald-500/10 text-emerald-300 border border-emerald-500/30">
+            0 required (verified)
           </span>
-        </div>
+        ) : null}
+        className={anchorHighlightCls('fix-anchor-ebay-specifics')}
+      >
 
         {/* Memorabilia Subject Row */}
         {showMemorabiliaSections && (
@@ -1220,38 +1231,31 @@ export function EditTabDetails({
             )}
           </div>
         </div>
-      </div>
+      </CollapsibleSection>
 
-      {/* CARD 4: Authentication & Certification */}
+      {/* SECTION 4: Authentication & Certification */}
       {showAuthSection && (
-        <div
-          data-fix-anchor="fix-anchor-auth-cert"
-          className={`p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-3 ${anchorHighlightCls('fix-anchor-auth-cert')}`}
+        <CollapsibleSection
+          title="Authentication & Certification"
+          icon={form.cert_verified ? ShieldCheck : Shield}
+          defaultOpen={!form.cert_verified || (!isNonNumberedAuth && !form.cert_number)}
+          forceOpen={Boolean(isAnchorActive('fix-anchor-auth-cert'))}
+          summary={`${form.authenticator || 'No auth'}${form.cert_number ? ` #${form.cert_number}` : ''} - ${form.cert_verified ? 'Verified' : 'Unverified'}`}
+          className={anchorHighlightCls('fix-anchor-auth-cert')}
+          badge={certMeta ? (
+            <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${certMeta.badgeColor}`}>
+              {certMeta.id}
+            </span>
+          ) : null}
         >
+          <div data-fix-anchor="fix-anchor-auth-cert" className="space-y-3">
           <GuidedFixBanner
             guide={activeFixGuide}
             anchorId="fix-anchor-auth-cert"
             onDismiss={onDismissFixGuide}
             onBackToReadiness={onBackToReadiness}
           />
-          <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-800 pb-2">
-            <div className="flex items-center gap-2">
-              {form.cert_verified ? (
-                <ShieldCheck className="w-4 h-4 text-emerald-400" />
-              ) : (
-                <Shield className="w-4 h-4 text-amber-400" />
-              )}
-              <span className="text-xs font-bold text-white uppercase tracking-wider">
-                Authentication &amp; Certification
-              </span>
-              {certMeta && (
-                <span className={`px-2 py-0.5 rounded text-[10px] font-bold border ${certMeta.badgeColor}`}>
-                  {certMeta.id}
-                </span>
-              )}
-            </div>
-
-            <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-center justify-end gap-2 flex-wrap">
               <button
                 type="button"
                 onClick={() => updateField('cert_verified', !form.cert_verified)}
@@ -1280,7 +1284,6 @@ export function EditTabDetails({
                   <span>Open Lookup</span>
                 </a>
               )}
-            </div>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
@@ -1341,18 +1344,19 @@ export function EditTabDetails({
               />
             </div>
           </div>
-        </div>
+          </div>
+        </CollapsibleSection>
       )}
 
-      {/* CARD 5: Condition, Prep & Framing (Listing Copy Specs moved to Listing tab) */}
-      <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-3.5">
-        <div className="flex items-center justify-between gap-2 flex-wrap border-b border-slate-800 pb-2">
-          <div className="flex items-center gap-2">
-            <Wrench className="w-4 h-4 text-cyan-400" />
-            <span className="text-xs font-bold text-white uppercase tracking-wider">
-              Condition, Prep &amp; Framing
-            </span>
-          </div>
+      {/* SECTION 5: Condition, Prep & Description */}
+      <CollapsibleSection
+        title="Condition, Prep & Description"
+        icon={Wrench}
+        defaultOpen={true}
+        forceOpen={Boolean(isAnchorActive('fix-anchor-condition'))}
+        summary={`${form.item_condition || 'No condition'} - ${form.prep_status || 'Ready'}`}
+      >
+        <div className="flex items-center justify-end gap-2 flex-wrap">
           {showMemorabiliaSections && (
             <button
               type="button"
@@ -1491,41 +1495,48 @@ export function EditTabDetails({
             placeholder="Visible condition details shown on marketplace listings..."
           />
         </div>
-      </div>
+      </CollapsibleSection>
 
-      {/* Package Dimensions & Shipping Specs (conditionally rendered; add-ons moved to Pricing tab) */}
-      {trackShippingPackage && (
-        <DynamicItemFields
-          mode="full"
-          hideAddons={true}
-          itemType={activeItemType}
-          values={form}
-          highlightedKeys={recentlyAutoFilled}
-          excludeKeys={['upc']}
-          activeFixGuide={activeFixGuide}
-          onDismissFixGuide={onDismissFixGuide}
-          onBackToReadiness={onBackToReadiness}
-          onChange={(key, val) => handleFieldEdit(key, val)}
-        />
-      )}
+      {/* SECTION 6: Package Specs & Private Notes */}
+      <CollapsibleSection
+        fixAnchor={trackShippingPackage ? 'fix-anchor-package-specs' : undefined}
+        title="Package Specs & Private Notes"
+        icon={FileText}
+        defaultOpen={false}
+        forceOpen={Boolean(isAnchorActive('fix-anchor-package-specs'))}
+        summary={`${form.weight_oz ? `${form.weight_oz} oz` : 'No weight'}${form.pkg_length_in ? ` - ${form.pkg_length_in}x${form.pkg_width_in || '?'}x${form.pkg_height_in || '?'} in` : ''}${form.notes ? ' - Has notes' : ''}`}
+        className={anchorHighlightCls('fix-anchor-package-specs')}
+      >
+        {trackShippingPackage && (
+          <DynamicItemFields
+            mode="full"
+            compact={true}
+            hideAddons={true}
+            itemType={activeItemType}
+            values={form}
+            highlightedKeys={recentlyAutoFilled}
+            excludeKeys={['upc']}
+            activeFixGuide={activeFixGuide}
+            onDismissFixGuide={onDismissFixGuide}
+            onBackToReadiness={onBackToReadiness}
+            onChange={(key, val) => handleFieldEdit(key, val)}
+          />
+        )}
 
-      {/* Private Internal Notes */}
-      <div className="p-4 rounded-xl bg-slate-900/70 border border-slate-800 space-y-2">
-        <label className="text-xs font-bold text-slate-300 flex items-center justify-between">
-          <span className="flex items-center gap-1.5">
-            <FileText className="w-3.5 h-3.5 text-slate-400" />
+        <div className={trackShippingPackage ? 'pt-2 border-t border-slate-800/70 space-y-1.5' : 'space-y-1.5'}>
+          <label className="text-[11px] font-bold text-slate-300 flex items-center justify-between">
             <span>Private Internal Notes</span>
-          </span>
-          <span className="text-[10px] text-slate-500 font-normal">Internal only - never published</span>
-        </label>
-        <textarea
-          rows={3}
-          value={form.notes || ''}
-          onChange={e => updateField('notes', e.target.value)}
-          className="input-field text-xs resize-none"
-          placeholder="Private framer quotes, auction house notes, reserve reminders..."
-        />
-      </div>
+            <span className="text-[10px] text-slate-500 font-normal">Internal only - never published</span>
+          </label>
+          <textarea
+            rows={2}
+            value={form.notes || ''}
+            onChange={e => updateField('notes', e.target.value)}
+            className="input-field text-xs resize-none"
+            placeholder="Private framer quotes, auction house notes, reserve reminders..."
+          />
+        </div>
+      </CollapsibleSection>
     </div>
   );
 }

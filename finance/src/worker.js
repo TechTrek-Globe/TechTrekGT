@@ -624,6 +624,7 @@ function isSensitivePath(pathname) {
   if (lower === '/.well-known/security.txt') return false;
 
   if (lower.endsWith('.map')) return true;
+  if (lower === '/src' || lower.startsWith('/src/')) return true;
 
   const segments = lower.split('/').filter(Boolean);
   for (const seg of segments) {

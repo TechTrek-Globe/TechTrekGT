@@ -258,3 +258,64 @@ test('Finance Muse API: repeated invalid X-Muse-Api-Key returns 429 with Retry-A
   assert.equal(res.status, 429);
   assert.equal(res.headers.get('Retry-After'), '60');
 });
+
+test('Finance Muse API: invalid key triggers 429 + Retry-After within <= 12 attempts while valid key succeeds', async () => {
+  clearMemoryUserCache();
+  const db = createMockDb({ userRow: baseUser() });
+  const counts = new Map();
+  const statefulDO = {
+    idFromName(name) { return { name }; },
+    get(id) {
+      return {
+        async fetch(_url, init) {
+          const { max, window: win } = JSON.parse(init.body);
+          const current = counts.get(id.name) || 0;
+          if (current >= max) {
+            return new Response(JSON.stringify({ allowed: false, retryAfter: win }), {
+              headers: { 'Content-Type': 'application/json' }
+            });
+          }
+          counts.set(id.name, current + 1);
+          return new Response(JSON.stringify({ allowed: true }), {
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+      };
+    }
+  };
+  const env = makeEnv(db, { RATE_LIMITER: statefulDO });
+  let first429Attempt = null;
+  let retryAfter = null;
+
+  for (let i = 1; i <= 12; i++) {
+    const req = new Request('https://techtrekgt.com/finance/api/finance/ledgers', {
+      method: 'GET',
+      headers: {
+        'X-Muse-Api-Key': 'wrong-key',
+        'CF-Connecting-IP': '198.51.100.77'
+      }
+    });
+    const res = await worker.fetch(req, env, {});
+    if (res.status === 429) {
+      first429Attempt = i;
+      retryAfter = res.headers.get('Retry-After');
+      break;
+    }
+    assert.equal(res.status, 401);
+    assert.equal(res.headers.get('set-cookie'), null);
+  }
+
+  assert.ok(first429Attempt !== null && first429Attempt <= 12, `Expected 429 within <= 12 attempts, got ${first429Attempt}`);
+  assert.equal(first429Attempt, 11);
+  assert.ok(retryAfter && Number(retryAfter) > 0, `Expected positive Retry-After header, got ${retryAfter}`);
+
+  const validReq = new Request('https://techtrekgt.com/finance/api/finance/ledgers', {
+    method: 'GET',
+    headers: {
+      'X-Muse-Api-Key': TEST_KEY,
+      'CF-Connecting-IP': '198.51.100.77'
+    }
+  });
+  const validRes = await worker.fetch(validReq, env, {});
+  assert.equal(validRes.status, 200);
+});

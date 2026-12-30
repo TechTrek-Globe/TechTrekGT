@@ -645,7 +645,10 @@ describe('Phase 1 Security Hardening Verification Tests (T1 - T12)', () => {
       '/finance/package.json',
       '/finance/package-lock.json',
       '/finance/assets/index-abc123.js.map',
-      '/finance/app.js.map'
+      '/finance/app.js.map',
+      '/finance/src/App.jsx',
+      '/finance/src/worker.js',
+      '/finance/src'
     ];
     for (const p of blockedPaths) {
       const res = await worker.fetch(new Request(`https://techtrekgt.com${p}`), envAssets);

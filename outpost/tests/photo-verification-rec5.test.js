@@ -552,7 +552,7 @@ describe('Recommendation #5: Photo Verification', () => {
   });
 
   it('wires 51 Attention rules with +0 d1_only subrequests and zero overlap with Rec #2 and Rec #4', async () => {
-    assert.equal(Object.keys(ATTENTION_RULES).length, 54);
+    assert.equal(Object.keys(ATTENTION_RULES).length, 55);
     const db = createPhotoMockDb({
       auction_items: [
         {

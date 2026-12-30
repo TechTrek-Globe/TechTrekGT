@@ -243,9 +243,9 @@ describe('MUSE Audit Tranche 2 Regressions (#5, #6, #7, #8, #10, #13, #14)', () 
       };
 
       const queue = await getAttentionQueue(mockDb, 'u-test', { status: 'open' });
-      assert.equal(queue.store_reports.find(x => x.id === 'att-ari')?.title, 'OP-ARI: Priced at $39.00 vs $29.99 market (+50%)');
-      assert.equal(queue.store_reports.find(x => x.id === 'att-cp')?.title, 'OP-CP: Priced at $68.95 vs $105.00 market (-28%)');
-      assert.equal(queue.store_reports.find(x => x.id === 'att-cp')?.evidence?.price, 68.95);
+      assert.equal(queue.items.find(x => x.id === 'att-ari')?.title, 'OP-ARI: Priced at $39.00 vs $29.99 market (+50%)');
+      assert.equal(queue.items.find(x => x.id === 'att-cp')?.title, 'OP-CP: Priced at $68.95 vs $105.00 market (-28%)');
+      assert.equal(queue.items.find(x => x.id === 'att-cp')?.evidence?.price, 68.95);
       for (const sql of executedSql) {
         assert.equal(/^\s*(INSERT|UPDATE|DELETE|ALTER|CREATE|DROP)\b/i.test(sql), false, `getAttentionQueue must be read-only: ${sql}`);
       }

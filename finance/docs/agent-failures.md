@@ -1,0 +1,3 @@
+# Finance OS - Agent Failure Log
+
+- 2026-12-29 | `tests/fix-hold-reverification.test.js` & `tests/phase2-account-rate-limiting.test.js` | Parallel `npm test` failed on two timing-sensitive assertions (94.77ms vs `< 50ms` wall-clock cap under CPU load, and KV fixed-window rollover across `01:30:00Z` causing request 11 to return 401 instead of 429) while the prior turn inaccurately treated solo reruns as sufficient. Fixed by replacing the wall-clock check with deterministic single-pass `sim.iterations <= 776` bounds across all 3 accounts and pinning `Date.now` (restored in `afterEach`) in `phase2-account-rate-limiting.test.js`; never mark DONE while any gate is red.

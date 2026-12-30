@@ -1,4 +1,4 @@
-import { test, describe, beforeEach } from 'node:test';
+import { test, describe, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
@@ -44,12 +44,17 @@ function createMockD1() {
 }
 
 describe('Phase 2: Account-Keyed Rate Limiting Tests', () => {
+  const FIXED_NOW_MS = 1700000000000;
+  let origDateNow;
   let mockDb;
   let kvStore;
   let mockKv;
   let env;
 
   beforeEach(() => {
+    origDateNow = Date.now;
+    // Pin Date.now so fixed-window keys (rl:<key>:<floor(now/windowSeconds)>) cannot straddle a window boundary mid-test.
+    Date.now = () => FIXED_NOW_MS;
     mockDb = createMockD1();
     kvStore = new Map();
     mockKv = {
@@ -62,6 +67,10 @@ describe('Phase 2: Account-Keyed Rate Limiting Tests', () => {
       CODE_HMAC_SECRET: TEST_CODE_HMAC_SECRET,
       RATE_LIMIT_KV: mockKv
     };
+  });
+
+  afterEach(() => {
+    Date.now = origDateNow;
   });
 
   test('distributed credential stuffing against a single email address is throttled by login-account limiter', async () => {

@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useCallback, useRef, useEffect, useLayoutEffect, useContext } from 'react';
+import { createPortal } from 'react-dom';
 import { useBudget } from '../context/BudgetContext';
 import {
   Wallet,
@@ -81,58 +82,60 @@ class MatrixPointerSensor extends PointerSensor {
   ];
 }
 
-// Custom keyboard coordinate getter for smooth single-row and cross-earner credit drags
-const matrixKeyboardCoordinateGetter = (event, { context }) => {
+// Custom keyboard coordinate getter for smooth single-row and cross-earner credit drags.
+// Always derives the next drop target from the CURRENT collisionRect (not the original source row),
+// so repeated ArrowDown/ArrowUp/ArrowLeft/ArrowRight presses advance smoothly cell-by-cell.
+export const matrixKeyboardCoordinateGetter = (event, { context }) => {
   const { active, collisionRect, droppableContainers } = context;
   if (!active || !collisionRect) return undefined;
 
   const activeField = active?.data?.current?.field;
-  const activeNode = active?.node?.current;
-  const activeTd = activeNode?.closest('td');
-  const activeRow = activeTd?.closest('tr');
-  if (!activeTd || !activeRow) return undefined;
-
   const isEarnerCredit = Boolean(activeField?.startsWith('credit_'));
-  const colIndex = Array.from(activeRow.children).indexOf(activeTd);
 
-  let targetTd = null;
+  const containerList = droppableContainers
+    ? (typeof droppableContainers.values === 'function'
+        ? Array.from(droppableContainers.values())
+        : Array.isArray(droppableContainers)
+          ? droppableContainers
+          : [])
+    : [];
+
+  const compatible = containerList.filter(c => {
+    const cField = c?.data?.current?.field;
+    if (!cField || !c?.rect?.current) return false;
+    return isEarnerCredit ? cField.startsWith('credit_') : cField === activeField;
+  });
+
+  const currentCenterX = collisionRect.left + (collisionRect.width || 0) / 2;
+  const currentCenterY = collisionRect.top + (collisionRect.height || 0) / 2;
+
+  let currentField = activeField;
+  if (compatible.length > 0) {
+    let closest = null;
+    let closestDist = Infinity;
+    for (const c of compatible) {
+      const r = c.rect.current;
+      const cx = r.left + (r.width || 0) / 2;
+      const cy = r.top + (r.height || 0) / 2;
+      const dist = Math.hypot(cx - currentCenterX, cy - currentCenterY);
+      if (dist < closestDist) {
+        closestDist = dist;
+        closest = c;
+      }
+    }
+    if (closest?.data?.current?.field) {
+      currentField = closest.data.current.field;
+    }
+  }
+
   if (event.code === 'ArrowDown' || event.code === 'ArrowUp') {
     event.preventDefault();
-    const adjacentRow = event.code === 'ArrowDown'
-      ? activeRow.nextElementSibling
-      : activeRow.previousElementSibling;
-    if (adjacentRow && adjacentRow.hasAttribute('data-rowkey')) {
-      targetTd = adjacentRow.children[colIndex] || null;
-    }
-  } else if ((event.code === 'ArrowLeft' || event.code === 'ArrowRight') && isEarnerCredit) {
-    event.preventDefault();
-    const step = event.code === 'ArrowRight' ? 1 : -1;
-    let idx = colIndex + step;
-    while (idx >= 0 && idx < activeRow.children.length) {
-      const candidateTd = activeRow.children[idx];
-      if (candidateTd?.querySelector('[data-matrix-field^="credit_"]')) {
-        targetTd = candidateTd;
-        break;
-      }
-      idx += step;
-    }
-  }
-
-  if (targetTd) {
-    const rect = targetTd.getBoundingClientRect();
-    return { x: rect.left, y: rect.top };
-  }
-
-  // Fallback: match droppable container closest to current collisionRect in key direction
-  const stepY = event.code === 'ArrowDown' ? 1 : event.code === 'ArrowUp' ? -1 : 0;
-  if (stepY !== 0 && droppableContainers) {
+    const stepY = event.code === 'ArrowDown' ? 1 : -1;
     let best = null;
     let bestDelta = Infinity;
-    for (const c of droppableContainers.values()) {
-      const cField = c.data?.current?.field;
-      if (cField !== activeField) continue;
-      const r = c.rect?.current;
-      if (!r) continue;
+    for (const c of compatible) {
+      if (c.data?.current?.field !== currentField) continue;
+      const r = c.rect.current;
       const dy = r.top - collisionRect.top;
       if (stepY > 0 && dy > 2 && dy < bestDelta) {
         bestDelta = dy;
@@ -142,7 +145,60 @@ const matrixKeyboardCoordinateGetter = (event, { context }) => {
         best = r;
       }
     }
-    if (best) return { x: best.left, y: best.top };
+    if (best) {
+      return { x: best.left, y: best.top };
+    }
+
+    // DOM fallback when droppable rects have not been measured yet
+    const activeNode = active?.node?.current;
+    const activeTd = activeNode?.closest?.('td');
+    const activeRow = activeTd?.closest?.('tr');
+    const tbody = activeRow?.parentElement;
+    if (activeTd && activeRow && tbody) {
+      const colIndex = Array.from(activeRow.children).indexOf(activeTd);
+      const dataRows = Array.from(tbody.querySelectorAll('tr[data-rowkey]'));
+      let curRow = activeRow;
+      let minTopDiff = Infinity;
+      for (const tr of dataRows) {
+        const topDiff = Math.abs(tr.getBoundingClientRect().top - collisionRect.top);
+        if (topDiff < minTopDiff) {
+          minTopDiff = topDiff;
+          curRow = tr;
+        }
+      }
+      let cursor = stepY > 0 ? curRow.nextElementSibling : curRow.previousElementSibling;
+      while (cursor && !cursor.hasAttribute('data-rowkey')) {
+        cursor = stepY > 0 ? cursor.nextElementSibling : cursor.previousElementSibling;
+      }
+      const targetTd = cursor?.children?.[colIndex] || null;
+      if (targetTd) {
+        const rect = targetTd.getBoundingClientRect();
+        return { x: rect.left, y: rect.top };
+      }
+    }
+    return undefined;
+  }
+
+  if ((event.code === 'ArrowLeft' || event.code === 'ArrowRight') && isEarnerCredit) {
+    event.preventDefault();
+    const stepX = event.code === 'ArrowRight' ? 1 : -1;
+    let best = null;
+    let bestDelta = Infinity;
+    for (const c of compatible) {
+      const r = c.rect.current;
+      if (Math.abs(r.top - collisionRect.top) >= 12) continue;
+      const dx = r.left - collisionRect.left;
+      if (stepX > 0 && dx > 2 && dx < bestDelta) {
+        bestDelta = dx;
+        best = r;
+      } else if (stepX < 0 && dx < -2 && Math.abs(dx) < bestDelta) {
+        bestDelta = Math.abs(dx);
+        best = r;
+      }
+    }
+    if (best) {
+      return { x: best.left, y: best.top };
+    }
   }
 
   return undefined;
@@ -173,8 +229,8 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
 
   const commitHandler = useCallback((val) => {
     const cleanVal = round2(val);
-    if (onCommit) onCommit(monthKey, day, field, cleanVal, selectedAccountId);
-  }, [onCommit, monthKey, day, field, selectedAccountId]);
+    if (onCommit) onCommit(monthKey, day, field, cleanVal, selectedAccountId, { previousDisplayValue: value, label: dragLabel });
+  }, [onCommit, monthKey, day, field, selectedAccountId, value, dragLabel]);
 
   // Lazy zero cell: render a single lightweight button with zero InlineEdit / ref / SVG overhead
   if (isZero && !isEditingZero) {
@@ -233,31 +289,41 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
         onClose={isZero ? () => setIsEditingZero(false) : undefined}
         onCommit={commitHandler}
         displayFn={() => (
-          <span
-            title={cellTitle}
-            className={`font-mono tabular-nums text-[10px] ${
-              isUnpaidPlanned || isInterestEst
-                ? 'text-amber-300 italic underline decoration-dashed underline-offset-2'
-                : isTotal
-                  ? isNegative ? 'text-rose-400 font-bold' : 'text-slate-100 font-bold'
-                  : (isOther || isInterest)
-                    ? isZero
-                      ? 'text-slate-600'
-                      : value > 0
-                        ? 'text-emerald-400 font-semibold'
-                        : 'text-rose-300 font-semibold'
-                    : isCredit
+          <span className="inline-flex items-center justify-end gap-1">
+            <span
+              title={cellTitle}
+              className={`font-mono tabular-nums text-[10px] ${
+                isUnpaidPlanned || isInterestEst
+                  ? 'text-amber-300 italic underline decoration-dashed underline-offset-2'
+                  : isTotal
+                    ? isNegative ? 'text-rose-400 font-bold' : 'text-slate-100 font-bold'
+                    : (isOther || isInterest)
                       ? isZero
                         ? 'text-slate-600'
-                        : isCreditOverride
-                          ? 'text-emerald-300 font-semibold underline decoration-dotted decoration-sky-400/80 underline-offset-2'
-                          : 'text-emerald-400 font-semibold'
-                      : isBill
-                        ? isZero ? 'text-slate-600' : 'text-rose-300 font-semibold'
-                        : isZero ? 'text-slate-600' : 'text-slate-300'
-            }`}
-          >
-            {fmtGrid(value, { isDebit: isBill })}
+                        : value > 0
+                          ? 'text-emerald-400 font-semibold'
+                          : 'text-rose-300 font-semibold'
+                      : isCredit
+                        ? isZero
+                          ? 'text-slate-600'
+                          : isCreditOverride
+                            ? 'text-emerald-300 font-semibold underline decoration-dotted decoration-sky-400/80 underline-offset-2'
+                            : 'text-emerald-400 font-semibold'
+                        : isBill
+                          ? isZero ? 'text-slate-600' : 'text-rose-300 font-semibold'
+                          : isZero ? 'text-slate-600' : 'text-slate-300'
+              }`}
+            >
+              {fmtGrid(value, { isDebit: isBill })}
+            </span>
+            {isUnpaidPlanned && (
+              <span
+                data-unpaid-badge="true"
+                className="px-1 py-0 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[8px] font-sans font-semibold uppercase tracking-tight leading-tight not-italic no-underline shrink-0"
+              >
+                Plan
+              </span>
+            )}
           </span>
         )}
         className="justify-end w-full"
@@ -292,8 +358,8 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
 
   const commitHandler = useCallback((val) => {
     const cleanVal = round2(val);
-    if (onCommit) onCommit(monthKey, day, field, cleanVal, selectedAccountId);
-  }, [onCommit, monthKey, day, field, selectedAccountId]);
+    if (onCommit) onCommit(monthKey, day, field, cleanVal, selectedAccountId, { previousDisplayValue: value, label: dragLabel });
+  }, [onCommit, monthKey, day, field, selectedAccountId, value, dragLabel]);
 
   const cellId = `${monthKey}-${day}-${field}`;
   const extraData = field === 'other_amount' ? { otherDesc } : {};
@@ -398,31 +464,41 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
         type="currency"
         onCommit={commitHandler}
         displayFn={() => (
-          <span
-            title={isUnpaidPlanned ? unpaidPlannedTitle : (isInterestEst ? interestEstTitle : creditOverrideLabel)}
-            className={`font-mono tabular-nums text-[10px] ${
-              isUnpaidPlanned || isInterestEst
-                ? 'text-amber-300 italic underline decoration-dashed underline-offset-2'
-                : isTotal
-                  ? isNegative ? 'text-rose-400 font-bold' : 'text-slate-100 font-bold'
-                  : (isOther || isInterest)
-                    ? isZero
-                      ? 'text-slate-600'
-                      : value > 0
-                        ? 'text-emerald-400 font-semibold'
-                        : 'text-rose-300 font-semibold'
-                    : isCredit
+          <span className="inline-flex items-center justify-end gap-1">
+            <span
+              title={isUnpaidPlanned ? unpaidPlannedTitle : (isInterestEst ? interestEstTitle : creditOverrideLabel)}
+              className={`font-mono tabular-nums text-[10px] ${
+                isUnpaidPlanned || isInterestEst
+                  ? 'text-amber-300 italic underline decoration-dashed underline-offset-2'
+                  : isTotal
+                    ? isNegative ? 'text-rose-400 font-bold' : 'text-slate-100 font-bold'
+                    : (isOther || isInterest)
                       ? isZero
                         ? 'text-slate-600'
-                        : isCreditOverride
-                          ? 'text-emerald-300 font-semibold underline decoration-dotted decoration-sky-400/80 underline-offset-2'
-                          : 'text-emerald-400 font-semibold'
-                      : isBill
-                        ? isZero ? 'text-slate-600' : 'text-rose-300 font-semibold'
-                        : isZero ? 'text-slate-600' : 'text-slate-300'
-            }`}
-          >
-            {fmtGrid(value, { isDebit: isBill })}
+                        : value > 0
+                          ? 'text-emerald-400 font-semibold'
+                          : 'text-rose-300 font-semibold'
+                      : isCredit
+                        ? isZero
+                          ? 'text-slate-600'
+                          : isCreditOverride
+                            ? 'text-emerald-300 font-semibold underline decoration-dotted decoration-sky-400/80 underline-offset-2'
+                            : 'text-emerald-400 font-semibold'
+                        : isBill
+                          ? isZero ? 'text-slate-600' : 'text-rose-300 font-semibold'
+                          : isZero ? 'text-slate-600' : 'text-slate-300'
+              }`}
+            >
+              {fmtGrid(value, { isDebit: isBill })}
+            </span>
+            {isUnpaidPlanned && (
+              <span
+                data-unpaid-badge="true"
+                className="px-1 py-0 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[8px] font-sans font-semibold uppercase tracking-tight leading-tight not-italic no-underline shrink-0"
+              >
+                Plan
+              </span>
+            )}
           </span>
         )}
         className="justify-end w-full"
@@ -466,7 +542,7 @@ const MatrixCell = React.memo(function MatrixCell(props) {
 // 3. For earner credit cross-column drags: column-scoped closestCenter so the source column's
 //    nearby rows cannot out-compete the destination column on centroid distance
 // 4. Falls back to standard closestCenter for non-earner (bill/other) fields
-const matrixCollisionDetection = (args) => {
+export const matrixCollisionDetection = (args) => {
   const activeField = args.active?.data?.current?.field;
   if (!activeField) return [];
 
@@ -491,11 +567,11 @@ const matrixCollisionDetection = (args) => {
   }
 
   // For earner credit drags: run closestCenter scoped to whichever earner column's
-  // X-range contains the pointer. Prevents the source column's vertically-adjacent
-  // rows from winning on centroid distance when dragging horizontally.
+  // X-range contains the pointer (or collisionRect center during KeyboardSensor drags).
   if (isEarnerCredit) {
-    const pointerX = args.pointerCoordinates?.x;
-    if (pointerX != null) {
+    const targetX = args.pointerCoordinates?.x
+      ?? (args.collisionRect ? args.collisionRect.left + (args.collisionRect.width || 0) / 2 : null);
+    if (targetX != null) {
       const TOLERANCE = 20;
       const columnGroups = {};
       for (const c of filteredContainers) {
@@ -516,8 +592,8 @@ const matrixCollisionDetection = (args) => {
           if (rect.right > colRight) colRight = rect.right;
         }
         if (colLeft === Infinity) continue;
-        if (pointerX >= colLeft - TOLERANCE && pointerX <= colRight + TOLERANCE) {
-          const dist = Math.abs(pointerX - (colLeft + colRight) / 2);
+        if (targetX >= colLeft - TOLERANCE && targetX <= colRight + TOLERANCE) {
+          const dist = Math.abs(targetX - (colLeft + colRight) / 2);
           if (dist < bestDist) {
             bestDist = dist;
             matchingContainers = group;
@@ -527,6 +603,9 @@ const matrixCollisionDetection = (args) => {
       if (matchingContainers) {
         return closestCenter({ ...args, droppableContainers: matchingContainers });
       }
+    }
+    if (args.pointerCoordinates == null) {
+      return closestCenter(filteredArgs);
     }
     return [];
   }
@@ -638,7 +717,7 @@ const IsolatedTextInput = React.memo(function IsolatedTextInput({
   day, 
   field, 
   onCommit, 
-  placeholder = '—', 
+  placeholder = '-', 
   className 
 }) {
   const [draft, setDraft] = useState(value || '');
@@ -878,15 +957,18 @@ function DailySpreadsheetMatrix() {
     logTransaction('UI_DRAG_CANCEL', 'User cancelled cell drag interaction');
   }, [restoreDragScrollIfJumped]);
 
-  const handleCellCommit = useCallback((monthKey, day, field, val, cellAccountId) => {
+  const handleCellCommit = useCallback((monthKey, day, field, val, cellAccountId, meta) => {
     if (isReadOnly) return;
     const targetAccId = (cellAccountId && cellAccountId !== 'all') ? cellAccountId : (selectedAccountId === 'all' ? (budget.accounts[0]?.id || 'all') : selectedAccountId);
     const isTextField = field.endsWith('_desc');
     const cleanVal = isTextField ? (val || '') : round2(val);
     const prevRaw = getDailyMatrixCell(targetAccId, monthKey, day, field);
-    const prevNum = isTextField ? 0 : round2(parseMoney(prevRaw, 0));
+    const hadStoredValue = prevRaw !== undefined && prevRaw !== null && prevRaw !== '';
+    const effectivePrevNum = isTextField
+      ? 0
+      : (hadStoredValue ? round2(parseMoney(prevRaw, 0)) : round2(parseMoney(meta?.previousDisplayValue, 0)));
 
-    if (!isTextField && prevNum !== 0 && (!val || round2(val) === 0)) {
+    if (!isTextField && effectivePrevNum !== 0 && (!val || round2(val) === 0)) {
       const prevOtherDesc = field === 'other_amount' ? getDailyMatrixCell(targetAccId, monthKey, day, 'other_desc') : undefined;
       const prevOtherCreditDesc = field === 'other_credit_amount' ? getDailyMatrixCell(targetAccId, monthKey, day, 'other_credit_desc') : undefined;
       setUndoClearState({
@@ -894,7 +976,8 @@ function DailySpreadsheetMatrix() {
         monthKey,
         day,
         field,
-        previousValue: prevNum,
+        label: meta?.label || field,
+        previousValue: effectivePrevNum,
         previousOtherDesc: prevOtherDesc || '',
         previousOtherCreditDesc: prevOtherCreditDesc || ''
       });
@@ -2484,19 +2567,41 @@ function DailySpreadsheetMatrix() {
         </div>
       </div>
 
+      {/* Compact Ledger Status Legend */}
+      <div
+        data-testid="ledger-status-legend"
+        className="px-3 py-1 bg-slate-950/80 border-b border-slate-800/80 flex items-center gap-4 text-[10px] text-slate-400 shrink-0 overflow-x-auto whitespace-nowrap"
+      >
+        <span className="inline-flex items-center gap-1.5">
+          <span className="font-mono text-amber-300 italic underline decoration-dashed underline-offset-2">$0</span>
+          <span className="px-1 py-0 rounded bg-amber-500/20 border border-amber-400/50 text-amber-200 text-[8px] font-sans font-semibold uppercase tracking-tight leading-tight">Plan</span>
+          <span>Unpaid (Planned)</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="font-mono text-emerald-300 font-semibold underline decoration-dotted decoration-sky-400/80 underline-offset-2">$0</span>
+          <span>Matrix override</span>
+        </span>
+        <span className="inline-flex items-center gap-1.5">
+          <span className="font-mono text-amber-300 italic underline decoration-dashed underline-offset-2">+$0.00</span>
+          <span>Est. interest</span>
+        </span>
+      </div>
+
       {/* Non-blocking Undo banner after clearing a cell inside the editor */}
       {undoClearState && (
         <div
           role="status"
           aria-live="polite"
+          data-testid="ledger-undo-clear-banner"
           className="px-3 py-1.5 bg-amber-950/60 border-b border-amber-700/60 flex items-center justify-between gap-2 text-xs text-amber-200 shrink-0"
         >
           <span className="font-mono text-[11px]">
-            Cleared {undoClearState.field} on {undoClearState.monthKey}-{undoClearState.day} ({fmtMoney(undoClearState.previousValue)}).
+            Cleared {undoClearState.label || undoClearState.field} on {undoClearState.monthKey}-{String(undoClearState.day).padStart(2, '0')} ({fmtMoney(undoClearState.previousValue)}).
           </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
+              data-testid="ledger-undo-clear-btn"
               onClick={handleUndoClear}
               className="px-2 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-[11px] cursor-pointer"
             >
@@ -3091,7 +3196,7 @@ function DailySpreadsheetMatrix() {
                           day={row.day}
                           field="other_desc"
                           onCommit={handleCellCommit}
-                          placeholder="—"
+                          placeholder="-"
                           className="bg-transparent text-[10px] text-slate-300 hover:bg-slate-800/70 focus:bg-slate-800 focus:text-white px-1.5 py-0.5 rounded outline-none w-full truncate cursor-text transition-colors border border-transparent hover:border-slate-700/60"
                         />
                       </td>
@@ -3283,10 +3388,13 @@ function DailySpreadsheetMatrix() {
         </table>
       </div>
 
-      {/* Floating Drag Overlay */}
-      <DragOverlay dropAnimation={null}>
-        <MatrixDragOverlay />
-      </DragOverlay>
+      {/* Floating Drag Overlay portaled to document.body to bypass glass-panel backdrop-filter containing block */}
+      {typeof document !== 'undefined' && createPortal(
+        <DragOverlay dropAnimation={null} zIndex={9999}>
+          <MatrixDragOverlay />
+        </DragOverlay>,
+        document.body
+      )}
 
       {/* Smart Spreadsheet & Bank Importer Modal */}
       {isImportModalOpen && (

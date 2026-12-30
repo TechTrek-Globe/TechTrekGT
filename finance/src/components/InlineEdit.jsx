@@ -1,6 +1,10 @@
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import React, { useState, useRef, useCallback, useEffect, useId } from 'react';
 import { Pencil, Check, X, Trash2 } from 'lucide-react';
 import { round2, formatSafeLabel } from '../utils/formatters';
+
+export function resolveClearValue(type) {
+  return (type === 'currency' || type === 'percent' || type === 'integer') ? 0 : '';
+}
 
 /**
  * InlineEdit - universal click-to-edit primitive.
@@ -51,6 +55,7 @@ export function InlineEdit({
   inputClass = '',
   dimmed = false,
   autoStartEditing = false,
+  initialConfirmingClear = false,
   onClose,
 }) {
   const formatInitialDraft = useCallback(() => {
@@ -61,9 +66,11 @@ export function InlineEdit({
         : formatSafeLabel(value, '');
   }, [value, type]);
 
-  const [editing, setEditing]   = useState(autoStartEditing);
-  const [draft,   setDraft]     = useState(() => (autoStartEditing ? formatInitialDraft() : ''));
-  const inputRef                = useRef(null);
+  const [editing, setEditing] = useState(autoStartEditing);
+  const [confirmingClear, setConfirmingClear] = useState(Boolean(initialConfirmingClear));
+  const [draft, setDraft] = useState(() => (autoStartEditing ? formatInitialDraft() : ''));
+  const inputRef = useRef(null);
+  const clearDescId = useId();
 
   const plainFormatted = type === 'currency'
     ? `$${parseFloat(value || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
@@ -85,6 +92,7 @@ export function InlineEdit({
       : type === 'integer'
         ? String(parseInt(value || 0, 10))
         : formatSafeLabel(value, '');
+    setConfirmingClear(false);
     setDraft(raw);
     setEditing(true);
   }, [value, type]);
@@ -96,6 +104,7 @@ export function InlineEdit({
   }, [editing]);
 
   const cancel = useCallback(() => {
+    setConfirmingClear(false);
     setEditing(false);
     setDraft('');
     if (onClose) onClose();
@@ -126,13 +135,15 @@ export function InlineEdit({
     } else {
       parsed = str;
     }
+    setConfirmingClear(false);
     onCommit(parsed);
     setEditing(false);
     if (onClose) onClose();
   }, [draft, type, min, max, onCommit, cancel, onClose]);
 
   const handleClear = useCallback(() => {
-    const clearVal = (type === 'currency' || type === 'percent' || type === 'integer') ? 0 : '';
+    const clearVal = resolveClearValue(type);
+    setConfirmingClear(false);
     onCommit(clearVal);
     setEditing(false);
     if (onClose) onClose();
@@ -157,36 +168,62 @@ export function InlineEdit({
           autoFocus
           aria-label="Edit value"
           onPointerDown={e => e.stopPropagation()}
-          onChange={e => setDraft(e.target.value)}
+          onChange={e => { setConfirmingClear(false); setDraft(e.target.value); }}
           onKeyDown={onKeyDown}
           onBlur={commit}
           className={`bg-slate-800 border border-blue-500/70 rounded px-1.5 py-0.5 text-blue-200 text-xs font-mono text-right focus:outline-none focus:border-blue-400 w-24 ${inputClass}`}
         />
         {suffix && <span className="text-slate-500 text-xs">{suffix}</span>}
+        <span id={clearDescId} className="sr-only">
+          Sets this cell value to $0. Requires a second click to confirm.
+        </span>
         <button
           type="button"
           onPointerDown={e => e.stopPropagation()}
-          onMouseDown={e => { e.preventDefault(); commit(); }}
+          onMouseDown={e => e.preventDefault()}
+          onClick={e => { e.preventDefault(); e.stopPropagation(); commit(); }}
           aria-label="Save changes"
           className="p-0.5 text-emerald-400 hover:text-emerald-300 transition-colors"
           title="Commit (Enter)"
         >
           <Check className="w-3 h-3" />
         </button>
+        {!confirmingClear ? (
+          <button
+            key="clear-arm"
+            type="button"
+            data-testid="inline-edit-clear-btn"
+            onPointerDown={e => e.stopPropagation()}
+            onMouseDown={e => e.preventDefault()}
+            onClick={e => { e.preventDefault(); e.stopPropagation(); setConfirmingClear(true); }}
+            aria-label="Clear value ($0)"
+            aria-describedby={clearDescId}
+            className="p-0.5 text-slate-400 hover:text-rose-400 transition-colors"
+            title="Clear value ($0): sets this cell to $0 (click again to confirm)"
+          >
+            <Trash2 className="w-3 h-3" />
+          </button>
+        ) : (
+          <button
+            key="clear-confirm"
+            type="button"
+            data-testid="inline-edit-confirm-clear-btn"
+            onPointerDown={e => e.stopPropagation()}
+            onMouseDown={e => e.preventDefault()}
+            onClick={e => { e.preventDefault(); e.stopPropagation(); handleClear(); }}
+            aria-label="Confirm clear value to $0"
+            aria-describedby={clearDescId}
+            className="px-1.5 py-0.5 rounded bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold whitespace-nowrap transition-colors"
+            title="Click to confirm clearing this value to $0"
+          >
+            Confirm clear?
+          </button>
+        )}
         <button
           type="button"
           onPointerDown={e => e.stopPropagation()}
-          onMouseDown={e => { e.preventDefault(); handleClear(); }}
-          aria-label="Clear value ($0)"
-          className="p-0.5 text-slate-400 hover:text-rose-400 transition-colors"
-          title="Clear value ($0)"
-        >
-          <Trash2 className="w-3 h-3" />
-        </button>
-        <button
-          type="button"
-          onPointerDown={e => e.stopPropagation()}
-          onMouseDown={e => { e.preventDefault(); cancel(); }}
+          onMouseDown={e => e.preventDefault()}
+          onClick={e => { e.preventDefault(); e.stopPropagation(); cancel(); }}
           aria-label="Cancel editing"
           className="p-0.5 text-slate-400 hover:text-rose-400 transition-colors"
           title="Cancel (Esc)"

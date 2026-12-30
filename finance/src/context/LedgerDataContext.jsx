@@ -462,7 +462,7 @@ export function LedgerDataProvider({ children }) {
     if (!isVerifiedSession) return;
     const targetLid = activeLedgerId || currentUserId;
     if (!targetLid) return;
-    const storedTs = readStoredLastSyncedAt(targetLid);
+    const storedTs = readStoredLastSyncedAt(targetLid) || readStoredLastSyncedAt(currentUserId);
     if (storedTs) {
       setLastSyncedAt(prev => (prev && prev >= storedTs ? prev : storedTs));
       setLastCloudSyncTime(prev => prev || new Date(storedTs).toLocaleTimeString());
@@ -903,6 +903,9 @@ export function LedgerDataProvider({ children }) {
       if (cloudTime > 0) {
         cloudVersionRef.current = cloudTime;
         setCloudVersion(cloudTime);
+        persistLastSyncedAt(newLedgerId, cloudTime);
+        setLastSyncedAt(cloudTime);
+        setLastCloudSyncTime(new Date(cloudTime).toLocaleTimeString());
         try {
           localStorage.setItem(`tt_budget_cloud_version:${newLedgerId}`, String(cloudTime));
           localStorage.setItem(`tt_budget_last_modified:${newLedgerId}`, String(cloudTime));
@@ -1043,7 +1046,19 @@ export function LedgerDataProvider({ children }) {
     if (isSyncOnLoadEnabled === false) {
       const localData = budgetRef.current;
       const isLocalEmpty = !localData || (!localData.accounts?.length && !localData.bills?.length && !localData.fundingGoals?.length);
-      if (!isLocalEmpty && !needsCloudInit && !dbLoadError) return;
+      if (!isLocalEmpty && !needsCloudInit && !dbLoadError) {
+        const targetLid = activeLedgerId || currentUserId;
+        if (targetLid && !readStoredLastSyncedAt(targetLid)) {
+          apiFetch(`/api/sync/versions?ledgerId=${encodeURIComponent(targetLid)}`)
+            .then(r => (r.ok ? r.json().catch(() => null) : null))
+            .then(d => {
+              const ts = d?.ongoingSync?.updatedAt || d?.ongoingSync?.updatedAtMs;
+              if (ts) hydrateLastSyncedAt(ts, targetLid);
+            })
+            .catch(() => {});
+        }
+        return;
+      }
     }
 
     reconcileUserIdRef.current = currentUserId;
@@ -1082,6 +1097,12 @@ export function LedgerDataProvider({ children }) {
           const localTime = localTimeStr ? parseInt(localTimeStr, 10) : 0;
           const cloudTime = cloudData.version || (cloudData.updatedAt ? new Date(cloudData.updatedAt).getTime() : 0);
           const cloudSyncTs = toValidEpochMs(cloudData.version) || toValidEpochMs(cloudData.updatedAt) || Date.now();
+          const existingCloudTs = toValidEpochMs(cloudData.version) || toValidEpochMs(cloudData.updatedAt) || null;
+          if (existingCloudTs) {
+            persistLastSyncedAt(uid, existingCloudTs);
+            setLastSyncedAt(prev => (prev && prev >= existingCloudTs ? prev : existingCloudTs));
+            setLastCloudSyncTime(new Date(existingCloudTs).toLocaleTimeString());
+          }
           const localData = budgetRef.current;
           // P3: include fundingGoals in empty check - local with goals is never empty
           const isLocalEmpty = !localData || (!localData.accounts?.length && !localData.bills?.length && !localData.fundingGoals?.length);
@@ -2031,7 +2052,7 @@ export function LedgerDataProvider({ children }) {
     isSyncUnlocked,
     syncConflict,
     cloudVersion,
-    isCloudSyncing,
+    isCloudSyncing: isCloudSyncing || isReconciling,
     cloudSyncError,
     lastSyncedAt,
     isAutoPushPending,
@@ -2043,7 +2064,7 @@ export function LedgerDataProvider({ children }) {
     isShareModalOpen
   }), [
     budgetForUI, lineItems, transactions, matrixVersion, syncPasscode,
-    isSyncUnlocked, syncConflict, cloudVersion, isCloudSyncing, cloudSyncError,
+    isSyncUnlocked, syncConflict, cloudVersion, isCloudSyncing, isReconciling, cloudSyncError,
     lastSyncedAt, isAutoPushPending, activeLedgerId, ledgerRole,
     ledgerPermissions, isReadOnly, availableLedgers, isShareModalOpen
   ]);

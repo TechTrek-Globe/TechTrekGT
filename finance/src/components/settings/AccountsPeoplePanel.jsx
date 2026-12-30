@@ -28,6 +28,7 @@ import {
   getPersonBillMonthlyPortionForAccount,
   getPersonBillPerPaycheckPortionForAccount,
   getPersonDepositAmountForAccount,
+  getPersonDepositDatesForMonth,
   getPersonExtraSavingsDepositAmountForAccount,
   getPersonNextOccurrences,
   describeEarnerSchedule,
@@ -48,6 +49,76 @@ import { estimateAccountInterestForCreditDate } from '../../utils/ledgerRows';
 import { formatLocalIso } from '../../utils/businessDays';
 import { logTransaction } from '../../utils/logger';
 import { ConfirmDialog } from '../ConfirmDialog';
+
+function shiftIsoDays(isoStr, deltaDays) {
+  const parts = String(isoStr || '').split('-').map(Number);
+  if (parts.length !== 3 || parts.some(n => !Number.isFinite(n))) return isoStr;
+  const d = new Date(parts[0], parts[1] - 1, parts[2]);
+  d.setDate(d.getDate() + deltaDays);
+  return formatLocalIso(d);
+}
+
+export function findActiveCreditMatrixOverrides(person, accounts, dailyMatrix, refIso) {
+  if (!person || !person.id || !dailyMatrix || typeof dailyMatrix !== 'object') return [];
+  const windowStartIso = shiftIsoDays(refIso, -14);
+  const windowEndIso = shiftIsoDays(refIso, 45);
+  const suffix = `_credit_${person.id}`;
+  const results = [];
+  const keys = Object.keys(dailyMatrix);
+
+  for (const acc of (accounts || [])) {
+    if (!acc || !acc.id) continue;
+    if (Array.isArray(acc.enabledEarners) && acc.enabledEarners.length > 0 && !acc.enabledEarners.includes(person.id)) {
+      continue;
+    }
+    const prefix = `${acc.id}_`;
+    for (const key of keys) {
+      if (!key.startsWith(prefix) || !key.endsWith(suffix)) continue;
+      const middle = key.slice(prefix.length, key.length - suffix.length);
+      const match = /^(\d{4})-(\d{2})_(\d{1,2})$/.exec(middle);
+      if (!match) continue;
+      const numVal = round2(parseMoney(dailyMatrix[key], 0));
+      if (numVal <= 0) continue;
+      const year = parseInt(match[1], 10);
+      const month = parseInt(match[2], 10) - 1;
+      const day = parseInt(match[3], 10);
+      const overrideIso = `${match[1]}-${match[2]}-${String(day).padStart(2, '0')}`;
+      if (overrideIso < windowStartIso || overrideIso > windowEndIso) continue;
+
+      const scheduledDates = getPersonDepositDatesForMonth(person, year, month) || [];
+      const scheduledDays = new Set(scheduledDates.map(dObj => dObj.getDate()));
+      if (scheduledDays.has(day)) continue;
+
+      const candidateDates = [];
+      for (const offset of [-1, 0, 1]) {
+        const ref = new Date(year, month + offset, 1);
+        const list = getPersonDepositDatesForMonth(person, ref.getFullYear(), ref.getMonth()) || [];
+        for (const dObj of list) candidateDates.push(dObj);
+      }
+      const overrideTime = new Date(year, month, day).getTime();
+      let closestIso = null;
+      let closestDiff = Infinity;
+      for (const dObj of candidateDates) {
+        const diff = Math.abs(dObj.getTime() - overrideTime);
+        if (diff < closestDiff) {
+          closestDiff = diff;
+          closestIso = formatLocalIso(dObj);
+        }
+      }
+
+      results.push({
+        accountId: acc.id,
+        accountName: acc.name || acc.id,
+        overrideIso,
+        scheduledIso: closestIso,
+        amount: numVal
+      });
+    }
+  }
+
+  results.sort((a, b) => a.overrideIso.localeCompare(b.overrideIso));
+  return results;
+}
 
 export function AccountsPeoplePanel() {
   const {
@@ -89,6 +160,17 @@ export function AccountsPeoplePanel() {
   const [clearAccStatus, setClearAccStatus] = useState(null);
   const [deleteConfirm, setDeleteConfirm] = useState(null);
   const todayIso = useMemo(() => formatLocalIso(new Date()), []);
+
+  const personMatrixOverrides = useMemo(() => {
+    const map = new Map();
+    const dm = getDailyMatrix ? getDailyMatrix() : {};
+    const accounts = budget.accounts || [];
+    for (const p of (budget.people || [])) {
+      if (!p || !p.id) continue;
+      map.set(p.id, findActiveCreditMatrixOverrides(p, accounts, dm, todayIso));
+    }
+    return map;
+  }, [budget.people, budget.accounts, getDailyMatrix, todayIso]);
 
   useEffect(() => {
     if (!interestEditingAccount) return undefined;
@@ -847,7 +929,7 @@ export function AccountsPeoplePanel() {
                               >
                                 <span className={`w-1.5 h-1.5 rounded-full ${isChecked ? 'bg-purple-400' : 'bg-slate-600'}`} />
                                 <span>{p.name.split(' ')[0]}</span>
-                                {!showSplitInput && <span className="text-[10px]">{isChecked ? '✓' : '—'}</span>}
+                                {!showSplitInput && <span className="text-[10px]">{isChecked ? '✓' : '-'}</span>}
                               </button>
 
                               {showSplitInput && (
@@ -1108,29 +1190,47 @@ export function AccountsPeoplePanel() {
                         {(() => {
                           const resolved = resolveEarnerScheduleDates(person, { refIso: todayIso, count: 1 });
                           const nextIso = resolved.nextDate;
+                          const overrides = personMatrixOverrides.get(person.id) || [];
+                          const firstOv = overrides[0] || null;
+                          const ovTooltip = overrides.length > 0
+                            ? overrides.map(o => `${o.accountName}: ${o.overrideIso} (${fmtMoney(o.amount)}) overrides scheduled ${o.scheduledIso || 'date'}`).join('\n')
+                            : undefined;
                           return (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                const norm = normalizeEarnerSchedule(person);
-                                setScheduleEditingPerson(person);
-                                setScheduleDraft({
-                                  ...norm,
-                                  postingOffsetBusinessDaysRaw: String(norm.postingOffsetBusinessDays),
-                                  payOffsetDaysRaw: String(norm.payOffsetDays)
-                                });
-                              }}
-                              className="w-full text-left px-2 py-1 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-800 hover:border-purple-600/60 transition-colors cursor-pointer"
-                              title={resolved.description}
-                            >
-                              <span className="flex items-center gap-1 text-[10.5px] text-purple-300 font-medium truncate">
-                                <Calendar className="w-3 h-3 shrink-0" />
-                                <span className="truncate">{nextIso ? `Next: ${nextIso}` : 'Configure'}</span>
-                              </span>
-                              <span className="block text-[9.5px] text-slate-500 truncate mt-0.5">
-                                {resolved.description}
-                              </span>
-                            </button>
+                            <div className="space-y-1">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const norm = normalizeEarnerSchedule(person);
+                                  setScheduleEditingPerson(person);
+                                  setScheduleDraft({
+                                    ...norm,
+                                    postingOffsetBusinessDaysRaw: String(norm.postingOffsetBusinessDays),
+                                    payOffsetDaysRaw: String(norm.payOffsetDays)
+                                  });
+                                }}
+                                className="w-full text-left px-2 py-1 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-800 hover:border-purple-600/60 transition-colors cursor-pointer"
+                                title={resolved.description}
+                              >
+                                <span className="flex items-center gap-1 text-[10.5px] text-purple-300 font-medium truncate">
+                                  <Calendar className="w-3 h-3 shrink-0" />
+                                  <span className="truncate">{nextIso ? `Next: ${nextIso}` : 'Configure'}</span>
+                                </span>
+                                <span className="block text-[9.5px] text-slate-500 truncate mt-0.5">
+                                  {resolved.description}
+                                </span>
+                              </button>
+                              {firstOv && (
+                                <span
+                                  data-testid="person-matrix-override-badge"
+                                  title={ovTooltip}
+                                  className="inline-flex items-center gap-1 max-w-full px-1.5 py-0.5 rounded bg-sky-950/60 border border-sky-700/60 text-sky-200 text-[9.5px] font-mono truncate"
+                                >
+                                  <span className="truncate">
+                                    Override: {firstOv.accountName.split(' ')[0]} {firstOv.overrideIso.slice(5)} (sched {firstOv.scheduledIso ? firstOv.scheduledIso.slice(5) : 'other'}){overrides.length > 1 ? ` +${overrides.length - 1}` : ''}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
                           );
                         })()}
                       </td>
@@ -1666,6 +1766,20 @@ export function AccountsPeoplePanel() {
                     <span className="text-[11px] text-slate-500 italic">No future dates (schedule inactive).</span>
                   )}
                 </div>
+                {(() => {
+                  const modalOverrides = personMatrixOverrides.get(scheduleEditingPerson.id) || [];
+                  if (modalOverrides.length === 0) return null;
+                  return (
+                    <div data-testid="schedule-modal-matrix-overrides" className="pt-2 border-t border-slate-800/80 space-y-1">
+                      <span className="text-[10px] uppercase font-bold text-sky-300 block">Active Account Matrix Overrides</span>
+                      {modalOverrides.map(ov => (
+                        <div key={`${ov.accountId}-${ov.overrideIso}`} className="text-[11px] font-mono text-sky-200 bg-sky-950/40 border border-sky-800/50 rounded px-2 py-1">
+                          {ov.accountName}: {ov.overrideIso} ({fmtMoney(ov.amount)}) overrides scheduled {ov.scheduledIso || 'date'}
+                        </div>
+                      ))}
+                    </div>
+                  );
+                })()}
               </div>
 
               <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">

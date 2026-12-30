@@ -26,8 +26,8 @@ export function SyncQueueSubPanel() {
   const { currentUserId, user } = useAuth();
   const isAdmin = user?.role === 'admin' || Boolean(user?.isAdmin);
   const { lastCloudSyncTime, setSettingsTab } = useBudgetMetadata();
-  const { syncPasscode, isAutoPushPending, isCloudSyncing, lastSyncedAt } = useLedgerDataState();
-  const effectiveSyncTime = formatSyncTime(lastSyncedAt || lastCloudSyncTime);
+  const { syncPasscode, isAutoPushPending, isCloudSyncing, lastSyncedAt, cloudVersion } = useLedgerDataState();
+  const effectiveSyncTime = formatSyncTime(lastSyncedAt || lastCloudSyncTime || (cloudVersion > 1e12 ? cloudVersion : null));
 
   const [isOnline, setIsOnline] = useState(() => (typeof navigator !== 'undefined' ? navigator.onLine : true));
   const [pendingSync, setPendingSync] = useState(() => getPendingSync(currentUserId));
@@ -156,12 +156,16 @@ export function SyncQueueSubPanel() {
             <div>
               <div className="text-xs font-bold text-slate-200">Last Cloud Sync</div>
               <div className="text-[11px] text-slate-400">
-                {effectiveSyncTime ? `Synchronized at ${effectiveSyncTime}` : 'No sync recorded this session'}
+                {effectiveSyncTime
+                  ? `Synchronized at ${effectiveSyncTime}`
+                  : isCloudSyncing
+                    ? 'Checking cloud backup status...'
+                    : 'No sync recorded this session'}
               </div>
             </div>
           </div>
           <span className="text-[10px] font-mono px-2.5 py-1 rounded-full bg-slate-800 text-slate-300 border border-slate-700 font-semibold">
-            {effectiveSyncTime ? 'Active' : 'Idle'}
+            {effectiveSyncTime ? 'Active' : isCloudSyncing ? 'Syncing' : 'Idle'}
           </span>
         </div>
       </div>

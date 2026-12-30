@@ -319,3 +319,84 @@ test('Finance Muse API: invalid key triggers 429 + Retry-After within <= 12 atte
   const validRes = await worker.fetch(validReq, env, {});
   assert.equal(validRes.status, 200);
 });
+
+test('FIN-SEC-06: GET /finance/api/accounts with invalid X-Muse-Api-Key rate-limits per IP in D1 (429 + Retry-After <= 12)', async () => {
+  clearMemoryUserCache();
+  const rateBuckets = new Map();
+  const db = createMockDb({
+    userRow: baseUser({ status: 'active' }),
+    backupRow: {
+      id: OWNER_ID,
+      version: 1,
+      updated_at: '2026-12-30T00:00:00Z',
+      data: JSON.stringify({ accounts: [{ id: 'acc-1', name: 'Checking', balance: 100 }], people: [], bills: [], transactions: [], dailyMatrix: {} })
+    }
+  });
+  const origPrepare = db.prepare;
+  db.prepare = (sql) => {
+    if (sql.includes('muse_rate_limits')) {
+      const stmt = {
+        args: [],
+        bind(...args) {
+          this.args = args;
+          return this;
+        },
+        async run() {
+          return { meta: { changes: 1 } };
+        },
+        async first() {
+          if (sql.includes('INSERT INTO muse_rate_limits')) {
+            const key = this.args[0];
+            const next = (rateBuckets.get(key) || 0) + 1;
+            rateBuckets.set(key, next);
+            return { count: next };
+          }
+          return null;
+        }
+      };
+      return stmt;
+    }
+    return origPrepare(sql);
+  };
+
+  const kv = new Map();
+  const env = makeEnv(db, {
+    RATE_LIMIT_KV: {
+      async get(k) { return kv.get(k) ?? null; },
+      async put(k, v) { kv.set(k, v); }
+    }
+  });
+  let first429Attempt = null;
+  let retryAfter = null;
+
+  for (let i = 1; i <= 12; i++) {
+    const req = new Request('https://techtrekgt.com/finance/api/accounts', {
+      method: 'GET',
+      headers: {
+        'X-Muse-Api-Key': 'invalid-live-probe-key',
+        'CF-Connecting-IP': '203.0.113.42'
+      }
+    });
+    const res = await worker.fetch(req, env, {});
+    if (res.status === 429) {
+      first429Attempt = i;
+      retryAfter = res.headers.get('Retry-After');
+      break;
+    }
+    assert.equal(res.status, 401);
+  }
+
+  assert.ok(first429Attempt !== null && first429Attempt <= 12, `Expected 429 within <= 12 attempts, got ${first429Attempt}`);
+  assert.equal(first429Attempt, 11);
+  assert.ok(retryAfter && Number(retryAfter) > 0, `Expected positive Retry-After header, got ${retryAfter}`);
+
+  const validReq = new Request('https://techtrekgt.com/finance/api/accounts', {
+    method: 'GET',
+    headers: {
+      'X-Muse-Api-Key': TEST_KEY,
+      'CF-Connecting-IP': '203.0.113.42'
+    }
+  });
+  const validRes = await worker.fetch(validReq, env, {});
+  assert.equal(validRes.status, 200);
+});

@@ -44,14 +44,14 @@ export function StorageResetSubPanel() {
   const [confirmLoadDemo, setConfirmLoadDemo] = useState(false);
   const [confirmResetDefaults, setConfirmResetDefaults] = useState(false);
   
-  // FIN-SEC-03 / ADR-0002: remove data on this device is opt-in (persist by default).
+  // FIN-SEC-03 / ADR-0002: remove data on this device defaults to ON (true unless explicitly set to 'false').
   // Canonical default documented in docs/adr/0002-logout-storage-defaults.md.
   const [removeDataOnLogout, setRemoveDataOnLogout] = useState(() => {
     try {
       const stored = localStorage.getItem('tt_remove_data_on_logout');
-      return stored === 'true'; // Default false - users must opt in
+      return stored !== 'false'; // Default true - users must opt out to keep data on device
     } catch {
-      return false;
+      return true;
     }
   });
 
@@ -210,7 +210,7 @@ export function StorageResetSubPanel() {
             <span>Remove Data from This Device on Logout</span>
           </div>
           <div className="text-[11px] text-slate-400 leading-relaxed">
-            When enabled, <strong className="text-slate-300">explicit sign-out</strong> will delete your local IndexedDB budget record from this device. Off by default. Session expiry and inactivity timeouts never delete local data regardless of this setting.
+            When enabled, <strong className="text-slate-300">explicit sign-out</strong> will delete your local IndexedDB budget record from this device. On by default. Session expiry and inactivity timeouts never delete local data regardless of this setting.
           </div>
         </div>
         <button

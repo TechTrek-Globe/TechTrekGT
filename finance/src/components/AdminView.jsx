@@ -64,12 +64,34 @@ export function AdminView() {
   const [verifyingUserId, setVerifyingUserId] = useState(null);
   const [deletingUserId, setDeletingUserId] = useState(null);
   const [disconnectingUserId, setDisconnectingUserId] = useState(null);
+  const [auditEntries, setAuditEntries] = useState([]);
+  const [auditError, setAuditError] = useState(null);
+
+  const fetchAudit = async () => {
+    setAuditError(null);
+    try {
+      const res = await apiFetch('/api/admin/audit');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setAuditError(data.error || `Failed to load audit log (HTTP ${res.status})`);
+        setAuditEntries([]);
+      } else {
+        setAuditEntries(Array.isArray(data.entries) ? data.entries : []);
+      }
+    } catch {
+      setAuditError('Network error: unable to reach admin audit endpoint.');
+      setAuditEntries([]);
+    }
+  };
 
   const fetchStats = async () => {
     setIsLoading(true);
     setError(null);
     try {
-      const res = await apiFetch('/api/admin/stats');
+      const [res] = await Promise.all([
+        apiFetch('/api/admin/stats'),
+        fetchAudit()
+      ]);
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         setError(data.error || `Request failed (HTTP ${res.status})`);
@@ -581,6 +603,53 @@ export function AdminView() {
             </tbody>
           </table>
         </div>
+      </div>
+
+      {/* FIN-SEC-05: Read-only Admin Audit Log */}
+      <div className={`rounded-2xl border overflow-hidden shadow-lg ${isLight ? 'bg-white border-slate-200' : 'bg-slate-900 border-slate-800/60'}`}>
+        <div className={`px-5 py-4 border-b flex items-center justify-between ${isLight ? 'border-slate-200 bg-slate-50' : 'border-slate-800 bg-slate-950/40'}`}>
+          <div className="flex items-center gap-2">
+            <Shield className="w-4 h-4 text-amber-400" />
+            <h2 className={`text-sm font-bold ${isLight ? 'text-slate-900' : 'text-slate-100'}`}>Admin Audit Log</h2>
+          </div>
+          <span className="text-[11px] font-medium text-slate-500">Latest 50 entries (read-only)</span>
+        </div>
+        {auditError ? (
+          <div className="px-5 py-6 text-sm text-rose-400">{auditError}</div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className={`border-b ${isLight ? 'border-slate-200 text-slate-500 bg-slate-50' : 'border-slate-800 text-slate-400 bg-slate-950/60'}`}>
+                  <th className="px-4 py-3 font-semibold uppercase tracking-wider text-[10px]">Timestamp</th>
+                  <th className="px-4 py-3 font-semibold uppercase tracking-wider text-[10px]">Action</th>
+                  <th className="px-4 py-3 font-semibold uppercase tracking-wider text-[10px]">Actor</th>
+                  <th className="px-4 py-3 font-semibold uppercase tracking-wider text-[10px]">Target</th>
+                  <th className="px-4 py-3 font-semibold uppercase tracking-wider text-[10px]">Reason</th>
+                  <th className="px-4 py-3 font-semibold uppercase tracking-wider text-[10px]">Request ID</th>
+                </tr>
+              </thead>
+              <tbody className={`divide-y ${isLight ? 'divide-slate-100' : 'divide-slate-800/60'}`}>
+                {auditEntries.length > 0 ? auditEntries.map((entry) => (
+                  <tr key={entry.id} className={isLight ? 'hover:bg-slate-50' : 'hover:bg-slate-800/30'}>
+                    <td className="px-4 py-3 font-mono text-[11px] text-slate-400 whitespace-nowrap">{entry.created_at || '-'}</td>
+                    <td className="px-4 py-3 font-semibold text-amber-400 whitespace-nowrap">{entry.action || '-'}</td>
+                    <td className="px-4 py-3 font-mono text-[11px] text-slate-300">{entry.actor_user_id || '-'}</td>
+                    <td className="px-4 py-3 font-mono text-[11px] text-slate-300">{entry.target_user_id || '-'}</td>
+                    <td className="px-4 py-3 text-slate-400">{entry.reason || '-'}</td>
+                    <td className="px-4 py-3 font-mono text-[11px] text-slate-500">{entry.request_id || '-'}</td>
+                  </tr>
+                )) : (
+                  <tr>
+                    <td colSpan={6} className="px-5 py-8 text-center text-sm text-slate-500">
+                      No admin audit log entries recorded yet.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
 
       {stepUpRequest && (

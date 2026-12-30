@@ -13,7 +13,7 @@ import {
   isMuseAuthRequest,
   getMuseAuthPayload
 } from '../../utils/auth.js';
-import { enforceRateLimit } from '../../utils/rateLimit.js';
+import { enforceMuseInvalidKeyRateLimit } from '../../utils/rateLimit.js';
 
 // Re-export the canonical WeakMap bridge from functions/utils/auth.js so auth + audit share one map.
 export { setMuseAuthPayload, isMuseAuthRequest, getMuseAuthPayload };
@@ -86,7 +86,7 @@ export async function validateMuseApiKey(request, env) {
   }
 
   if (!(await constantTimeStringEqual(presentedKey, museApiKey))) {
-    const limited = await enforceRateLimit({ request, env }, 'muse-invalid-key', 10, 60);
+    const limited = await enforceMuseInvalidKeyRateLimit({ request, env }, 10, 60);
     if (limited && limited.status === 429) return { status: 'error', response: limited };
     return { status: 'error', response: jsonError('Unauthorized: invalid Muse API key', 401) };
   }

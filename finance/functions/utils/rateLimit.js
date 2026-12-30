@@ -154,3 +154,75 @@ export async function enforceRateLimit(context, prefix, max, windowSeconds, cust
     }
   );
 }
+
+let museRateLimitTableReady = false;
+
+/**
+ * D1-backed per-IP rate limiter for invalid X-Muse-Api-Key attempts.
+ * Persists across Worker isolates and emits structured logs on throttle or store error.
+ */
+export async function enforceMuseInvalidKeyRateLimit(context, max = 10, windowSeconds = 60) {
+  const { request, env, requestId } = context || {};
+  const isProduction = Boolean(request?.headers?.get('cf-ray')) || env?.ENVIRONMENT === 'production';
+  const ip = getClientIp(request, env) || (isProduction ? 'prod-unknown' : 'dev-unknown');
+  const now = Math.floor(Date.now() / 1000);
+  const windowBucket = Math.floor(now / windowSeconds);
+  const retryAfter = Math.max(1, windowSeconds - (now % windowSeconds));
+  const bucketKey = `muse-invalid-key:${ip}:${windowBucket}`;
+
+  if (env?.DB) {
+    try {
+      if (!museRateLimitTableReady) {
+        await env.DB.prepare(
+          'CREATE TABLE IF NOT EXISTS muse_rate_limits (bucket_key TEXT PRIMARY KEY, count INTEGER NOT NULL, window_start INTEGER NOT NULL, updated_at TEXT NOT NULL)'
+        ).run();
+        museRateLimitTableReady = true;
+      }
+      const row = await env.DB.prepare(
+        'INSERT INTO muse_rate_limits (bucket_key, count, window_start, updated_at) VALUES (?, 1, ?, datetime(\'now\')) ON CONFLICT(bucket_key) DO UPDATE SET count = count + 1, updated_at = datetime(\'now\') RETURNING count'
+      ).bind(bucketKey, windowBucket * windowSeconds).first();
+
+      if (row && row.count !== undefined && row.count !== null) {
+        const count = Number(row.count);
+        if (count > max) {
+          console.warn(JSON.stringify({
+            event: 'muse_invalid_key_throttled',
+            outcome: 'rate_limited',
+            requestId: requestId || null,
+            store: 'd1',
+            count,
+            max,
+            retryAfter
+          }));
+          return new Response(
+            JSON.stringify({
+              error: 'Too many invalid API key attempts. Please wait and try again.',
+              code: ERROR_CODES.RATE_LIMITED,
+              ...(requestId ? { requestId } : {})
+            }),
+            {
+              status: 429,
+              headers: {
+                'Content-Type': 'application/json',
+                'Retry-After': String(retryAfter)
+              }
+            }
+          );
+        }
+        return null;
+      }
+    } catch (err) {
+      museRateLimitTableReady = false;
+      console.error(JSON.stringify({
+        event: 'muse_invalid_key_rate_limit_error',
+        outcome: 'store_error',
+        requestId: requestId || null,
+        store: 'd1',
+        error: err && err.message ? err.message : String(err)
+      }));
+      // Fall through to DO/KV limiter if D1 errors
+    }
+  }
+
+  return enforceRateLimit({ request, env, requestId }, 'muse-invalid-key', max, windowSeconds);
+}

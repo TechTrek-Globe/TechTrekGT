@@ -66,6 +66,7 @@ All serverless API routes execute in Cloudflare Workers ESM format (`src/worker.
 | `/api/auth/confirm-email-change`| POST | Yes (CSRF) | Confirms pending email change with OTP |
 | `/api/auth/security-question` | GET | Yes | Authenticated retrieval of security question |
 | `/api/admin/stats` | GET | Yes (Admin) | Administrative statistics query classifying Finance accounts vs other platform accounts, and returning active ledgers and collaborators |
+| `/api/admin/audit` | GET | Yes (Admin, cookie-only) | Read-only endpoint returning the latest 50 rows from `finance_admin_audit` (`id`, `actor_user_id`, `target_user_id`, `action`, `reason`, `request_id`, `created_at`); rejects MUSE API key with 403 and mixed cookie+key with 400 |
 | `/api/admin/user-status` | POST | Yes (Admin) | Updates user active/suspended status with session revocation |
 | `/api/admin/user-verify` | POST | Yes (Admin) | Manually verifies user email (`email_verified = 1`) with session cache invalidation |
 | `/api/admin/user-delete` | POST | Yes (Admin) | Permanently deletes a user account with complete atomic cascading cleanup across all domain tables |

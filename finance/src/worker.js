@@ -12,6 +12,7 @@ import { onRequestPost as resendVerificationHandler } from '../functions/api/aut
 import { onRequestPost as confirmEmailChangeHandler } from '../functions/api/auth/confirm-email-change.js';
 import { onRequestPost as refreshHandler } from '../functions/api/auth/refresh.js';
 import { onRequestGet as adminStatsHandler } from '../functions/api/admin/stats.js';
+import { onRequestGet as adminAuditHandler } from '../functions/api/admin/audit.js';
 import { onRequestPost as adminUserStatusHandler } from '../functions/api/admin/user-status.js';
 import { onRequestPost as adminUserVerifyHandler } from '../functions/api/admin/user-verify.js';
 import { handleUserDelete } from '../functions/api/admin/user-delete.js';
@@ -40,7 +41,7 @@ import {
   ERROR_CODES,
   emitMetric
 } from '../functions/utils/auth.js';
-import { enforceRateLimit } from '../functions/utils/rateLimit.js';
+import { enforceRateLimit, enforceMuseInvalidKeyRateLimit } from '../functions/utils/rateLimit.js';
 import { handleMuseRequest, isMuseApiPath } from '../functions/api/muse/index.js';
 import { BUILD_INFO } from './generated/buildInfo.js';
 
@@ -1240,6 +1241,7 @@ const ROUTES = {
   'GET /api/auth/me': meHandler,
   'POST /api/auth/logout': logoutHandler,
   'GET /api/admin/stats': adminStatsHandler,
+  'GET /api/admin/audit': adminAuditHandler,
   'POST /api/admin/user-status': adminUserStatusHandler,
   'POST /api/admin/user-verify': adminUserVerifyHandler,
   'POST /api/admin/user-delete': handleUserDelete,
@@ -1338,8 +1340,8 @@ async function resolveMuseUser(env) {
   return { payload, user };
 }
 
-async function rejectInvalidMuseKey(request, env) {
-  const limited = await enforceRateLimit({ request, env }, 'muse-invalid-key', 10, 60);
+async function rejectInvalidMuseKey(request, env, requestId = null) {
+  const limited = await enforceMuseInvalidKeyRateLimit({ request, env, requestId }, 10, 60);
   if (limited && limited.status === 429) return limited;
   return new Response(JSON.stringify({ error: 'Unauthorized: invalid Muse API key' }), {
     status: 401,

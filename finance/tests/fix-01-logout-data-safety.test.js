@@ -40,14 +40,14 @@ async function handleUserLogout(
   // Always clear sync queue
   try { await clearPending(uid); } catch {}
 
-  // FIX-01: only delete on explicit sign-out + opt-in
+  // FIN-SEC-03 / ADR-0002: delete on explicit sign-out unless explicitly set to 'false'
   const isExplicitLogout = reason === 'logout';
   const shouldRemoveData = isExplicitLogout && (() => {
     try {
       const stored = localStorage.getItem('tt_remove_data_on_logout');
-      return stored === 'true'; // default false
+      return stored !== 'false'; // default true (ON by default)
     } catch {
-      return false;
+      return true;
     }
   })();
 
@@ -94,13 +94,14 @@ describe('FIX-01: logout data-safety handler', () => {
     assert.equal(cleared.length, 0, 'clearBudgetData must NOT be called on inactivity reason');
   });
 
-  it('explicit sign-out with setting=false (default) does NOT delete data', async () => {
-    const ls = makeLocalStorage({}); // setting absent = false
+  it('explicit sign-out with setting unset (default ON) DOES delete data', async () => {
+    const ls = makeLocalStorage({}); // setting absent = true (default ON)
     await handleUserLogout(
       { reason: 'logout', userId: 'usr-1' },
       { localStorage: ls, clearBudgetData: mockClearBudgetData, flushSave: mockFlush, clearPending: mockClearPendingSync }
     );
-    assert.equal(cleared.length, 0, 'clearBudgetData must NOT be called when setting is absent (default false)');
+    assert.equal(cleared.length, 1, 'clearBudgetData MUST be called when setting is absent (default true)');
+    assert.equal(cleared[0], 'usr-1');
   });
 
   it('explicit sign-out with setting explicitly false does NOT delete data', async () => {

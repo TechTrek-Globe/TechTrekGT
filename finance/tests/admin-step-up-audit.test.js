@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { onRequestPost as adminUserStatus } from '../functions/api/admin/user-status.js';
 import { onRequestPost as adminUserVerify } from '../functions/api/admin/user-verify.js';
 import { handleUserDelete } from '../functions/api/admin/user-delete.js';
+import { onRequestGet as adminAuditGet } from '../functions/api/admin/audit.js';
 import { hashPassword, issueSession } from '../functions/utils/auth.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -156,5 +157,51 @@ describe('Tranche 1: Admin step-up re-auth + append-only audit (FIN-SEC-05)', ()
     assert.ok(audit);
     assert.strictEqual(audit.actor_user_id, adminId);
     assert.strictEqual(audit.action, 'delete');
+  });
+
+  test('GET /api/admin/audit rejects unauthenticated callers with 401', async () => {
+    const req = new Request('http://localhost/api/admin/audit', { method: 'GET' });
+    const res = await adminAuditGet({ request: req, env, ctx: {}, requestId: 'a1' });
+    assert.strictEqual(res.status, 401);
+  });
+
+  test('GET /api/admin/audit rejects non-admin callers with 403', async () => {
+    const targetUser = { id: targetId, email: 'target@example.com', name: 'Target', role: 'user', token_version: 0 };
+    const { token, csrf } = await issueSession({ DB: db, JWT_SECRET: TEST_JWT_SECRET }, targetUser, { rememberMe: false });
+    const req = new Request('http://localhost/api/admin/audit', {
+      method: 'GET',
+      headers: { Cookie: `auth_token=${token}; csrf_token=${csrf}` }
+    });
+    const res = await adminAuditGet({ request: req, env, ctx: {}, requestId: 'a2' });
+    assert.strictEqual(res.status, 403);
+  });
+
+  test('GET /api/admin/audit rejects MUSE API key callers with 403', async () => {
+    const req = new Request('http://localhost/api/admin/audit', {
+      method: 'GET',
+      headers: { 'X-Muse-Api-Key': 'some-muse-key' }
+    });
+    const res = await adminAuditGet({ request: req, env, ctx: {}, requestId: 'a3' });
+    assert.strictEqual(res.status, 403);
+  });
+
+  test('GET /api/admin/audit returns audit rows for admin cookie callers', async () => {
+    await db.prepare(
+      'INSERT INTO finance_admin_audit (id, actor_user_id, target_user_id, action, reason, request_id) VALUES (?, ?, ?, ?, ?, ?)'
+    ).bind('aud-1', adminId, targetId, 'verify_email', 'manual check', 'req-aud-1').run();
+
+    const req = new Request('http://localhost/api/admin/audit', {
+      method: 'GET',
+      headers: adminHeaders
+    });
+    const res = await adminAuditGet({ request: req, env, ctx: {}, requestId: 'a4' });
+    assert.strictEqual(res.status, 200);
+    const data = await res.json();
+    assert.ok(Array.isArray(data.entries));
+    assert.strictEqual(data.entries.length, 1);
+    assert.strictEqual(data.entries[0].id, 'aud-1');
+    assert.strictEqual(data.entries[0].action, 'verify_email');
+    assert.strictEqual(data.entries[0].actor_user_id, adminId);
+    assert.strictEqual(data.entries[0].target_user_id, targetId);
   });
 });

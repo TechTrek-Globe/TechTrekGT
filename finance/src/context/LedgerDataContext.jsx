@@ -245,10 +245,10 @@ export function LedgerDataProvider({ children }) {
       const shouldRemoveData = isExplicitLogout && (() => {
         try {
           const stored = localStorage.getItem('tt_remove_data_on_logout');
-          // Default is false - users must opt in to device wipe on sign-out
-          return stored === 'true';
+          // Default is true (FIN-SEC-03 / ADR-0002): remove local data on explicit sign-out unless explicitly set to 'false'
+          return stored !== 'false';
         } catch {
-          return false;
+          return true;
         }
       })();
 

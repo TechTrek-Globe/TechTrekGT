@@ -16,7 +16,8 @@
   ],
   "vars": {
     "ENVIRONMENT": "production",
-    "MAIL_FROM": "noreply@techtrekgt.com"
+    "MAIL_FROM": "noreply@techtrekgt.com",
+    "TURNSTILE_SITE_KEY": "0x4AAAAAAHJryPDit6oKyYFk"
     // Production secrets (provisioned via `wrangler secret put <KEY>`):
     // - JWT_SECRET: Shared SSO session signing key
     // - CODE_HMAC_SECRET: Dedicated HMAC key for verification and reset OTP codes

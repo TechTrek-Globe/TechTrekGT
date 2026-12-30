@@ -90,6 +90,51 @@ export function AccountsPeoplePanel() {
   const [deleteConfirm, setDeleteConfirm] = useState(null);
   const todayIso = useMemo(() => formatLocalIso(new Date()), []);
 
+  useEffect(() => {
+    if (!interestEditingAccount) return undefined;
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        setInterestEditingAccount(null);
+        setInterestDraft(null);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [interestEditingAccount]);
+
+  const accountInterestPreviews = useMemo(() => {
+    const map = new Map();
+    const accounts = budget.accounts || [];
+    const dm = getDailyMatrix ? getDailyMatrix() : {};
+    const txns = transactions || budget.transactions || [];
+    const items = lineItems || budget.lineItems || [];
+    for (const acc of accounts) {
+      if (!acc || !acc.id) continue;
+      const cfg = resolveAccountInterestConfig(acc);
+      if (!cfg.enabled) {
+        map.set(acc.id, { cfg, nextIso: null, nextEst: 0 });
+        continue;
+      }
+      const nextIso = getNextInterestCreditDate(cfg, todayIso);
+      const nextEst = (nextIso && Number(cfg.apyPercent) > 0)
+        ? estimateAccountInterestForCreditDate({
+            accountId: acc.id,
+            creditIso: nextIso,
+            todayStr: todayIso,
+            budget: {
+              ...budget,
+              transactions: txns,
+              lineItems: items
+            },
+            dailyMatrix: dm
+          }).amount
+        : 0;
+      map.set(acc.id, { cfg, nextIso, nextEst });
+    }
+    return map;
+  }, [budget, transactions, lineItems, getDailyMatrix, todayIso]);
+
   const interestPreviewEst = useMemo(() => {
     if (!interestEditingAccount || !interestDraft || !interestDraft.enabled || Number(interestDraft.apyPercent) <= 0) {
       return 0;
@@ -695,8 +740,14 @@ export function AccountsPeoplePanel() {
                     </td>
                     <td className="px-2 py-1.5">
                       {(() => {
-                        const cfg = resolveAccountInterestConfig(acc);
-                        const nextIso = cfg.enabled ? getNextInterestCreditDate(cfg, new Date()) : null;
+                        const preview = accountInterestPreviews.get(acc.id);
+                        const cfg = preview?.cfg || resolveAccountInterestConfig(acc);
+                        const nextIso = preview?.nextIso || null;
+                        const nextEst = preview?.nextEst ?? 0;
+                        const nextEstText = fmtSignedMoney(nextEst, { showPlus: true, zeroText: '$0.00' });
+                        const interestLabel = cfg.enabled
+                          ? `${Number(cfg.apyPercent).toFixed(2)}% APY - ${describeInterestSchedule(cfg)}${nextIso ? ` - Next: ${nextIso} (${nextEstText})` : ''}`
+                          : 'Click to configure automatic interest';
                         return (
                           <button
                             type="button"
@@ -707,21 +758,27 @@ export function AccountsPeoplePanel() {
                               setInterestEditingAccount(acc);
                               setInterestDraft({ ...initial });
                             }}
-                            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium border transition-all cursor-pointer ${
+                            className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium border transition-all cursor-pointer whitespace-nowrap ${
                               cfg.enabled
                                 ? 'bg-emerald-950/50 border-emerald-800/60 text-emerald-300 hover:bg-emerald-900/50'
                                 : 'bg-slate-900/70 border-slate-800 text-slate-400 hover:text-slate-200 hover:border-slate-700'
                             }`}
-                            title={cfg.enabled ? `${Number(cfg.apyPercent).toFixed(2)}% APY - ${describeInterestSchedule(cfg)}` : 'Click to configure automatic interest'}
+                            title={interestLabel}
+                            aria-label={`Auto interest for ${acc.name}: ${interestLabel}`}
                           >
                             <Percent className="w-3 h-3 shrink-0" />
                             <span className="font-mono">
                               {cfg.enabled ? `${Number(cfg.apyPercent).toFixed(2)}%` : 'Off'}
                             </span>
                             {nextIso && (
-                              <span className="text-[9.5px] text-emerald-400/80 font-mono hidden xl:inline">
-                                {nextIso.slice(5)}
-                              </span>
+                              <>
+                                <span className="text-[9.5px] text-emerald-400/80 font-mono">
+                                  {nextIso.slice(5)}
+                                </span>
+                                <span className="text-[9.5px] text-amber-300 font-mono font-semibold">
+                                  {nextEstText}
+                                </span>
+                              </>
                             )}
                           </button>
                         );
@@ -1663,6 +1720,7 @@ export function AccountsPeoplePanel() {
               role="dialog"
               aria-modal="true"
               aria-labelledby="interest-settings-modal-title"
+              tabIndex={-1}
               className="bg-slate-900 border border-slate-700/80 rounded-2xl w-full max-w-lg shadow-2xl p-5 space-y-4"
             >
               <div className="flex items-center justify-between border-b border-slate-800 pb-3">

@@ -314,7 +314,8 @@ describe('Credit drag selection, clear safety, undo banner, and DOM count reduct
     assert.ok(ledgerSrc.includes("isUnpaidPlanned ? ', Unpaid (Planned)' : ''"));
     assert.ok(
       ledgerSrc.includes('title={isUnpaidPlanned ? unpaidPlannedTitle : undefined}') ||
-      ledgerSrc.includes('title={isUnpaidPlanned ? unpaidPlannedTitle : (isInterestEst ? interestEstTitle : undefined)}')
+      ledgerSrc.includes('title={isUnpaidPlanned ? unpaidPlannedTitle : (isInterestEst ? interestEstTitle : undefined)}') ||
+      ledgerSrc.includes('title={isUnpaidPlanned ? unpaidPlannedTitle : (isInterestEst ? interestEstTitle : creditOverrideLabel)}')
     );
   });
 

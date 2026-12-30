@@ -29,8 +29,8 @@ import { SpreadsheetImporter } from './SpreadsheetImporter';
 import { ColumnHeaderHoverTooltip } from './ColumnHeaderHoverTooltip';
 
 import { fmtMoney, fmtNum, fmtGrid, fmtDebit, fmtSignedMoney, round2, parseMoney, formatSafeLabel } from '../utils/formatters';
-import { isBillDueInMonth, isPersonDepositDay, effectiveDueDay, getPersonDepositAmountForAccount, getPersonExtraSavingsDepositAmountForAccount } from '../utils/paydayUtils';
-import { allocateEarnerCredit, computeEffectiveLockBoundary, applyBucketRoutingAndSpillover, buildAccountStartingBalancePatch, resolveBillMonthState, resolveBillDayValue, calculateRunningBalanceAsOf } from '../utils/ledgerEngine';
+import { isBillDueInMonth, isPersonDepositDay, getPersonDepositDatesForMonth, effectiveDueDay, getPersonDepositAmountForAccount, getPersonExtraSavingsDepositAmountForAccount } from '../utils/paydayUtils';
+import { allocateEarnerCredit, computeEffectiveLockBoundary, applyBucketRoutingAndSpillover, buildAccountStartingBalancePatch, resolveBillMonthState, resolveBillDayValue, calculateRunningBalanceAsOf, LEDGER_SOURCE } from '../utils/ledgerEngine';
 import {
   resolveAccountInterestConfig,
   resolveAccountInterestForDate,
@@ -163,6 +163,8 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
   isNegative = false,
   billStatus = null,
   interestStatus = null,
+  creditSource = null,
+  isCreditOffSchedule = false,
   dragLabel = '',
   selectedAccountId
 }) {
@@ -193,18 +195,24 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
 
   const isUnpaidPlanned = isBill && billStatus === 'unpaid_planned';
   const isInterestEst = isInterest && (interestStatus === 'estimated' || interestStatus === 'unpaid_planned');
+  const isCreditOverride = isCredit && !isZero && isCreditOffSchedule;
+  const creditOverrideLabel = isCreditOverride
+    ? `Matrix override (${creditSource === LEDGER_SOURCE.MANUAL ? 'manual' : 'imported'}) on non-scheduled date`
+    : undefined;
   const cellTitle = isUnpaidPlanned
     ? 'Unpaid (Planned): awaiting actual payment'
     : isInterestEst
       ? (interestStatus === 'unpaid_planned'
           ? 'Estimated interest (unpaid/awaiting actual). Click to enter actual.'
           : 'Estimated interest (projected). Replaced automatically by actual.')
-      : undefined;
+      : creditOverrideLabel;
   const cellAriaLabel = isUnpaidPlanned
     ? `${dragLabel || field}, ${fmtGrid(value, { isDebit: true })}, Unpaid (Planned)`
     : isInterestEst
       ? `Interest, ${fmtGrid(value)}, ${interestStatus === 'unpaid_planned' ? 'Estimated (awaiting actual)' : 'Estimated (projected)'}`
-      : undefined;
+      : isCreditOverride
+        ? `${dragLabel || field}, ${fmtGrid(value)}, ${creditOverrideLabel}`
+        : undefined;
 
   return (
     <div
@@ -212,6 +220,8 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
       data-matrix-field={field}
       data-bill-status={isBill && billStatus ? billStatus : undefined}
       data-interest-status={isInterest && interestStatus ? interestStatus : undefined}
+      data-credit-source={isCredit && creditSource ? creditSource : undefined}
+      data-credit-off-schedule={isCreditOverride ? 'true' : undefined}
       title={cellTitle}
       aria-label={cellAriaLabel}
       className="group/matrix relative flex items-center justify-end w-full"
@@ -237,7 +247,11 @@ const StaticMatrixCell = React.memo(function StaticMatrixCell({
                         ? 'text-emerald-400 font-semibold'
                         : 'text-rose-300 font-semibold'
                     : isCredit
-                      ? isZero ? 'text-slate-600' : 'text-emerald-400 font-semibold'
+                      ? isZero
+                        ? 'text-slate-600'
+                        : isCreditOverride
+                          ? 'text-emerald-300 font-semibold underline decoration-dotted decoration-sky-400/80 underline-offset-2'
+                          : 'text-emerald-400 font-semibold'
                       : isBill
                         ? isZero ? 'text-slate-600' : 'text-rose-300 font-semibold'
                         : isZero ? 'text-slate-600' : 'text-slate-300'
@@ -267,6 +281,8 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
   isNegative = false,
   billStatus = null,
   interestStatus = null,
+  creditSource = null,
+  isCreditOffSchedule = false,
   draggable = false,
   dragLabel = '',
   otherDesc = '',
@@ -316,6 +332,10 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
 
   const isUnpaidPlanned = isBill && billStatus === 'unpaid_planned';
   const isInterestEst = isInterest && (interestStatus === 'estimated' || interestStatus === 'unpaid_planned');
+  const isCreditOverride = isCredit && !isZero && isCreditOffSchedule;
+  const creditOverrideLabel = isCreditOverride
+    ? `Matrix override (${creditSource === LEDGER_SOURCE.MANUAL ? 'manual' : 'imported'}) on non-scheduled date`
+    : undefined;
   const unpaidPlannedTitle = 'Unpaid (Planned): awaiting actual payment. Drag to move or click to edit.';
   const interestEstTitle = interestStatus === 'unpaid_planned'
     ? 'Estimated interest (unpaid/awaiting actual). Click to enter actual.'
@@ -324,7 +344,9 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
     ? `${dragLabel || field}, ${fmtGrid(value, { isDebit: true })}, Unpaid (Planned)`
     : isInterestEst
       ? `Interest, ${fmtGrid(value)}, ${interestStatus === 'unpaid_planned' ? 'Estimated (awaiting actual)' : 'Estimated (projected)'}`
-      : undefined;
+      : isCreditOverride
+        ? `${dragLabel || field}, ${fmtGrid(value)}, ${creditOverrideLabel}`
+        : undefined;
 
   return (
     <div
@@ -333,6 +355,8 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
       data-matrix-field={field}
       data-bill-status={isBill && billStatus ? billStatus : undefined}
       data-interest-status={isInterest && interestStatus ? interestStatus : undefined}
+      data-credit-source={isCredit && creditSource ? creditSource : undefined}
+      data-credit-off-schedule={isCreditOverride ? 'true' : undefined}
       {...(draggable ? attributes : {})}
       {...(draggable ? listeners : {})}
       aria-label={cellAriaLabel}
@@ -350,9 +374,11 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
           ? unpaidPlannedTitle
           : isInterestEst
             ? interestEstTitle
-            : draggable
-              ? 'Drag to move to a different date line, or click to edit'
-              : undefined
+            : isCreditOverride
+              ? `${creditOverrideLabel}. Drag to move or click to edit.`
+              : draggable
+                ? 'Drag to move to a different date line, or click to edit'
+                : undefined
       }
     >
       {draggable && (
@@ -361,7 +387,7 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
           data-drag-handle="true"
           className="w-5 h-5 min-w-[20px] min-h-[20px] flex items-center justify-center rounded opacity-45 group-hover/matrix:opacity-100 hover:opacity-100 hover:text-blue-300 hover:bg-blue-500/15 text-slate-400 transition-all absolute left-0 top-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing z-10 focus:outline-none focus:ring-1 focus:ring-blue-400"
           title="Drag amount to move date (Arrow keys move, Escape cancels)"
-          aria-label={`Drag ${dragLabel || field} (${fmtMoney(value)})${isUnpaidPlanned ? ', Unpaid (Planned)' : ''}`}
+          aria-label={`Drag ${dragLabel || field} (${fmtMoney(value)})${isUnpaidPlanned ? ', Unpaid (Planned)' : ''}${isCreditOverride ? ', Matrix override' : ''}`}
           tabIndex={0}
         >
           <GripVertical className="w-3.5 h-3.5 pointer-events-none" />
@@ -373,7 +399,7 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
         onCommit={commitHandler}
         displayFn={() => (
           <span
-            title={isUnpaidPlanned ? unpaidPlannedTitle : (isInterestEst ? interestEstTitle : undefined)}
+            title={isUnpaidPlanned ? unpaidPlannedTitle : (isInterestEst ? interestEstTitle : creditOverrideLabel)}
             className={`font-mono tabular-nums text-[10px] ${
               isUnpaidPlanned || isInterestEst
                 ? 'text-amber-300 italic underline decoration-dashed underline-offset-2'
@@ -386,7 +412,11 @@ const DraggableMatrixCell = React.memo(function DraggableMatrixCell({
                         ? 'text-emerald-400 font-semibold'
                         : 'text-rose-300 font-semibold'
                     : isCredit
-                      ? isZero ? 'text-slate-600' : 'text-emerald-400 font-semibold'
+                      ? isZero
+                        ? 'text-slate-600'
+                        : isCreditOverride
+                          ? 'text-emerald-300 font-semibold underline decoration-dotted decoration-sky-400/80 underline-offset-2'
+                          : 'text-emerald-400 font-semibold'
                       : isBill
                         ? isZero ? 'text-slate-600' : 'text-rose-300 font-semibold'
                         : isZero ? 'text-slate-600' : 'text-slate-300'
@@ -421,6 +451,8 @@ const MatrixCell = React.memo(function MatrixCell(props) {
     prevProps.isNegative === nextProps.isNegative &&
     prevProps.billStatus === nextProps.billStatus &&
     prevProps.interestStatus === nextProps.interestStatus &&
+    prevProps.creditSource === nextProps.creditSource &&
+    prevProps.isCreditOffSchedule === nextProps.isCreditOffSchedule &&
     prevProps.draggable === nextProps.draggable &&
     prevProps.dragLabel === nextProps.dragLabel &&
     prevProps.otherDesc === nextProps.otherDesc &&
@@ -1278,6 +1310,8 @@ function DailySpreadsheetMatrix() {
 
         // 1. Credits (Deposits) for enabled account earners
         const personCredits = {};
+        const personCreditSources = {};
+        const personCreditOffSchedule = {};
         let totalRegCredits = 0;
         let dayExtraAdd = 0;
 
@@ -1291,6 +1325,19 @@ function DailySpreadsheetMatrix() {
             depositDaysCache
           });
           personCredits[p.id] = alloc.earnerDeposit;
+          personCreditSources[p.id] = alloc.source;
+
+          const depCacheKey = `${p.id}_${year}_${month}`;
+          let depDaySet = depositDaysCache.get(depCacheKey);
+          if (!depDaySet) {
+            depDaySet = new Set(getPersonDepositDatesForMonth(p, year, month).map(dObj => dObj.getDate()));
+            depositDaysCache.set(depCacheKey, depDaySet);
+          }
+          personCreditOffSchedule[p.id] = Boolean(
+            alloc.earnerDeposit > 0 &&
+            alloc.source !== LEDGER_SOURCE.PROJECTED &&
+            !depDaySet.has(day)
+          );
 
           const earnerExtra = alloc.earnerExtra;
           const earnerReg = alloc.earnerReg;
@@ -1513,6 +1560,8 @@ function DailySpreadsheetMatrix() {
           regBeg: round2(runningRegBeg),
           extraBeg: round2(runningExtraBeg),
           personCredits,
+          personCreditSources,
+          personCreditOffSchedule,
           totalRegCredits,
           interestAmt: round2(interestAmt),
           interestStatus,
@@ -2947,6 +2996,8 @@ function DailySpreadsheetMatrix() {
                           <MatrixCell
                             value={row.personCredits[p.id]}
                             isCredit
+                            creditSource={row.personCreditSources?.[p.id] || null}
+                            isCreditOffSchedule={Boolean(row.personCreditOffSchedule?.[p.id])}
                             monthKey={row.monthKey}
                             day={row.day}
                             field={`credit_${p.id}`}

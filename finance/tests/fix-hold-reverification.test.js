@@ -8,7 +8,9 @@ import { fileURLToPath } from 'node:url';
 import {
   simulateAccountDailySeries,
   calculateRunningBalanceAsOf,
-  estimateAccountInterestForCreditDate
+  estimateAccountInterestForCreditDate,
+  allocateEarnerCredit,
+  LEDGER_SOURCE
 } from '../src/utils/ledgerEngine.js';
 import { buildAccountLedgerRows } from '../src/utils/ledgerRows.js';
 import {
@@ -482,5 +484,98 @@ describe('HOLD-5: Interest tooltip keyboard & pointer controller', () => {
     // 8. ColumnHeaderHoverTooltip ignores already defaultPrevented Escape
     const tooltipSrc = fs.readFileSync(path.join(ROOT, 'src/components/ColumnHeaderHoverTooltip.jsx'), 'utf8');
     assert.match(tooltipSrc, /if \(e\.defaultPrevented\) return;/);
+  });
+});
+
+describe('HOLD-4-REMAINING: Gym Feb 2027, Jon Dec 29/30 override label, Auto Interest list estimate & modal Escape', () => {
+  it('1. Gym semi-monthly prior + -1 biz day resolves Feb 11/25 2027 (keeping Dec 30 & Jan 14/28 intact)', () => {
+    const gym = {
+      id: 'p-gym',
+      name: 'Gym Credit',
+      payFrequency: 'semi-monthly',
+      payDay1: 15,
+      payDay2: 'last',
+      businessDayAdjustment: 'prior',
+      postingOffsetBusinessDays: -1,
+      payOffsetDays: 0,
+      isActive: true
+    };
+    const res = resolveEarnerScheduleDates(gym, { refIso: '2026-12-29', count: 5 });
+    assert.deepEqual(res.nextOccurrences, [
+      '2026-12-30',
+      '2027-01-14',
+      '2027-01-28',
+      '2027-02-11',
+      '2027-02-25'
+    ]);
+
+    // Regression proof: Feb 12/26 occurs only if businessDayAdjustment='none' or postingOffsetBusinessDays=0
+    const noBizAdj = resolveEarnerScheduleDates({ ...gym, businessDayAdjustment: 'none' }, { refIso: '2026-12-29', count: 5 });
+    assert.equal(noBizAdj.nextOccurrences[3], '2027-02-12');
+    assert.equal(noBizAdj.nextOccurrences[4], '2027-02-26');
+
+    const zeroOffset = resolveEarnerScheduleDates({ ...gym, postingOffsetBusinessDays: 0 }, { refIso: '2026-12-29', count: 5 });
+    assert.equal(zeroOffset.nextOccurrences[3], '2027-02-12');
+    assert.equal(zeroOffset.nextOccurrences[4], '2027-02-26');
+  });
+
+  it('2. Jon Mortgage Dec 30 vs Dec 29 override suppresses scheduled Dec 30 and LedgerView labels off-schedule matrix overrides', () => {
+    const jon = {
+      id: 'p-jon',
+      name: 'Jon',
+      payFrequency: 'semi-monthly',
+      payDay1: 1,
+      payDay2: 15,
+      businessDayAdjustment: 'none',
+      postingOffsetBusinessDays: 0,
+      payOffsetDays: -2,
+      netPerPay: 1000,
+      isActive: true
+    };
+    const budget = {
+      accounts: [{ id: 'acc-mort', name: 'Mortgage Checking', enableExtraSavings: true, enabledEarners: ['p-jon'] }],
+      people: [jon],
+      bills: [],
+      fundingGoals: [{ id: 'g-1', contributorId: 'p-jon', accountId: 'acc-mort', amountPerPay: 1000 }]
+    };
+
+    // Scheduled date with adj=none, cal=-2 is Dec 30 (Jan 1 - 2 calendar days)
+    const sched = resolveEarnerScheduleDates(jon, { refIso: '2026-12-20', count: 1 });
+    assert.equal(sched.nextDate, '2026-12-30');
+
+    // Explicit matrix entry on Dec 29 overrides Dec 30 without double counting
+    const matrix = { 'acc-mort_2026-12_29_credit_p-jon': 1000 };
+    const dec29Alloc = allocateEarnerCredit(jon, 'acc-mort', 2026, 11, 29, budget, matrix, { isLockedDay: false });
+    const dec30Alloc = allocateEarnerCredit(jon, 'acc-mort', 2026, 11, 30, budget, matrix, { isLockedDay: false });
+    assert.equal(dec29Alloc.earnerDeposit, 1000);
+    assert.equal(dec29Alloc.source, LEDGER_SOURCE.ACTUAL_IMPORT);
+    assert.equal(dec30Alloc.earnerDeposit, 0);
+    assert.equal(dec30Alloc.source, LEDGER_SOURCE.PROJECTED);
+
+    // LedgerView must preserve alloc.source and label off-schedule matrix overrides
+    const ledgerSrc = fs.readFileSync(path.join(ROOT, 'src/components/LedgerView.jsx'), 'utf8');
+    assert.match(ledgerSrc, /personCreditSources/);
+    assert.match(ledgerSrc, /personCreditOffSchedule/);
+    assert.match(ledgerSrc, /data-credit-source=/);
+    assert.match(ledgerSrc, /data-credit-off-schedule=/);
+    assert.match(ledgerSrc, /Matrix override \(/);
+  });
+
+  it('3. Settings Auto Interest list shows APY, next credit date, and next estimate amount matching modal and Ledger', () => {
+    const panelSrc = fs.readFileSync(path.join(ROOT, 'src/components/settings/AccountsPeoplePanel.jsx'), 'utf8');
+    assert.match(panelSrc, /const accountInterestPreviews = useMemo\(/);
+    assert.match(panelSrc, /getNextInterestCreditDate\(cfg, todayIso\)/);
+    assert.match(panelSrc, /estimateAccountInterestForCreditDate\(\{/);
+    assert.match(panelSrc, /nextEstText/);
+    assert.match(panelSrc, /nextIso\.slice\(5\)/);
+    assert.doesNotMatch(panelSrc, /text-\[9\.5px\] text-emerald-400\/80 font-mono hidden xl:inline/);
+  });
+
+  it('4. Auto Interest modal closes on Escape via window keydown listener', () => {
+    const panelSrc = fs.readFileSync(path.join(ROOT, 'src/components/settings/AccountsPeoplePanel.jsx'), 'utf8');
+    assert.match(panelSrc, /if \(!interestEditingAccount\) return undefined;/);
+    assert.match(panelSrc, /window\.addEventListener\('keydown', handleKeyDown\);/);
+    assert.match(panelSrc, /window\.removeEventListener\('keydown', handleKeyDown\);/);
+    assert.match(panelSrc, /aria-labelledby="interest-settings-modal-title"\s+tabIndex=\{-1\}/);
   });
 });

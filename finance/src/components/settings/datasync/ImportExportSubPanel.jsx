@@ -9,24 +9,34 @@ import {
   AlertTriangle,
   FileText,
   FileCode,
-  Sparkles
+  Sparkles,
+  Lock,
+  KeyRound
 } from 'lucide-react';
 import { ALLOWED_BUDGET_KEYS } from '../../../utils/budgetSchema.js';
 import { SpreadsheetImporter } from '../../SpreadsheetImporter';
 import { ConfirmDialog } from '../../ConfirmDialog';
 import { formatErrorMessage } from '../../../utils/formatters';
+import { sanitizeFormulaCell } from '../../../utils/importerHelpers';
+import { decryptBackupJson, isEncryptedBackupEnvelope } from '../../../utils/encryptedBackup';
 
 export function ImportExportSubPanel() {
   const { budget } = useBudgetMetadata();
   const {
     exportBackupJson,
+    exportBackupJsonEncrypted,
     restoreFromBackup,
   } = useLedgerDataDispatch();
 
   const fileInputRef = useRef(null);
   const [backupStatus, setBackupStatus] = useState(null);
   const [jsonStatus, setJsonStatus] = useState(null);
+  const [encryptedStatus, setEncryptedStatus] = useState(null);
   const [pendingRestore, setPendingRestore] = useState(null);
+  const [pendingEncryptedRestore, setPendingEncryptedRestore] = useState(null);
+  const [encryptedPassphrase, setEncryptedPassphrase] = useState('');
+  const [encryptedConfirm, setEncryptedConfirm] = useState('');
+  const [restorePassphrase, setRestorePassphrase] = useState('');
 
   const handleExportDataClick = () => {
     setBackupStatus(null);
@@ -48,6 +58,12 @@ export function ImportExportSubPanel() {
       const parsed = JSON.parse(text);
       if (!parsed || typeof parsed !== 'object') {
         throw new Error('Invalid JSON backup file.');
+      }
+      // FIN-SEC-04: route encrypted envelopes through the passphrase decrypt path.
+      if (isEncryptedBackupEnvelope(parsed)) {
+        setPendingEncryptedRestore({ envelope: parsed, fileName: file.name });
+        setRestorePassphrase('');
+        return;
       }
       const keys = Object.keys(parsed);
       const invalidKeys = keys.filter(k => !ALLOWED_BUDGET_KEYS.has(k));
@@ -78,26 +94,67 @@ export function ImportExportSubPanel() {
     }
   };
 
+  const handleExportEncryptedClick = async () => {
+    setEncryptedStatus(null);
+    if (!encryptedPassphrase || encryptedPassphrase.length < 8) {
+      setEncryptedStatus({ type: 'error', message: 'Passphrase must be at least 8 characters.' });
+      return;
+    }
+    if (encryptedPassphrase !== encryptedConfirm) {
+      setEncryptedStatus({ type: 'error', message: 'Passphrases do not match.' });
+      return;
+    }
+    try {
+      const ok = await exportBackupJsonEncrypted(encryptedPassphrase);
+      if (ok) {
+        setEncryptedStatus({ type: 'success', message: 'Exported encrypted JSON backup successfully!' });
+        setEncryptedPassphrase('');
+        setEncryptedConfirm('');
+      } else {
+        setEncryptedStatus({ type: 'error', message: 'Failed to generate encrypted JSON export.' });
+      }
+    } catch (err) {
+      setEncryptedStatus({ type: 'error', message: `Encrypted export failed: ${formatErrorMessage(err, 'Encryption failed.')}` });
+    }
+  };
+
+  const confirmEncryptedRestore = async () => {
+    if (!pendingEncryptedRestore) return;
+    const target = pendingEncryptedRestore;
+    setPendingEncryptedRestore(null);
+    try {
+      const decrypted = await decryptBackupJson(target.envelope, restorePassphrase);
+      await restoreFromBackup(decrypted);
+      setRestorePassphrase('');
+      setBackupStatus({ type: 'success', message: `Successfully decrypted and restored backup from ${target.fileName}! UI state updated.` });
+    } catch (err) {
+      setBackupStatus({ type: 'error', message: `Restore failed: ${formatErrorMessage(err, 'Decryption failed.')}` });
+    }
+  };
+
   const handleExportExcel = async () => {
     try {
       const XLSX = await import('xlsx');
       const wb = XLSX.utils.book_new();
+      // FIN-SEC-12: sanitize formula-leading string cells so spreadsheet engines
+      // treat them as text instead of formulas.
+      const clean = (v) => (typeof v === 'string' ? sanitizeFormulaCell(v) : v);
 
       // Sheet 1: Accounts
       const accountsData = (budget.accounts || []).map(a => ({
-        AccountName: a.name,
-        Type: a.type,
+        AccountName: clean(a.name),
+        Type: clean(a.type),
         StartingBalance: a.startingBalance || 0,
         SaveExtraMonthly: a.saveExtraMonthly || 0,
-        Color: a.color || 'blue'
+        Color: clean(a.color || 'blue')
       }));
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(accountsData), 'Accounts');
 
       // Sheet 2: People
       const peopleData = (budget.people || []).map(p => ({
-        Name: p.name,
-        Role: p.role,
-        PayFrequency: p.payFrequency,
+        Name: clean(p.name),
+        Role: clean(p.role),
+        PayFrequency: clean(p.payFrequency),
         GrossPerPay: p.grossPerPay,
         NetPerPay: p.netPerPay
       }));
@@ -105,11 +162,11 @@ export function ImportExportSubPanel() {
 
       // Sheet 3: Bills
       const billsData = (budget.bills || []).map(b => ({
-        Name: b.name,
+        Name: clean(b.name),
         Amount: b.amount,
-        Period: b.period || 'Monthly',
+        Period: clean(b.period || 'Monthly'),
         DueDay: b.dueDay,
-        PaymentSource: b.paymentSource
+        PaymentSource: clean(b.paymentSource)
       }));
       XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(billsData), 'Bills');
 
@@ -170,8 +227,19 @@ export function ImportExportSubPanel() {
         </div>
       )}
 
+      {encryptedStatus && (
+        <div className={`p-4 rounded-xl text-xs flex items-center justify-between animate-fade-in ${
+          encryptedStatus.type === 'success'
+            ? 'bg-emerald-950/80 border border-emerald-800 text-emerald-300'
+            : 'bg-rose-950/80 border border-rose-800 text-rose-300'
+        }`}>
+          <span>{encryptedStatus.message}</span>
+          <button onClick={() => setEncryptedStatus(null)} className="text-slate-400 hover:text-white font-bold ml-4 text-xs cursor-pointer">✕</button>
+        </div>
+      )}
+
       {/* File Action Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Export JSON Card */}
         <div className="p-5 rounded-2xl glass-card border border-blue-800/60 bg-blue-950/10 flex flex-col justify-between space-y-4 hover:border-blue-700/80 transition-colors">
           <div className="space-y-2">
@@ -184,6 +252,10 @@ export function ImportExportSubPanel() {
             <p className="text-xs text-slate-300 leading-relaxed">
               Download a complete JSON backup snapshot file to store securely on your local device.
             </p>
+            <p className="text-[11px] text-amber-300 leading-relaxed flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>Warning: this export is unencrypted plaintext JSON. Anyone with the file can read your financial data.</span>
+            </p>
           </div>
 
           <button
@@ -193,6 +265,48 @@ export function ImportExportSubPanel() {
           >
             <Download className="w-4 h-4" />
             <span>Export Data (.json)</span>
+          </button>
+        </div>
+
+        {/* Export Encrypted JSON Card */}
+        <div className="p-5 rounded-2xl glass-card border border-cyan-800/60 bg-cyan-950/10 flex flex-col justify-between space-y-4 hover:border-cyan-700/80 transition-colors">
+          <div className="space-y-2">
+            <div className="flex items-center gap-2.5">
+              <span className="p-2 rounded-xl bg-cyan-600/20 text-cyan-400 border border-cyan-500/30">
+                <Lock className="w-5 h-5" />
+              </span>
+              <h4 className="text-sm font-bold text-slate-100">Export Encrypted JSON</h4>
+            </div>
+            <p className="text-xs text-slate-300 leading-relaxed">
+              Protect your backup with a passphrase using AES-256-GCM encryption (PBKDF2 key derivation). The passphrase is never stored or logged.
+            </p>
+            <div className="space-y-2 pt-1">
+              <input
+                type="password"
+                value={encryptedPassphrase}
+                onChange={(e) => setEncryptedPassphrase(e.target.value)}
+                placeholder="Passphrase (min 8 characters)"
+                autoComplete="new-password"
+                className="w-full px-3 py-2 bg-slate-950/70 border border-slate-700 rounded-lg text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+              />
+              <input
+                type="password"
+                value={encryptedConfirm}
+                onChange={(e) => setEncryptedConfirm(e.target.value)}
+                placeholder="Confirm passphrase"
+                autoComplete="new-password"
+                className="w-full px-3 py-2 bg-slate-950/70 border border-slate-700 rounded-lg text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+              />
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={handleExportEncryptedClick}
+            className="w-full py-3 px-4 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl text-xs font-bold transition-all shadow-lg flex items-center justify-center gap-2 cursor-pointer active:scale-[0.99]"
+          >
+            <Lock className="w-4 h-4" />
+            <span>Export Encrypted (.json)</span>
           </button>
         </div>
 
@@ -207,6 +321,10 @@ export function ImportExportSubPanel() {
             </div>
             <p className="text-xs text-slate-300 leading-relaxed">
               Generate a multi-sheet Microsoft Excel workbook containing all accounts, earners, and bills.
+            </p>
+            <p className="text-[11px] text-amber-300 leading-relaxed flex items-start gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+              <span>Warning: Excel exports are unencrypted plaintext files.</span>
             </p>
           </div>
 
@@ -270,6 +388,42 @@ export function ImportExportSubPanel() {
         {/* Embedded Full-Width Importer */}
         <SpreadsheetImporter />
       </div>
+
+      {pendingEncryptedRestore && (
+        <div className="p-5 rounded-2xl glass-card border border-cyan-800/60 bg-cyan-950/10 space-y-3">
+          <div className="flex items-center gap-2.5">
+            <KeyRound className="w-5 h-5 text-cyan-400" />
+            <h4 className="text-sm font-bold text-slate-100">Decrypt Encrypted Backup</h4>
+          </div>
+          <p className="text-xs text-slate-300 leading-relaxed">
+            {pendingEncryptedRestore.fileName} is passphrase-protected. Enter the passphrase used to encrypt it to restore its contents.
+          </p>
+          <input
+            type="password"
+            value={restorePassphrase}
+            onChange={(e) => setRestorePassphrase(e.target.value)}
+            placeholder="Backup passphrase"
+            autoComplete="current-password"
+            className="w-full px-3 py-2 bg-slate-950/70 border border-slate-700 rounded-lg text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-cyan-500"
+          />
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              onClick={confirmEncryptedRestore}
+              className="px-4 py-2 bg-cyan-600 hover:bg-cyan-500 text-white rounded-xl text-xs font-bold transition-all cursor-pointer"
+            >
+              Decrypt & Restore
+            </button>
+            <button
+              type="button"
+              onClick={() => setPendingEncryptedRestore(null)}
+              className="px-4 py-2 bg-slate-800 text-slate-300 hover:bg-slate-700 rounded-xl text-xs font-medium cursor-pointer"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
 
       <ConfirmDialog
         isOpen={Boolean(pendingRestore)}

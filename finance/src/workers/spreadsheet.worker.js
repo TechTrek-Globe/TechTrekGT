@@ -6,36 +6,42 @@
  */
 import { inspectWorkbookSheets, parseGenericFlat } from '../utils/importer.js';
 import { parseSpreadsheet, parseSingleSheet } from '../utils/spreadsheetParser.js';
+import { withTimeout, SPREADSHEET_PARSE_TIMEOUT_MS } from '../utils/importerHelpers.js';
 
-self.onmessage = async (e) => {
-  const { id, type, payload } = e.data || {};
-  try {
-    let result;
-    switch (type) {
-      case 'INSPECT_WORKBOOK': {
-        const { arrayBuffer, fileName, existingAccounts } = payload;
-        result = inspectWorkbookSheets(arrayBuffer, fileName, existingAccounts);
-        break;
-      }
-      case 'PARSE_SINGLE_SHEET': {
-        result = parseSingleSheet(payload);
-        break;
-      }
-      case 'PARSE_SPREADSHEET': {
-        const { fileData, fileName, existingBills } = payload;
-        result = parseSpreadsheet(fileData, fileName, existingBills);
-        break;
-      }
-      case 'PARSE_GENERIC_FLAT': {
-        const { arrayBuffer, fileName, options } = payload;
-        result = parseGenericFlat(arrayBuffer, fileName, options);
-        break;
-      }
-      default:
-        throw new Error(`Unknown worker operation: ${type}`);
+function executeOperation(type, payload) {
+  switch (type) {
+    case 'INSPECT_WORKBOOK': {
+      const { arrayBuffer, fileName, existingAccounts } = payload;
+      return inspectWorkbookSheets(arrayBuffer, fileName, existingAccounts);
     }
-    self.postMessage({ id, success: true, result });
-  } catch (error) {
-    self.postMessage({ id, success: false, error: error?.message || String(error) });
+    case 'PARSE_SINGLE_SHEET': {
+      return parseSingleSheet(payload);
+    }
+    case 'PARSE_SPREADSHEET': {
+      const { fileData, fileName, existingBills } = payload;
+      return parseSpreadsheet(fileData, fileName, existingBills);
+    }
+    case 'PARSE_GENERIC_FLAT': {
+      const { arrayBuffer, fileName, options } = payload;
+      return parseGenericFlat(arrayBuffer, fileName, options);
+    }
+    default:
+      throw new Error(`Unknown worker operation: ${type}`);
   }
-};
+}
+
+if (typeof self !== 'undefined') {
+  self.onmessage = async (e) => {
+    const { id, type, payload } = e.data || {};
+    try {
+      const result = await withTimeout(
+        () => executeOperation(type, payload),
+        SPREADSHEET_PARSE_TIMEOUT_MS,
+        'Spreadsheet parse timed out.'
+      );
+      self.postMessage({ id, success: true, result });
+    } catch (error) {
+      self.postMessage({ id, success: false, error: error?.message || String(error) });
+    }
+  };
+}

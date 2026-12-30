@@ -13,24 +13,34 @@ import { round2, parseMoney } from './formatters.js';
 export {
   MAX_SPREADSHEET_FILE_SIZE,
   MAX_SPREADSHEET_ROW_COUNT,
+  MAX_SPREADSHEET_SHEET,
+  SPREADSHEET_PARSE_TIMEOUT_MS,
   INTERNAL_TRANSACTION_FIELDS,
   INTERNAL_BILL_FIELDS,
   TRANSACTION_SYNONYMS,
   BILL_SYNONYMS,
   normalizeIsoDate,
   findMatchingBill,
-  matchCreditToEarner
+  matchCreditToEarner,
+  sanitizeFormulaCell,
+  rejectMacroFile,
+  withTimeout
 } from './importerHelpers.js';
 import {
   MAX_SPREADSHEET_FILE_SIZE,
   MAX_SPREADSHEET_ROW_COUNT,
+  MAX_SPREADSHEET_SHEET,
+  SPREADSHEET_PARSE_TIMEOUT_MS,
   INTERNAL_TRANSACTION_FIELDS,
   INTERNAL_BILL_FIELDS,
   TRANSACTION_SYNONYMS,
   BILL_SYNONYMS,
   normalizeIsoDate,
   findMatchingBill,
-  matchCreditToEarner
+  matchCreditToEarner,
+  sanitizeFormulaCell,
+  rejectMacroFile,
+  withTimeout
 } from './importerHelpers.js';
 
 // --- File Type Detection ---
@@ -76,13 +86,17 @@ export function detectFileType(fileName, sheetNames = [], sampleHeaders = []) {
  * @param {ArrayBuffer} arrayBuffer
  * @returns {{ headers: string[], rows: Record<string, string>[], rawRows: any[][] }}
  */
-export function parseGenericFlat(arrayBuffer) {
+export function parseGenericFlat(arrayBuffer, fileName = '') {
   const byteLen = arrayBuffer?.byteLength ?? (typeof arrayBuffer === 'string' ? arrayBuffer.length : 0);
   if (byteLen > MAX_SPREADSHEET_FILE_SIZE) {
     throw new Error(`File size (${Math.round(byteLen / (1024 * 1024))}MB) exceeds maximum limit of 15MB.`);
   }
+  rejectMacroFile(fileName);
   logDebug('PARSER', 'Parsing generic flat spreadsheet / CSV buffer', { byteLength: arrayBuffer?.byteLength });
   const workbook = XLSX.read(arrayBuffer, { type: 'array', raw: true, cellDates: false });
+  if ((workbook.SheetNames || []).length > MAX_SPREADSHEET_SHEET) {
+    throw new Error(`Workbook contains ${workbook.SheetNames.length} sheets, exceeding maximum limit of ${MAX_SPREADSHEET_SHEET}.`);
+  }
   const sheetName = workbook.SheetNames[0];
   const sheet = workbook.Sheets[sheetName];
   if (sheet && sheet['!ref']) {
@@ -268,7 +282,7 @@ export function applyTransactionMapping(rows, columnMap, defaultAccountId = '') 
     const rawBal = mapped.balance !== undefined && mapped.balance !== '' ? String(mapped.balance).replace(/[^0-9.-]+/g, '') : null;
     let balance = rawBal !== null ? parseFloat(rawBal) : undefined;
     if (balance !== undefined && Number.isFinite(balance)) balance = round2(balance);
-    const desc = (mapped.description || '').trim();
+    const desc = sanitizeFormulaCell((mapped.description || '').trim());
 
     const record = {
       id: `txn-${Date.now()}-${txnCounter++}`,
@@ -277,8 +291,8 @@ export function applyTransactionMapping(rows, columnMap, defaultAccountId = '') 
       amount,
       balance: balance !== undefined && !isNaN(balance) ? balance : undefined,
       accountId: mapped.accountId || defaultAccountId,
-      category: mapped.category || '',
-      notes: mapped.notes || '',
+      category: sanitizeFormulaCell(mapped.category || ''),
+      notes: sanitizeFormulaCell(mapped.notes || ''),
       importedAt: Date.now(),
     };
 
@@ -344,7 +358,7 @@ export function applyBillMapping(rows, columnMap, defaultAccountId = '') {
       }
     });
 
-    const name = (mapped.name || '').trim();
+    const name = sanitizeFormulaCell((mapped.name || '').trim());
     let parsedAmt = parseMoney(mapped.amount, NaN);
     if (Number.isFinite(parsedAmt)) parsedAmt = round2(parsedAmt);
     
@@ -366,7 +380,7 @@ export function applyBillMapping(rows, columnMap, defaultAccountId = '') {
     const rawPeriod = mapped.period || 'Monthly';
     const validPeriods = ['Monthly', 'Quarterly', 'Semi-Annual', 'Annual', 'Weekly'];
     const period = validPeriods.find(p => p.toLowerCase() === rawPeriod.toLowerCase()) || 'Monthly';
-    const matchingKey = (mapped.matchingKey || mapped.bankMatchNames || '').trim();
+    const matchingKey = sanitizeFormulaCell((mapped.matchingKey || mapped.bankMatchNames || '').trim());
 
     records.push({
       id: `bill-${Date.now()}-${billCounter++}`,
@@ -379,10 +393,10 @@ export function applyBillMapping(rows, columnMap, defaultAccountId = '') {
         : period === 'Semi-Annual' ? [1, 7]
         : period === 'Quarterly' ? [1, 4, 7, 10]
         : [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
-      paymentSource: mapped.paymentSource || 'Auto Pay',
+      paymentSource: sanitizeFormulaCell(mapped.paymentSource || 'Auto Pay'),
       matchingKey,
       bankMatchNames: matchingKey,
-      notes: mapped.notes || '',
+      notes: sanitizeFormulaCell(mapped.notes || ''),
       splits: {},
     });
   });
@@ -1063,8 +1077,12 @@ export function inspectWorkbookSheets(arrayBuffer, fileName = '', existingAccoun
   if (byteLen > MAX_SPREADSHEET_FILE_SIZE) {
     throw new Error(`File size (${Math.round(byteLen / (1024 * 1024))}MB) exceeds maximum limit of 15MB.`);
   }
+  rejectMacroFile(fileName);
   const workbook = XLSX.read(arrayBuffer, { type: 'array', raw: true, cellDates: false });
   const sheetNames = workbook.SheetNames || [];
+  if (sheetNames.length > MAX_SPREADSHEET_SHEET) {
+    throw new Error(`Workbook contains ${sheetNames.length} sheets, exceeding maximum limit of ${MAX_SPREADSHEET_SHEET}.`);
+  }
 
   const sheetsInfo = sheetNames.map(name => {
     const sheet = workbook.Sheets[name];

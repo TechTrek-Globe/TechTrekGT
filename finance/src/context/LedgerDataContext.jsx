@@ -15,6 +15,8 @@ import { pruneInvalidMatrixDayKeys, runBudgetMigrations, migratePureInterestEntr
 import { logSync, logTransaction, logMatrix, logLedger, logState } from '../utils/logger';
 import { AlertTriangle } from 'lucide-react';
 import { ALLOWED_BUDGET_KEYS } from '../utils/budgetSchema.js';
+import { encryptBackupJson } from '../utils/encryptedBackup';
+import { validateRestorePayload } from '../utils/restoreValidation';
 
 export const LedgerDataContext = createContext(null);
 export const LedgerDataStateContext = createContext(null);
@@ -616,6 +618,12 @@ export function LedgerDataProvider({ children }) {
     if (!parsedData || typeof parsedData !== 'object') {
       throw new Error('Invalid backup file format.');
     }
+    // FIN-SEC-12: recursively validate the client-supplied restore payload (rejects
+    // __proto__/constructor/prototype keys and caps nesting depth) before applying state.
+    // Internal cloud restores are already deep-validated server-side via validateBudgetPayloadDetailed.
+    if (!isInternal) {
+      validateRestorePayload(parsedData);
+    }
     if (!isInternal && (ledgerRole === 'viewer' || !ledgerPermissions?.edit)) {
       throw new Error('Cannot restore backup to a shared ledger in read-only mode.');
     }
@@ -954,6 +962,29 @@ export function LedgerDataProvider({ children }) {
       return true;
     } catch (err) {
       console.error('Failed to export JSON backup:', err);
+      return false;
+    }
+  }, []);
+
+  // FIN-SEC-04: passphrase-encrypted JSON backup export (WebCrypto AES-GCM + PBKDF2).
+  // The versioned envelope is produced by src/utils/encryptedBackup.js; the passphrase
+  // is never persisted or logged.
+  const exportBackupJsonEncrypted = useCallback(async (passphrase) => {
+    try {
+      const envelope = await encryptBackupJson(budgetRef.current, passphrase);
+      const blob = new Blob([envelope], { type: 'application/json;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const downloadAnchor = document.createElement('a');
+      const dateStr = new Date().toISOString().split('T')[0];
+      downloadAnchor.href = url;
+      downloadAnchor.download = `techtrek_backup_encrypted_${dateStr}.json`;
+      document.body.appendChild(downloadAnchor);
+      downloadAnchor.click();
+      downloadAnchor.remove();
+      URL.revokeObjectURL(url);
+      return true;
+    } catch (err) {
+      console.error('Failed to export encrypted JSON backup:', err);
       return false;
     }
   }, []);
@@ -2095,6 +2126,7 @@ export function LedgerDataProvider({ children }) {
     clearAccountTransactions,
     importSpreadsheetSelective,
     exportBackupJson,
+    exportBackupJsonEncrypted,
     restoreFromBackup,
     pushCloudBackup,
     retryCloudSync,
@@ -2139,6 +2171,7 @@ export function LedgerDataProvider({ children }) {
     pruneGhostMatrixDayKeys,
     importSpreadsheetSelective,
     exportBackupJson,
+    exportBackupJsonEncrypted,
     restoreFromBackup,
     pushCloudBackup,
     retryCloudSync,

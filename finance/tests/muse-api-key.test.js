@@ -231,3 +231,30 @@ test('Finance Muse API: admin and auth lifecycle routes reject X-Muse-Api-Key (c
   const meRes = await worker.fetch(meReq, makeEnv(db), {});
   assert.equal(meRes.status, 401);
 });
+
+test('Finance Muse API: repeated invalid X-Muse-Api-Key returns 429 with Retry-After', async () => {
+  clearMemoryUserCache();
+  const db = createMockDb({ userRow: baseUser() });
+  const mockDO = {
+    idFromName(name) { return { name }; },
+    get() {
+      return {
+        async fetch() {
+          return new Response(JSON.stringify({ allowed: false, retryAfter: 60 }), {
+            headers: { 'Content-Type': 'application/json' }
+          });
+        }
+      };
+    }
+  };
+  const req = new Request('https://techtrekgt.com/finance/api/finance/ledgers', {
+    method: 'GET',
+    headers: {
+      'X-Muse-Api-Key': 'wrong-key',
+      'CF-Connecting-IP': '198.51.100.99'
+    }
+  });
+  const res = await worker.fetch(req, makeEnv(db, { RATE_LIMITER: mockDO }), {});
+  assert.equal(res.status, 429);
+  assert.equal(res.headers.get('Retry-After'), '60');
+});

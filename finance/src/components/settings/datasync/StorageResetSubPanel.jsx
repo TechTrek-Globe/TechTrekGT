@@ -44,7 +44,8 @@ export function StorageResetSubPanel() {
   const [confirmLoadDemo, setConfirmLoadDemo] = useState(false);
   const [confirmResetDefaults, setConfirmResetDefaults] = useState(false);
   
-  // FIX-01: Remove data from this device on explicit sign-out only - defaults to false (personal device)
+  // FIN-SEC-03 / ADR-0002: remove data on this device is opt-in (persist by default).
+  // Canonical default documented in docs/adr/0002-logout-storage-defaults.md.
   const [removeDataOnLogout, setRemoveDataOnLogout] = useState(() => {
     try {
       const stored = localStorage.getItem('tt_remove_data_on_logout');

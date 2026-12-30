@@ -11,6 +11,8 @@ import { round2, parseMoney } from './formatters.js';
 
 export const MAX_SPREADSHEET_FILE_SIZE = 15 * 1024 * 1024; // 15 MB
 export const MAX_SPREADSHEET_ROW_COUNT = 50000; // 50,000 rows
+export const MAX_SPREADSHEET_SHEET = 50; // 50 worksheets per workbook
+export const SPREADSHEET_PARSE_TIMEOUT_MS = 30000; // 30s worker parse timeout
 
 // --- Internal Field Definitions ---
 
@@ -396,4 +398,78 @@ export function matchCreditToEarner(...args) {
   }
 
   return null;
+}
+
+/**
+ * Formula-injection sanitization (FIN-SEC-12).
+ * Prefixes a single quote to any cell whose leading character is =, +, -, @,
+ * tab, or CR so spreadsheet engines treat it as text rather than a formula.
+ * Numeric cells are handled separately by parseMoney/cleanNum and must never
+ * pass through this helper.
+ * @param {any} val
+ * @returns {string}
+ */
+export function sanitizeFormulaCell(val) {
+  if (val === undefined || val === null) return '';
+  const str = String(val);
+  if (/^[=+\-@\t\r\n]/.test(str)) {
+    return `'${str}`;
+  }
+  return str;
+}
+
+const MACRO_EXTENSIONS = /\.(xlsm|xlsb|xltm|xlam)$/i;
+
+/**
+ * Rejects macro-enabled spreadsheet formats by extension (FIN-SEC-12).
+ * The official SheetJS build strips VBA by design, so extension rejection is
+ * the detectable, fail-closed guard against macro-bearing workbooks.
+ * @param {string} [fileName]
+ */
+export function rejectMacroFile(fileName) {
+  if (fileName && MACRO_EXTENSIONS.test(String(fileName))) {
+    throw new Error('Macro-enabled spreadsheet files are not supported.');
+  }
+}
+
+
+/**
+ * Runs a (possibly synchronous) operation with a hard timeout. The timeout
+ * rejects with a clean error so the spreadsheet worker posts a failure result
+ * instead of hanging the caller indefinitely.
+ * @param {Function} fn - operation factory (returns a value or a Promise)
+ * @param {number} ms - timeout in milliseconds
+ * @param {string} message - timeout error message
+ * @returns {Promise<any>}
+ */
+export function withTimeout(fn, ms, message = 'Operation timed out') {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        reject(new Error(message));
+      }
+    }, ms);
+    const finish = (cb, value) => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        cb(value);
+      }
+    };
+    try {
+      const result = fn();
+      if (result && typeof result.then === 'function') {
+        result.then(
+          (v) => finish(resolve, v),
+          (e) => finish(reject, e)
+        );
+      } else {
+        finish(resolve, result);
+      }
+    } catch (err) {
+      finish(reject, err);
+    }
+  });
 }

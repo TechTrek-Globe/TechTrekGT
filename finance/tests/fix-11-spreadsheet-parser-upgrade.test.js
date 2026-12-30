@@ -5,8 +5,13 @@ import * as XLSX from 'xlsx';
 import {
   MAX_SPREADSHEET_FILE_SIZE,
   MAX_SPREADSHEET_ROW_COUNT,
+  MAX_SPREADSHEET_SHEET,
+  SPREADSHEET_PARSE_TIMEOUT_MS,
   inspectWorkbookSheets,
-  parseGenericFlat
+  parseGenericFlat,
+  sanitizeFormulaCell,
+  rejectMacroFile,
+  withTimeout
 } from '../src/utils/importer.js';
 import {
   parseSpreadsheet,
@@ -99,6 +104,44 @@ describe('FIX-11: Upgrade the spreadsheet parser and enforce size/row limits', (
     const flat = await parseGenericFlatAsync(u8, 'valid.xlsx');
     assert.strictEqual(flat.rows.length, 2);
     assert.strictEqual(flat.rows[0].Description, 'Direct Deposit');
+  });
+
+  it('rejects inspectWorkbookSheets when sheet count exceeds MAX_SPREADSHEET_SHEET', () => {
+    const wb = XLSX.utils.book_new();
+    for (let i = 0; i <= MAX_SPREADSHEET_SHEET; i++) {
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['A']]), `S${i}`);
+    }
+    const u8 = XLSX.write(wb, { type: 'array', bookType: 'xlsx' });
+    assert.throws(
+      () => inspectWorkbookSheets(u8, 'many-sheets.xlsx'),
+      /exceeding maximum limit/i
+    );
+  });
+
+  it('rejects macro-enabled files by extension (FIN-SEC-12)', () => {
+    assert.throws(() => rejectMacroFile('macro.xlsm'), /Macro-enabled spreadsheet files are not supported/i);
+    assert.throws(() => rejectMacroFile('macro.xlsb'), /Macro-enabled spreadsheet files are not supported/i);
+    assert.doesNotThrow(() => rejectMacroFile('plain.xlsx'));
+  });
+
+  it('sanitizes formula-leading cells on import (FIN-SEC-12)', () => {
+    assert.equal(sanitizeFormulaCell('=1+1'), "'=1+1");
+    assert.equal(sanitizeFormulaCell('+cmd'), "'+cmd");
+    assert.equal(sanitizeFormulaCell('-cmd'), "'-cmd");
+    assert.equal(sanitizeFormulaCell('@SUM(A1)'), "'@SUM(A1)");
+    assert.equal(sanitizeFormulaCell('\tvalue'), "'\tvalue");
+    assert.equal(sanitizeFormulaCell('normal text'), 'normal text');
+    assert.equal(sanitizeFormulaCell(123), '123');
+  });
+
+  it('withTimeout resolves quickly and rejects on timeout (worker parse timeout)', async () => {
+    assert.ok(SPREADSHEET_PARSE_TIMEOUT_MS > 0);
+    const fast = await withTimeout(() => 42, 1000, 'too slow');
+    assert.equal(fast, 42);
+    await assert.rejects(
+      () => withTimeout(() => new Promise(() => {}), 30, 'Spreadsheet parse timed out.'),
+      /Spreadsheet parse timed out/
+    );
   });
 
 });

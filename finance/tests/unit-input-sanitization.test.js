@@ -2,6 +2,8 @@ import { describe, it, expect } from 'vitest';
 import { parseMoney, isValidMoney } from '../src/utils/formatters.js';
 import { validateBudgetPayloadDetailed, BUDGET_LIMITS, ALLOWED_BUDGET_KEYS } from '../src/worker.js';
 import { HOSTILE_CURRENCY_INPUTS, HOSTILE_BUDGET_PAYLOADS } from './helpers/hostilePayloads.js';
+import { sanitizeFormulaCell } from '../src/utils/importerHelpers.js';
+import { validateRestorePayload } from '../src/utils/restoreValidation.js';
 
 describe('Taint & Hostile Input Sanitization Defense', () => {
 
@@ -88,6 +90,55 @@ describe('Taint & Hostile Input Sanitization Defense', () => {
       const res = validateBudgetPayloadDetailed(validPayload);
       expect(res.valid).toBe(true);
       expect(res.reason).toBeUndefined();
+    });
+  });
+
+  describe('3. Formula-Injection & Prototype-Pollution Restore Defense (FIN-SEC-12)', () => {
+    it('prefixes formula-leading cells so spreadsheet engines treat them as text', () => {
+      expect(sanitizeFormulaCell('=HYPERLINK("http://evil")')).toBe("'=HYPERLINK(\"http://evil\")");
+      expect(sanitizeFormulaCell('+1+1')).toBe("'+1+1");
+      expect(sanitizeFormulaCell('-2+3')).toBe("'-2+3");
+      expect(sanitizeFormulaCell('@cmd')).toBe("'@cmd");
+      expect(sanitizeFormulaCell('\ttab')).toBe("'\ttab");
+      expect(sanitizeFormulaCell('plain')).toBe('plain');
+    });
+
+    it('rejects __proto__/constructor/prototype keys at the top level', () => {
+      expect(() => validateRestorePayload(JSON.parse('{"__proto__":{"polluted":true}}'))).toThrow(/Forbidden property key/);
+      expect(() => validateRestorePayload({ constructor: {} })).toThrow(/Forbidden property key/);
+      expect(() => validateRestorePayload({ prototype: {} })).toThrow(/Forbidden property key/);
+    });
+
+    it('rejects nested __proto__/constructor keys at every nesting level', () => {
+      expect(() => validateRestorePayload(JSON.parse('{"accounts":[{"nested":{"__proto__":{}}}]}'))).toThrow(/Forbidden property key/);
+      expect(() => validateRestorePayload({ dailyMatrix: { 'x_constructor': 1 } })).not.toThrow();
+      expect(() => validateRestorePayload({ bills: [{ splits: { constructor: 1 } }] })).toThrow(/Forbidden property key/);
+      expect(() => validateRestorePayload({ a: { b: { c: { prototype: [] } } } })).toThrow(/Forbidden property key/);
+    });
+
+    it('caps nesting depth to prevent deeply nested payloads', () => {
+      let deep = {};
+      let cursor = deep;
+      for (let i = 0; i < 25; i++) {
+        cursor.next = {};
+        cursor = cursor.next;
+      }
+      expect(() => validateRestorePayload(deep)).toThrow(/maximum nesting depth/);
+    });
+
+    it('accepts a well-formed budget payload', () => {
+      expect(() => validateRestorePayload({
+        schemaVersion: 9,
+        accounts: [{ id: 'a', name: 'Checking', startingBalance: 1.5 }],
+        people: [{ id: 'p', name: 'Alex' }],
+        bills: [{ id: 'b', name: 'Rent', amount: 100, splits: { p: 50 } }],
+        dailyMatrix: { 'a_2026-01_1_other_desc': 'note', 'a_2026-01_1_other_amount': 12.34 }
+      })).not.toThrow();
+    });
+
+    it('rejects non-finite numbers and unsupported types in restore payload', () => {
+      expect(() => validateRestorePayload({ accounts: [{ startingBalance: NaN }] })).toThrow(/non-finite number/);
+      expect(() => validateRestorePayload({ accounts: [{ startingBalance: Infinity }] })).toThrow(/non-finite number/);
     });
   });
 });

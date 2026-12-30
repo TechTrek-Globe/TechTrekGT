@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 import { logDebug, logWarn, logError } from './debugLogger.js';
-import { matchCreditToEarner, MAX_SPREADSHEET_FILE_SIZE, MAX_SPREADSHEET_ROW_COUNT } from './importer.js';
+import { matchCreditToEarner, MAX_SPREADSHEET_FILE_SIZE, MAX_SPREADSHEET_ROW_COUNT, MAX_SPREADSHEET_SHEET, sanitizeFormulaCell, rejectMacroFile } from './importer.js';
 import { round2 } from './formatters.js';
 
 /**
@@ -15,7 +15,8 @@ function cleanNum(val, defaultVal = 0) {
  */
 function cleanText(val, defaultVal = '') {
   if (val === undefined || val === null) return defaultVal;
-  return String(val).trim().replace(/[\r\n]+/g, ' ');
+  const str = String(val).trim().replace(/[\r\n]+/g, ' ');
+  return sanitizeFormulaCell(str);
 }
 
 import { findMatchingBill } from './importerHelpers.js';
@@ -103,6 +104,26 @@ const RESERVED_COLS = new Set([
 ]);
 
 /**
+ * Detects and rejects external workbook link references in cell formulas.
+ * SheetJS reads formulas with cellFormula: true, so external references such as
+ * '[1]Sheet1!A1' or "'[External.xlsx]Sheet1'!A1" are detectable and rejected.
+ * @param {any} workbook
+ */
+function assertNoExternalLinks(workbook) {
+  for (const sheetName of workbook.SheetNames) {
+    const sheet = workbook.Sheets[sheetName];
+    if (!sheet) continue;
+    for (const addr of Object.keys(sheet)) {
+      if (addr[0] === '!') continue;
+      const cell = sheet[addr];
+      if (cell && typeof cell.f === 'string' && /(^\[[^\]]+\]|\]!|'\[)/.test(cell.f)) {
+        throw new Error('Spreadsheet contains external link references, which are not supported.');
+      }
+    }
+  }
+}
+
+/**
  * Parse an Excel file ArrayBuffer or string into clean budget state
  */
 export function parseSpreadsheet(fileData, fileName = '', existingBills = []) {
@@ -111,10 +132,15 @@ export function parseSpreadsheet(fileData, fileName = '', existingBills = []) {
     if (byteLen > MAX_SPREADSHEET_FILE_SIZE) {
       throw new Error(`File size (${Math.round(byteLen / (1024 * 1024))}MB) exceeds maximum limit of 15MB.`);
     }
+    rejectMacroFile(fileName);
     logDebug('PARSER', `Starting Emory Parc workbook parsing: "${fileName}"`, { fileName });
     const workbook = typeof fileData === 'string'
       ? XLSX.read(fileData, { type: 'string', cellFormula: true })
       : XLSX.read(fileData, { type: 'array', cellFormula: true });
+
+    if ((workbook.SheetNames || []).length > MAX_SPREADSHEET_SHEET) {
+      throw new Error(`Workbook contains ${workbook.SheetNames.length} sheets, exceeding maximum limit of ${MAX_SPREADSHEET_SHEET}.`);
+    }
 
     logDebug('PARSER', `Workbook loaded with ${workbook.SheetNames.length} sheets`, { sheetNames: workbook.SheetNames });
 
@@ -128,6 +154,8 @@ export function parseSpreadsheet(fileData, fileName = '', existingBills = []) {
         }
       }
     }
+
+    assertNoExternalLinks(workbook);
 
     const accountsMap = new Map();
     const peopleMap = new Map();

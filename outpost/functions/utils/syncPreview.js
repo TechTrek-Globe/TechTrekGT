@@ -1916,6 +1916,11 @@ export async function buildPushPreview({
   // Legacy revise-item compatible diff object
   const reviseDiff = {
     title: { from: liveTitle, to: hasTitle ? requestedTitle : liveTitle },
+    condition: {
+      from: liveCondition,
+      to: conditionDiffers ? outpostCondition : liveCondition,
+      changed: conditionDiffers
+    },
     description: {
       from_length: liveDescription.length,
       to_length: nextDescription.length,

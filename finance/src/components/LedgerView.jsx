@@ -67,7 +67,8 @@ const MONTHS = [
 const DAYS_OF_WEEK = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 
 // Hardened PointerSensor that suppresses drag initiation on interactive inputs or action buttons
-class MatrixPointerSensor extends PointerSensor {
+// and stops Escape from propagating out of an active or pending mouse drag.
+export class MatrixPointerSensor extends PointerSensor {
   static activators = [
     {
       eventName: 'onPointerDown',
@@ -80,6 +81,26 @@ class MatrixPointerSensor extends PointerSensor {
       }
     }
   ];
+
+  handleKeydown(event) {
+    if (event && (event.code === 'Escape' || event.key === 'Escape')) {
+      if (typeof event.preventDefault === 'function') event.preventDefault();
+      if (typeof event.stopPropagation === 'function') event.stopPropagation();
+      this.handleCancel();
+      return;
+    }
+    super.handleKeydown(event);
+  }
+}
+
+// Hardened KeyboardSensor that prevents default and stops propagation on Escape cancel
+// so cancelling a keyboard drag never leaks to outer keydown listeners.
+export class MatrixKeyboardSensor extends KeyboardSensor {
+  handleCancel(event) {
+    if (event && typeof event.preventDefault === 'function') event.preventDefault();
+    if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+    super.handleCancel(event);
+  }
 }
 
 // Custom keyboard coordinate getter for smooth single-row and cross-earner credit drags.
@@ -695,6 +716,19 @@ const DroppableCellTd = React.memo(function DroppableCellTd({
   );
 });
 
+// Pure presentational drag preview pill (single-line horizontal pill, offset clear above drop target).
+export function MatrixDragOverlayPill({ label, value }) {
+  return (
+    <div
+      data-testid="matrix-drag-overlay-pill"
+      className="inline-flex w-max max-w-none whitespace-nowrap items-center gap-2 -translate-y-full -mt-2 bg-slate-900/95 border border-blue-500 text-blue-100 px-3 py-1.5 rounded-full shadow-2xl backdrop-blur text-xs font-mono font-bold pointer-events-none ring-2 ring-blue-500/80 z-50"
+    >
+      <Sparkles className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
+      <span className="whitespace-nowrap">{label} ({fmtMoney(value)})</span>
+    </div>
+  );
+}
+
 // Floating drag preview reading directly from DndContext to isolate renders from table
 function MatrixDragOverlay() {
   const { active } = useDndContext();
@@ -702,12 +736,7 @@ function MatrixDragOverlay() {
 
   if (!activeData) return null;
 
-  return (
-    <div className="bg-slate-900/95 border border-blue-500 text-blue-100 px-3 py-1.5 rounded-full shadow-2xl backdrop-blur flex items-center gap-2 text-xs font-mono font-bold pointer-events-none scale-105 ring-2 ring-blue-500/80 z-50">
-      <Sparkles className="w-3.5 h-3.5 text-amber-400 flex-shrink-0" />
-      <span>{activeData.label} ({fmtMoney(activeData.value)})</span>
-    </div>
-  );
+  return <MatrixDragOverlayPill label={activeData.label} value={activeData.value} />;
 }
 
 // Fully isolated text input for descriptions with interactive focus states and instant commit
@@ -892,7 +921,7 @@ function DailySpreadsheetMatrix() {
         distance: 3
       }
     }),
-    useSensor(KeyboardSensor, {
+    useSensor(MatrixKeyboardSensor, {
       coordinateGetter: matrixKeyboardCoordinateGetter
     })
   );
@@ -3390,7 +3419,11 @@ function DailySpreadsheetMatrix() {
 
       {/* Floating Drag Overlay portaled to document.body to bypass glass-panel backdrop-filter containing block */}
       {typeof document !== 'undefined' && createPortal(
-        <DragOverlay dropAnimation={null} zIndex={9999}>
+        <DragOverlay
+          dropAnimation={null}
+          zIndex={9999}
+          style={{ width: 'max-content', height: 'auto', pointerEvents: 'none' }}
+        >
           <MatrixDragOverlay />
         </DragOverlay>,
         document.body

@@ -61,6 +61,7 @@ export async function onRequestPost(context) {
     const hasDescription = body.description !== undefined || body.ebay_description !== undefined;
     const hasDescriptionReplace = body.description_replace !== undefined;
     const hasAspects = body.aspects !== undefined || body.ebay_aspects !== undefined;
+    const hasCondition = body.condition !== undefined || body.ebay_condition !== undefined;
 
     if (hasDescription && hasDescriptionReplace) {
       return err('Provide either description or description_replace, not both.', 400);
@@ -82,6 +83,22 @@ export async function onRequestPost(context) {
       if (requestedTitle.length < 1 || requestedTitle.length > EBAY_FIELD_LIMITS.title) {
         return err(`title must be 1-${EBAY_FIELD_LIMITS.title} characters`, 400);
       }
+    }
+
+    let requestedCondition = null;
+    if (hasCondition) {
+      if (body.condition !== undefined && body.ebay_condition !== undefined) {
+        if (typeof body.condition !== 'string' || typeof body.ebay_condition !== 'string') {
+          return err(`condition must be a string`, 400);
+        }
+        if (body.condition.trim() !== body.ebay_condition.trim()) {
+          return err('Conflicting values provided for condition and ebay_condition.', 400);
+        }
+      }
+      const rawCondition = body.condition !== undefined ? body.condition : body.ebay_condition;
+      if (typeof rawCondition !== 'string') return err(`condition must be a string`, 400);
+      requestedCondition = rawCondition.trim();
+      if (!requestedCondition) return err('condition must not be empty', 400);
     }
 
     let requestedDescription = null;
@@ -136,8 +153,8 @@ export async function onRequestPost(context) {
       requestedAspects = normCanon || normAlias;
     }
 
-    if (!hasTitle && !hasDescription && !hasDescriptionReplace && !hasAspects) {
-      return err('No revision fields supplied: provide at least one of title, description, description_replace, or aspects.', 400);
+    if (!hasTitle && !hasDescription && !hasDescriptionReplace && !hasAspects && !hasCondition) {
+      return err('No revision fields supplied: provide at least one of title, description, description_replace, aspects, or condition.', 400);
     }
 
     const dryRun = body.dry_run === true;
@@ -149,6 +166,7 @@ export async function onRequestPost(context) {
     if (hasDescription) patch.description = requestedDescription;
     if (hasDescriptionReplace) patch.description_replace = replacePairs;
     if (hasAspects) patch.aspects = requestedAspects;
+    if (hasCondition) patch.condition = requestedCondition;
 
     const payloadHash = await sha256Hex({
       direction: 'push',
@@ -333,6 +351,7 @@ export async function onRequestPost(context) {
     if (preview.revise_diff.title.from !== preview.revise_diff.title.to) changed.push('title');
     if (preview.revise_diff.description.changed) changed.push('description');
     if (preview.changed_fields.some(f => f.field === 'aspects')) changed.push('aspects');
+    if (preview.changed_fields.some(f => f.field === 'condition')) changed.push('condition');
 
     const basePayload = {
       success: true,

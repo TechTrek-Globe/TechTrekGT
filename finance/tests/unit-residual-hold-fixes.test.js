@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 
 import { InlineEdit, resolveClearValue } from '../src/components/InlineEdit.jsx';
 import {
+  MatrixPointerSensor,
+  MatrixKeyboardSensor,
+  MatrixDragOverlayPill,
   matrixKeyboardCoordinateGetter,
   matrixCollisionDetection
 } from '../src/components/LedgerView.jsx';
@@ -138,12 +141,72 @@ describe('Residual HOLD (1): InlineEdit Clear safety confirmation, tooltip/aria,
   });
 });
 
-describe('Residual HOLD (2): DragOverlay portals to document.body', () => {
-  it('portals DragOverlay outside glass-panel backdrop-filter containing block', () => {
+describe('Residual HOLD (2): DragOverlay portals to document.body as single-line offset pill', () => {
+  it('portals DragOverlay outside glass-panel backdrop-filter containing block with max-content width', () => {
     const src = fs.readFileSync(path.join(ROOT, 'src/components/LedgerView.jsx'), 'utf8');
     expect(src).toMatch(/import\s*\{\s*createPortal\s*\}\s*from\s*'react-dom'/);
-    expect(src).toMatch(/createPortal\(\s*<DragOverlay\s+dropAnimation=\{null\}\s+zIndex=\{9999\}>/);
+    expect(src).toMatch(/createPortal\(\s*<DragOverlay[\s\S]*?dropAnimation=\{null\}[\s\S]*?zIndex=\{9999\}[\s\S]*?width:\s*'max-content'/);
     expect(src).toMatch(/document\.body\s*\)/);
+  });
+
+  it('renders MatrixDragOverlayPill as a single-line horizontal rounded pill offset clear of drop target', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(MatrixDragOverlayPill, { label: 'Jon Credit', value: 1234.56 })
+    );
+    expect(html).toContain('data-testid="matrix-drag-overlay-pill"');
+    expect(html).toContain('inline-flex');
+    expect(html).toContain('w-max');
+    expect(html).toContain('whitespace-nowrap');
+    expect(html).toContain('rounded-full');
+    expect(html).toContain('-translate-y-full');
+    expect(html).toContain('-mt-2');
+    expect(html).toContain('pointer-events-none');
+    expect(html).toContain('Jon Credit ($1,234.56)');
+  });
+});
+
+describe('Residual HOLD (1b): Escape drag cancel stops propagation for mouse and keyboard sensors', () => {
+  it('MatrixPointerSensor.handleKeydown prevents default, stops propagation, and cancels on Escape', () => {
+    let prevented = false;
+    let stopped = false;
+    let cancelled = false;
+    const evt = {
+      key: 'Escape',
+      code: 'Escape',
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; }
+    };
+    const fakeInstance = {
+      handleCancel() { cancelled = true; }
+    };
+    MatrixPointerSensor.prototype.handleKeydown.call(fakeInstance, evt);
+    expect(prevented).toBe(true);
+    expect(stopped).toBe(true);
+    expect(cancelled).toBe(true);
+  });
+
+  it('MatrixKeyboardSensor.handleCancel prevents default, stops propagation, and delegates cancel', () => {
+    let prevented = false;
+    let stopped = false;
+    let onCancelCalls = 0;
+    const evt = {
+      key: 'Escape',
+      code: 'Escape',
+      preventDefault() { prevented = true; },
+      stopPropagation() { stopped = true; }
+    };
+    const fakeInstance = {
+      props: {
+        onCancel() { onCancelCalls += 1; }
+      },
+      listeners: { removeAll() {} },
+      windowListeners: { removeAll() {} },
+      detach() {}
+    };
+    MatrixKeyboardSensor.prototype.handleCancel.call(fakeInstance, evt);
+    expect(prevented).toBe(true);
+    expect(stopped).toBe(true);
+    expect(onCancelCalls).toBe(1);
   });
 });
 

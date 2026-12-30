@@ -66,7 +66,11 @@ describe('Residual HOLD invariants: typography and regression anchors', () => {
     assert.match(src, /data-testid="ledger-undo-clear-banner"/);
     assert.match(src, /data-testid="ledger-undo-clear-btn"/);
     assert.match(src, /previousDisplayValue/);
-    assert.match(src, /createPortal\(\s*<DragOverlay dropAnimation=\{null\} zIndex=\{9999\}>/);
+    assert.match(src, /createPortal\(\s*<DragOverlay[\s\S]*?dropAnimation=\{null\}[\s\S]*?zIndex=\{9999\}[\s\S]*?width:\s*'max-content'/);
+    assert.match(src, /export class MatrixPointerSensor extends PointerSensor/);
+    assert.match(src, /export class MatrixKeyboardSensor extends KeyboardSensor/);
+    assert.match(src, /useSensor\(MatrixKeyboardSensor,/);
+    assert.match(src, /export function MatrixDragOverlayPill/);
     assert.match(src, /export const matrixKeyboardCoordinateGetter/);
     assert.match(src, /export const matrixCollisionDetection/);
   });

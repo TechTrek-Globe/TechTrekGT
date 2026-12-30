@@ -35,6 +35,9 @@ const PBKDF2_BITS = 256;
 export const ACCESS_TOKEN_TTL = 2 * 60 * 60;           // 2 hours
 export const SESSION_TTL_DEFAULT = 2 * 60 * 60;         // no rememberMe
 export const SESSION_TTL_REMEMBER = 30 * 24 * 60 * 60; // rememberMe
+export const TRUSTED_DEVICE_COOKIE = 'tt_trusted_device';
+export const TRUSTED_DEVICE_TTL = 30 * 24 * 60 * 60;   // 30 days
+const TRUSTED_DEVICE_DOMAIN = 'finance:trusted-device:v1';
 
 export const ONE_TIME_CODE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours
 export const VERIFY_CODE_TTL_MS = ONE_TIME_CODE_TTL_MS;   // 24 hours (backward compatibility alias)
@@ -410,7 +413,8 @@ export async function verifyToken(token, secret) {
 
     const payload = JSON.parse(base64UrlDecode(encodedPayload));
     const now = Math.floor(Date.now() / 1000);
-    if (!payload || typeof payload.exp !== 'number' || payload.exp < now) return null;
+    if (!payload || payload.purpose === 'trusted_device') return null;
+    if (typeof payload.exp !== 'number' || payload.exp < now) return null;
     // Reject expired absolute session window. (H6)
     if (typeof payload.sexp === 'number' && payload.sexp < now) return null;
     if (!payload.userId) return null;
@@ -540,6 +544,123 @@ export function withCookies(response, cookies) {
   const headers = new Headers(response.headers);
   for (const c of cookies) headers.append('Set-Cookie', c);
   return new Response(response.body, { status: response.status, headers });
+}
+
+/* ------------------------------------------------------------------ */
+/* Trusted-Device Cookie & Token (remembered-login)                   */
+/* ------------------------------------------------------------------ */
+
+export function isTrustedDeviceEnabled(env) {
+  return String(env?.TRUSTED_DEVICE_ENABLED ?? 'true').toLowerCase() !== 'false';
+}
+
+export function maskEmail(email) {
+  const raw = typeof email === 'string' ? email.trim().toLowerCase() : '';
+  const atIdx = raw.indexOf('@');
+  if (atIdx <= 0) return '';
+  const local = raw.slice(0, atIdx);
+  const domain = raw.slice(atIdx + 1);
+  const visible = local.slice(0, 1);
+  return `${visible}***@${domain}`;
+}
+
+async function deriveTrustedDeviceKey(secret) {
+  return hmacHex(secret, TRUSTED_DEVICE_DOMAIN);
+}
+
+export async function createTrustedDeviceToken(user, secret, ttl = TRUSTED_DEVICE_TTL) {
+  if (!secret) throw new Error('JWT_SECRET is not configured');
+  if (!user || !user.id || !user.email) throw new Error('User id and email are required');
+  const now = Math.floor(Date.now() / 1000);
+  const header = { alg: 'HS256', typ: 'TDV' };
+  const payload = {
+    v: 1,
+    purpose: 'trusted_device',
+    sub: String(user.id),
+    email: String(user.email).trim().toLowerCase(),
+    name: String(user.name || '').trim(),
+    iat: now,
+    exp: now + ttl
+  };
+  const encodedHeader = base64UrlEncode(JSON.stringify(header));
+  const encodedPayload = base64UrlEncode(JSON.stringify(payload));
+  const dataToSign = `${encodedHeader}.${encodedPayload}`;
+  const derivedKey = await deriveTrustedDeviceKey(secret);
+  const key = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(derivedKey),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  const sig = await crypto.subtle.sign('HMAC', key, enc.encode(dataToSign));
+  return { token: `${dataToSign}.${base64UrlEncodeBytes(new Uint8Array(sig))}`, payload };
+}
+
+export async function verifyTrustedDeviceToken(token, secret) {
+  if (!secret || !token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  const [encodedHeader, encodedPayload, encodedSignature] = parts;
+  try {
+    const header = JSON.parse(base64UrlDecode(encodedHeader));
+    if (!header || header.alg !== 'HS256' || header.typ !== 'TDV') return null;
+
+    const derivedKey = await deriveTrustedDeviceKey(secret);
+    const key = await crypto.subtle.importKey(
+      'raw',
+      enc.encode(derivedKey),
+      { name: 'HMAC', hash: 'SHA-256' },
+      false,
+      ['verify']
+    );
+    const sigBytes = base64UrlDecodeBytes(encodedSignature);
+    const ok = await crypto.subtle.verify(
+      'HMAC',
+      key,
+      sigBytes,
+      enc.encode(`${encodedHeader}.${encodedPayload}`)
+    );
+    if (!ok) return null;
+
+    const payload = JSON.parse(base64UrlDecode(encodedPayload));
+    const now = Math.floor(Date.now() / 1000);
+    if (
+      !payload ||
+      payload.v !== 1 ||
+      payload.purpose !== 'trusted_device' ||
+      typeof payload.exp !== 'number' ||
+      payload.exp < now ||
+      !payload.sub ||
+      typeof payload.email !== 'string' ||
+      !payload.email.trim()
+    ) {
+      return null;
+    }
+    return payload;
+  } catch {
+    return null;
+  }
+}
+
+export function readTrustedDeviceToken(request) {
+  return readCookie(request, TRUSTED_DEVICE_COOKIE);
+}
+
+export function trustedDeviceCookies(token, maxAge = TRUSTED_DEVICE_TTL) {
+  const financeAuthBase = `Path=/finance/api/auth; Secure; SameSite=Strict`;
+  const apiAuthBase = `Path=/api/auth; Secure; SameSite=Strict`;
+  return [
+    `${TRUSTED_DEVICE_COOKIE}=${token}; HttpOnly; ${financeAuthBase}; Max-Age=${maxAge}`,
+    `${TRUSTED_DEVICE_COOKIE}=${token}; HttpOnly; ${apiAuthBase}; Max-Age=${maxAge}`
+  ];
+}
+
+export function clearTrustedDeviceCookies() {
+  const paths = ['/finance/api/auth', '/api/auth', '/finance', '/api', '/'];
+  return paths.map(
+    (p) => `${TRUSTED_DEVICE_COOKIE}=; HttpOnly; Path=${p}; Secure; SameSite=Strict; Max-Age=0`
+  );
 }
 
 /* ------------------------------------------------------------------ */

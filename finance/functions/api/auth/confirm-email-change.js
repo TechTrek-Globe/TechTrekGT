@@ -1,7 +1,8 @@
 import {
   authenticate, readJson, asTrimmedString, json, fail, withCookies, sessionCookies,
   newCsrfToken, issueSession, constantTimeStringEqual, hmacHex, toPublicUser,
-  MAX_BODY_AUTH, ACCESS_TOKEN_TTL, SESSION_TTL_DEFAULT, ERROR_CODES, invalidateCachedUser
+  MAX_BODY_AUTH, ACCESS_TOKEN_TTL, SESSION_TTL_DEFAULT, ERROR_CODES, invalidateCachedUser,
+  clearTrustedDeviceCookies
 } from '../../utils/auth.js';
 import { enforceRateLimit } from '../../utils/rateLimit.js';
 
@@ -100,7 +101,7 @@ export async function onRequestPost(context) {
         }),
         csrfToken: csrf
       }),
-      sessionCookies(token, csrf, maxAge)
+      [...sessionCookies(token, csrf, maxAge), ...clearTrustedDeviceCookies()]
     );
   } catch (err) {
     console.error('[confirm-email-change] error:', err && err.message);

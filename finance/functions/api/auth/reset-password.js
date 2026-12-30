@@ -1,5 +1,5 @@
 import {
-  readJson, asTrimmedString, json, fail, withCookies, clearedCookies,
+  readJson, asTrimmedString, json, fail, withCookies, clearedCookies, clearTrustedDeviceCookies,
   MAX_BODY_AUTH, MAX_EMAIL_LEN, validatePassword,
   hmacHex, constantTimeStringEqual, hashPassword, verifyPassword,
   ERROR_CODES, emitMetric, invalidateCachedUser
@@ -104,7 +104,7 @@ export async function onRequestPost(context) {
 
     return withCookies(
       json({ success: true, message: 'Password reset successfully. Please sign in with your new password.' }),
-      clearedCookies()
+      [...clearedCookies(), ...clearTrustedDeviceCookies()]
     );
   } catch (err) {
     console.error('[reset-password] error:', requestId ? { requestId } : '', err && err.message);

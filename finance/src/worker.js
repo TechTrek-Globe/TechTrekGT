@@ -3,6 +3,8 @@ import { onRequestPost as loginHandler } from '../functions/api/auth/login.js';
 import { onRequestGet as turnstileConfigHandler } from '../functions/api/auth/turnstile-config.js';
 import { onRequestGet as meHandler } from '../functions/api/auth/me.js';
 import { onRequestPost as logoutHandler } from '../functions/api/auth/logout.js';
+import { onRequestGet as rememberedUserHandler } from '../functions/api/auth/remembered-user.js';
+import { onRequestPost as forgetDeviceHandler } from '../functions/api/auth/forget-device.js';
 import { onRequestPost as forgotPasswordHandler } from '../functions/api/auth/forgot-password.js';
 import { onRequestPost as resetPasswordHandler } from '../functions/api/auth/reset-password.js';
 import { onRequestGet as securityQuestionHandler } from '../functions/api/auth/security-question.js';
@@ -1277,6 +1279,8 @@ const ROUTES = {
   'POST /api/auth/refresh': refreshHandler,
   'GET /api/auth/me': meHandler,
   'POST /api/auth/logout': logoutHandler,
+  'GET /api/auth/remembered-user': rememberedUserHandler,
+  'POST /api/auth/forget-device': forgetDeviceHandler,
   'GET /api/admin/stats': adminStatsHandler,
   'GET /api/admin/audit': adminAuditHandler,
   'POST /api/admin/user-status': adminUserStatusHandler,

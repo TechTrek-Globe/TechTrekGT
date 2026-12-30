@@ -3,7 +3,7 @@ import {
   createToken, issueSession, hashPassword, verifyPassword, validatePassword, issueOneTimeCode, ONE_TIME_CODE_TTL_MS,
   sendVerificationEmail, sendEmailChangeNotification, ERROR_CODES, toPublicUser,
   EMAIL_REGEX, MAX_BODY_AUTH, MAX_NAME_LEN, MAX_EMAIL_LEN, MAX_QUESTION_LEN, MAX_ANSWER_LEN,
-  ACCESS_TOKEN_TTL, SESSION_TTL_DEFAULT, invalidateCachedUser
+  ACCESS_TOKEN_TTL, SESSION_TTL_DEFAULT, invalidateCachedUser, clearTrustedDeviceCookies
 } from '../../utils/auth.js';
 import { enforceRateLimit } from '../../utils/rateLimit.js';
 
@@ -133,6 +133,10 @@ export async function onRequestPost(context) {
       { sessionExp: sexp }
     );
 
+    const responseCookies = (bumpTokenVersion || emailChangeRequested)
+      ? [...sessionCookies(token, csrf, maxAge), ...clearTrustedDeviceCookies()]
+      : sessionCookies(token, csrf, maxAge);
+
     return withCookies(
       json({
         success: true,
@@ -147,7 +151,7 @@ export async function onRequestPost(context) {
         }),
         csrfToken: csrf
       }),
-      sessionCookies(token, csrf, maxAge)
+      responseCookies
     );
   } catch (err) {
     if (issuedVerificationId && env?.DB) {

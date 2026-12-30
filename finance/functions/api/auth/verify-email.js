@@ -1,7 +1,8 @@
 import {
   authenticate, readJson, asTrimmedString, json, fail,
   constantTimeStringEqual, hmacHex, MAX_BODY_AUTH, MAX_EMAIL_LEN, ERROR_CODES, invalidateCachedUser,
-  issueSession, sessionCookies, withCookies, toPublicUser
+  issueSession, sessionCookies, withCookies, toPublicUser,
+  isTrustedDeviceEnabled, createTrustedDeviceToken, trustedDeviceCookies
 } from '../../utils/auth.js';
 import { enforceRateLimit } from '../../utils/rateLimit.js';
 
@@ -101,7 +102,13 @@ export async function onRequestPost(context) {
     targetUser.email_verified_at = verifiedAt;
 
     if (isUnauthenticated) {
-      const { token, csrf, maxAge } = await issueSession(env, targetUser, { rememberMe: Boolean(body.rememberMe) });
+      const rememberMe = Boolean(body.rememberMe);
+      const { token, csrf, maxAge } = await issueSession(env, targetUser, { rememberMe });
+      const cookies = [...sessionCookies(token, csrf, maxAge)];
+      if (rememberMe && isTrustedDeviceEnabled(env)) {
+        const { token: tdToken } = await createTrustedDeviceToken(targetUser, env.JWT_SECRET);
+        cookies.push(...trustedDeviceCookies(tdToken));
+      }
       return withCookies(
         json({
           success: true,
@@ -109,7 +116,7 @@ export async function onRequestPost(context) {
           user: toPublicUser(targetUser),
           csrfToken: csrf
         }),
-        sessionCookies(token, csrf, maxAge)
+        cookies
       );
     }
 

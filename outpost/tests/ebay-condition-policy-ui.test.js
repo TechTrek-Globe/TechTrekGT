@@ -501,8 +501,7 @@ describe('Category condition policy frontend wiring (source-level)', () => {
     const hookPattern = /\buse(?:State|Effect|LayoutEffect|Memo|Callback|Ref|Reducer|Context)\s*\(/;
     const earlyReturnPattern = /^ {2}if\s*\(.*\)\s*return null;\s*$/;
     const files = [
-      'src/components/edit/EditTabListing.jsx',
-      'src/components/listing/EbayIntelligenceDrawer.jsx'
+      'src/components/edit/EditTabListing.jsx'
     ];
     const offenders = [];
     for (const relativePath of files) {
@@ -600,7 +599,7 @@ describe('Category condition policy frontend wiring (source-level)', () => {
 
     // Sole Save to Outpost button lives in EditModalFooter; zero Push button in footer.
     assert.equal(editFin.includes('createEbayListingApi'), false);
-    assert.ok(editFooter.includes('Save to Outpost'));
+    assert.ok(editFooter.includes('Save final to Outpost'));
     assert.equal(editFooter.includes('Push to eBay'), false);
     assert.equal(editFooter.includes('Open Listing Workspace'), false);
 

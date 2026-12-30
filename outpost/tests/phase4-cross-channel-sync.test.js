@@ -145,13 +145,10 @@ describe('Phase 4: Cross-Channel Listing Sync, Per-Channel Drafts & UI Safety', 
     const files = [
       '../src/components/edit/EditTabListing.jsx',
       '../src/components/listing/CrossChannelSyncBar.jsx',
-      '../src/components/listing/EbayIntelligenceDrawer.jsx',
-      '../src/components/listing/LiveCompsMarginDrawer.jsx',
       '../src/components/listing/FacebookListingPanel.jsx',
       '../src/components/listing/EbayTitleBuilder.jsx',
       '../src/components/listing/ListingPreviewPane.jsx',
-      '../src/components/listing/PlatformQuickCopyPanels.jsx',
-      '../src/components/listing/ListingPricingBar.jsx'
+      '../src/components/listing/PlatformQuickCopyPanels.jsx'
     ];
     for (const rel of files) {
       const content = fs.readFileSync(path.join(__dirname, rel), 'utf8');

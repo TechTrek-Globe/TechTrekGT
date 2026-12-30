@@ -88,7 +88,8 @@ describe('DEDUCTION_FIX_MAP and Attention routing integrity', () => {
       ],
       listing: [
         'src/components/edit/EditTabListing.jsx',
-        'src/components/edit/EditTabFinancials.jsx'
+        'src/components/edit/EditTabFinancials.jsx',
+        'src/utils/listingSections.js'
       ]
     };
 
@@ -102,7 +103,7 @@ describe('DEDUCTION_FIX_MAP and Attention routing integrity', () => {
       assert.ok(entry.anchorId.startsWith('fix-anchor-'), `Invalid anchorId for "${code}"`);
       const haystack = contentsByTab[entry.tab] || '';
       assert.ok(
-        haystack.includes(`data-fix-anchor="${entry.anchorId}"`),
+        haystack.includes(`data-fix-anchor="${entry.anchorId}"`) || haystack.includes(`anchorId: '${entry.anchorId}'`),
         `Missing data-fix-anchor="${entry.anchorId}" under tab "${entry.tab}" for code "${code}"`
       );
     }
@@ -213,8 +214,8 @@ describe('Item Edit Modal SSR smoke matrix and em-dash guard', () => {
       assert.ok(availHtml.includes('Listing'));
       assert.ok(availHtml.includes('Activity'));
       assert.equal((availHtml.match(/role="tab"/g) || []).length, 5);
-      // Single Save to Outpost footer CTA (no Open Listing Workspace button)
-      assert.equal((availHtml.match(/Save to Outpost/g) || []).length >= 1, true);
+      // Single Save final to Outpost footer CTA (no Open Listing Workspace button)
+      assert.equal((availHtml.match(/Save final to Outpost/g) || []).length >= 1, true);
       assert.equal(availHtml.includes('Open Listing Workspace'), false);
       assert.equal(availHtml.includes('Push to eBay'), false);
 
@@ -875,7 +876,7 @@ describe('Attention Open deep-link hydration and FROM ATTENTION highlight matchi
       assert.ok(modalText.includes(fmtCurrency(expectedPricing.landedCost)), 'Expected Inventory-matching COGS');
       assert.ok(modalText.includes(fmtCurrency(expectedPricing.breakEvenFloor)), 'Expected Inventory-matching Floor');
       assert.ok(modalText.includes(fmtCurrency(expectedPricing.breakdown.netProfit)), 'Expected Inventory-matching Net');
-      assert.ok(modalText.includes('Save to Outpost'), 'Expected Save to Outpost footer CTA');
+      assert.ok(modalText.includes('Save final to Outpost'), 'Expected Save final to Outpost footer CTA');
       assert.equal(modalText.includes('Open Listing Workspace'), false, 'Workspace modal launcher must be removed');
       assert.equal(modalText.includes('Publish to eBay'), false, 'Must not show Publish to eBay on linked Listed item');
       assert.equal(modalText.includes('Ready 5/6'), false, 'Must not show stale Ready 5/6 pill');

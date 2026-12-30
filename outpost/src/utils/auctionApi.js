@@ -678,7 +678,22 @@ export const fetchEbayAccountPolicies = (force = false, options = {}) =>
   apiFetch(`/api/ebay/account-policies${force ? '?force=1' : ''}`, options);
 
 // --- Unified Sync Model: Preview, Apply, Undo, Audit & Reconcile Queue ---
-export const previewEbaySync = ({ item_id, direction, selected_fields, patch, title, description, description_replace, aspects, current_list_price, quantity, image_urls }) =>
+export const previewEbaySync = ({
+  item_id,
+  direction,
+  selected_fields,
+  patch,
+  title,
+  subtitle,
+  description,
+  description_replace,
+  condition,
+  condition_description,
+  aspects,
+  current_list_price,
+  quantity,
+  image_urls
+}) =>
   apiFetch('/api/ebay/sync-preview', {
     method: 'POST',
     headers: JSON_HEADERS,
@@ -688,8 +703,11 @@ export const previewEbaySync = ({ item_id, direction, selected_fields, patch, ti
       ...(selected_fields ? { selected_fields } : {}),
       ...(patch ? { patch } : {}),
       ...(title !== undefined ? { title } : {}),
+      ...(subtitle !== undefined ? { subtitle } : {}),
       ...(description !== undefined ? { description } : {}),
       ...(description_replace !== undefined ? { description_replace } : {}),
+      ...(condition !== undefined ? { condition } : {}),
+      ...(condition_description !== undefined ? { condition_description } : {}),
       ...(aspects !== undefined ? { aspects } : {}),
       ...(current_list_price !== undefined ? { current_list_price } : {}),
       ...(quantity !== undefined ? { quantity } : {}),
@@ -697,7 +715,27 @@ export const previewEbaySync = ({ item_id, direction, selected_fields, patch, ti
     })
   });
 
-export const applyEbaySync = ({ item_id, direction, preview_token, selected_fields, idempotency_key, patch, title, description, description_replace, aspects, current_list_price, quantity, image_urls }) =>
+export const applyEbaySync = ({
+  item_id,
+  direction,
+  preview_token,
+  selected_fields,
+  idempotency_key,
+  patch,
+  title,
+  subtitle,
+  description,
+  description_replace,
+  condition,
+  condition_description,
+  aspects,
+  current_list_price,
+  quantity,
+  image_urls,
+  acknowledge_description_downgrade,
+  acknowledge_pending_review,
+  acknowledge_corrupt_aspects
+}) =>
   apiFetch('/api/ebay/sync-apply', {
     method: 'POST',
     headers: JSON_HEADERS,
@@ -709,12 +747,18 @@ export const applyEbaySync = ({ item_id, direction, preview_token, selected_fiel
       ...(idempotency_key ? { idempotency_key } : {}),
       ...(patch ? { patch } : {}),
       ...(title !== undefined ? { title } : {}),
+      ...(subtitle !== undefined ? { subtitle } : {}),
       ...(description !== undefined ? { description } : {}),
       ...(description_replace !== undefined ? { description_replace } : {}),
+      ...(condition !== undefined ? { condition } : {}),
+      ...(condition_description !== undefined ? { condition_description } : {}),
       ...(aspects !== undefined ? { aspects } : {}),
       ...(current_list_price !== undefined ? { current_list_price } : {}),
       ...(quantity !== undefined ? { quantity } : {}),
-      ...(image_urls !== undefined ? { image_urls } : {})
+      ...(image_urls !== undefined ? { image_urls } : {}),
+      ...(acknowledge_description_downgrade !== undefined ? { acknowledge_description_downgrade } : {}),
+      ...(acknowledge_pending_review !== undefined ? { acknowledge_pending_review } : {}),
+      ...(acknowledge_corrupt_aspects !== undefined ? { acknowledge_corrupt_aspects } : {})
     })
   });
 

@@ -58,6 +58,7 @@ export const PUSH_SUPPORTED_SNAPSHOT_FIELDS = new Set([
   'description',
   'condition_description',
   'aspects',
+  'condition',
   'current_list_price',
   'quantity',
   'image_urls'

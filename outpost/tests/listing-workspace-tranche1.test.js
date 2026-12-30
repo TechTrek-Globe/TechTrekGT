@@ -60,8 +60,8 @@ describe('Tranche 1: One Listing Surface entry and labeling consolidation', () =
       optimizeDeps: { noDiscovery: true, include: [] }
     });
     try {
-      const { EditTabListing } = await vite.ssrLoadModule('/src/components/edit/EditTabListing.jsx');
       const { EditModalFooter } = await vite.ssrLoadModule('/src/components/edit/EditModalFooter.jsx');
+      const { EditItemModal } = await vite.ssrLoadModule('/src/components/EditItemModal.jsx');
 
       const sampleItem = {
         id: 'item-tranche1-test',
@@ -73,17 +73,18 @@ describe('Tranche 1: One Listing Surface entry and labeling consolidation', () =
       };
 
       const html = renderToString(
-        React.createElement(EditTabListing, {
+        React.createElement(EditItemModal, {
+          isOpen: true,
           item: sampleItem,
-          form: { ...sampleItem, current_list_price: '33.82' },
-          updateField: () => {},
-          allPlatforms: ['eBay']
+          initialTab: 'listing',
+          onClose: () => {},
+          onUpdated: () => {}
         })
       );
       assert.ok(html.includes('data-testid="listing-section-copy"'));
       assert.ok(html.includes('data-testid="listing-section-price"'));
       assert.ok(html.includes('data-testid="listing-section-channels"'));
-      assert.ok(html.includes('Push to eBay'));
+      assert.ok(html.includes('Push final to eBay'));
       assert.equal(html.includes('Multi-Channel Listing Creator'), false);
 
       const footerActive = renderToString(
@@ -94,7 +95,7 @@ describe('Tranche 1: One Listing Surface entry and labeling consolidation', () =
           onClose: () => {}
         })
       );
-      assert.ok(footerActive.includes('Save to Outpost'));
+      assert.ok(footerActive.includes('Save final to Outpost'));
       assert.equal(footerActive.includes('Open Listing Workspace'), false);
     } finally {
       await vite.close();

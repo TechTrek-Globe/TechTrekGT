@@ -48,6 +48,7 @@ import { dedupeAspectMapKeys } from './ebayAspectsForm.js';
 export const EMPTY_FORM = {
   item_name: '',
   ebay_title: '',
+  ebay_subtitle: '',
   sku: '',
   category: '',
   item_subtype: '',
@@ -190,6 +191,7 @@ export function buildFormFromItem(item = {}) {
   return {
     item_name: item.item_name || '',
     ebay_title: item.ebay_title || parsedAttrs.ebay_title || '',
+    ebay_subtitle: item.ebay_subtitle || parsedAttrs.ebay_subtitle || '',
     sku: item.sku || '',
     category: item.category || '',
     item_subtype: item.item_subtype || '',
@@ -358,6 +360,7 @@ export function buildItemPayloadFromForm(form) {
   return {
     item_name: String(form.item_name || '').trim(),
     ebay_title: form.ebay_title !== undefined ? (String(form.ebay_title || '').trim() || null) : undefined,
+    ebay_subtitle: form.ebay_subtitle !== undefined ? (String(form.ebay_subtitle || '').trim() || null) : undefined,
     sku: form.sku?.trim() || null,
     category: form.category || null,
     item_subtype: form.item_subtype?.trim() || null,

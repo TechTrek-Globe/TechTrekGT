@@ -137,11 +137,6 @@ describe('Tranche 2: One Price Story', () => {
     const userSettings = fs.readFileSync(path.join(outpostRoot, 'src/utils/userSettings.js'), 'utf8');
     assert.ok(userSettings.includes('Stored Target List'));
     assert.equal(userSettings.includes("'Suggested List'"), false);
-
-    const drawer = fs.readFileSync(path.join(outpostRoot, 'src/components/listing/LiveCompsMarginDrawer.jsx'), 'utf8');
-    assert.ok(drawer.includes('Market median ({medianBasisKind})'));
-    assert.ok(drawer.includes('Use Median ({medianBasisKind})'));
-    assert.ok(drawer.includes("applyPrice(compsSummary.median, 'median')"));
   });
 
   it('keeps the cost-plus basis note for the cost-plus target', () => {
@@ -159,7 +154,6 @@ describe('Tranche 2: One Price Story', () => {
       'src/components/edit/EditTabComps.jsx',
       'src/components/comps/MarketPositionCard.jsx',
       'src/components/listing/FacebookListingPanel.jsx',
-      'src/components/listing/LiveCompsMarginDrawer.jsx',
       'src/components/AttentionView.jsx',
       'src/components/inventory/InventoryGridRow.jsx',
       'src/utils/userSettings.js',

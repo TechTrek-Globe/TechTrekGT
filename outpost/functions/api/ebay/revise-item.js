@@ -46,6 +46,8 @@ const ASPECTS_INVALID_ERROR = 'aspects must be an object of aspect name to strin
 export async function onRequestPost(context) {
   const { request, env } = context;
   return withAuth(async () => {
+    const correlation_id = crypto.randomUUID();
+    const startedAt = Date.now();
     const payload = await requireAuth(request, env);
     if (!env.DB) return err('Database not available', 500);
     const actor = resolveActor(request);
@@ -355,6 +357,7 @@ export async function onRequestPost(context) {
 
     const basePayload = {
       success: true,
+      correlation_id,
       operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
       direction: 'push',
       actor,
@@ -379,6 +382,17 @@ export async function onRequestPost(context) {
     };
 
     if (dryRun || changed.length === 0) {
+      console.log(JSON.stringify({
+        scope: 'ebay_sync',
+        correlation_id,
+        route: '/api/ebay/revise-item',
+        direction: 'push',
+        actor,
+        item_id: item.id,
+        selected_fields: changed,
+        outcome: changed.length === 0 ? 'no_changes' : 'dry_run',
+        duration_ms: Date.now() - startedAt
+      }));
       return ok({
         ...basePayload,
         dry_run: dryRun,
@@ -473,6 +487,18 @@ export async function onRequestPost(context) {
       : (pushResult.status === 'partial' || (pushResult.failed_fields || []).length > 0 || (pushResult.unpersisted_fields || []).length > 0
         ? 'partial'
         : 'applied');
+
+    console.log(JSON.stringify({
+      scope: 'ebay_sync',
+      correlation_id,
+      route: '/api/ebay/revise-item',
+      direction: 'push',
+      actor,
+      item_id: item.id,
+      selected_fields: changed,
+      outcome: reviseStatus,
+      duration_ms: Date.now() - startedAt
+    }));
 
     return ok({
       ...basePayload,

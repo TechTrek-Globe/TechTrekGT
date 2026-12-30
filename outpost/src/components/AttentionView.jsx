@@ -25,10 +25,13 @@ import { resolveSingleSuggestedPrice } from '../utils/listingPrice';
 import { formatEvidenceEntries, getEbayItemUrl, resolveAttentionOpenTarget, runCompRefreshFlow, buildFeesDeepLink } from '../utils/attentionHelpers';
 import { useInventory } from '../context/InventoryContext';
 import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
+import { SyncDiffModal } from './sync/SyncDiffModal';
 import { ReviewPriceChangeModal } from './comps/ReviewPriceChangeModal';
 import { FixUnmatchedOrderModal } from './attention/FixUnmatchedOrderModal';
 import { FeeDiscrepancyFixPanel } from './attention/FeeDiscrepancyFixPanel';
 import { ListedCountsBadge } from './ui/ListedCountsBadge';
+import { getAttentionSeverityCopy } from '../utils/plainEnglishCopy';
+import { buildConflictGuidance } from '../utils/listingSections';
 
 const STATUS_OPTIONS = [
   { id: 'open', label: 'Open' },
@@ -143,6 +146,7 @@ export function AttentionView({ onNavigate }) {
   const [banner, setBanner] = useState(null);
   const [expandedIds, setExpandedIds] = useState({});
   const [reconcileTarget, setReconcileTarget] = useState(null);
+  const [conflictResolveTarget, setConflictResolveTarget] = useState(null);
   const [reviewPriceTarget, setReviewPriceTarget] = useState(null);
   const [refreshingComps, setRefreshingComps] = useState(false);
   const [compRefreshFeedback, setCompRefreshFeedback] = useState(null);
@@ -773,7 +777,7 @@ export function AttentionView({ onNavigate }) {
                     <div className="min-w-0 flex-1 space-y-0.5">
                       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                         <span className={`px-1.5 py-0 rounded border text-[9.5px] font-bold uppercase leading-4 ${st.badge}`}>
-                          {item.severity}
+                          {getAttentionSeverityCopy(item.severity).badge}
                         </span>
                         <span className="px-1.5 py-0 rounded bg-slate-800 border border-slate-700 text-[9.5px] font-semibold text-slate-200 leading-4">
                           {item.rule_label}
@@ -1080,45 +1084,71 @@ export function AttentionView({ onNavigate }) {
                 {/* Structured Per-Conflict Details (Reconcile critical cards) */}
                 {Array.isArray(ev.conflict_details) && ev.conflict_details.length > 0 && (
                   <div className="space-y-1.5 rounded-lg bg-slate-950/70 border border-red-500/25 p-2">
-                    {ev.conflict_details.map((cd, idx) => (
-                      <div
-                        key={`${cd.item_id || cd.sku || 'c'}-${cd.field || idx}-${idx}`}
-                        className="flex flex-wrap items-start justify-between gap-2 text-[11px] border-b last:border-b-0 border-slate-800/80 pb-1.5 last:pb-0"
-                      >
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <AttentionSkuLink
-                              sku={cd.sku}
-                              fallbackId={cd.item_id}
-                              ebayListingId={cd.ebay_listing_id}
-                            />
-                            {cd.item_name && (
-                              <span className="text-slate-200 font-medium break-words">{cd.item_name}</span>
+                    {ev.conflict_details.map((cd, idx) => {
+                      const guidance = buildConflictGuidance({
+                        field: cd.field,
+                        localValue: cd.local_value,
+                        ebayValue: cd.ebay_value,
+                        sku: cd.sku,
+                        itemName: cd.item_name
+                      });
+                      return (
+                        <div
+                          key={`${cd.item_id || cd.sku || 'c'}-${cd.field || idx}-${idx}`}
+                          className="flex flex-wrap items-start justify-between gap-2 text-[11px] border-b last:border-b-0 border-slate-800/80 pb-1.5 last:pb-0"
+                        >
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <AttentionSkuLink
+                                sku={cd.sku}
+                                fallbackId={cd.item_id}
+                                ebayListingId={cd.ebay_listing_id}
+                              />
+                              {cd.item_name && (
+                                <span className="text-slate-200 font-medium break-words">{cd.item_name}</span>
+                              )}
+                            </div>
+                            <div className="text-slate-200 text-[10.5px] break-words">
+                              {guidance.consequence}
+                            </div>
+                            <div className="text-[10.5px] text-amber-200 bg-amber-500/10 border border-amber-500/25 rounded px-2 py-1 break-words">
+                              {guidance.recommendation}
+                            </div>
+                          </div>
+                          <div className="flex flex-col items-end gap-1 shrink-0">
+                            {cd.item_id && (
+                              <button
+                                type="button"
+                                data-testid={`attention-fix-conflict-${cd.sku || cd.item_id}`}
+                                onClick={() => setConflictResolveTarget({
+                                  item: {
+                                    id: cd.item_id,
+                                    sku: cd.sku,
+                                    item_name: cd.item_name,
+                                    ebay_listing_id: cd.ebay_listing_id
+                                  },
+                                  initialSection: guidance.sectionKey,
+                                  conflictGuidance: guidance,
+                                  reconcileRunId: ev.run_id || ev.last_run_id || null
+                                })}
+                                className="px-2.5 py-1 rounded-md text-[10.5px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer"
+                              >
+                                <Wrench className="w-3 h-3" /> Fix now
+                              </button>
+                            )}
+                            {cd.item_id && (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenItemInModal(item.rule, cd.item_id, cd.sku, cd)}
+                                className="text-[10px] text-cyan-300 hover:text-cyan-200 underline cursor-pointer"
+                              >
+                                Open in Listing tab
+                              </button>
                             )}
                           </div>
-                          <div className="text-slate-300 font-mono text-[10.5px] break-words">
-                            Field: <strong className="text-white">{cd.field}</strong> | Local: <strong className="text-amber-200">{cd.local_value ?? '(blank)'}</strong> | eBay: <strong className="text-cyan-200">{cd.ebay_value ?? '(blank)'}</strong>
-                          </div>
-                          <div className="text-[10.5px] text-slate-400 break-words">
-                            {cd.winner && cd.winner !== 'none'
-                              ? `Winner: ${cd.winner}. `
-                              : 'Neither source won automatically. '}
-                            {cd.reason || ''}
-                          </div>
                         </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {cd.item_id && (
-                            <button
-                              type="button"
-                              onClick={() => handleOpenItemInModal(item.rule, cd.item_id, cd.sku, cd)}
-                              className="px-2 py-1 rounded-md text-[10.5px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer"
-                            >
-                              <Wrench className="w-3 h-3" /> Fix now
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
 
@@ -1387,6 +1417,34 @@ export function AttentionView({ onNavigate }) {
         onClose={() => setReconcileTarget(null)}
         onAnyApplied={() => loadQueue()}
       />
+
+      {conflictResolveTarget && (
+        <SyncDiffModal
+          isOpen={true}
+          item={conflictResolveTarget.item}
+          direction="pull"
+          initialSection={conflictResolveTarget.initialSection}
+          conflictGuidance={conflictResolveTarget.conflictGuidance}
+          reconcileRunId={conflictResolveTarget.reconcileRunId}
+          allowDirectionSwitch={true}
+          onClose={() => setConflictResolveTarget(null)}
+          onApplied={async (res) => {
+            setConflictResolveTarget(null);
+            setBanner({
+              type: 'success',
+              message: res?.message || 'Conflict resolved and Attention queue refreshed.'
+            });
+            await loadQueue();
+          }}
+          onDismissed={async (res) => {
+            setBanner({
+              type: 'success',
+              message: res?.message || 'Conflict dismissed.'
+            });
+            await loadQueue();
+          }}
+        />
+      )}
 
       <ReviewPriceChangeModal
         isOpen={Boolean(reviewPriceTarget)}

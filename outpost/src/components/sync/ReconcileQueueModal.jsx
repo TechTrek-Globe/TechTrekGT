@@ -16,6 +16,7 @@ import {
 import { formatEasternDateTime, formatRelativeAge } from '../../utils/dateFormat';
 import { SyncDiffModal } from './SyncDiffModal';
 import { ConfirmModal } from '../ui/ConfirmModal';
+import { mapReconcileFieldToSection } from '../../utils/listingSections';
 
 const GROUP_META = [
   { key: 'baseline_missing', label: 'Missing Baseline', color: 'text-amber-200 border-amber-500/40 bg-amber-500/15' },
@@ -569,23 +570,47 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied, initialRunI
                               </button>
                             ) : (
                               <>
-                                {(pullFields.length > 0 || pushFields.length === 0) && (
+                                {conflictFields.length > 0 ? (
                                   <button
                                     type="button"
-                                    onClick={() => setDiffTarget({ item: { id: row.item_id, item_name: row.title_snapshot, ebay_listing_id: row.ebay_listing_id }, direction: 'pull' })}
-                                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-slate-600 flex items-center gap-1 cursor-pointer"
+                                    onClick={() => setDiffTarget({
+                                      item: { id: row.item_id, item_name: row.title_snapshot, ebay_listing_id: row.ebay_listing_id },
+                                      direction: 'pull',
+                                      initialSection: mapReconcileFieldToSection(conflictFields[0])
+                                    })}
+                                    className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer"
                                   >
-                                    <Eye className="w-3 h-3" /> Pull Diff
+                                    <GitCompare className="w-3 h-3" /> Resolve Conflict
                                   </button>
-                                )}
-                                {pushFields.length > 0 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setDiffTarget({ item: { id: row.item_id, item_name: row.title_snapshot, ebay_listing_id: row.ebay_listing_id }, direction: 'push' })}
-                                    className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-amber-200 border border-slate-600 flex items-center gap-1 cursor-pointer"
-                                  >
-                                    <ArrowUpRight className="w-3 h-3" /> Push Diff
-                                  </button>
+                                ) : (
+                                  <>
+                                    {(pullFields.length > 0 || pushFields.length === 0) && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setDiffTarget({
+                                          item: { id: row.item_id, item_name: row.title_snapshot, ebay_listing_id: row.ebay_listing_id },
+                                          direction: 'pull',
+                                          initialSection: mapReconcileFieldToSection(pullFields[0])
+                                        })}
+                                        className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-slate-600 flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <Eye className="w-3 h-3" /> Pull Diff
+                                      </button>
+                                    )}
+                                    {pushFields.length > 0 && (
+                                      <button
+                                        type="button"
+                                        onClick={() => setDiffTarget({
+                                          item: { id: row.item_id, item_name: row.title_snapshot, ebay_listing_id: row.ebay_listing_id },
+                                          direction: 'push',
+                                          initialSection: mapReconcileFieldToSection(pushFields[0])
+                                        })}
+                                        className="px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-800 hover:bg-slate-700 text-amber-200 border border-slate-600 flex items-center gap-1 cursor-pointer"
+                                      >
+                                        <ArrowUpRight className="w-3 h-3" /> Push Diff
+                                      </button>
+                                    )}
+                                  </>
                                 )}
                                 {canDismiss && (
                                   <button
@@ -618,6 +643,8 @@ export function ReconcileQueueModal({ isOpen, onClose, onAnyApplied, initialRunI
           isOpen={true}
           item={diffTarget.item}
           direction={diffTarget.direction}
+          initialSection={diffTarget.initialSection || null}
+          allowDirectionSwitch={true}
           reconcileRunId={run?.id || null}
           onDismissed={async (res) => {
             if (res?.message) setResultsBanner(res.message);

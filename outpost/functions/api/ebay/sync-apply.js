@@ -34,6 +34,7 @@ import {
 import { detectAspectValueCorruption } from '../../../src/utils/ebayAspectsForm.js';
 import { isBrandRequiredByCategory } from '../../utils/ebayAspects.js';
 import { supersedeReconcileItemAfterApply } from './reconcile-inventory.js';
+import { runAttentionDetection } from '../../utils/attentionEngine.js';
 import {
   parseAttributesObject,
   buildOutpostComparableState,
@@ -111,6 +112,9 @@ export function buildOutpostFieldUpdateStatements(db, userId, item, attrsParsed,
     } else if (field === 'title') {
       nextAttrs.ebay_title = val ?? null;
       attrsChanged = true;
+    } else if (field === 'subtitle') {
+      nextAttrs.ebay_subtitle = val != null && String(val).trim() !== '' ? String(val).trim() : null;
+      attrsChanged = true;
     } else if (field === 'description') {
       nextAttrs.ebay_description = val ?? null;
       attrsChanged = true;
@@ -179,6 +183,8 @@ export function buildOutpostFieldUpdateStatements(db, userId, item, attrsParsed,
 export async function onRequestPost(context) {
   const { request, env } = context;
   return withAuth(async () => {
+    const correlation_id = crypto.randomUUID();
+    const startedAt = Date.now();
     const payload = await requireAuth(request, env);
     if (!env.DB) return err('Database not available', 500);
     const actor = resolveActor(request);
@@ -190,6 +196,19 @@ export async function onRequestPost(context) {
     const direction = typeof body.direction === 'string' ? body.direction.trim().toLowerCase() : '';
     const previewToken = typeof body.preview_token === 'string' ? body.preview_token.trim() : '';
     const idempotencyKey = extractIdempotencyKey(request, body);
+    const logApply = (outcome, fields = []) => {
+      console.log(JSON.stringify({
+        scope: 'ebay_sync',
+        correlation_id,
+        route: '/api/ebay/sync-apply',
+        direction: direction || null,
+        actor,
+        item_id: itemId || null,
+        selected_fields: fields,
+        outcome,
+        duration_ms: Date.now() - startedAt
+      }));
+    };
 
     if (!itemId) return err('item_id is required', 400);
     if (direction !== 'pull' && direction !== 'push') {
@@ -457,8 +476,15 @@ export async function onRequestPost(context) {
         applyStatus: 'applied',
         operationId
       }).catch(() => {});
+      await runAttentionDetection(env, payload.userId, {
+        mode: 'd1_only',
+        trigger: 'sync_apply',
+        actor
+      }).catch(() => {});
+      logApply('applied', changes.map(c => c.field));
       return ok({
         success: true,
+        correlation_id,
         operation_id: operationId,
         no_changes: false,
         changed: changes.map(c => c.field),
@@ -670,9 +696,18 @@ export async function onRequestPost(context) {
       applyStatus: finalPushStatus,
       operationId: pushResult.operation_id
     }).catch(() => {});
+    if (finalPushStatus === 'applied' || finalPushStatus === 'partial') {
+      await runAttentionDetection(env, payload.userId, {
+        mode: 'd1_only',
+        trigger: 'sync_apply',
+        actor
+      }).catch(() => {});
+    }
+    logApply(finalPushStatus, pushResult.applied_fields || pushResult.changed || selectedFields);
 
     return ok({
       success: true,
+      correlation_id,
       status: finalPushStatus,
       partial: finalPushStatus === 'partial',
       operation_id: pushResult.operation_id,

@@ -644,4 +644,68 @@ describe('sync-preview / sync-apply / revise-item preview_token parity', () => {
     assert.equal(ebay.state.offer.listingDescription, '<p>Revised via alias</p>');
     assert.deepEqual(ebay.state.inventory.product.aspects.Features, ['Limited', 'Signed']);
   });
+
+  test('Check 8: condition push updates D1 item_condition + baseline and empty subtitle stays omitted', async () => {
+    seedItem();
+    db._raw.prepare(`
+      INSERT INTO ebay_sync_snapshots (
+        id, user_id, item_id, ebay_listing_id, ebay_offer_id, ebay_inventory_sku,
+        outpost_snapshot_json, ebay_snapshot_json,
+        outpost_field_hashes_json, ebay_field_hashes_json,
+        outpost_hash, ebay_hash
+      ) VALUES ('snap-p-8', ?, ?, ?, ?, ?, ?, ?, '{}', '{}', 'oh-8', 'eh-8')
+    `).run(
+      USER_ID,
+      ITEM_ID,
+      LISTING_ID,
+      OFFER_ID,
+      SKU,
+      JSON.stringify({ condition: 'USED_EXCELLENT' }),
+      JSON.stringify({ condition: 'USED_EXCELLENT' })
+    );
+    const ebay = stubLiveEbay();
+
+    const previewRes = await syncPreviewPost({
+      request: makeReq('https://outpost.techtrekgt.test/api/ebay/sync-preview', {
+        cookie,
+        body: {
+          item_id: ITEM_ID,
+          direction: 'push',
+          selected_fields: ['condition'],
+          patch: { condition: 'USED_GOOD', subtitle: '' }
+        }
+      }),
+      env
+    });
+    assert.equal(previewRes.status, 200);
+    const previewBody = await previewRes.json();
+    assert.ok(previewBody.preview_token);
+    assert.ok(previewBody.correlation_id);
+    assert.equal(previewBody.changed_fields.some(f => f.field === 'subtitle'), false, 'empty subtitle must be omitted from changed_fields');
+    assert.equal(previewBody.changed_fields.some(f => f.field === 'condition'), true, 'condition change must appear in changed_fields');
+
+    const applyRes = await syncApplyPost({
+      request: makeReq('https://outpost.techtrekgt.test/api/ebay/sync-apply', {
+        cookie,
+        body: {
+          item_id: ITEM_ID,
+          direction: 'push',
+          selected_fields: ['condition'],
+          patch: { condition: 'USED_GOOD' },
+          preview_token: previewBody.preview_token
+        }
+      }),
+      env
+    });
+    assert.equal(applyRes.status, 200);
+    const applyBody = await applyRes.json();
+    assert.equal(applyBody.success, true);
+    assert.ok(applyBody.correlation_id);
+    assert.equal(ebay.state.inventory.condition, 'USED_GOOD');
+    assert.equal(db._raw.prepare('SELECT item_condition FROM auction_items WHERE id = ?').get(ITEM_ID).item_condition, 'USED_GOOD');
+    const snap = db._raw.prepare('SELECT outpost_snapshot_json, ebay_snapshot_json FROM ebay_sync_snapshots WHERE item_id = ?').get(ITEM_ID);
+    assert.ok(snap, 'condition sync snapshot baseline must be written');
+    assert.equal(JSON.parse(snap.outpost_snapshot_json).condition, 'USED_GOOD');
+    assert.equal(JSON.parse(snap.ebay_snapshot_json).condition, 'USED_GOOD');
+  });
 });

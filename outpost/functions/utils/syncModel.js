@@ -206,6 +206,7 @@ export const FIELD_OWNERSHIP = Object.freeze({
   // Shared: conflicts require an explicit per-field choice; never last-write-wins.
   shared: Object.freeze([
     'title',
+    'subtitle',
     'description',
     'condition_description',
     'aspects',
@@ -222,6 +223,7 @@ export const FIELD_OWNERSHIP = Object.freeze({
   ]),
   // Push-protected: NEVER pushed to eBay unless explicitly selected in the diff.
   push_protected: Object.freeze([
+    'subtitle',
     'current_list_price',
     'quantity',
     'buyer_shipping_cost',
@@ -238,6 +240,7 @@ export const PUSH_PROTECTED_SET = new Set(FIELD_OWNERSHIP.push_protected);
 
 export const FIELD_LABELS = Object.freeze({
   title: 'Title',
+  subtitle: 'Subtitle',
   description: 'Description',
   condition_description: 'Condition Description',
   aspects: 'Item Specifics (Aspects)',
@@ -292,6 +295,7 @@ export const SYNC_FIELD_ALIASES = Object.freeze({
   ebay_condition_description: 'condition_description',
   ebay_aspects: 'aspects',
   ebay_title: 'title',
+  ebay_subtitle: 'subtitle',
   price: 'current_list_price'
 });
 

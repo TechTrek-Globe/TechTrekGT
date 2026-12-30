@@ -12,6 +12,13 @@ import {
   executeApplyWithAutoRecovery
 } from '../../utils/syncDiffHelpers';
 import { DiffFieldView } from './DiffFieldView';
+import { ListingSectionBoard } from '../listing/ListingSectionBoard';
+import {
+  LISTING_SECTIONS,
+  SECTION_BY_KEY,
+  mapReconcileFieldToSection,
+  formatConditionDisplay
+} from '../../utils/listingSections';
 
 function formatSummaryValue(val) {
   if (val === null || val === undefined || val === '') return '(empty)';
@@ -43,14 +50,19 @@ export function SyncDiffModal({
   initialPreview = null,
   pushPatch = null,
   reconcileRunId = null,
+  initialSection = null,
+  conflictGuidance = null,
+  allowDirectionSwitch = true,
   onDismissed,
   onClose,
   onApplied
 }) {
+  const [activeDirection, setActiveDirection] = useState(direction);
   const [preview, setPreview] = useState(initialPreview);
   const [loading, setLoading] = useState(false);
   const [refreshingPreview, setRefreshingPreview] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [sectionBusyKey, setSectionBusyKey] = useState('');
   const [dismissingField, setDismissingField] = useState('');
   const [dismissingAll, setDismissingAll] = useState(false);
   const [error, setError] = useState('');
@@ -58,6 +70,8 @@ export function SyncDiffModal({
   const [dismissNotice, setDismissNotice] = useState('');
   const [ackDescriptionDowngrade, setAckDescriptionDowngrade] = useState(false);
   const [partialResult, setPartialResult] = useState(null);
+  const [finalDrafts, setFinalDrafts] = useState({});
+  const [openSections, setOpenSections] = useState(() => new Set(initialSection ? [initialSection] : []));
   const [selectedFields, setSelectedFields] = useState(() => {
     if (!initialPreview) return [];
     const validNames = new Set((initialPreview.changed_fields || []).map(f => f.field));
@@ -101,10 +115,14 @@ export function SyncDiffModal({
   }, [isOpen, onClose]);
   const [idemKey, setIdemKey] = useState('');
 
-  const isPull = direction === 'pull';
+  const isPull = activeDirection === 'pull';
 
   useEffect(() => {
     if (!isOpen) return;
+    setActiveDirection(direction);
+    setFinalDrafts({});
+    setSectionBusyKey('');
+    setOpenSections(new Set(initialSection ? [initialSection] : []));
     setError('');
     setStaleNotice('');
     setDismissNotice('');
@@ -112,7 +130,7 @@ export function SyncDiffModal({
     setShowUnchanged(false);
     setShowProtected(false);
     setRefreshingPreview(false);
-    setIdemKey(makeClientIdempotencyKey(isPull ? 'pull' : 'push'));
+    setIdemKey(makeClientIdempotencyKey(direction === 'pull' ? 'pull' : 'push'));
     previewRefreshReqIdRef.current += 1;
 
     if (initialPreview) {
@@ -188,14 +206,14 @@ export function SyncDiffModal({
     setError('');
     try {
       const patchForSelection = buildPatchForSelection(basePreview, nextSelected, pushPatch, isPull);
-      const refreshed = await previewEbaySync({
+      const res = await previewEbaySync({
         item_id: item.id,
-        direction,
+        direction: activeDirection,
         selected_fields: nextSelected,
         ...(patchForSelection ? { patch: patchForSelection } : {})
       });
       if (reqId !== previewRefreshReqIdRef.current) return;
-      setPreview(refreshed);
+      setPreview(res);
       tokenSelectedFieldsKeyRef.current = (canonicalizeSelectedFields(nextSelected) || []).join(',');
     } catch (e) {
       if (reqId !== previewRefreshReqIdRef.current) return;
@@ -295,7 +313,7 @@ export function SyncDiffModal({
         const patchForSelection = buildPatchForSelection(activePreview, selectedFields, pushPatch, isPull);
         const refreshed = await previewEbaySync({
           item_id: item.id,
-          direction,
+          direction: activeDirection,
           selected_fields: selectedFields,
           ...(patchForSelection ? { patch: patchForSelection } : {})
         });
@@ -306,7 +324,7 @@ export function SyncDiffModal({
 
       const outcome = await executeApplyWithAutoRecovery({
         itemId: item.id,
-        direction,
+        direction: activeDirection,
         preview: activePreview,
         selectedFields,
         pushPatch,
@@ -361,6 +379,84 @@ export function SyncDiffModal({
     }
   };
 
+  const toggleSectionOpen = (sectionKey) => {
+    setOpenSections(prev => {
+      const next = new Set(prev);
+      if (next.has(sectionKey)) next.delete(sectionKey);
+      else next.add(sectionKey);
+      return next;
+    });
+  };
+
+  const handleSectionPull = async (section, sectionFields) => {
+    const targetFields = (sectionFields.map(f => f.field).filter(f => section.pullFields.includes(f)));
+    if (!item?.id || targetFields.length === 0) return;
+    setSectionBusyKey(`pull:${section.key}`);
+    setError('');
+    try {
+      const pullPreview = (activeDirection === 'pull' && preview?.preview_token && tokenSelectedFieldsKeyRef.current === (canonicalizeSelectedFields(targetFields) || []).join(','))
+        ? preview
+        : await previewEbaySync({
+          item_id: item.id,
+          direction: 'pull',
+          selected_fields: targetFields
+        });
+      const res = await applyEbaySync({
+        item_id: item.id,
+        direction: 'pull',
+        preview_token: pullPreview.preview_token,
+        selected_fields: targetFields,
+        idempotency_key: makeClientIdempotencyKey(`pull_${section.key}`)
+      });
+      onApplied?.(res);
+      onClose?.();
+    } catch (e) {
+      setError(e?.message || `Failed to pull ${section.title}.`);
+    } finally {
+      setSectionBusyKey('');
+    }
+  };
+
+  const handleSectionPushPreview = async (section, sectionFields) => {
+    const targetFields = sectionFields.map(f => f.field).filter(f => section.pushFields.includes(f));
+    if (!item?.id || targetFields.length === 0) return;
+    setSectionBusyKey(`push:${section.key}`);
+    setError('');
+    try {
+      const nextPatch = {};
+      for (const f of sectionFields) {
+        if (!targetFields.includes(f.field)) continue;
+        const draftVal = Object.prototype.hasOwnProperty.call(finalDrafts, f.field)
+          ? finalDrafts[f.field]
+          : (f.outpost_value ?? '');
+        if (draftVal !== '' && draftVal !== null && draftVal !== undefined) {
+          nextPatch[f.field] = draftVal;
+        }
+      }
+      const fresh = await previewEbaySync({
+        item_id: item.id,
+        direction: 'push',
+        selected_fields: targetFields,
+        ...(Object.keys(nextPatch).length > 0 ? { patch: nextPatch } : {})
+      });
+      setActiveDirection('push');
+      setPreview(fresh);
+      setSelectedFields(targetFields);
+      tokenSelectedFieldsKeyRef.current = (canonicalizeSelectedFields(targetFields) || []).join(',');
+      setIdemKey(makeClientIdempotencyKey(`push_${section.key}`));
+      setOpenSections(prev => {
+        const next = new Set(prev);
+        next.add(section.key);
+        return next;
+      });
+      setStaleNotice(`Preview ready for ${section.title}: $0.00 to check. Review exact before/after below and click Push to confirm.`);
+    } catch (e) {
+      setError(e?.message || `Failed to build push preview for ${section.title}.`);
+    } finally {
+      setSectionBusyKey('');
+    }
+  };
+
   const modalNode = (
     <div
       className="fixed inset-0 z-[70] flex items-center justify-center p-2 sm:p-4 bg-slate-950/85 backdrop-blur-sm"
@@ -389,10 +485,57 @@ export function SyncDiffModal({
               {preview?.title || item?.item_name || 'Item Diff Preview'}
             </h2>
             <p className="text-xs text-slate-200 mt-0.5">
+              $0.00 to check. Nothing changes on eBay until you confirm.{' '}
               {isPull
-                ? 'Source: eBay -> Destination: Outpost. Outpost-only fields are protected and will not change.'
-                : 'Source: Outpost -> Destination: eBay. Price, quantity, shipping, and photos are protected unless selected.'}
+                ? 'Source: eBay -> Destination: Outpost (protected Outpost-only fields never change).'
+                : 'Source: Outpost -> Destination: eBay (protected fields stay untouched unless selected).'}
             </p>
+            {allowDirectionSwitch && item?.id && (
+              <div className="flex flex-wrap items-center gap-1.5 mt-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeDirection === 'pull') return;
+                    setActiveDirection('pull');
+                    setPreview(null);
+                    setError('');
+                    previewEbaySync({ item_id: item.id, direction: 'pull' })
+                      .then(res => {
+                        setPreview(res);
+                        setSelectedFields(Array.isArray(res?.selected_fields_default) ? res.selected_fields_default : []);
+                        tokenSelectedFieldsKeyRef.current = (canonicalizeSelectedFields(res?.selected_fields_default || []) || []).join(',');
+                      })
+                      .catch(e => setError(e?.message || 'Failed to load pull preview.'));
+                  }}
+                  className={`px-2 py-0.5 rounded text-[10.5px] font-bold border cursor-pointer ${
+                    isPull ? 'bg-cyan-500/20 text-cyan-200 border-cyan-500/40' : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  Pull mode
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (activeDirection === 'push') return;
+                    setActiveDirection('push');
+                    setPreview(null);
+                    setError('');
+                    previewEbaySync({ item_id: item.id, direction: 'push' })
+                      .then(res => {
+                        setPreview(res);
+                        setSelectedFields(Array.isArray(res?.selected_fields_default) ? res.selected_fields_default : []);
+                        tokenSelectedFieldsKeyRef.current = (canonicalizeSelectedFields(res?.selected_fields_default || []) || []).join(',');
+                      })
+                      .catch(e => setError(e?.message || 'Failed to load push preview.'));
+                  }}
+                  className={`px-2 py-0.5 rounded text-[10.5px] font-bold border cursor-pointer ${
+                    !isPull ? 'bg-amber-500/20 text-amber-200 border-amber-500/40' : 'bg-slate-800 text-slate-300 border-slate-700'
+                  }`}
+                >
+                  Push mode
+                </button>
+              </div>
+            )}
           </div>
           <button
             ref={closeBtnRef}
@@ -438,10 +581,21 @@ export function SyncDiffModal({
 
           {!loading && preview && (
             <>
+              {/* Plain-English Conflict Guidance (from Attention / Reconcile) */}
+              {conflictGuidance && (
+                <div
+                  data-testid="sync-diff-conflict-guidance"
+                  className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/35 text-amber-100 space-y-1 text-[11px]"
+                >
+                  <div className="font-bold text-amber-200">{conflictGuidance.consequence}</div>
+                  <div className="text-slate-200">{conflictGuidance.recommendation}</div>
+                </div>
+              )}
+
               {/* Plain-language dynamic confirm banner */}
               <div className="p-3 rounded-xl bg-slate-950 border border-slate-700 text-slate-100 font-medium">
                 {buildDynamicSyncHeaderSummary({
-                  direction,
+                  direction: activeDirection,
                   listingId,
                   selectedFields,
                   changedFields
@@ -591,10 +745,10 @@ export function SyncDiffModal({
                 </div>
               )}
 
-              {/* Changed fields */}
+              {/* Unified Section Comparison Board (reuses shared ListingSectionCard) */}
               <div className="space-y-2">
                 <div className="text-[11px] font-bold uppercase tracking-wider text-slate-200">
-                  Changed Fields ({changedFields.length})
+                  Changed Sections ({changedFields.length} field{changedFields.length === 1 ? '' : 's'})
                 </div>
                 {changedFields.length === 0 ? (
                   <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 flex items-start gap-2">
@@ -607,86 +761,169 @@ export function SyncDiffModal({
                       </div>
                     </div>
                   </div>
-                ) : (
-                  <div className="space-y-2.5">
-                    {changedFields.map(f => {
-                      const checked = selectedFields.includes(f.field);
-                      const canDismissField = Boolean(reconcileRunId) && ['title', 'description', 'condition_description', 'aspects', 'category_id', 'condition', 'current_list_price', 'quantity', 'image_urls', 'listing_status', 'cert_number', 'authenticator'].includes(f.field);
-                      return (
-                        <div
-                          key={f.field}
-                          className={`p-3 rounded-xl border transition-colors ${
-                            f.conflict
-                              ? 'bg-red-950/30 border-red-500/40'
-                              : checked
-                                ? 'bg-slate-800/80 border-amber-500/40'
-                                : 'bg-slate-950/60 border-slate-800'
-                          }`}
-                        >
-                          <div className="flex items-start gap-2">
-                            <input
-                              type="checkbox"
-                              checked={checked}
-                              disabled={f.protected && isPull}
-                              onChange={() => toggleField(f.field)}
-                              onClick={(e) => e.stopPropagation()}
-                              className="mt-1 rounded border-slate-500 bg-slate-900 text-amber-500 focus:ring-amber-400 cursor-pointer"
-                              aria-label={`Select ${f.label}`}
-                            />
-                            <div className="flex-1 min-w-0 space-y-2">
-                              <div className="flex items-center justify-between gap-2 flex-wrap">
-                                <span className="font-bold text-white">{f.label}</span>
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-700 text-slate-100">
-                                    {(f.ownership || 'shared').replace(/_/g, ' ')}
-                                  </span>
-                                  {f.conflict && (
-                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-red-500/20 text-red-200 border border-red-500/35">
-                                      conflict
-                                    </span>
-                                  )}
-                                  {canDismissField && (
-                                    <button
-                                      type="button"
-                                      disabled={dismissingField === f.field}
-                                      onClick={() => handleDismissField(f.field)}
-                                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 cursor-pointer disabled:opacity-50"
-                                      title="Advance baseline for this field to current values on both sides (audited)"
-                                    >
-                                      {dismissingField === f.field ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : <EyeOff className="w-2.5 h-2.5" />}
-                                      <span>Dismiss</span>
-                                    </button>
-                                  )}
-                                </div>
-                              </div>
+                ) : (() => {
+                  const groupedBySection = new Map();
+                  for (const f of changedFields) {
+                    const secKey = mapReconcileFieldToSection(f.field) || 'condition';
+                    if (!groupedBySection.has(secKey)) groupedBySection.set(secKey, []);
+                    groupedBySection.get(secKey).push(f);
+                  }
+                  const activeSections = LISTING_SECTIONS.filter(s => groupedBySection.has(s.key));
+                  const effectiveOpen = openSections.size > 0
+                    ? openSections
+                    : new Set(initialSection ? [initialSection] : activeSections.map(s => s.key));
 
-                              <DiffFieldView
-                                field={f.field}
-                                outpostValue={f.outpost_value}
-                                ebayValue={f.ebay_value}
-                              />
+                  return (
+                    <ListingSectionBoard
+                      mode="reconcile"
+                      sections={activeSections}
+                      openSections={effectiveOpen}
+                      onToggleSection={toggleSectionOpen}
+                      renderSectionProps={(section) => {
+                        const secFields = groupedBySection.get(section.key) || [];
+                        const firstField = secFields[0];
+                        const isCond = section.key === 'condition';
+                        const hasConflict = secFields.some(f => f.conflict);
+                        const secStatus = hasConflict
+                          ? 'differs'
+                          : (firstField?.sync_status || (isPull ? 'ebay_newer' : 'outpost_newer'));
+                        const formatVal = (f, raw) => isCond && f.field === 'condition'
+                          ? formatConditionDisplay(raw)
+                          : formatSummaryValue(raw);
+                        const summaryText = firstField
+                          ? `Outpost: "${formatVal(firstField, firstField.outpost_value)}" vs eBay: "${formatVal(firstField, firstField.ebay_value)}"`
+                          : '';
+                        const finalValFor = (f) => Object.prototype.hasOwnProperty.call(finalDrafts, f.field)
+                          ? finalDrafts[f.field]
+                          : (isPull ? (f.ebay_value ?? '') : (f.outpost_value ?? ''));
 
-                              {/* Risk flags */}
-                              {Array.isArray(f.risk_flags) && f.risk_flags.length > 0 && (
-                                <div className="space-y-1">
-                                  {f.risk_flags.map((rf, i) => (
-                                    <div
-                                      key={i}
-                                      className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-100 text-[11px] flex items-start gap-1.5"
-                                    >
-                                      <AlertTriangle className="w-3.5 h-3.5 text-amber-300 flex-shrink-0 mt-0.5" />
-                                      <span>{rf.message}</span>
-                                    </div>
-                                  ))}
+                        return {
+                          status: secStatus,
+                          summaryText,
+                          outpostContent: (
+                            <div className="space-y-1.5">
+                              {secFields.map(f => (
+                                <div key={`o-${f.field}`}>
+                                  <div className="text-[10px] font-semibold text-slate-400">{f.label}</div>
+                                  <div className="font-mono text-[11px] text-slate-100 break-words">
+                                    {formatVal(f, f.outpost_value)}
+                                  </div>
                                 </div>
-                              )}
+                              ))}
                             </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+                          ),
+                          ebayContent: (
+                            <div className="space-y-1.5">
+                              {secFields.map(f => (
+                                <div key={`e-${f.field}`}>
+                                  <div className="text-[10px] font-semibold text-cyan-300/80">{f.label}</div>
+                                  <div className="font-mono text-[11px] text-cyan-100 break-words">
+                                    {formatVal(f, f.ebay_value)}
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          ),
+                          finalContent: (
+                            <div className="space-y-2">
+                              {secFields.map(f => {
+                                const checked = selectedFields.includes(f.field);
+                                const canDismissField = Boolean(reconcileRunId) && ['title', 'subtitle', 'description', 'condition_description', 'aspects', 'category_id', 'condition', 'current_list_price', 'quantity', 'image_urls', 'listing_status', 'cert_number', 'authenticator'].includes(f.field);
+                                const val = finalValFor(f);
+                                const isScalar = typeof val !== 'object' && f.field !== 'description' && f.field !== 'aspects' && f.field !== 'image_urls';
+                                return (
+                                  <div key={`f-${f.field}`} className="space-y-1">
+                                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                                      <label className="inline-flex items-center gap-1.5 font-semibold text-white cursor-pointer">
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          disabled={f.protected && isPull}
+                                          onClick={(e) => e.stopPropagation()}
+                                          onChange={() => toggleField(f.field)}
+                                          className="rounded border-slate-500 bg-slate-900 text-amber-500 focus:ring-amber-400 cursor-pointer"
+                                          aria-label={`Select ${f.label}`}
+                                        />
+                                        <span>{f.label}</span>
+                                      </label>
+                                      {canDismissField && (
+                                        <button
+                                          type="button"
+                                          disabled={dismissingField === f.field}
+                                          onClick={() => handleDismissField(f.field)}
+                                          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-600 cursor-pointer disabled:opacity-50"
+                                        >
+                                          {dismissingField === f.field ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : <EyeOff className="w-2.5 h-2.5" />}
+                                          <span>Dismiss</span>
+                                        </button>
+                                      )}
+                                    </div>
+                                    {isScalar ? (
+                                      <input
+                                        type="text"
+                                        value={val == null ? '' : String(val)}
+                                        onChange={e => setFinalDrafts(prev => ({ ...prev, [f.field]: e.target.value }))}
+                                        className="w-full px-2 py-1 rounded bg-slate-900 border border-slate-700 text-[11px] font-mono text-white"
+                                      />
+                                    ) : (
+                                      <div className="text-[11px] text-slate-300 font-mono">
+                                        {formatSummaryValue(val)}
+                                      </div>
+                                    )}
+                                  </div>
+                                );
+                              })}
+                            </div>
+                          ),
+                          onUseOutpost: () => {
+                            const next = { ...finalDrafts };
+                            for (const f of secFields) next[f.field] = f.outpost_value ?? '';
+                            setFinalDrafts(next);
+                          },
+                          onUseEbay: () => {
+                            const next = { ...finalDrafts };
+                            for (const f of secFields) next[f.field] = f.ebay_value ?? '';
+                            setFinalDrafts(next);
+                          },
+                          onPullSection: () => { void handleSectionPull(section, secFields); },
+                          onPushSection: () => { void handleSectionPushPreview(section, secFields); },
+                          pullDisabled: applying || refreshingPreview || Boolean(sectionBusyKey) || secFields.every(f => !section.pullFields.includes(f.field)),
+                          pushDisabled: applying || refreshingPreview || Boolean(sectionBusyKey) || secFields.every(f => !section.pushFields.includes(f.field)),
+                          pullBusy: sectionBusyKey === `pull:${section.key}`,
+                          pushBusy: sectionBusyKey === `push:${section.key}`,
+                          children: (
+                            <div className="space-y-2">
+                              {secFields.map(f => (
+                                <React.Fragment key={`dv-${f.field}`}>
+                                  {(f.field === 'description' || f.field === 'image_urls' || f.field === 'aspects') && (
+                                    <DiffFieldView
+                                      field={f.field}
+                                      outpostValue={f.outpost_value}
+                                      ebayValue={f.ebay_value}
+                                    />
+                                  )}
+                                  {Array.isArray(f.risk_flags) && f.risk_flags.length > 0 && (
+                                    <div className="space-y-1">
+                                      {f.risk_flags.map((rf, i) => (
+                                        <div
+                                          key={i}
+                                          className="px-2 py-1 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-100 text-[11px] flex items-start gap-1.5"
+                                        >
+                                          <AlertTriangle className="w-3.5 h-3.5 text-amber-300 flex-shrink-0 mt-0.5" />
+                                          <span>{rf.message}</span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                </React.Fragment>
+                              ))}
+                            </div>
+                          )
+                        };
+                      }}
+                    />
+                  );
+                })()}
               </div>
 
               {/* Materially richer live copy downgrade confirmation (AI-008 Issue 6) */}

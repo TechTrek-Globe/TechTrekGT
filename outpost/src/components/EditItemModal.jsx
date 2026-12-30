@@ -456,6 +456,15 @@ export function EditItemModal({
   const [syncDiffDirection, setSyncDiffDirection] = useState('pull');
   const [syncDiffItem, setSyncDiffItem] = useState(null);
   const [pushDiffPatch, setPushDiffPatch] = useState(null);
+  const [syncDiffInitialSection, setSyncDiffInitialSection] = useState(null);
+  const pendingSyncSectionRef = useRef(null);
+  const listingPushHandlerRef = useRef(null);
+  const [listingFooterMeta, setListingFooterMeta] = useState({
+    pushLabel: 'Push final to eBay',
+    pushBusy: false,
+    previewDisabled: false,
+    pushDisabled: false
+  });
   const [platformListings, setPlatformListings] = useState([]);
   const [loadingPlatformListings, setLoadingPlatformListings] = useState(false);
   const platformReqIdRef = useRef(0);
@@ -773,6 +782,7 @@ export function EditItemModal({
       compatibility: rawPayload.compatibility,
       included_in_sale: rawPayload.included_in_sale,
       ebay_title: rawPayload.ebay_title ?? null,
+      ebay_subtitle: rawPayload.ebay_subtitle ?? null,
       ...(sanitizedEbayHtml ? { ebay_description: sanitizedEbayHtml } : {}),
       ai_middle_section: rawPayload.ai_middle_section ?? null,
       category_id: rawPayload.category_id ?? null,
@@ -878,11 +888,43 @@ export function EditItemModal({
         setSaving(false);
       }
     }
+    const targetSection = pendingSyncSectionRef.current;
+    pendingSyncSectionRef.current = null;
     setPushDiffPatch(customPatch && typeof customPatch === 'object' ? customPatch : null);
+    setSyncDiffInitialSection(targetSection || null);
     setSyncDiffItem(targetItem);
     setSyncDiffDirection('push');
     setSyncDiffOpen(true);
   }, [item, form, isDirty, flushPendingAutoSaveAsync, buildMergedItemWritePayload, onUpdated]);
+
+  const handleOpenPushPreviewForSection = useCallback((customPatch = null, initialSection = null) => {
+    pendingSyncSectionRef.current = initialSection || null;
+    return handleOpenPushPreview(customPatch);
+  }, [handleOpenPushPreview]);
+
+  const handleRegisterListingFooter = useCallback((meta) => {
+    if (!meta || typeof meta !== 'object') return;
+    if (typeof meta.onPush === 'function') {
+      listingPushHandlerRef.current = meta.onPush;
+    }
+    setListingFooterMeta(prev => {
+      const next = {
+        pushLabel: meta.pushLabel || 'Push final to eBay',
+        pushBusy: Boolean(meta.pushBusy),
+        previewDisabled: Boolean(meta.previewDisabled),
+        pushDisabled: Boolean(meta.pushDisabled)
+      };
+      if (
+        prev.pushLabel === next.pushLabel &&
+        prev.pushBusy === next.pushBusy &&
+        prev.previewDisabled === next.previewDisabled &&
+        prev.pushDisabled === next.pushDisabled
+      ) {
+        return prev;
+      }
+      return next;
+    });
+  }, []);
 
   const handlePairEbayListing = async (listingOrId) => {
     let id = '';
@@ -1535,7 +1577,8 @@ export function EditItemModal({
               descriptionSync={snapshotData?.description_sync || null}
               conditionDescriptionSync={snapshotData?.condition_description_sync || null}
               aspectsSync={snapshotData?.aspects_sync || null}
-              onRequestPushPreview={handleOpenPushPreview}
+              onRequestPushPreview={handleOpenPushPreviewForSection}
+              onRegisterListingFooter={handleRegisterListingFooter}
               onLatestEbayHtml={(html) => { latestEbayHtmlRef.current = html; }}
               onListingCreated={(created) => {
                 if (created?.id && onUpdated) {
@@ -1613,6 +1656,20 @@ export function EditItemModal({
           error={error}
           success={success}
           onClose={handleClose}
+          listingFooterActions={activeTab === 'listing' && !isSold ? {
+            pushLabel: listingFooterMeta.pushLabel,
+            pushBusy: listingFooterMeta.pushBusy,
+            previewDisabled: listingFooterMeta.previewDisabled || !form.ebay_listing_id,
+            pushDisabled: listingFooterMeta.pushDisabled,
+            onPreviewFullDiff: () => { void handleOpenPushPreview(null); },
+            onPushFinalToEbay: () => {
+              if (listingPushHandlerRef.current) {
+                void listingPushHandlerRef.current();
+              } else {
+                void handleOpenPushPreview(null);
+              }
+            }
+          } : null}
         />
       </div>
 
@@ -1621,10 +1678,13 @@ export function EditItemModal({
         item={syncDiffItem || item}
         direction={syncDiffDirection}
         pushPatch={syncDiffDirection === 'push' ? pushDiffPatch : undefined}
+        initialSection={syncDiffInitialSection}
+        allowDirectionSwitch={true}
         onClose={() => {
           setSyncDiffOpen(false);
           setSyncDiffItem(null);
           setPushDiffPatch(null);
+          setSyncDiffInitialSection(null);
         }}
         onApplied={(res) => {
           if (res?.item) {

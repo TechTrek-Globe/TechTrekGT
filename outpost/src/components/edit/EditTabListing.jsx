@@ -49,6 +49,9 @@ import {
   fetchEbayCategoryConditions,
   fetchEbayTaxonomySuggest,
   fetchEbayTaxonomyAspects,
+  fetchEbayAccountPolicies,
+  previewEbaySync,
+  applyEbaySync,
   generateScopedAiListingApi,
   createEbayListingApi,
   upsertItemPlatformListing,
@@ -97,6 +100,15 @@ import { BundleTieCard } from './BundleTieCard';
 import { GuidedFixBanner } from './GuidedFixBanner';
 import { EditTabFinancials } from './EditTabFinancials';
 import { ConfirmModal } from '../ui/ConfirmModal';
+import { ListingSectionBoard } from '../listing/ListingSectionBoard';
+import { CollapsibleSection } from './CollapsibleSection';
+import {
+  LISTING_SECTIONS,
+  SECTION_STATUS_META,
+  resolveSectionSyncStatus,
+  selectDefaultOpenSections,
+  formatConditionDisplay
+} from '../../utils/listingSections';
 
 const COPY_ANCHOR_IDS = new Set([
   'fix-anchor-listing-specs',
@@ -445,6 +457,7 @@ export function EditTabListing({
   conditionDescriptionSync = null,
   aspectsSync = null,
   onRequestPushPreview,
+  onRegisterListingFooter,
   onLatestEbayHtml,
   onListingCreated,
   onSwitchTab,
@@ -470,6 +483,18 @@ export function EditTabListing({
     Boolean(COPY_ANCHOR_IDS.has(activeFixGuide?.anchorId))
   );
   const [showPolicies, setShowPolicies] = useState(false);
+
+  // Non-mutating live eBay preview & policy cache (NEVER writes into form so isDirty stays false)
+  const [livePreviewState, setLivePreviewState] = useState({
+    data: null,
+    loading: false,
+    error: '',
+    policies: null
+  });
+  const [sectionBusyKey, setSectionBusyKey] = useState('');
+  const [sectionNotice, setSectionNotice] = useState('');
+  const [openSections, setOpenSections] = useState(() => new Set(['title', 'price_offers']));
+  const livePreviewReqIdRef = useRef(0);
 
   // Unified AI panel state (4 contractual scopes, preview before apply)
   const [aiPanelOpen, setAiPanelOpen] = useState(false);
@@ -525,6 +550,110 @@ export function EditTabListing({
 
   const isSold = form?.status === 'Sold' || item?.status === 'Sold';
   const isEbaySynced = Boolean(form?.ebay_listing_id);
+
+  // Compute section sync statuses from non-mutating livePreviewState
+  const liveFieldMap = useMemo(() => {
+    const map = new Map();
+    for (const f of (livePreviewState.data?.fields || [])) {
+      map.set(f.field, f);
+    }
+    return map;
+  }, [livePreviewState.data]);
+
+  const sectionStatuses = useMemo(() => {
+    const changedSet = new Set(
+      (livePreviewState.data?.changed_fields || []).map(f => f.field)
+    );
+    const out = {};
+    for (const sec of LISTING_SECTIONS) {
+      out[sec.key] = resolveSectionSyncStatus(sec, {
+        isLinked: isEbaySynced,
+        fieldSyncStatus: livePreviewState.data?.field_sync_status || null,
+        changedFieldSet: changedSet
+      });
+    }
+    return out;
+  }, [isEbaySynced, livePreviewState.data]);
+
+  const handleLoadLivePreview = async () => {
+    if (!item?.id || !isEbaySynced || isSold) return;
+    const reqId = ++livePreviewReqIdRef.current;
+    setLivePreviewState(prev => ({ ...prev, loading: true, error: '' }));
+    try {
+      const [previewRes, policyRes] = await Promise.allSettled([
+        previewEbaySync({ item_id: item.id, direction: 'pull' }),
+        fetchEbayAccountPolicies(false)
+      ]);
+      if (reqId !== livePreviewReqIdRef.current) return;
+      const data = previewRes.status === 'fulfilled' ? previewRes.value : null;
+      const errMsg = previewRes.status === 'rejected'
+        ? (previewRes.reason?.message || 'Could not load live eBay copy right now.')
+        : '';
+      const policies = policyRes.status === 'fulfilled' ? policyRes.value : null;
+      setLivePreviewState({ data, loading: false, error: errMsg, policies });
+      if (data) {
+        const changedSet = new Set((data.changed_fields || []).map(f => f.field));
+        const nextStatuses = {};
+        for (const sec of LISTING_SECTIONS) {
+          nextStatuses[sec.key] = resolveSectionSyncStatus(sec, {
+            isLinked: true,
+            fieldSyncStatus: data.field_sync_status || null,
+            changedFieldSet: changedSet
+          });
+        }
+        setOpenSections(new Set(selectDefaultOpenSections(nextStatuses, { maxAutoOpen: 2, mode: 'listing' })));
+      }
+    } catch (e) {
+      if (reqId !== livePreviewReqIdRef.current) return;
+      setLivePreviewState(prev => ({
+        ...prev,
+        loading: false,
+        error: e?.message || 'Could not load live eBay copy right now.'
+      }));
+    }
+  };
+
+  useEffect(() => {
+    if (!activeFixGuide?.anchorId) return;
+    const matched = LISTING_SECTIONS.find(s => s.anchorId === activeFixGuide.anchorId);
+    if (matched) {
+      setOpenSections(prev => {
+        if (prev.has(matched.key)) return prev;
+        const next = new Set(prev);
+        next.add(matched.key);
+        return next;
+      });
+    }
+  }, [activeFixGuide?.anchorId]);
+
+  useEffect(() => {
+    livePreviewReqIdRef.current += 1;
+    setLivePreviewState({ data: null, loading: false, error: '', policies: null });
+    setSectionNotice('');
+    setSectionBusyKey('');
+    setOpenSections(new Set(['title', 'price_offers']));
+  }, [item?.id]);
+
+  // Register sticky footer actions with EditItemModal (single Push final to eBay button)
+  const latestPushFnRef = useRef(null);
+  useEffect(() => {
+    if (!onRegisterListingFooter) return;
+    const pa = getEbayPublishAction({
+      ebay_listing_id: form?.ebay_listing_id || item?.ebay_listing_id,
+      listing_status: form?.listing_status || item?.listing_status,
+      status: form?.status || item?.status
+    });
+    const label = pa.mode === 'push'
+      ? 'Push final to eBay'
+      : (pa.mode === 'republish' ? 'Republish to eBay' : 'Publish to eBay');
+    onRegisterListingFooter({
+      pushLabel: label,
+      pushBusy: publishingEbay,
+      previewDisabled: !isEbaySynced || publishingEbay,
+      pushDisabled: publishingEbay,
+      onPush: () => latestPushFnRef.current?.()
+    });
+  }, [onRegisterListingFooter, form?.ebay_listing_id, form?.listing_status, form?.status, item?.ebay_listing_id, item?.listing_status, item?.status, publishingEbay, isEbaySynced]);
   const ebayCategoryId = String(form?.category_id || '').trim();
   const ebayCategoryPath = String(form?.category_path || '').trim();
   const aspectValues = useMemo(() => hydrateAspectMap(form?.ebay_aspects), [form?.ebay_aspects]);
@@ -1538,763 +1667,642 @@ export function EditTabListing({
     setShowChangePicker(false);
   };
 
+  latestPushFnRef.current = handleSinglePushAction;
+
   const isAnchorActive = (id) => activeFixGuide?.anchorId === id;
   const anchorRing = (id) => isAnchorActive(id) ? 'ring-2 ring-amber-400/90 border-amber-400/80 shadow-lg shadow-amber-500/15 transition-all' : '';
 
-  const pushButtonLabel = publishAction.mode === 'push'
-    ? 'Push to eBay'
-    : (publishAction.mode === 'republish' ? 'Republish to eBay' : 'Publish to eBay');
+  const toggleSectionOpen = (sectionKey) => {
+    setOpenSections(prev => {
+      const next = new Set(prev);
+      if (next.has(sectionKey)) next.delete(sectionKey);
+      else next.add(sectionKey);
+      return next;
+    });
+  };
 
-  const pushButtonExplanation = publishAction.mode === 'push'
-    ? `Opens a side-by-side sync preview for eBay listing #${form.ebay_listing_id}. Nothing changes on eBay until you confirm.`
-    : (publishAction.mode === 'republish'
-      ? `Previous listing #${form.ebay_listing_id} ended. Opens a confirmation dialog before creating a new eBay listing.`
-      : 'Creates a new live eBay listing from this draft after required category and policy checks pass.');
+  const handleJumpToSectionCard = (section) => {
+    setPlatform('ebay');
+    setOpenSections(prev => {
+      const next = new Set(prev);
+      next.add(section.key);
+      return next;
+    });
+    if (typeof document !== 'undefined') {
+      requestAnimationFrame(() => {
+        const el = document.getElementById(`listing-section-card-${section.key}`);
+        if (el && typeof el.scrollIntoView === 'function') {
+          el.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      });
+    }
+  };
 
-  return (
-    <div className="space-y-5" data-testid="merged-listing-tab">
-      {/* Compact Jump Strip (all 3 sections rendered on one single tab) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-950/80 border border-slate-800">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => scrollToSection('listing-section-copy')}
-            className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/30 cursor-pointer"
-          >
-            1. Copy
-          </button>
-          <button
-            type="button"
-            onClick={() => scrollToSection('listing-section-price')}
-            className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 cursor-pointer"
-          >
-            2. Price
-          </button>
-          <button
-            type="button"
-            onClick={() => scrollToSection('listing-section-channels')}
-            className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 cursor-pointer"
-          >
-            3. Channels &amp; Push
-          </button>
-        </div>
-        <span className="text-[11px] text-slate-400">
-          One listing surface: edit Copy, Price, and Channels here. Use Save to Outpost in the footer to persist.
-        </span>
-      </div>
+  const handlePullSection = async (section) => {
+    if (!item?.id || !isEbaySynced || section.pullFields.length === 0) return;
+    setSectionBusyKey(`pull:${section.key}`);
+    setSectionNotice('');
+    try {
+      const prev = await previewEbaySync({
+        item_id: item.id,
+        direction: 'pull',
+        selected_fields: section.pullFields
+      });
+      const res = await applyEbaySync({
+        item_id: item.id,
+        direction: 'pull',
+        preview_token: prev.preview_token,
+        selected_fields: section.pullFields,
+        idempotency_key: `pull_${section.key}_${Date.now()}`
+      });
+      setSectionNotice(res?.message || `Pulled ${section.title} from eBay.`);
+      void handleLoadLivePreview();
+    } catch (e) {
+      setSectionNotice(e?.message || `Could not pull ${section.title} from eBay.`);
+    } finally {
+      setSectionBusyKey('');
+    }
+  };
 
-      {/* ================================================================= */}
-      {/* SECTION 1: COPY                                                   */}
-      {/* ================================================================= */}
-      <section
-        id="listing-section-copy"
-        data-testid="listing-section-copy"
-        className="p-4 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-4"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-7 h-7 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
-              <FileText className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-amber-300">
-                1. Copy
-              </h3>
-              <p className="text-[11px] text-slate-400">
-                Channel titles, buyer-facing description, item specifics, and AI copy regeneration.
-              </p>
-            </div>
+  const handlePushSection = async (section) => {
+    if (!item?.id || !isEbaySynced || section.pushFields.length === 0 || !onRequestPushPreview) return;
+    const patch = {};
+    if (section.key === 'title') patch.title = curEbay.title || form?.item_name || item.item_name;
+    if (section.key === 'subtitle') patch.subtitle = String(form?.ebay_subtitle || '').trim();
+    if (section.key === 'description') patch.description = sanitizeListingHtml(curEbay.htmlBody || '');
+    if (section.key === 'aspects') {
+      const aspectsObj = resolveCombinedPushAspects(item);
+      if (aspectsObj) patch.aspects = aspectsObj;
+    }
+    if (section.key === 'condition') patch.condition = form?.item_condition || '';
+    if (section.key === 'photos' && Array.isArray(form?.image_urls)) patch.image_urls = form.image_urls;
+    if (section.key === 'price_offers' && resolvedListingPrice.price != null) {
+      patch.current_list_price = resolvedListingPrice.price;
+    }
+    await onRequestPushPreview(patch, section.key);
+  };
+
+  const offerMeta = livePreviewState.data?.ebay_offer_metadata || null;
+  const matchedFulfillmentPolicy = useMemo(() => {
+    const list = livePreviewState.policies?.fulfillment_policies || [];
+    if (!Array.isArray(list) || list.length === 0) return null;
+    if (offerMeta?.fulfillment_policy_id) {
+      return list.find(p => String(p.id) === String(offerMeta.fulfillment_policy_id)) || list.find(p => p.is_default) || list[0];
+    }
+    return list.find(p => p.is_default) || list[0];
+  }, [livePreviewState.policies, offerMeta?.fulfillment_policy_id]);
+  const matchedReturnPolicy = useMemo(() => {
+    const list = livePreviewState.policies?.return_policies || [];
+    if (!Array.isArray(list) || list.length === 0) return null;
+    if (offerMeta?.return_policy_id) {
+      return list.find(p => String(p.id) === String(offerMeta.return_policy_id)) || list.find(p => p.is_default) || list[0];
+    }
+    return list.find(p => p.is_default) || list[0];
+  }, [livePreviewState.policies, offerMeta?.return_policy_id]);
+
+  const rawPreviewUrl = form?.image_url || item?.image_url || (Array.isArray(form?.image_urls) ? form.image_urls[0] : '') || '';
+  const previewUrl = rawPreviewUrl && /^http:\/\//i.test(rawPreviewUrl) ? rawPreviewUrl.replace(/^http:\/\//i, 'https://') : rawPreviewUrl;
+  const localPhotoCount = Array.isArray(form?.image_urls) && form.image_urls.length > 0
+    ? form.image_urls.filter(Boolean).length
+    : (previewUrl ? 1 : 0);
+  const ebayLivePhotos = Array.isArray(liveFieldMap.get('image_urls')?.ebay_value)
+    ? liveFieldMap.get('image_urls').ebay_value
+    : [];
+  const parityMap = {
+    matched: 'Matched eBay',
+    cover_mismatch: 'Cover Mismatch',
+    count_mismatch: 'Count Mismatch',
+    set_mismatch: 'Set Mismatch',
+    outpost_primary_only: 'Primary Only Locally',
+    unknown: 'No eBay Baseline'
+  };
+  const parityKey = photoSyncStatus?.parity_status || '';
+  const parityLabel = parityKey ? (parityMap[parityKey] || 'No eBay Baseline') : '';
+
+  const renderEbaySectionsBoard = () => {
+    const getEbayFieldVal = (fieldName) => liveFieldMap.get(fieldName)?.ebay_value;
+    const isSectionExpanded = (key) => openSections.has(key);
+
+    const sectionConfigs = {
+      title: () => ({
+        status: sectionStatuses.title,
+        summaryText: curEbay.title ? `"${curEbay.title.slice(0, 65)}"` : 'No title set',
+        outpostContent: (
+          <div className="space-y-1 text-[11px]">
+            <div className="text-slate-100 font-medium break-words">{form?.ebay_title || item?.item_name || '(blank)'}</div>
+            <div className="text-[10px] font-mono text-slate-400">{computeUtf16Length(form?.ebay_title || item?.item_name || '')}/80 chars</div>
           </div>
-
-          <button
-            type="button"
-            onClick={() => setAiPanelOpen(prev => !prev)}
-            aria-expanded={aiPanelOpen}
-            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 border cursor-pointer whitespace-nowrap ${
-              aiPanelOpen
-                ? 'bg-amber-400 text-slate-950 border-amber-300 shadow-md shadow-amber-500/20'
-                : 'bg-amber-500/15 text-amber-300 border-amber-500/40 hover:bg-amber-500/25'
-            }`}
-          >
-            {aiRunning ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-            <span>Regenerate with AI</span>
-          </button>
-        </div>
-
-        {/* Verified Record Summary (read-only; edit on Details tab so no field is editable twice) */}
-        <div className="px-3 py-2 rounded-xl bg-slate-950/70 border border-slate-800/90 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-slate-300 min-w-0">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Verified Record:</span>
-            <span>Title: <strong className="text-slate-100">{form?.item_name || item?.item_name || '--'}</strong></span>
-            {form?.brand && <span>Brand: <strong className="text-slate-200">{form.brand}</strong></span>}
-            {form?.category && <span>Category: <strong className="text-slate-200">{form.category}</strong></span>}
-            {form?.item_condition && <span>Condition: <strong className="text-slate-200">{form.item_condition}</strong></span>}
-            {form?.authenticator && (
-              <span>Auth: <strong className="text-emerald-300">{form.authenticator}{form.cert_number ? ` #${form.cert_number}` : ''}</strong></span>
+        ),
+        ebayContent: (
+          <div className="space-y-1 text-[11px]">
+            {getEbayFieldVal('title') !== undefined ? (
+              <>
+                <div className="text-cyan-100 font-medium break-words">{getEbayFieldVal('title') || '(blank)'}</div>
+                <div className="text-[10px] font-mono text-cyan-300/70">{computeUtf16Length(getEbayFieldVal('title') || '')}/80 chars</div>
+              </>
+            ) : (
+              <span className="text-slate-400">{isEbaySynced ? 'Click Refresh live eBay ($0.00) to compare.' : 'Not linked to eBay.'}</span>
             )}
           </div>
-          {onSwitchTab && (
-            <button
-              type="button"
-              onClick={() => onSwitchTab('details')}
-              className="text-[11px] font-bold text-amber-300 hover:text-amber-200 underline shrink-0 cursor-pointer"
-            >
-              Edit on Details
-            </button>
-          )}
-        </div>
-
-        {/* Read-only Photo Preview & Jump Link (single photo manager lives on Details tab) */}
-        {(() => {
-          const rawPreviewUrl = form?.image_url || item?.image_url || (Array.isArray(form?.image_urls) ? form.image_urls[0] : '') || '';
-          const previewUrl = rawPreviewUrl && /^http:\/\//i.test(rawPreviewUrl) ? rawPreviewUrl.replace(/^http:\/\//i, 'https://') : rawPreviewUrl;
-          const localCount = Array.isArray(form?.image_urls) && form.image_urls.length > 0
-            ? form.image_urls.filter(Boolean).length
-            : (previewUrl ? 1 : 0);
-          const parityMap = {
-            matched: 'Matched eBay',
-            cover_mismatch: 'Cover Mismatch',
-            count_mismatch: 'Count Mismatch',
-            set_mismatch: 'Set Mismatch',
-            outpost_primary_only: 'Primary Only Locally',
-            unknown: 'No eBay Baseline'
-          };
-          const parityKey = photoSyncStatus?.parity_status || '';
-          const parityLabel = parityKey ? (parityMap[parityKey] || 'No eBay Baseline') : '';
-          return (
-            <div
-              data-testid="listing-photo-preview-readonly"
-              className="px-3 py-2 rounded-xl bg-slate-950/70 border border-slate-800/90 flex flex-wrap items-center justify-between gap-2 text-[11px]"
-            >
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-8 h-8 rounded-lg bg-slate-900 border border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
-                  {previewUrl ? (
-                    <img src={previewUrl} alt="Primary item preview" className="w-full h-full object-cover" />
-                  ) : (
-                    <ImageIcon className="w-4 h-4 text-slate-500" />
-                  )}
+        ),
+        finalContent: (
+          <EbayTitleBuilder
+            item={item}
+            options={generationOptions}
+            activeTitle={curEbay.title}
+            defaultTitle={baseEbay.title}
+            customTitle={customEbayTitle}
+            onChangeCustomTitle={(val) => setChannelTitle('ebay', val)}
+            onCopyTitle={t => copyToClipboard(t, 'ebay_title')}
+            copied={copiedField === 'ebay_title'}
+            onOpenAiTitleSuggestions={() => handleOpenAiWithScope(AI_SCOPE_IDS.TITLE_SUGGESTIONS)}
+          />
+        ),
+        onUseOutpost: () => setChannelTitle('ebay', item?.ebay_title || form?.ebay_title || ''),
+        onUseEbay: () => {
+          const v = getEbayFieldVal('title');
+          if (v !== undefined) setChannelTitle('ebay', String(v || ''));
+        },
+        useEbayDisabled: getEbayFieldVal('title') === undefined,
+        onPullSection: () => { void handlePullSection(LISTING_SECTIONS[0]); },
+        onPushSection: () => { void handlePushSection(LISTING_SECTIONS[0]); },
+        pullDisabled: !isEbaySynced,
+        pushDisabled: !isEbaySynced,
+        pullBusy: sectionBusyKey === 'pull:title',
+        pushBusy: sectionBusyKey === 'push:title'
+      }),
+      subtitle: () => {
+        const subLen = String(form?.ebay_subtitle || '').length;
+        return {
+          status: sectionStatuses.subtitle,
+          summaryText: form?.ebay_subtitle ? `"${form.ebay_subtitle}" (${subLen}/55)` : 'None (optional, $0.00)',
+          notice: subLen > 0 ? 'eBay may charge a paid listing upgrade fee for a non-empty subtitle.' : null,
+          outpostContent: (
+            <div className="text-[11px] text-slate-200 break-words">
+              {item?.ebay_subtitle || form?.ebay_subtitle || <span className="text-slate-500">(empty)</span>}
+            </div>
+          ),
+          ebayContent: (
+            <div className="text-[11px] text-cyan-100 break-words">
+              {getEbayFieldVal('subtitle') !== undefined
+                ? (getEbayFieldVal('subtitle') || <span className="text-slate-500">(empty)</span>)
+                : <span className="text-slate-400">{isEbaySynced ? 'Click Refresh live eBay ($0.00).' : 'Not linked.'}</span>}
+            </div>
+          ),
+          finalContent: (
+            <div className="space-y-1">
+              <div className="flex items-center justify-between text-[10.5px]">
+                <label htmlFor="listing-ebay-subtitle" className="font-semibold text-slate-300">Optional Subtitle</label>
+                <span className={`font-mono ${subLen > EBAY_FIELD_LIMITS.subtitle ? 'text-rose-400 font-bold' : 'text-slate-400'}`}>
+                  {subLen}/{EBAY_FIELD_LIMITS.subtitle}
+                </span>
+              </div>
+              <input
+                id="listing-ebay-subtitle"
+                type="text"
+                maxLength={EBAY_FIELD_LIMITS.subtitle}
+                value={form?.ebay_subtitle || ''}
+                onChange={e => updateField('ebay_subtitle', e.target.value)}
+                className="input-field text-xs py-1.5"
+                placeholder="Optional paid subtitle (leave blank for $0.00)"
+              />
+            </div>
+          ),
+          onUseOutpost: () => updateField('ebay_subtitle', item?.ebay_subtitle || ''),
+          onUseEbay: () => {
+            const v = getEbayFieldVal('subtitle');
+            if (v !== undefined) updateField('ebay_subtitle', String(v || ''));
+          },
+          useEbayDisabled: getEbayFieldVal('subtitle') === undefined,
+          onPullSection: () => { void handlePullSection(LISTING_SECTIONS[1]); },
+          onPushSection: () => { void handlePushSection(LISTING_SECTIONS[1]); },
+          pullDisabled: !isEbaySynced,
+          pushDisabled: !isEbaySynced,
+          pullBusy: sectionBusyKey === 'pull:subtitle',
+          pushBusy: sectionBusyKey === 'push:subtitle'
+        };
+      },
+      description: () => ({
+        status: sectionStatuses.description,
+        fixAnchor: 'fix-anchor-listing-specs',
+        summaryText: `${String(curEbay.htmlBody || '').length} chars HTML`,
+        outpostContent: (
+          <div className="space-y-1 text-[11px]">
+            <div className="text-slate-200">{String(form?.ebay_description || curEbay.htmlBody || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140) || '(empty)'}</div>
+            <div className="text-[10px] font-mono text-slate-400">{String(curEbay.htmlBody || '').length} HTML chars</div>
+          </div>
+        ),
+        ebayContent: (
+          <div className="space-y-1 text-[11px]">
+            {getEbayFieldVal('description') !== undefined ? (
+              <>
+                <div className="text-cyan-100">{String(getEbayFieldVal('description') || '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 140) || '(empty)'}</div>
+                <div className="text-[10px] font-mono text-cyan-300/70">{String(getEbayFieldVal('description') || '').length} HTML chars</div>
+              </>
+            ) : (
+              <span className="text-slate-400">{isEbaySynced ? 'Click Refresh live eBay ($0.00).' : 'Not linked.'}</span>
+            )}
+          </div>
+        ),
+        finalContent: (
+          <div className="space-y-2">
+            <GuidedFixBanner guide={activeFixGuide} anchorId="fix-anchor-listing-specs" onDismiss={onDismissFixGuide} onBackToReadiness={onBackToReadiness} />
+            <div className="grid grid-cols-1 gap-2">
+              <div>
+                <label className="block text-[10.5px] font-semibold text-slate-300 mb-0.5">Condition Header Banner</label>
+                <input
+                  type="text"
+                  data-fix-focus="true"
+                  value={form?.condition_header || ''}
+                  onChange={e => updateField('condition_header', e.target.value)}
+                  className="input-field text-xs py-1.5"
+                  placeholder="e.g. AUTHENTIC HAND-SIGNED COLLECTIBLE"
+                />
+              </div>
+              <div>
+                <label className="block text-[10.5px] font-semibold text-slate-300 mb-0.5">Key Bullet Features (1 per line)</label>
+                <textarea rows={2} value={form?.features || ''} onChange={e => updateField('features', e.target.value)} className="input-field text-xs font-mono py-1.5" />
+              </div>
+              <div>
+                <label className="block text-[10.5px] font-semibold text-slate-300 mb-0.5">Item Specifications (Key: Value)</label>
+                <textarea rows={2} value={form?.specs || ''} onChange={e => updateField('specs', e.target.value)} className="input-field text-xs font-mono py-1.5" />
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-[10.5px] font-semibold text-slate-300 mb-0.5">Included in Sale</label>
+                  <input type="text" value={form?.included_in_sale || ''} onChange={e => updateField('included_in_sale', e.target.value)} className="input-field text-xs py-1.5" />
                 </div>
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Photos (read-only):</span>
-                  <span className="font-semibold text-slate-200">{localCount} {localCount === 1 ? 'photo' : 'photos'}</span>
-                  {parityLabel && (
-                    <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
-                      parityKey === 'matched'
-                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                        : 'bg-slate-800 text-slate-300 border-slate-700'
-                    }`}>
-                      {parityLabel}
-                    </span>
-                  )}
+                <div>
+                  <div className="flex items-center justify-between mb-0.5">
+                    <label className="text-[10.5px] font-semibold text-slate-300">Listing Window</label>
+                    <button type="button" onClick={() => updateField('best_listing_window', getSmartListingWindow(activeItemType, form?.category, form?.sport_genre, form?.item_name))} className="text-[10px] font-bold text-amber-400 cursor-pointer">Auto-fill</button>
+                  </div>
+                  <input type="text" value={form?.best_listing_window || ''} onChange={e => updateField('best_listing_window', e.target.value)} className="input-field text-xs py-1.5" />
                 </div>
               </div>
-              {(onManagePhotos || onSwitchTab) && (
-                <button
-                  type="button"
-                  data-testid="listing-jump-to-photo-manager"
-                  onClick={() => (onManagePhotos ? onManagePhotos() : onSwitchTab('details'))}
-                  className="text-[11px] font-bold text-amber-300 hover:text-amber-200 underline shrink-0 cursor-pointer"
-                >
-                  Manage Photos
-                </button>
+              {(isAutomotive || form?.compatibility) && (
+                <textarea rows={2} value={form?.compatibility || ''} onChange={e => updateField('compatibility', e.target.value)} className="input-field text-xs font-mono py-1.5" placeholder="Vehicle / fitment compatibility" />
               )}
             </div>
-          );
-        })()}
-
-        {aiAppliedNotice && (
-          <div className="p-2.5 rounded-xl bg-emerald-950/60 border border-emerald-500/35 text-emerald-200 text-xs flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-            <span className="flex-1 font-medium">{aiAppliedNotice}</span>
-            <button
-              type="button"
-              onClick={() => setAiAppliedNotice('')}
-              className="text-emerald-300/80 hover:text-white cursor-pointer"
-              aria-label="Dismiss AI notice"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
           </div>
-        )}
-
-        {/* Single Inline AI Regeneration Panel */}
-        <WorkspaceAiPanel
-          isOpen={aiPanelOpen}
-          onClose={() => setAiPanelOpen(false)}
-          selectedScope={aiScope}
-          onSelectScope={(s) => {
-            if (!isValidAiScope(s)) return;
-            setAiScope(s);
-            setAiError('');
-            setAiPendingProposal(prev => (prev && prev.scope === s ? prev : null));
-            setAiPickedTitles({});
-          }}
-          activePlatform={platform}
-          running={aiRunning}
-          error={aiError}
-          onDismissError={() => setAiError('')}
-          onRun={handleRunScopedAi}
-          pendingProposal={aiPendingProposal}
-          currentChannelTitles={{
-            ebay: curEbay.title || '',
-            facebook: curFacebook.title || '',
-            mercari: curMercari.title || '',
-            whatnot: curWhatnot.title || '',
-            reverb: curReverb.title || ''
-          }}
-          pickedChannelTitles={aiPickedTitles}
-          onApplyProposal={handleApplyAiProposal}
-          onDiscardProposal={() => {
-            setAiPendingProposal(null);
-            setAiPickedTitles({});
-            setAiError('');
-          }}
-          onPickChannelTitle={handlePickChannelTitle}
-        />
-
-        {/* 5-Channel Switcher */}
-        <div className="flex border-b border-slate-800 bg-slate-950/60 pt-1.5 gap-2 overflow-x-auto rounded-t-xl px-2">
-          {SUPPORTED_PLATFORMS.map(tabId => {
-            const ruleSpec = PLATFORM_RULES_REGISTRY[tabId];
-            const tabData = platformMap[tabId] || {};
-            const tabChars = computeUtf16Length(tabData.title || '');
-            const tabPassed = tabData.validation ? tabData.validation.passed : true;
-            const isSelected = platform === tabId;
-            const canonicalPlat = TAB_TO_PLATFORM_NAME[tabId];
-            const trackedRow = platformListings.find(
-              r => String(r.platform_name || '').toLowerCase() === String(canonicalPlat || '').toLowerCase()
-            );
-            const trackedStatus = trackedRow?.status || (tabId === 'ebay' && form?.ebay_listing_id ? 'Listed' : '');
-            return (
-              <button
-                key={tabId}
-                type="button"
-                onClick={() => setPlatform(tabId)}
-                className={`px-3 py-2 text-xs font-bold border-b-2 transition-all flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
-                  isSelected
-                    ? 'border-amber-400 text-amber-300 bg-amber-500/10'
-                    : 'border-transparent text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                <span className={`w-1.5 h-1.5 rounded-full ${tabPassed ? 'bg-emerald-400' : 'bg-rose-400'}`} />
-                <span>{ruleSpec.shortLabel}</span>
-                <span className={`px-1.5 py-0.5 rounded text-[10px] font-mono tabular-nums ${
-                  tabChars > 80
-                    ? 'bg-rose-500/20 text-rose-300 border border-rose-500/30'
-                    : isSelected
-                      ? 'bg-amber-500/20 text-amber-300 border border-amber-500/30'
-                      : 'bg-slate-900 text-slate-400 border border-slate-800'
-                }`}>
-                  {tabChars}/80
-                </span>
-                {trackedStatus && (
-                  <span className="px-1.5 py-0.5 rounded text-[9px] font-bold uppercase border bg-emerald-500/15 text-emerald-300 border-emerald-500/30">
-                    {trackedStatus === 'Listed' ? 'LIVE' : trackedStatus.toUpperCase()}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Channel Validation & Quick AI Full Optimize / JSON */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-slate-950/60 border border-slate-800 text-[11px]">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-bold text-amber-300">{activePlatformRules.name}</span>
-            <span className="font-mono text-slate-300">Length: {activeTitleUtf16}/{activePlatformRules.titleMaxUtf16} chars</span>
-            <span className={`px-2 py-0.5 rounded text-[10px] font-bold flex items-center gap-1 border ${
-              activeValidation.passed
-                ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-            }`}>
-              {activeValidation.passed ? <ShieldCheck className="w-3 h-3" /> : <ShieldAlert className="w-3 h-3" />}
-              <span>{activeValidation.passed ? 'Gate Passed' : `${activeValidation.errors.length} Violation(s)`}</span>
-            </span>
+        ),
+        onPullSection: () => { void handlePullSection(LISTING_SECTIONS[2]); },
+        onPushSection: () => { void handlePushSection(LISTING_SECTIONS[2]); },
+        pullDisabled: !isEbaySynced,
+        pushDisabled: !isEbaySynced,
+        pullBusy: sectionBusyKey === 'pull:description',
+        pushBusy: sectionBusyKey === 'push:description',
+        children: (
+          <details className="rounded-lg bg-slate-950/60 border border-slate-800/80 px-2.5 py-1.5">
+            <summary className="text-[10.5px] font-semibold text-slate-300 cursor-pointer">HTML / Plain Text Preview</summary>
+            <div className="pt-2">
+              <ListingPreviewPane
+                format={format}
+                setFormat={setFormat}
+                textBody={curEbay.textBody}
+                htmlBody={curEbay.htmlBody}
+                insertHtml={curEbay.insertHtml}
+                copiedField={copiedField}
+                onCopy={(val, key) => copyToClipboard(val, key)}
+              />
+            </div>
+          </details>
+        )
+      }),
+      aspects: () => ({
+        status: sectionStatuses.aspects,
+        fixAnchor: 'fix-anchor-ebay-specifics',
+        summaryText: `Cat ${ebayCategoryId || '--'} | ${Object.keys(aspectValues).length} specifics`,
+        outpostContent: (
+          <div className="space-y-1 text-[11px] max-h-36 overflow-y-auto">
+            <div className="text-[10px] font-mono text-slate-400">Category: {ebayCategoryId || '--'}</div>
+            {Object.entries(aspectValues).slice(0, 8).map(([k, v]) => (
+              <div key={k} className="truncate"><strong className="text-slate-300">{k}:</strong> {Array.isArray(v) ? v.join(', ') : String(v)}</div>
+            ))}
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => handleOpenAiWithScope(AI_SCOPE_IDS.FULL_OPTIMIZE)}
-              className="px-2.5 py-1 rounded-lg text-[11px] font-bold text-amber-200 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/35 flex items-center gap-1 cursor-pointer"
-            >
-              <Sparkles className="w-3 h-3" />
-              <span>AI Full Optimize</span>
-            </button>
-            {activePlatformData.isAiOptimized && (
-              <button
-                type="button"
-                onClick={() => setAiPlatformPayloads(prev => { const next = { ...prev }; delete next[platform]; return next; })}
-                className="px-2 py-1 rounded-lg text-[11px] font-semibold text-slate-300 bg-slate-800 hover:bg-slate-700 border border-slate-700 flex items-center gap-1 cursor-pointer"
-              >
-                <RotateCcw className="w-3 h-3" />
-                <span>Reset</span>
-              </button>
+        ),
+        ebayContent: (
+          <div className="space-y-1 text-[11px] max-h-36 overflow-y-auto">
+            {getEbayFieldVal('aspects') && typeof getEbayFieldVal('aspects') === 'object' ? (
+              Object.entries(getEbayFieldVal('aspects')).slice(0, 8).map(([k, v]) => (
+                <div key={k} className="truncate"><strong className="text-cyan-300">{k}:</strong> {Array.isArray(v) ? v.join(', ') : String(v)}</div>
+              ))
+            ) : (
+              <span className="text-slate-400">{isEbaySynced ? 'Click Refresh live eBay ($0.00).' : 'Not linked.'}</span>
             )}
           </div>
-        </div>
-
-        {/* eBay Channel Copy Body */}
-        {platform === 'ebay' && (
-          <div className="space-y-4">
-            <EbayTitleBuilder
-              item={item}
-              options={generationOptions}
-              activeTitle={curEbay.title}
-              defaultTitle={baseEbay.title}
-              customTitle={customEbayTitle}
-              onChangeCustomTitle={(val) => setChannelTitle('ebay', val)}
-              onCopyTitle={t => copyToClipboard(t, 'ebay_title')}
-              copied={copiedField === 'ebay_title'}
-              onOpenAiTitleSuggestions={() => handleOpenAiWithScope(AI_SCOPE_IDS.TITLE_SUGGESTIONS)}
+        ),
+        finalContent: (
+          <div className="space-y-2">
+            <GuidedFixBanner guide={activeFixGuide} anchorId="fix-anchor-ebay-specifics" onDismiss={onDismissFixGuide} onBackToReadiness={onBackToReadiness} />
+            <EbayCategoryPicker
+              ebayCategoryId={ebayCategoryId}
+              ebayCategoryPath={ebayCategoryPath}
+              onChangeCategory={handleChangeCategory}
+              onSuggest={handleSuggestCategory}
+              suggestions={categorySuggestions}
+              loadingSuggest={loadingCategorySuggest}
             />
-
-            {/* Buyer-Facing Description & Specs Drawer */}
-            <div
-              data-fix-anchor="fix-anchor-listing-specs"
-              className={`rounded-xl bg-slate-950/60 border border-slate-800 p-3 space-y-3 ${anchorRing('fix-anchor-listing-specs')}`}
-            >
-              <GuidedFixBanner
-                guide={activeFixGuide}
-                anchorId="fix-anchor-listing-specs"
-                onDismiss={onDismissFixGuide}
-                onBackToReadiness={onBackToReadiness}
-              />
-              <button
-                type="button"
-                onClick={() => setShowCopyFields(v => !v)}
-                className="w-full flex items-center justify-between text-xs font-bold text-slate-200 hover:text-white cursor-pointer"
-              >
-                <span className="flex items-center gap-2">
-                  <span>Description, Condition Details, Specs &amp; Bullet Features</span>
-                  <span className="text-[10px] font-mono text-slate-400">
-                    ({String(form?.condition_subheader || form?.condition_notes || '').length}/{EBAY_FIELD_LIMITS.conditionDescription})
-                  </span>
-                </span>
-                {showCopyFields ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
-              </button>
-
-              {showCopyFields && (
-                <div className="space-y-3 pt-2 border-t border-slate-800/80">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-300 mb-1">Condition Header Banner</label>
-                      <input
-                        type="text"
-                        data-fix-focus="true"
-                        value={form?.condition_header || ''}
-                        onChange={e => updateField('condition_header', e.target.value)}
-                        className="input-field text-xs"
-                        placeholder="e.g. AUTHENTIC HAND-SIGNED COLLECTIBLE"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex items-center justify-between mb-1 gap-2 flex-wrap">
-                        <span className="text-[11px] font-semibold text-slate-300">Condition Description (read-only)</span>
-                        <div className="flex items-center gap-2">
-                          <span className={`text-[10px] font-mono ${String(form?.condition_notes || form?.condition_subheader || '').length > EBAY_FIELD_LIMITS.conditionDescription ? 'text-rose-400 font-bold' : 'text-slate-400'}`}>
-                            {String(form?.condition_notes || form?.condition_subheader || '').length}/{EBAY_FIELD_LIMITS.conditionDescription}
-                          </span>
-                          {onSwitchTab && (
-                            <button
-                              type="button"
-                              onClick={() => onSwitchTab('details')}
-                              className="text-[10px] font-bold text-amber-300 hover:text-amber-200 underline cursor-pointer"
-                            >
-                              Edit on Details
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      <div
-                        data-testid="listing-condition-notes-readonly"
-                        className="px-3 py-2 rounded-lg bg-slate-900/70 border border-slate-800 text-xs text-slate-200 min-h-[34px] flex items-center"
-                      >
-                        {(form?.condition_notes || form?.condition_subheader)
-                          ? (form?.condition_notes || form?.condition_subheader)
-                          : <span className="text-slate-500">No condition notes set. Edit on the Details tab.</span>}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-300 mb-1">Key Bullet Features (1 per line)</label>
-                      <textarea
-                        rows={3}
-                        value={form?.features || ''}
-                        onChange={e => updateField('features', e.target.value)}
-                        className="input-field text-xs font-mono"
-                        placeholder="Hand-signed in silver paint pen"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-300 mb-1">Item Specifications (Key: Value)</label>
-                      <textarea
-                        rows={3}
-                        value={form?.specs || ''}
-                        onChange={e => updateField('specs', e.target.value)}
-                        className="input-field text-xs font-mono"
-                        placeholder="Color: Black"
-                      />
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-300 mb-1">Included in the Sale</label>
-                      <input
-                        type="text"
-                        value={form?.included_in_sale || ''}
-                        onChange={e => updateField('included_in_sale', e.target.value)}
-                        className="input-field text-xs"
-                        placeholder="Item pictured and certificate card"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex items-center justify-between mb-1">
-                        <label className="text-[11px] font-semibold text-slate-300 flex items-center gap-1">
-                          <Calendar className="w-3 h-3 text-amber-400" />
-                          Target Listing Window
-                        </label>
-                        <button
-                          type="button"
-                          onClick={() => updateField('best_listing_window', getSmartListingWindow(activeItemType, form?.category, form?.sport_genre, form?.item_name))}
-                          className="text-[10px] font-bold text-amber-400 hover:text-amber-300 cursor-pointer"
-                        >
-                          Auto-fill
-                        </button>
-                      </div>
-                      <input
-                        type="text"
-                        value={form?.best_listing_window || ''}
-                        onChange={e => updateField('best_listing_window', e.target.value)}
-                        className="input-field text-xs"
-                        placeholder="e.g. MLB Season, Playoffs, Holiday"
-                      />
-                    </div>
-                  </div>
-
-                  {(isAutomotive || form?.compatibility) && (
-                    <div>
-                      <label className="block text-[11px] font-semibold text-slate-300 mb-1">Vehicle / Fitment Compatibility</label>
-                      <textarea
-                        rows={2}
-                        value={form?.compatibility || ''}
-                        onChange={e => updateField('compatibility', e.target.value)}
-                        className="input-field text-xs font-mono"
-                      />
-                    </div>
-                  )}
-
-                  <div className="pt-1">
+          </div>
+        ),
+        onPullSection: () => { void handlePullSection(LISTING_SECTIONS[3]); },
+        onPushSection: () => { void handlePushSection(LISTING_SECTIONS[3]); },
+        pullDisabled: !isEbaySynced,
+        pushDisabled: !isEbaySynced,
+        pullBusy: sectionBusyKey === 'pull:aspects',
+        pushBusy: sectionBusyKey === 'push:aspects',
+        children: (
+          <div className="space-y-2">
+            <div data-testid="listing-category-checklist-bar" className="p-2 rounded-lg bg-slate-900/70 border border-slate-800 space-y-1.5 text-[11px]">
+              {categoryChecklist.conditionPolicy.status === 'standard_allowed' && (
+                <div data-testid="listing-policy-not-required-note" className="flex flex-wrap items-center gap-1.5 text-emerald-200">
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+                  <span className="font-semibold">{categoryChecklist.conditionPolicy.label}:</span>
+                  <span className="text-slate-300">{categoryChecklist.conditionPolicy.note}</span>
+                </div>
+              )}
+              {categoryChecklist.items.filter(entry => entry.status !== 'complete').length > 0 && (
+                <div className="flex flex-wrap items-center gap-1">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">Checklist:</span>
+                  {categoryChecklist.items.filter(entry => entry.status !== 'complete').map(entry => (
                     <button
+                      key={entry.id}
                       type="button"
-                      onClick={() => setShowPolicies(v => !v)}
-                      className="text-[11px] font-semibold text-slate-400 hover:text-slate-200 flex items-center gap-1 cursor-pointer"
+                      onClick={() => {
+                        if (typeof document === 'undefined' || !entry.focusInputId) return;
+                        const target = document.getElementById(entry.focusInputId);
+                        if (!target) return;
+                        let ancestor = target.parentElement;
+                        while (ancestor) {
+                          if (ancestor.tagName === 'DETAILS' && !ancestor.open) ancestor.open = true;
+                          ancestor = ancestor.parentElement;
+                        }
+                        target.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+                        try { target.focus?.({ preventScroll: true }); } catch (_) {}
+                      }}
+                      className={`px-2 py-0.5 rounded-full text-[10px] font-semibold border cursor-pointer ${
+                        entry.priority === 'required' || entry.status === 'needs_review'
+                          ? 'bg-amber-500/15 text-amber-200 border-amber-500/35'
+                          : 'bg-cyan-500/10 text-cyan-200 border-cyan-500/30'
+                      }`}
                     >
-                      <span>{showPolicies ? 'Hide' : 'Edit'} Shipping &amp; Return Policy Copy</span>
-                      {showPolicies ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+                      {entry.label}
                     </button>
-                    {showPolicies && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-2">
-                        <textarea
-                          rows={2}
-                          value={form?.shipping_policy || ''}
-                          onChange={e => updateField('shipping_policy', e.target.value)}
-                          className="input-field text-xs"
-                          placeholder="Shipping policy text"
-                        />
-                        <textarea
-                          rows={2}
-                          value={form?.return_policy || ''}
-                          onChange={e => updateField('return_policy', e.target.value)}
-                          className="input-field text-xs"
-                          placeholder="Return policy text"
-                        />
-                      </div>
-                    )}
-                  </div>
+                  ))}
+                </div>
+              )}
+              {capabilityFlags !== null && (
+                <div data-testid="listing-capability-status-line" className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-400">
+                  {categoryChecklist.capabilityRows.map(row => (
+                    <span key={row.key}>
+                      <strong className="text-slate-300">{row.label}:</strong>{' '}
+                      <span className={row.ready ? 'text-emerald-300' : 'text-slate-400'}>{row.statusText}</span>
+                    </span>
+                  ))}
                 </div>
               )}
             </div>
-
-            {/* eBay Leaf Category & Required Item Specifics */}
-            <div
-              data-fix-anchor="fix-anchor-ebay-specifics"
-              className={`rounded-xl bg-slate-950/60 border border-slate-800 p-3 space-y-3 ${anchorRing('fix-anchor-ebay-specifics')}`}
-            >
-              <GuidedFixBanner
-                guide={activeFixGuide}
-                anchorId="fix-anchor-ebay-specifics"
-                onDismiss={onDismissFixGuide}
-                onBackToReadiness={onBackToReadiness}
+            {ebayCategoryId && (
+              <EbayAspectFields
+                aspectDefs={effectiveAspectDefs}
+                aspectValues={aspectValues}
+                onChangeAspect={handleChangeAspect}
+                missingRequired={missingAspectNames}
+                loadingAspects={effectiveAspectsLoading}
+                error={effectiveAspectsError}
+                categoryId={ebayCategoryId}
               />
-              <EbayCategoryPicker
-                ebayCategoryId={ebayCategoryId}
-                ebayCategoryPath={ebayCategoryPath}
-                onChangeCategory={handleChangeCategory}
-                onSuggest={handleSuggestCategory}
-                suggestions={categorySuggestions}
-                loadingSuggest={loadingCategorySuggest}
-              />
-              <div
-                data-testid="listing-category-checklist-bar"
-                className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 space-y-2 text-[11px]"
-              >
-                {categoryChecklist.conditionPolicy.status === 'standard_allowed' && (
-                  <div
-                    data-testid="listing-policy-not-required-note"
-                    className="flex flex-wrap items-center gap-1.5 text-emerald-200"
-                  >
-                    <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span className="font-semibold">{categoryChecklist.conditionPolicy.label}:</span>
-                    <span className="text-slate-300">{categoryChecklist.conditionPolicy.note}</span>
-                  </div>
-                )}
-                {categoryChecklist.items.filter(entry => entry.status !== 'complete').length > 0 && (
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 mr-1">
-                      Checklist:
-                    </span>
-                    {categoryChecklist.items.filter(entry => entry.status !== 'complete').map(entry => (
-                      <button
-                        key={entry.id}
-                        type="button"
-                        onClick={() => {
-                          if (typeof document === 'undefined' || !entry.focusInputId) return;
-                          const target = document.getElementById(entry.focusInputId);
-                          if (!target) return;
-                          let ancestor = target.parentElement;
-                          while (ancestor) {
-                            if (ancestor.tagName === 'DETAILS' && !ancestor.open) {
-                              ancestor.open = true;
-                            }
-                            ancestor = ancestor.parentElement;
-                          }
-                          if (typeof target.scrollIntoView === 'function') {
-                            target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                          }
-                          if (typeof target.focus === 'function') {
-                            try { target.focus({ preventScroll: true }); } catch (_) {}
-                          }
-                        }}
-                        className={`px-2 py-0.5 rounded-full text-[10.5px] font-semibold border cursor-pointer transition-colors ${
-                          entry.priority === 'required' || entry.status === 'needs_review'
-                            ? 'bg-amber-500/15 text-amber-200 border-amber-500/35 hover:bg-amber-500/25'
-                            : 'bg-cyan-500/10 text-cyan-200 border-cyan-500/30 hover:bg-cyan-500/20'
-                        }`}
-                      >
-                        {entry.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                {capabilityFlags !== null && (
-                  <div
-                    data-testid="listing-capability-status-line"
-                    className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[10.5px] text-slate-400"
-                  >
-                    {categoryChecklist.capabilityRows.map(row => (
-                      <span key={row.key}>
-                        <strong className="text-slate-300">{row.label}:</strong>{' '}
-                        <span className={row.ready ? 'text-emerald-300' : 'text-slate-400'}>
-                          {row.statusText}
-                        </span>
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-              {conditionDescriptorDefs.length > 0 && (
-                <div data-fix-anchor="fix-anchor-condition" className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-800 space-y-2">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                    {`eBay Condition Details${ebayCategoryId ? ` (#${ebayCategoryId})` : ''}`}
-                  </span>
-                  {conditionDescriptorDefs.map(def => {
-                    const defId = String(def?.condition_descriptor_id || '').trim();
-                    const defName = def?.condition_descriptor_name || defId;
-                    const values = Array.isArray(def?.values) ? def.values : [];
-                    const isFreeText = def?.mode === 'FREE_TEXT' || values.length === 0;
-                    const isMulti = !isFreeText && def?.cardinality === 'MULTI';
-                    const rawValue = conditionDescriptorValues?.[defId];
-                    const currentText = conditionDescriptorInfo?.[defId] || '';
-                    return (
-                      <div key={defId} className="space-y-1">
-                        <label htmlFor={`listing-condition-descriptor-${defId}`} className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                          {defName}{def?.required === true ? ' *' : ''}
-                        </label>
-                        {isFreeText ? (
-                          <input
-                            id={`listing-condition-descriptor-${defId}`}
-                            type="text"
-                            value={currentText}
-                            maxLength={def?.max_length || 64}
-                            onChange={e => {
-                              descriptorTouchedRef.current.add(defId);
-                              updateField('condition_descriptors', {
-                                condition_id: String(matchedPolicyOption?.condition_id || ''),
-                                values: { ...(conditionDescriptorValues || {}) },
-                                additional_info: { ...(conditionDescriptorInfo || {}), [defId]: e.target.value }
-                              });
-                            }}
-                            className="input-field text-xs"
-                          />
-                        ) : (
-                          <select
-                            id={`listing-condition-descriptor-${defId}`}
-                            multiple={isMulti}
-                            value={isMulti ? (Array.isArray(rawValue) ? rawValue : []) : String(rawValue == null ? '' : rawValue)}
-                            onChange={e => {
-                              descriptorTouchedRef.current.add(defId);
-                              const nextVal = isMulti
-                                ? Array.from(e.target.selectedOptions || []).map(o => o.value).filter(Boolean)
-                                : e.target.value;
-                              updateField('condition_descriptors', {
-                                condition_id: String(matchedPolicyOption?.condition_id || ''),
-                                values: { ...(conditionDescriptorValues || {}), [defId]: nextVal },
-                                additional_info: { ...(conditionDescriptorInfo || {}) }
-                              });
-                            }}
-                            className="input-field text-xs"
-                          >
-                            {!isMulti && <option value="">{`Select ${String(defName).toLowerCase()}...`}</option>}
-                            {values.map(v => <option key={`${defId}-${v.id}`} value={v.id}>{v.content}</option>)}
-                          </select>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-              {ebayCategoryId && (
-                <EbayAspectFields
-                  aspectDefs={effectiveAspectDefs}
-                  aspectValues={aspectValues}
-                  onChangeAspect={handleChangeAspect}
-                  missingRequired={missingAspectNames}
-                  loadingAspects={effectiveAspectsLoading}
-                  error={effectiveAspectsError}
-                  categoryId={ebayCategoryId}
+            )}
+          </div>
+        )
+      }),
+      condition: () => ({
+        status: sectionStatuses.condition,
+        summaryText: getEbayFieldVal('condition') !== undefined
+          ? `Outpost: "${formatConditionDisplay(form?.item_condition)}" vs eBay: "${formatConditionDisplay(getEbayFieldVal('condition'))}"`
+          : formatConditionDisplay(form?.item_condition),
+        outpostContent: (
+          <div className="space-y-1 text-[11px]">
+            <div className="font-semibold text-slate-100">{formatConditionDisplay(item?.item_condition || form?.item_condition)}</div>
+            <div className="text-[10px] text-slate-400 truncate">{form?.condition_notes || 'No condition notes.'}</div>
+          </div>
+        ),
+        ebayContent: (
+          <div className="space-y-1 text-[11px]">
+            {getEbayFieldVal('condition') !== undefined ? (
+              <>
+                <div className="font-semibold text-cyan-100">{formatConditionDisplay(getEbayFieldVal('condition'))}</div>
+                <div className="text-[10px] text-cyan-300/70 truncate">{getEbayFieldVal('condition_description') || 'No live condition description.'}</div>
+              </>
+            ) : (
+              <span className="text-slate-400">{isEbaySynced ? 'Click Refresh live eBay ($0.00).' : 'Not linked.'}</span>
+            )}
+          </div>
+        ),
+        finalContent: (
+          <div className="space-y-2">
+            <div>
+              <label htmlFor="listing-final-condition" className="block text-[10.5px] font-semibold text-slate-300 mb-0.5">Condition Grade</label>
+              {policyOptions.length > 0 ? (
+                <select
+                  id="listing-final-condition"
+                  value={form?.item_condition || ''}
+                  onChange={e => updateField('item_condition', e.target.value)}
+                  className="input-field text-xs py-1.5"
+                >
+                  <option value="">Select condition...</option>
+                  {policyOptions.map(o => <option key={o.label} value={o.label}>{o.label}</option>)}
+                </select>
+              ) : (
+                <input
+                  id="listing-final-condition"
+                  type="text"
+                  value={form?.item_condition || ''}
+                  onChange={e => updateField('item_condition', e.target.value)}
+                  className="input-field text-xs py-1.5"
+                  placeholder="e.g. Used - Like New"
                 />
               )}
             </div>
-
-            {/* Live HTML / Text Preview */}
-            <ListingPreviewPane
-              format={format}
-              setFormat={setFormat}
-              textBody={curEbay.textBody}
-              htmlBody={curEbay.htmlBody}
-              insertHtml={curEbay.insertHtml}
-              copiedField={copiedField}
-              onCopy={(val, key) => copyToClipboard(val, key)}
-            />
-          </div>
-        )}
-
-        {/* Facebook Channel Copy Body */}
-        {platform === 'facebook' && (
-          <FacebookListingPanel
-            item={{ ...item, current_list_price: resolvedListingPrice.price ?? item?.current_list_price }}
-            curFacebook={curFacebook}
-            deliveryMode={fbDeliveryMode}
-            onChangeDeliveryMode={setFbDeliveryMode}
-            pickupArea={fbPickupArea}
-            onChangePickupArea={(val) => {
-              setFbPickupArea(val);
-              persistFbPickupArea(val);
-            }}
-            customLocalPrice={fbCustomLocalPrice}
-            onChangeCustomLocalPrice={setFbCustomLocalPrice}
-            copiedField={copiedField}
-            fbCopyNotice={fbCopyNotice}
-            onDismissCopyNotice={() => setFbCopyNotice('')}
-            onCopy={copyToClipboard}
-            onOpenAiTitleSuggestions={() => handleOpenAiWithScope(AI_SCOPE_IDS.TITLE_SUGGESTIONS)}
-            hasCustomTitle={Boolean(customChannelTitles.facebook.trim())}
-            onResetCustomTitle={() => setChannelTitle('facebook', '')}
-          />
-        )}
-
-        {/* Whatnot / Mercari / Reverb Copy Bodies */}
-        {(platform === 'whatnot' || platform === 'mercari' || platform === 'reverb') && (
-          <PlatformQuickCopyPanels
-            platform={platform}
-            curWhatnot={curWhatnot}
-            curMercari={curMercari}
-            curReverb={curReverb}
-            format={format}
-            setFormat={setFormat}
-            copiedField={copiedField}
-            onCopy={copyToClipboard}
-            onOpenAiTitleSuggestions={() => handleOpenAiWithScope(AI_SCOPE_IDS.TITLE_SUGGESTIONS)}
-            customChannelTitles={customChannelTitles}
-            onResetCustomTitle={(ch) => setChannelTitle(ch, '')}
-          />
-        )}
-      </section>
-
-      {/* ================================================================= */}
-      {/* SECTION 2: PRICE                                                  */}
-      {/* ================================================================= */}
-      <section
-        id="listing-section-price"
-        data-testid="listing-section-price"
-        className="p-4 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-4"
-      >
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
-          <div className="flex items-center gap-2 min-w-0">
-            <div className="w-7 h-7 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
-              <DollarSign className="w-4 h-4" />
-            </div>
             <div>
-              <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-300">
-                2. Price
-              </h3>
-              <p className="text-[11px] text-slate-400">
-                Single source of truth for current listing price, suggested price, floor, and market comps.
-              </p>
+              <div className="flex items-center justify-between mb-0.5 gap-2 flex-wrap">
+                <span className="text-[10.5px] font-semibold text-slate-300">Condition Description (read-only)</span>
+                {onSwitchTab && (
+                  <button type="button" onClick={() => onSwitchTab('details')} className="text-[10px] font-bold text-amber-300 underline cursor-pointer">
+                    Edit on Details
+                  </button>
+                )}
+              </div>
+              <div data-testid="listing-condition-notes-readonly" className="px-2.5 py-1.5 rounded-lg bg-slate-900/70 border border-slate-800 text-[11px] text-slate-200 min-h-[30px]">
+                {(form?.condition_notes || form?.condition_subheader)
+                  ? (form?.condition_notes || form?.condition_subheader)
+                  : <span className="text-slate-500">No condition notes set. Edit on Details tab.</span>}
+              </div>
+            </div>
+            {conditionDescriptorDefs.length > 0 && (
+              <div data-fix-anchor="fix-anchor-condition" className="p-2 rounded-lg bg-slate-900/70 border border-slate-800 space-y-1.5">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+                  {`eBay Condition Details${ebayCategoryId ? ` (#${ebayCategoryId})` : ''}`}
+                </span>
+                {conditionDescriptorDefs.map(def => {
+                  const defId = String(def?.condition_descriptor_id || '').trim();
+                  const defName = def?.condition_descriptor_name || defId;
+                  const values = Array.isArray(def?.values) ? def.values : [];
+                  const isFreeText = def?.mode === 'FREE_TEXT' || values.length === 0;
+                  const isMulti = !isFreeText && def?.cardinality === 'MULTI';
+                  const rawValue = conditionDescriptorValues?.[defId];
+                  const currentText = conditionDescriptorInfo?.[defId] || '';
+                  return (
+                    <div key={defId} className="space-y-0.5">
+                      <label htmlFor={`listing-condition-descriptor-${defId}`} className="text-[10px] font-bold uppercase text-slate-400 block">
+                        {defName}{def?.required === true ? ' *' : ''}
+                      </label>
+                      {isFreeText ? (
+                        <input
+                          id={`listing-condition-descriptor-${defId}`}
+                          type="text"
+                          value={currentText}
+                          maxLength={def?.max_length || 64}
+                          onChange={e => {
+                            descriptorTouchedRef.current.add(defId);
+                            updateField('condition_descriptors', {
+                              condition_id: String(matchedPolicyOption?.condition_id || ''),
+                              values: { ...(conditionDescriptorValues || {}) },
+                              additional_info: { ...(conditionDescriptorInfo || {}), [defId]: e.target.value }
+                            });
+                          }}
+                          className="input-field text-xs py-1"
+                        />
+                      ) : (
+                        <select
+                          id={`listing-condition-descriptor-${defId}`}
+                          multiple={isMulti}
+                          value={isMulti ? (Array.isArray(rawValue) ? rawValue : []) : String(rawValue == null ? '' : rawValue)}
+                          onChange={e => {
+                            descriptorTouchedRef.current.add(defId);
+                            const nextVal = isMulti
+                              ? Array.from(e.target.selectedOptions || []).map(o => o.value).filter(Boolean)
+                              : e.target.value;
+                            updateField('condition_descriptors', {
+                              condition_id: String(matchedPolicyOption?.condition_id || ''),
+                              values: { ...(conditionDescriptorValues || {}), [defId]: nextVal },
+                              additional_info: { ...(conditionDescriptorInfo || {}) }
+                            });
+                          }}
+                          className="input-field text-xs py-1"
+                        >
+                          {!isMulti && <option value="">{`Select ${String(defName).toLowerCase()}...`}</option>}
+                          {values.map(v => <option key={`${defId}-${v.id}`} value={v.id}>{v.content}</option>)}
+                        </select>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        ),
+        onUseOutpost: () => updateField('item_condition', item?.item_condition || form?.item_condition || ''),
+        onUseEbay: () => {
+          const v = getEbayFieldVal('condition');
+          if (v !== undefined) updateField('item_condition', formatConditionDisplay(v));
+        },
+        useEbayDisabled: getEbayFieldVal('condition') === undefined,
+        onPullSection: () => { void handlePullSection(LISTING_SECTIONS[4]); },
+        onPushSection: () => { void handlePushSection(LISTING_SECTIONS[4]); },
+        pullDisabled: !isEbaySynced,
+        pushDisabled: !isEbaySynced,
+        pullBusy: sectionBusyKey === 'pull:condition',
+        pushBusy: sectionBusyKey === 'push:condition'
+      }),
+      photos: () => ({
+        status: sectionStatuses.photos,
+        summaryText: `${localPhotoCount} local photo${localPhotoCount === 1 ? '' : 's'}${parityLabel ? ` | ${parityLabel}` : ''}`,
+        outpostContent: (
+          <div data-testid="listing-photo-preview-readonly" className="flex items-center gap-2">
+            <div className="w-10 h-10 rounded-lg bg-slate-900 border border-slate-700 overflow-hidden flex items-center justify-center shrink-0">
+              {previewUrl ? <img src={previewUrl} alt="Primary item preview" className="w-full h-full object-cover" /> : <ImageIcon className="w-4 h-4 text-slate-500" />}
+            </div>
+            <div className="text-[11px] space-y-0.5 min-w-0">
+              <div className="font-semibold text-slate-100">{localPhotoCount} {localPhotoCount === 1 ? 'photo' : 'photos'}</div>
+              {parityLabel && <span className="inline-block px-1.5 py-0 rounded text-[10px] font-bold bg-slate-800 text-slate-200 border border-slate-700">{parityLabel}</span>}
             </div>
           </div>
-
-          {onSwitchTab && (
-            <button
-              type="button"
-              onClick={() => onSwitchTab('pricing')}
-              className="text-[11px] font-semibold text-blue-300 hover:text-blue-200 underline cursor-pointer"
-            >
-              Landed COGS ({fmtCurrency(landedCost)}) - Edit on Pricing &amp; Profit
-            </button>
-          )}
-        </div>
-
-        {/* Single Suggested Price Card (with Basis) + Floor + Current + Landed */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-          {/* Active Listing Price (never blank on Listed item) */}
-          <div
-            data-fix-anchor="fix-anchor-pricing-controls"
-            className={`p-3 rounded-xl bg-slate-950/80 border border-emerald-500/40 space-y-1.5 ${anchorRing('fix-anchor-pricing-controls')}`}
-          >
-            <GuidedFixBanner
-              guide={activeFixGuide}
-              anchorId="fix-anchor-pricing-controls"
-              onDismiss={onDismissFixGuide}
-              onBackToReadiness={onBackToReadiness}
-            />
-            <div className="flex items-center justify-between gap-1">
-              <label htmlFor="listing-current-price" className="text-[11px] font-bold text-slate-200">
-                Listing Price ($)
-              </label>
-              <span
-                data-testid="listing-price-source"
-                className="px-1.5 py-0.5 rounded text-[9.5px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
-                title={`Resolved from ${resolvedListingPrice.sourceLabel}`}
+        ),
+        ebayContent: (
+          <div className="text-[11px]">
+            {ebayLivePhotos.length > 0 ? (
+              <div className="flex items-center gap-1 flex-wrap">
+                {ebayLivePhotos.slice(0, 4).map((u, idx) => (
+                  <img key={`${u}-${idx}`} src={u} alt={`eBay ${idx + 1}`} className="w-9 h-9 rounded object-cover border border-cyan-500/30" />
+                ))}
+                <span className="text-[10px] text-cyan-200 font-mono">{ebayLivePhotos.length} live</span>
+              </div>
+            ) : (
+              <span className="text-slate-400">{isEbaySynced ? 'Click Refresh live eBay ($0.00).' : 'Not linked.'}</span>
+            )}
+          </div>
+        ),
+        finalContent: (
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+            <span className="text-slate-300">Single photo manager lives on the Details tab.</span>
+            {(onManagePhotos || onSwitchTab) && (
+              <button
+                type="button"
+                data-testid="listing-jump-to-photo-manager"
+                onClick={() => (onManagePhotos ? onManagePhotos() : onSwitchTab('details'))}
+                className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 cursor-pointer"
               >
+                Manage Photos
+              </button>
+            )}
+          </div>
+        ),
+        onPullSection: () => { void handlePullSection(LISTING_SECTIONS[5]); },
+        onPushSection: () => { void handlePushSection(LISTING_SECTIONS[5]); },
+        pullDisabled: !isEbaySynced,
+        pushDisabled: !isEbaySynced || localPhotoCount === 0,
+        pullBusy: sectionBusyKey === 'pull:photos',
+        pushBusy: sectionBusyKey === 'push:photos'
+      }),
+      price_offers: () => ({
+        status: sectionStatuses.price_offers,
+        fixAnchor: 'fix-anchor-pricing-controls',
+        summaryText: `${resolvedListingPrice.price != null ? fmtCurrency(resolvedListingPrice.price) : '--'} | Floor ${breakEvenFloor > 0 ? fmtCurrency(breakEvenFloor) : '--'}`,
+        outpostContent: (
+          <div className="space-y-0.5 text-[11px] font-mono">
+            <div className="text-emerald-300 font-bold">{resolvedListingPrice.price != null ? fmtCurrency(resolvedListingPrice.price) : '--'}</div>
+            <div className="text-[10px] font-sans text-slate-400">Source: {resolvedListingPrice.sourceLabel}</div>
+            <div className="text-[10px] text-slate-300">Ad rate: {promotedRate.toFixed(1)}%</div>
+          </div>
+        ),
+        ebayContent: (
+          <div className="space-y-0.5 text-[11px] font-mono">
+            <div className="text-cyan-200 font-bold">
+              {getEbayFieldVal('current_list_price') != null ? fmtCurrency(Number(getEbayFieldVal('current_list_price'))) : '--'}
+            </div>
+            {offerMeta ? (
+              <div className="text-[10px] font-sans text-cyan-200/80">
+                Best Offer: {offerMeta.best_offer_enabled === true ? 'On' : (offerMeta.best_offer_enabled === false ? 'Off' : 'Seller Hub')}
+                {offerMeta.auto_accept_price != null ? ` (Accept ${fmtCurrency(offerMeta.auto_accept_price)})` : ''}
+                {offerMeta.auto_decline_price != null ? ` (Decline ${fmtCurrency(offerMeta.auto_decline_price)})` : ''}
+              </div>
+            ) : (
+              <div className="text-[10px] font-sans text-slate-400">{isEbaySynced ? 'Load live eBay ($0.00).' : 'Not linked.'}</div>
+            )}
+          </div>
+        ),
+        finalContent: (
+          <div data-testid="listing-section-price" className="space-y-1.5">
+            <GuidedFixBanner guide={activeFixGuide} anchorId="fix-anchor-pricing-controls" onDismiss={onDismissFixGuide} onBackToReadiness={onBackToReadiness} />
+            <div className="flex items-center justify-between gap-1">
+              <label htmlFor="listing-current-price" className="text-[10.5px] font-bold text-slate-200">Listing Price ($)</label>
+              <span data-testid="listing-price-source" className="px-1.5 py-0.5 rounded text-[9px] font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
                 Source: {resolvedListingPrice.sourceLabel}
               </span>
             </div>
             <div className="relative">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-bold pointer-events-none">$</span>
+              <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-bold pointer-events-none">$</span>
               <input
                 id="listing-current-price"
                 type="number"
@@ -2306,407 +2314,488 @@ export function EditTabListing({
                   const formatted = formatCurrencyInput(e.target.value);
                   if (formatted !== String(form?.current_list_price ?? '')) updateField('current_list_price', formatted);
                 }}
-                className="input-field text-sm pl-7 font-mono text-emerald-300 font-black bg-slate-900 border-emerald-500/40"
+                className="input-field text-sm pl-6 py-1 font-mono text-emerald-300 font-black bg-slate-900 border-emerald-500/40"
                 placeholder="0.00"
               />
             </div>
-          </div>
-
-          {/* One Suggested Price with Basis */}
-          <div className="p-3 rounded-xl bg-slate-950/80 border border-amber-500/35 space-y-1.5 flex flex-col justify-between">
-            <div>
-              <div className="flex items-center justify-between gap-1">
-                <span className="text-[11px] font-bold text-amber-300">Suggested Price</span>
-                <TrendingUp className="w-3.5 h-3.5 text-amber-400" />
-              </div>
-              <div className="text-lg font-black font-mono text-amber-300" data-testid="single-suggested-price">
-                {singleSuggested.price > 0 ? fmtCurrency(singleSuggested.price) : '--'}
-              </div>
-              <div className="text-[10.5px] text-slate-400">{singleSuggested.basis}</div>
-            </div>
-            {singleSuggested.price > 0 && (
-              <button
-                type="button"
-                disabled={Boolean(compsDraft?.saving) || suggestedApplyGuard.blocked}
-                onClick={handleApplySuggestedPrice}
-                className="mt-1 px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 disabled:opacity-40 cursor-pointer flex items-center justify-center gap-1"
-              >
-                {appliedSuggested ? <CheckCircle2 className="w-3 h-3" /> : <Zap className="w-3 h-3" />}
-                <span>{appliedSuggested ? 'Applied!' : `Apply ${fmtCurrency(singleSuggested.price)}`}</span>
-              </button>
-            )}
-          </div>
-
-          {/* Floor (Hard Floor + Break-Even Readout) */}
-          <div
-            data-fix-anchor="fix-anchor-floor-price"
-            className={`p-3 rounded-xl bg-slate-950/80 border border-cyan-500/35 space-y-1.5 ${anchorRing('fix-anchor-floor-price')}`}
-          >
-            <GuidedFixBanner
-              guide={activeFixGuide}
-              anchorId="fix-anchor-floor-price"
-              onDismiss={onDismissFixGuide}
-              onBackToReadiness={onBackToReadiness}
-            />
-            <div className="flex items-center justify-between gap-1">
-              <label htmlFor="listing-floor-price" className="text-[11px] font-bold text-cyan-300">
-                Floor ($)
-              </label>
-              <span className="text-[10px] font-mono text-slate-400">
-                Break-even: {breakEvenFloor > 0 ? fmtCurrency(breakEvenFloor) : '--'}
+            <div className="flex items-center justify-between gap-1 text-[10.5px]">
+              <span className="text-amber-300 font-bold">
+                Suggested: <span data-testid="single-suggested-price">{singleSuggested.price > 0 ? fmtCurrency(singleSuggested.price) : '--'}</span>
               </span>
+              {singleSuggested.price > 0 && (
+                <button
+                  type="button"
+                  disabled={Boolean(compsDraft?.saving) || suggestedApplyGuard.blocked}
+                  onClick={handleApplySuggestedPrice}
+                  className="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 disabled:opacity-40 cursor-pointer"
+                >
+                  {appliedSuggested ? 'Applied!' : `Apply ${fmtCurrency(singleSuggested.price)}`}
+                </button>
+              )}
             </div>
-            <div className="relative">
-              <span className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-bold pointer-events-none">$</span>
-              <input
-                id="listing-floor-price"
-                type="number"
-                step="0.01"
-                data-fix-focus="true"
-                value={sanitizeNumericInputDisplay(form?.floor_price, 2, true)}
-                onChange={e => updateField('floor_price', e.target.value)}
-                onBlur={e => {
-                  const formatted = formatCurrencyInput(e.target.value);
-                  if (formatted !== String(form?.floor_price ?? '')) updateField('floor_price', formatted);
-                }}
-                className="input-field text-sm pl-7 font-mono text-cyan-300 font-bold bg-slate-900"
-                placeholder={breakEvenFloor > 0 ? breakEvenFloor.toFixed(2) : '0.00'}
-              />
-            </div>
-            <div className={`text-[10.5px] font-mono ${floorSpread != null && floorSpread < 0 ? 'text-rose-400' : 'text-emerald-300'}`}>
-              {floorSpread != null
-                ? `Spread: ${floorSpread >= 0 ? '+' : '-'}${fmtCurrency(Math.abs(floorSpread))} (${floorSpreadPct != null ? `${(floorSpreadPct * 100).toFixed(1)}%` : '--'})`
-                : 'Spread: --'}
-            </div>
+            <div className="text-[10px] text-slate-400">{singleSuggested.basis}</div>
           </div>
-
-          {/* Read-only Landed Cost & Buy-It-Now Target */}
-          <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 space-y-2">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="font-bold text-blue-300">Landed Cost (COGS)</span>
-              <span className="font-mono font-black text-blue-300">{fmtCurrency(landedCost)}</span>
-            </div>
-            <div>
-              <label className="block text-[10.5px] font-semibold text-slate-400 mb-1">Buy-It-Now Target ($)</label>
-              <div className="relative">
-                <span className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500 text-xs font-bold pointer-events-none">$</span>
+        ),
+        onUseOutpost: () => updateField('current_list_price', formatCurrencyInput(item?.current_list_price)),
+        onUseEbay: () => {
+          const v = getEbayFieldVal('current_list_price');
+          if (v != null) updateField('current_list_price', Number(v).toFixed(2));
+        },
+        useEbayDisabled: getEbayFieldVal('current_list_price') == null,
+        onPullSection: () => { void handlePullSection(LISTING_SECTIONS[6]); },
+        onPushSection: () => { void handlePushSection(LISTING_SECTIONS[6]); },
+        pullDisabled: !isEbaySynced,
+        pushDisabled: !isEbaySynced,
+        pullBusy: sectionBusyKey === 'pull:price_offers',
+        pushBusy: sectionBusyKey === 'push:price_offers',
+        children: (
+          <div className="space-y-2.5">
+            {singleSuggested.price > 0 && suggestedApplyGuard.blocked && (
+              <div className="p-2 rounded-lg bg-rose-950/50 border border-rose-500/40 text-rose-200 text-xs font-medium" role="alert">
+                {suggestedApplyGuard.warningMessage}
+              </div>
+            )}
+            <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
+              <div data-fix-anchor="fix-anchor-floor-price" className={`p-2 rounded-lg bg-slate-950/80 border border-cyan-500/30 space-y-1 ${anchorRing('fix-anchor-floor-price')}`}>
+                <label htmlFor="listing-floor-price" className="text-[10px] font-bold text-cyan-300 block">Floor ($)</label>
+                <input
+                  id="listing-floor-price"
+                  type="number"
+                  step="0.01"
+                  value={sanitizeNumericInputDisplay(form?.floor_price, 2, true)}
+                  onChange={e => updateField('floor_price', e.target.value)}
+                  className="input-field text-xs py-1 font-mono text-cyan-300"
+                  placeholder={breakEvenFloor > 0 ? breakEvenFloor.toFixed(2) : '0.00'}
+                />
+                <div className={`text-[10px] font-mono ${floorSpread != null && floorSpread < 0 ? 'text-rose-400' : 'text-emerald-300'}`}>
+                  Break-even: {breakEvenFloor > 0 ? fmtCurrency(breakEvenFloor) : '--'}
+                </div>
+              </div>
+              <div className="p-2 rounded-lg bg-slate-950/80 border border-slate-800 space-y-1">
+                <label className="text-[10px] font-bold text-slate-300 block">Buy-It-Now Target ($)</label>
                 <input
                   type="number"
                   step="0.01"
                   value={sanitizeNumericInputDisplay(form?.buy_it_now_price, 2, true)}
                   onChange={e => updateField('buy_it_now_price', e.target.value)}
-                  onBlur={e => {
-                    const formatted = formatCurrencyInput(e.target.value);
-                    if (formatted !== String(form?.buy_it_now_price ?? '')) updateField('buy_it_now_price', formatted);
-                  }}
-                  className="input-field text-xs pl-6 font-mono text-amber-300 font-bold bg-slate-900"
+                  className="input-field text-xs py-1 font-mono text-amber-300"
                   placeholder="Optional"
+                />
+                {onSwitchTab && (
+                  <button type="button" onClick={() => onSwitchTab('pricing')} className="text-[10px] text-blue-300 underline cursor-pointer">
+                    COGS {fmtCurrency(landedCost)} (Edit)
+                  </button>
+                )}
+              </div>
+              <div className="p-2 rounded-lg bg-slate-950/80 border border-slate-800 space-y-1">
+                <label className="text-[10px] font-bold text-slate-300 block">Target Margin (%)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  value={sanitizeNumericInputDisplay(form?.target_margin_pct, 2, false)}
+                  onChange={e => updateField('target_margin_pct', e.target.value)}
+                  className="input-field text-xs py-1 font-mono text-blue-300"
+                />
+              </div>
+              <div className="p-2 rounded-lg bg-slate-950/80 border border-slate-800 space-y-1">
+                <label className="text-[10px] font-bold text-slate-300 block">Promoted Ad Rate (%)</label>
+                <input
+                  type="number"
+                  step="0.1"
+                  min="0"
+                  max="20"
+                  value={sanitizeNumericInputDisplay(form?.ebay_promoted_rate, 2, false)}
+                  onChange={e => updateField('ebay_promoted_rate', e.target.value)}
+                  className="input-field text-xs py-1 font-mono text-amber-300"
                 />
               </div>
             </div>
-          </div>
-        </div>
-
-        {singleSuggested.price > 0 && suggestedApplyGuard.blocked && (
-          <div className="p-2.5 rounded-lg bg-rose-950/50 border border-rose-500/40 text-rose-200 text-xs font-medium" role="alert">
-            {suggestedApplyGuard.warningMessage}
-          </div>
-        )}
-
-        {/* Secondary price story reference strip (explicitly non-Suggested) */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs font-mono" data-testid="listing-price-story-strip">
-          <div className="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
-            <span className="text-[10.5px] font-sans font-semibold text-slate-400">
-              Cost-plus target ({Math.round(targetMarginPctNum)}% margin)
-            </span>
-            <strong className="text-slate-100">
-              {targetAskingPrice > 0 ? fmtCurrency(targetAskingPrice) : '--'}
-            </strong>
-          </div>
-          <div className="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
-            <span className="text-[10.5px] font-sans font-semibold text-slate-400">
-              Market median (landed)
-            </span>
-            <strong className="text-cyan-300">
-              {marketPriceCtx.landedMedian != null ? fmtCurrency(marketPriceCtx.landedMedian) : '--'}
-            </strong>
-          </div>
-          <div className="px-3 py-2 rounded-lg bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
-            <span className="text-[10.5px] font-sans font-semibold text-slate-400">
-              Market range{marketPriceCtx.marketRange ? ` (${marketPriceCtx.marketRange.basis})` : ''}
-            </span>
-            <strong className="text-slate-200">
-              {marketPriceCtx.marketRange
-                ? `${fmtCurrency(marketPriceCtx.marketRange.min)} - ${fmtCurrency(marketPriceCtx.marketRange.max)}`
-                : '--'}
-            </strong>
-          </div>
-        </div>
-
-        {/* Shipping, Margin & Promoted Ad Rate Controls (single editable home) */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-800/80">
-          <div className="space-y-1.5">
-            <label className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
-              <span>Buyer Shipping ($)</span>
-              <span className={isFreeShipping ? 'text-emerald-400 text-[10px]' : 'text-blue-400 text-[10px]'}>
-                {isFreeShipping ? 'Free' : `+$${Number(shippingCharged).toFixed(2)}`}
-              </span>
-            </label>
-            <input
-              type="number"
-              step="0.01"
-              min="0"
-              value={sanitizeNumericInputDisplay(form?.buyer_shipping_cost, 2, true)}
-              onChange={e => updateField('buyer_shipping_cost', e.target.value)}
-              onBlur={e => {
-                const formatted = formatCurrencyInput(e.target.value);
-                if (formatted !== String(form?.buyer_shipping_cost ?? '')) updateField('buyer_shipping_cost', formatted);
-              }}
-              className="input-field text-xs font-mono bg-slate-950"
-              placeholder="0.00"
-            />
-            <div className="flex flex-wrap gap-1">
-              {['0.00', '4.50', '8.50', '15.95'].map(val => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => updateField('buyer_shipping_cost', val)}
-                  className="px-1.5 py-0.5 text-[10px] rounded bg-slate-950 border border-slate-800 text-slate-300 hover:text-white cursor-pointer"
-                >
-                  {val === '0.00' ? 'Free' : `$${val}`}
-                </button>
-              ))}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs font-mono" data-testid="listing-price-story-strip">
+              <div className="px-2.5 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
+                <span className="text-[10px] font-sans font-semibold text-slate-400">Cost-plus target ({Math.round(targetMarginPctNum)}% margin)</span>
+                <strong className="text-slate-100">{targetAskingPrice > 0 ? fmtCurrency(targetAskingPrice) : '--'}</strong>
+              </div>
+              <div className="px-2.5 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
+                <span className="text-[10px] font-sans font-semibold text-slate-400">Market median (landed)</span>
+                <strong className="text-cyan-300">{marketPriceCtx.landedMedian != null ? fmtCurrency(marketPriceCtx.landedMedian) : '--'}</strong>
+              </div>
+              <div className="px-2.5 py-1.5 rounded-lg bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
+                <span className="text-[10px] font-sans font-semibold text-slate-400">Market range{marketPriceCtx.marketRange ? ` (${marketPriceCtx.marketRange.basis})` : ''}</span>
+                <strong className="text-slate-200">{marketPriceCtx.marketRange ? `${fmtCurrency(marketPriceCtx.marketRange.min)} - ${fmtCurrency(marketPriceCtx.marketRange.max)}` : '--'}</strong>
+              </div>
             </div>
+            <PromotedListingsPanel item={item} form={form} isSold={isSold} promotedRate={promotedRate} onRateSynced={(nextRate) => updateField('ebay_promoted_rate', String(nextRate))} />
+            {compsSlot}
+            {channelEconomics && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono">
+                <div className="p-2 rounded-lg bg-slate-950/70 border border-slate-800 flex items-center justify-between">
+                  <span className="font-sans font-bold text-slate-300">eBay Shipped Net</span>
+                  <span className={channelEconomics.ebay.net_profit >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                    {channelEconomics.ebay.net_profit >= 0 ? '+' : ''}{fmtCurrency(channelEconomics.ebay.net_profit)} ({formatPercent(channelEconomics.ebay.margin_pct, 1)})
+                  </span>
+                </div>
+                <div className="p-2 rounded-lg bg-slate-950/70 border border-blue-500/25 flex items-center justify-between">
+                  <span className="font-sans font-bold text-blue-300">FB Local Pickup Net (0%)</span>
+                  <span className={channelEconomics.local.net_profit >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
+                    {channelEconomics.local.net_profit >= 0 ? '+' : ''}{fmtCurrency(channelEconomics.local.net_profit)} ({formatPercent(channelEconomics.local.margin_pct, 1)})
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
-
-          <div
-            data-fix-anchor="fix-anchor-outbound-shipping"
-            className={`space-y-1.5 rounded-lg ${anchorRing('fix-anchor-outbound-shipping')}`}
-          >
-            <GuidedFixBanner
-              guide={activeFixGuide}
-              anchorId="fix-anchor-outbound-shipping"
-              onDismiss={onDismissFixGuide}
-              onBackToReadiness={onBackToReadiness}
-            />
-            <label className="flex items-center justify-between text-[11px] font-semibold text-slate-300">
-              <span>Est. Label Cost ($)</span>
-              <span className="text-[10px] font-mono text-amber-400">min ${DEFAULT_EST_SHIPPING_COST.toFixed(2)}</span>
-            </label>
-            <input
-              type="number"
-              step="0.01"
-              min="6.95"
-              data-fix-focus="true"
-              value={form?.est_shipping_cost ?? ''}
-              onChange={e => updateField('est_shipping_cost', e.target.value)}
-              onBlur={() => {
-                const clamped = enforceMinShippingCost(form?.est_shipping_cost).toFixed(2);
-                if (clamped !== String(form?.est_shipping_cost ?? '')) updateField('est_shipping_cost', clamped, true);
-              }}
-              className="input-field text-xs font-mono bg-slate-950"
-              placeholder="6.95"
-            />
-            <div className="flex flex-wrap gap-1">
-              {['6.95', '9.95', '14.50', '18.00'].map(val => (
-                <button
-                  key={val}
-                  type="button"
-                  onClick={() => updateField('est_shipping_cost', val, true)}
-                  className="px-1.5 py-0.5 text-[10px] rounded bg-slate-950 border border-slate-800 text-slate-300 hover:text-white cursor-pointer"
-                >
-                  ${val}
-                </button>
-              ))}
+        )
+      }),
+      shipping_returns: () => ({
+        status: sectionStatuses.shipping_returns,
+        fixAnchor: 'fix-anchor-outbound-shipping',
+        summaryText: isFreeShipping ? 'Free buyer shipping' : `Buyer ships +$${Number(shippingCharged).toFixed(2)}`,
+        outpostContent: (
+          <div className="space-y-0.5 text-[11px]">
+            <div>Buyer shipping: <strong className="font-mono text-slate-100">{isFreeShipping ? 'Free' : fmtCurrency(shippingCharged)}</strong></div>
+            <div>Est. label: <strong className="font-mono text-slate-200">{fmtCurrency(estShippingCost)}</strong></div>
+          </div>
+        ),
+        ebayContent: (
+          <div className="space-y-0.5 text-[11px]">
+            {matchedFulfillmentPolicy || matchedReturnPolicy ? (
+              <>
+                {matchedFulfillmentPolicy && <div className="truncate text-cyan-100">Ship: {matchedFulfillmentPolicy.summary}</div>}
+                {matchedReturnPolicy && <div className="truncate text-cyan-200/80">Return: {matchedReturnPolicy.summary}</div>}
+              </>
+            ) : (
+              <span className="text-slate-400">{isEbaySynced ? 'Click Refresh live eBay ($0.00) to load policies.' : 'Managed in eBay Seller Hub.'}</span>
+            )}
+          </div>
+        ),
+        finalContent: (
+          <div className="space-y-2">
+            <GuidedFixBanner guide={activeFixGuide} anchorId="fix-anchor-outbound-shipping" onDismiss={onDismissFixGuide} onBackToReadiness={onBackToReadiness} />
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[10px] font-semibold text-slate-300 block mb-0.5">Buyer Shipping ($)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="0"
+                  value={sanitizeNumericInputDisplay(form?.buyer_shipping_cost, 2, true)}
+                  onChange={e => updateField('buyer_shipping_cost', e.target.value)}
+                  className="input-field text-xs py-1 font-mono"
+                />
+              </div>
+              <div>
+                <label className="text-[10px] font-semibold text-slate-300 block mb-0.5">Est. Label ($)</label>
+                <input
+                  type="number"
+                  step="0.01"
+                  min="6.95"
+                  data-fix-focus="true"
+                  value={form?.est_shipping_cost ?? ''}
+                  onChange={e => updateField('est_shipping_cost', e.target.value)}
+                  onBlur={() => {
+                    const clamped = enforceMinShippingCost(form?.est_shipping_cost).toFixed(2);
+                    if (clamped !== String(form?.est_shipping_cost ?? '')) updateField('est_shipping_cost', clamped, true);
+                  }}
+                  className="input-field text-xs py-1 font-mono"
+                />
+              </div>
             </div>
+            <button type="button" onClick={() => setShowPolicies(v => !v)} className="text-[10.5px] font-semibold text-slate-400 hover:text-slate-200 flex items-center gap-1 cursor-pointer">
+              <span>{showPolicies ? 'Hide' : 'Edit'} Template Policy Copy</span>
+              {showPolicies ? <ChevronUp className="w-3 h-3" /> : <ChevronDown className="w-3 h-3" />}
+            </button>
+            {showPolicies && (
+              <div className="grid grid-cols-1 gap-1.5">
+                <textarea rows={2} value={form?.shipping_policy || ''} onChange={e => updateField('shipping_policy', e.target.value)} className="input-field text-xs py-1" placeholder="Shipping policy text" />
+                <textarea rows={2} value={form?.return_policy || ''} onChange={e => updateField('return_policy', e.target.value)} className="input-field text-xs py-1" placeholder="Return policy text" />
+              </div>
+            )}
           </div>
+        ),
+        onPullSection: () => { void handlePullSection(LISTING_SECTIONS[7]); },
+        pullDisabled: !isEbaySynced,
+        showPushAction: false,
+        pullBusy: sectionBusyKey === 'pull:shipping_returns'
+      })
+    };
 
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-semibold text-slate-300">Target Profit Margin (%)</label>
-            <input
-              type="number"
-              step="0.1"
-              min="0"
-              value={sanitizeNumericInputDisplay(form?.target_margin_pct, 2, false)}
-              onChange={e => updateField('target_margin_pct', e.target.value)}
-              onBlur={e => {
-                const formatted = formatDecimalInput(e.target.value, 2);
-                if (formatted !== String(form?.target_margin_pct ?? '')) updateField('target_margin_pct', formatted);
-              }}
-              className="input-field text-xs font-mono text-blue-300 font-bold bg-slate-950"
-              placeholder="15"
-            />
-          </div>
+    const copySections = LISTING_SECTIONS.slice(0, 6);
+    const priceSections = [LISTING_SECTIONS[6]];
+    const shipSections = [LISTING_SECTIONS[7]];
 
-          <div className="space-y-1.5">
-            <label className="block text-[11px] font-semibold text-slate-300">Promoted Ad Rate (%)</label>
-            <input
-              type="number"
-              step="0.1"
-              min="0"
-              max="20"
-              value={sanitizeNumericInputDisplay(form?.ebay_promoted_rate, 2, false)}
-              onChange={e => updateField('ebay_promoted_rate', e.target.value)}
-              onBlur={e => {
-                const formatted = formatDecimalInput(e.target.value, 2);
-                if (formatted !== String(form?.ebay_promoted_rate ?? '')) updateField('ebay_promoted_rate', formatted);
-              }}
-              className="input-field text-xs font-mono text-amber-300 font-bold bg-slate-950"
-              placeholder="0.0"
-            />
-          </div>
+    return (
+      <div className="space-y-[var(--section-gap)]">
+        <div id="listing-section-copy" data-testid="listing-section-copy" className="space-y-[var(--section-gap)]">
+          <ListingSectionBoard
+            mode="listing"
+            sections={copySections}
+            openSections={openSections}
+            onToggleSection={toggleSectionOpen}
+            renderSectionProps={sec => sectionConfigs[sec.key]?.()}
+          />
         </div>
-
-        {/* Plain-English Promoted Listings Controls (zero new tabs) */}
-        <PromotedListingsPanel
-          item={item}
-          form={form}
-          isSold={isSold}
-          promotedRate={promotedRate}
-          onRateSynced={(nextRate) => updateField('ebay_promoted_rate', String(nextRate))}
+        <ListingSectionBoard
+          mode="listing"
+          sections={priceSections}
+          openSections={openSections}
+          onToggleSection={toggleSectionOpen}
+          renderSectionProps={sec => sectionConfigs[sec.key]?.()}
         />
+        <ListingSectionBoard
+          mode="listing"
+          sections={shipSections}
+          openSections={openSections}
+          onToggleSection={toggleSectionOpen}
+          renderSectionProps={sec => sectionConfigs[sec.key]?.()}
+        />
+      </div>
+    );
+  };
 
-        {/* Inline Market Comps (same single tab, zero second modal) */}
-        {compsSlot}
-
-        {/* Read-only Channel Economics Comparison */}
-        {channelEconomics && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-2 border-t border-slate-800/80 text-[11px] font-mono">
-            <div className="p-2.5 rounded-xl bg-slate-950/70 border border-slate-800 flex items-center justify-between gap-2">
-              <span className="font-sans font-bold text-slate-300">eBay Shipped Net</span>
-              <span className={channelEconomics.ebay.net_profit >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
-                {channelEconomics.ebay.net_profit >= 0 ? '+' : ''}{fmtCurrency(channelEconomics.ebay.net_profit)} ({formatPercent(channelEconomics.ebay.margin_pct, 1)})
-              </span>
-            </div>
-            <div className="p-2.5 rounded-xl bg-slate-950/70 border border-blue-500/25 flex items-center justify-between gap-2">
-              <span className="font-sans font-bold text-blue-300">FB Local Pickup Net (0%)</span>
-              <span className={channelEconomics.local.net_profit >= 0 ? 'text-emerald-400 font-bold' : 'text-rose-400 font-bold'}>
-                {channelEconomics.local.net_profit >= 0 ? '+' : ''}{fmtCurrency(channelEconomics.local.net_profit)} ({formatPercent(channelEconomics.local.margin_pct, 1)})
-              </span>
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* ================================================================= */}
-      {/* SECTION 3: CHANNELS & PUSH                                        */}
-      {/* ================================================================= */}
-      <section
-        id="listing-section-channels"
-        data-testid="listing-section-channels"
-        className="p-4 rounded-2xl bg-slate-900/85 border border-slate-800 space-y-4"
+  return (
+    <div className="space-y-[var(--section-gap)]" data-testid="merged-listing-tab">
+      {/* Compact Listing Workspace Toolbar (T3) */}
+      <div
+        data-testid="listing-workspace-toolbar"
+        className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl bg-slate-950/95 border border-slate-800 backdrop-blur-sm"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-800">
-          <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-xl bg-cyan-500/15 border border-cyan-500/30 flex items-center justify-center text-cyan-400 shrink-0">
-              <ShoppingBag className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-xs font-bold uppercase tracking-wider text-cyan-300">
-                3. Channels &amp; Push
-              </h3>
-              <p className="text-[11px] text-slate-400">
-                Channel connection status, sync preview, and single Push to eBay control.
-              </p>
-            </div>
-          </div>
-          {isEbaySynced && (
-            <span className="text-[11px] font-mono text-emerald-400 font-bold bg-emerald-500/10 px-2.5 py-0.5 rounded-full border border-emerald-500/30">
-              eBay Item #{form.ebay_listing_id}
-            </span>
-          )}
+        <div className="flex flex-wrap items-center gap-1 min-w-0">
+          {LISTING_SECTIONS.map(sec => {
+            const st = sectionStatuses[sec.key] || 'draft';
+            const meta = SECTION_STATUS_META[st] || SECTION_STATUS_META.draft;
+            return (
+              <button
+                key={sec.key}
+                type="button"
+                onClick={() => handleJumpToSectionCard(sec)}
+                className={`px-2 py-0.5 rounded-md text-[10.5px] font-semibold border cursor-pointer transition-colors whitespace-nowrap ${
+                  openSections.has(sec.key)
+                    ? 'bg-slate-800 text-white border-amber-500/50'
+                    : 'bg-slate-900 text-slate-300 border-slate-800 hover:border-slate-600'
+                }`}
+                title={`${sec.number}. ${sec.title}: ${meta.label}`}
+              >
+                {sec.number}. {sec.title}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setOpenSections(new Set(LISTING_SECTIONS.map(s => s.key)))}
+            className="px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-white cursor-pointer"
+          >
+            Expand all
+          </button>
+          <button
+            type="button"
+            onClick={() => setOpenSections(new Set())}
+            className="px-1.5 py-0.5 text-[10px] text-slate-400 hover:text-white cursor-pointer"
+          >
+            Collapse all
+          </button>
         </div>
 
-        {/* Single Push to eBay Card (the ONE Push button in the entire modal) */}
-        <div className="p-3.5 rounded-xl bg-gradient-to-r from-blue-950/40 via-slate-950/80 to-amber-950/25 border border-blue-500/30 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="space-y-1 min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-2">
-                <Globe className="w-4 h-4 text-blue-400 shrink-0" />
-                <span className="text-xs font-bold text-slate-100">eBay Sync &amp; Push</span>
-                {isEbaySynced && (
-                  <a
-                    href={`https://www.ebay.com/itm/${form.ebay_listing_id}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] text-amber-400 hover:text-amber-300 underline font-mono"
-                  >
-                    <ExternalLink className="w-3 h-3" /> View on eBay
-                  </a>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-300">
-                {pushButtonExplanation}
-              </p>
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[11px]">
-                <span className="text-slate-300">
-                  Description:{' '}
-                  <strong className={descriptionSync?.status === 'differs' ? 'text-amber-300' : descriptionSync?.status === 'in_sync' ? 'text-emerald-300' : 'text-slate-400'}>
-                    {descriptionSync?.status === 'differs' ? 'Differs from eBay' : descriptionSync?.status === 'in_sync' ? 'In sync' : 'Not yet compared'}
-                  </strong>
-                </span>
-                <span className="text-slate-300">
-                  Item Specifics:{' '}
-                  <strong className={aspectsSync?.status === 'differs' ? 'text-amber-300' : aspectsSync?.status === 'in_sync' ? 'text-emerald-300' : 'text-slate-400'}>
-                    {aspectsSync?.status === 'differs' ? 'Differs from eBay' : aspectsSync?.status === 'in_sync' ? 'Matches eBay' : 'Not yet compared'}
-                  </strong>
-                </span>
-                <span className="text-slate-300">
-                  Condition Description:{' '}
-                  <strong className={conditionDescriptionSync?.status === 'differs' ? 'text-amber-300' : conditionDescriptionSync?.status === 'in_sync' ? 'text-emerald-300' : 'text-slate-400'}>
-                    {conditionDescriptionSync?.status === 'differs' ? 'Differs from eBay' : conditionDescriptionSync?.status === 'in_sync' ? 'Matches eBay' : 'Not yet compared'}
-                  </strong>
-                </span>
-              </div>
-            </div>
-
-            <div className="flex flex-col items-end gap-1 shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          {SUPPORTED_PLATFORMS.map(tabId => {
+            const ruleSpec = PLATFORM_RULES_REGISTRY[tabId];
+            const isSelected = platform === tabId;
+            return (
+              <button
+                key={tabId}
+                type="button"
+                onClick={() => setPlatform(tabId)}
+                className={`px-2 py-0.5 rounded text-[10.5px] font-bold border cursor-pointer whitespace-nowrap ${
+                  isSelected
+                    ? 'bg-amber-500/20 text-amber-200 border-amber-500/40'
+                    : 'bg-slate-900 text-slate-400 border-slate-800 hover:text-slate-200'
+                }`}
+              >
+                {ruleSpec.shortLabel}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setAiPanelOpen(prev => !prev)}
+            aria-expanded={aiPanelOpen}
+            className="px-2 py-0.5 rounded-md text-[10.5px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/40 hover:bg-amber-500/25 flex items-center gap-1 cursor-pointer whitespace-nowrap"
+          >
+            {aiRunning ? <Loader2 className="w-3 h-3 animate-spin" /> : <Sparkles className="w-3 h-3" />}
+            <span>Regenerate with AI</span>
+          </button>
+          {isEbaySynced && (
+            <>
               <button
                 type="button"
-                onClick={handleSinglePushAction}
-                disabled={publishingEbay}
-                data-testid="single-push-to-ebay-btn"
-                className="px-4 py-2 rounded-xl text-xs font-bold text-slate-950 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 flex items-center gap-1.5 shadow-md shadow-amber-500/20 cursor-pointer whitespace-nowrap"
+                disabled={livePreviewState.loading}
+                onClick={handleLoadLivePreview}
+                data-testid="listing-refresh-live-ebay-btn"
+                className="px-2 py-0.5 rounded-md text-[10.5px] font-semibold bg-slate-800 hover:bg-slate-700 text-cyan-200 border border-slate-700 flex items-center gap-1 disabled:opacity-50 cursor-pointer whitespace-nowrap"
               >
-                {publishingEbay ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <ArrowUpRight className="w-3.5 h-3.5" />}
-                <span>{publishingEbay ? 'Preparing...' : pushButtonLabel}</span>
+                <RefreshCw className={`w-3 h-3 ${livePreviewState.loading ? 'animate-spin' : ''}`} />
+                <span>Refresh live eBay ($0.00)</span>
               </button>
-              <span className="text-[10px] text-slate-400 max-w-[220px] text-right">
-                Preview before apply, never auto-pushes.
-              </span>
-            </div>
-          </div>
-
-          {hasPolicyOptions && !isConditionAllowed && (
-            <div className="p-2 rounded-lg bg-amber-950/50 border border-amber-500/40 text-amber-200 text-[11px] flex flex-wrap items-center justify-between gap-2">
-              <span>{`Condition "${form?.item_condition}" is not allowed for category ${ebayCategoryId}. Allowed: ${allowedPolicyLabels.join(', ')}.`}</span>
-              {suggestedPolicyLabel && (
-                <button
-                  type="button"
-                  onClick={() => updateField('item_condition', suggestedPolicyLabel)}
-                  className="px-2 py-0.5 rounded bg-amber-400/20 text-amber-100 border border-amber-400/40 font-bold cursor-pointer"
-                >
-                  {`Use ${suggestedPolicyLabel}`}
-                </button>
-              )}
-            </div>
-          )}
-
-          {publishResult && (
-            <div className={`p-2.5 rounded-lg text-xs flex items-center gap-2 border ${
-              publishResult.success
-                ? 'bg-emerald-950/60 text-emerald-200 border-emerald-500/40'
-                : 'bg-rose-950/60 text-rose-200 border-rose-500/40'
-            }`}>
-              {publishResult.success ? <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" /> : <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />}
-              <span className="flex-1 break-words">
-                {publishResult.success
-                  ? `eBay listing #${publishResult.listing_id} updated.${publishResult.warning ? ` (${publishResult.warning})` : ''}`
-                  : publishResult.error}
-              </span>
-            </div>
+              <button
+                type="button"
+                disabled={syncingEbay}
+                onClick={() => handleSyncWithEbay && handleSyncWithEbay()}
+                data-testid="listing-bulk-pull-btn"
+                className="px-2 py-0.5 rounded-md text-[10.5px] font-semibold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/35 cursor-pointer whitespace-nowrap"
+              >
+                Pull full listing
+              </button>
+              <button
+                type="button"
+                disabled={publishingEbay}
+                onClick={() => onRequestPushPreview && onRequestPushPreview(null)}
+                data-testid="listing-bulk-push-btn"
+                className="px-2 py-0.5 rounded-md text-[10.5px] font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 cursor-pointer whitespace-nowrap"
+              >
+                Push full listing
+              </button>
+            </>
           )}
         </div>
+      </div>
+
+      {/* Slim Verified Record & Status Strip */}
+      <div className="px-3 py-1.5 rounded-xl bg-slate-950/70 border border-slate-800/90 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-slate-300 min-w-0">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Verified Record:</span>
+          <span className="truncate max-w-[320px]"><strong className="text-slate-100">{form?.item_name || item?.item_name || '--'}</strong></span>
+          {form?.item_condition && <span>Condition: <strong className="text-slate-200">{formatConditionDisplay(form.item_condition)}</strong></span>}
+          {form?.authenticator && <span>Auth: <strong className="text-emerald-300">{form.authenticator}{form.cert_number ? ` #${form.cert_number}` : ''}</strong></span>}
+        </div>
+        <div className="flex items-center gap-3 shrink-0">
+          {sectionNotice && <span className="text-emerald-300 font-medium">{sectionNotice}</span>}
+          {livePreviewState.error && <span className="text-amber-300">{livePreviewState.error}</span>}
+          {onSwitchTab && (
+            <button type="button" onClick={() => onSwitchTab('details')} className="text-[11px] font-bold text-amber-300 hover:text-amber-200 underline cursor-pointer">
+              Edit on Details
+            </button>
+          )}
+        </div>
+      </div>
+
+      {aiAppliedNotice && (
+        <div className="p-2 rounded-xl bg-emerald-950/60 border border-emerald-500/35 text-emerald-200 text-xs flex items-center gap-2">
+          <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+          <span className="flex-1 font-medium">{aiAppliedNotice}</span>
+          <button type="button" onClick={() => setAiAppliedNotice('')} className="text-emerald-300/80 hover:text-white cursor-pointer" aria-label="Dismiss AI notice">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {hasPolicyOptions && !isConditionAllowed && (
+        <div className="p-2 rounded-lg bg-amber-950/50 border border-amber-500/40 text-amber-200 text-[11px] flex flex-wrap items-center justify-between gap-2">
+          <span>{`Condition "${form?.item_condition}" is not allowed for category ${ebayCategoryId}. Allowed: ${allowedPolicyLabels.join(', ')}.`}</span>
+          {suggestedPolicyLabel && (
+            <button type="button" onClick={() => updateField('item_condition', suggestedPolicyLabel)} className="px-2 py-0.5 rounded bg-amber-400/20 text-amber-100 border border-amber-400/40 font-bold cursor-pointer">
+              {`Use ${suggestedPolicyLabel}`}
+            </button>
+          )}
+        </div>
+      )}
+
+      {publishResult && (
+        <div className={`p-2 rounded-lg text-xs flex items-center gap-2 border ${
+          publishResult.success ? 'bg-emerald-950/60 text-emerald-200 border-emerald-500/40' : 'bg-rose-950/60 text-rose-200 border-rose-500/40'
+        }`}>
+          {publishResult.success ? <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" /> : <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />}
+          <span className="flex-1 break-words">
+            {publishResult.success
+              ? `eBay listing #${publishResult.listing_id} updated.${publishResult.warning ? ` (${publishResult.warning})` : ''}`
+              : publishResult.error}
+          </span>
+        </div>
+      )}
+
+      <WorkspaceAiPanel
+        isOpen={aiPanelOpen}
+        onClose={() => setAiPanelOpen(false)}
+        selectedScope={aiScope}
+        onSelectScope={(s) => {
+          if (!isValidAiScope(s)) return;
+          setAiScope(s);
+          setAiError('');
+          setAiPendingProposal(prev => (prev && prev.scope === s ? prev : null));
+          setAiPickedTitles({});
+        }}
+        activePlatform={platform}
+        running={aiRunning}
+        error={aiError}
+        onDismissError={() => setAiError('')}
+        onRun={handleRunScopedAi}
+        pendingProposal={aiPendingProposal}
+        currentChannelTitles={{
+          ebay: curEbay.title || '',
+          facebook: curFacebook.title || '',
+          mercari: curMercari.title || '',
+          whatnot: curWhatnot.title || '',
+          reverb: curReverb.title || ''
+        }}
+        pickedChannelTitles={aiPickedTitles}
+        onApplyProposal={handleApplyAiProposal}
+        onDiscardProposal={() => {
+          setAiPendingProposal(null);
+          setAiPickedTitles({});
+          setAiError('');
+        }}
+        onPickChannelTitle={handlePickChannelTitle}
+      />
+
+      {platform === 'ebay' && renderEbaySectionsBoard()}
+
+      {platform === 'facebook' && (
+        <FacebookListingPanel
+          item={{ ...item, current_list_price: resolvedListingPrice.price ?? item?.current_list_price }}
+          curFacebook={curFacebook}
+          deliveryMode={fbDeliveryMode}
+          onChangeDeliveryMode={setFbDeliveryMode}
+          pickupArea={fbPickupArea}
+          onChangePickupArea={(val) => {
+            setFbPickupArea(val);
+            persistFbPickupArea(val);
+          }}
+          customLocalPrice={fbCustomLocalPrice}
+          onChangeCustomLocalPrice={setFbCustomLocalPrice}
+          copiedField={copiedField}
+          fbCopyNotice={fbCopyNotice}
+          onDismissCopyNotice={() => setFbCopyNotice('')}
+          onCopy={copyToClipboard}
+          onOpenAiTitleSuggestions={() => handleOpenAiWithScope(AI_SCOPE_IDS.TITLE_SUGGESTIONS)}
+          hasCustomTitle={Boolean(customChannelTitles.facebook.trim())}
+          onResetCustomTitle={() => setChannelTitle('facebook', '')}
+        />
+      )}
+
+      {(platform === 'whatnot' || platform === 'mercari' || platform === 'reverb') && (
+        <PlatformQuickCopyPanels
+          platform={platform}
+          curWhatnot={curWhatnot}
+          curMercari={curMercari}
+          curReverb={curReverb}
+          format={format}
+          setFormat={setFormat}
+          copiedField={copiedField}
+          onCopy={copyToClipboard}
+          onOpenAiTitleSuggestions={() => handleOpenAiWithScope(AI_SCOPE_IDS.TITLE_SUGGESTIONS)}
+          customChannelTitles={customChannelTitles}
+          onResetCustomTitle={(ch) => setChannelTitle(ch, '')}
+        />
+      )}
+
+      {/* Collapsed Connection & Cross-Channel Drawer */}
+      <CollapsibleSection
+        id="listing-section-channels"
+        testId="listing-section-channels"
+        title="eBay Connection & Cross-Channel"
+        icon={ShoppingBag}
+        defaultOpen={!isEbaySynced}
+        summary={isEbaySynced ? `Connected #${form.ebay_listing_id}` : 'Not linked to eBay'}
+        bodyClassName="space-y-3"
+      >
 
         {/* eBay Listing Connection Hub (Paired vs Pairing Picker) */}
         {isEbaySynced && !showChangePicker ? (
@@ -3025,7 +3114,7 @@ export function EditTabListing({
           <a href="https://www.whatnot.com" target="_blank" rel="noopener noreferrer" className="text-amber-400 hover:text-amber-300 font-medium">Whatnot</a>
           <a href="https://reverb.com/sell" target="_blank" rel="noopener noreferrer" className="text-orange-400 hover:text-orange-300 font-medium">Reverb</a>
         </div>
-      </section>
+      </CollapsibleSection>
 
       <ConfirmModal
         isOpen={republishConfirmOpen}

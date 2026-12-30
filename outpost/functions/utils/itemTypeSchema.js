@@ -414,6 +414,7 @@ export const CLIENT_SETTABLE_ATTR_KEYS = Object.freeze([
   'category_path',
   // Phase 3c: category-driven eBay Item Specifics (aspects) persisted inside attributes JSON
   'ebay_title',
+  'ebay_subtitle',
   'ebay_description',
   'ebay_aspects',
   'ebay_aspects_schema_v',

@@ -34,6 +34,7 @@ import {
 } from './syncAudit.js';
 import {
   SNAPSHOT_FIELDS,
+  compareThreeWay,
   advanceBaselineSafe,
   normalizeSnapshotFieldValue,
   getHashPayloadForField,
@@ -138,6 +139,74 @@ async function loadCondDescNonPersistenceContext(db, userId, itemId, providedSna
   return { nonPersistentMeta, dismissedMeta, verifiedAudit };
 }
 
+function extractOfferMetadata(liveOffer) {
+  if (!liveOffer || typeof liveOffer !== 'object') {
+    return {
+      best_offer_enabled: null,
+      auto_accept_price: null,
+      auto_decline_price: null,
+      fulfillment_policy_id: null,
+      return_policy_id: null,
+      payment_policy_id: null
+    };
+  }
+  const bo = liveOffer?.listingPolicies?.bestOfferTerms || {};
+  const policies = liveOffer?.listingPolicies || {};
+  const parseOptNum = (v) => {
+    if (v === null || v === undefined || v === '') return null;
+    const n = Number(typeof v === 'object' ? v.value : v);
+    return Number.isFinite(n) ? n : null;
+  };
+  return {
+    best_offer_enabled: typeof bo.bestOfferEnabled === 'boolean' ? bo.bestOfferEnabled : null,
+    auto_accept_price: parseOptNum(bo.autoAcceptPrice),
+    auto_decline_price: parseOptNum(bo.autoDeclinePrice),
+    fulfillment_policy_id: policies.fulfillmentPolicyId ? String(policies.fulfillmentPolicyId) : null,
+    return_policy_id: policies.returnPolicyId ? String(policies.returnPolicyId) : null,
+    payment_policy_id: policies.paymentPolicyId ? String(policies.paymentPolicyId) : null
+  };
+}
+
+async function computePreviewSyncMetadata({ db, userId, item, outpostState, ebayState, liveOffer, snapshotRow = null }) {
+  const ebay_offer_metadata = extractOfferMetadata(liveOffer);
+  let row = snapshotRow;
+  if (!row && db && userId && item?.id) {
+    try {
+      row = await db.prepare(
+        'SELECT * FROM ebay_sync_snapshots WHERE user_id = ? AND item_id = ?'
+      ).bind(userId, item.id).first();
+    } catch (e) {
+      if (!/no such table/i.test(String(e?.message || ''))) row = null;
+    }
+  }
+  let baseline_present = false;
+  const field_sync_status = {};
+  if (row) {
+    try {
+      const threeWay = await compareThreeWay(row, item, outpostState, ebayState);
+      if (threeWay.outcome !== 'baseline_missing') {
+        baseline_present = true;
+        for (const tf of (threeWay.fields || [])) {
+          if (tf.outcome === 'pull_available') field_sync_status[tf.field] = 'ebay_newer';
+          else if (tf.outcome === 'push_available') field_sync_status[tf.field] = 'outpost_newer';
+          else if (tf.outcome === 'conflict') field_sync_status[tf.field] = 'differs';
+          else field_sync_status[tf.field] = 'in_sync';
+        }
+      }
+    } catch (_) {
+      baseline_present = false;
+    }
+  }
+  return { field_sync_status, baseline_present, ebay_offer_metadata, snapshotRow: row };
+}
+
+function resolveFieldSyncStatusEntry(field, isChanged, fieldSyncStatusMap, baselinePresent) {
+  if (baselinePresent && fieldSyncStatusMap && Object.prototype.hasOwnProperty.call(fieldSyncStatusMap, field)) {
+    return fieldSyncStatusMap[field];
+  }
+  return isChanged ? 'differs' : 'in_sync';
+}
+
 export const PULL_ALLOWED_DIRECT_FIELDS = new Set([
   'listing_status',
   'quantity',
@@ -147,6 +216,7 @@ export const PULL_ALLOWED_DIRECT_FIELDS = new Set([
   'ebay_promoted_rate',
   'boost_pct',
   'title',
+  'subtitle',
   'description',
   'condition_description',
   'aspects',
@@ -250,6 +320,9 @@ export function normalizePatchForHash(patch = {}) {
   if (src.title !== undefined) {
     out.title = String(src.title).trim();
   }
+  if (src.subtitle !== undefined) {
+    out.subtitle = String(src.subtitle == null ? '' : src.subtitle).trim();
+  }
   if (src.description !== undefined) {
     out.description = String(src.description);
   }
@@ -314,6 +387,19 @@ export function extractPushPatchFromBody(body = {}) {
     const t = String(rawTitle || '').trim();
     if (!t || t.length > EBAY_FIELD_LIMITS.title) return { ok: false, error: `title must be 1-${EBAY_FIELD_LIMITS.title} characters` };
     patch.title = t;
+  }
+
+  // subtitle / ebay_subtitle (optional, max 55 chars; may incur eBay upgrade fee)
+  if (patchSource.subtitle !== undefined || patchSource.ebay_subtitle !== undefined) {
+    const rawSub = patchSource.subtitle !== undefined ? patchSource.subtitle : patchSource.ebay_subtitle;
+    if (rawSub !== null && typeof rawSub !== 'string') {
+      return { ok: false, error: 'subtitle must be a string' };
+    }
+    const subVal = rawSub == null ? '' : rawSub.trim();
+    if (subVal.length > EBAY_FIELD_LIMITS.subtitle) {
+      return { ok: false, error: `subtitle must be at most ${EBAY_FIELD_LIMITS.subtitle} characters` };
+    }
+    patch.subtitle = subVal;
   }
 
   // description / ebay_description / description_html
@@ -440,6 +526,8 @@ export function resolveCanonicalPushPatch({ selectedFields = null, explicitPatch
     if (field === 'title') {
       const t = String(outpostState.title || '').trim();
       if (t) out.title = t;
+    } else if (field === 'subtitle') {
+      out.subtitle = String(outpostState.subtitle || '').trim();
     } else if (field === 'description') {
       const d = outpostState.description != null ? String(outpostState.description) : '';
       if (d.trim().length > 0) out.description = d;
@@ -586,6 +674,7 @@ export function buildOutpostComparableState(item, attrs = {}) {
     // Internal item_name is NOT the eBay title: linked items compare strictly against attributes.ebay_title
     // (seeded from live eBay title at baseline establishment). Unlisted items fall back to item_name.
     title: String(attrs.ebay_title || '').trim() || (item.ebay_listing_id ? '' : String(item.item_name || '').trim()),
+    subtitle: String(attrs.ebay_subtitle || '').trim(),
     description: stripPlaceholderBrandFromDescription(
       attrs.ebay_description != null ? String(attrs.ebay_description) : '',
       resolveEffectiveItemBrand(item, attrs)
@@ -700,6 +789,7 @@ export function buildEbayComparableState(liveInventory, liveOffer, fallbackListi
 
   return {
     title: String(product.title || fallbackListing?.title || '').trim(),
+    subtitle: String(product.subtitle || fallbackListing?.subtitle || '').trim(),
     description: String(liveOffer?.listingDescription || product.description || ''),
     condition_description: String(liveInventory?.conditionDescription || '').trim(),
     aspects,
@@ -874,6 +964,7 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     'ebay_inventory_sku',
     'ebay_promoted_rate',
     'title',
+    'subtitle',
     'description',
     'condition_description',
     'aspects',
@@ -905,6 +996,9 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
       isBlankSyncFieldValue(field, ebayVal) &&
       !isBlankSyncFieldValue(field, outpostVal);
     const isNullOnEbay = ebayVal === null || ebayVal === undefined || (Array.isArray(ebayVal) && ebayVal.length === 0) || (field === 'aspects' && Object.keys(ebayVal || {}).length === 0);
+    if (field === 'subtitle' && !String(outpostVal || '').trim() && !String(ebayVal || '').trim()) {
+      continue;
+    }
     if (isNullOnEbay && field !== 'quantity_sold' && field !== 'listing_status' && !isBlankOverwrite) {
       continue;
     }
@@ -1059,6 +1153,21 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     unchangedProtected: ['Cost, floor, target net, notes, and storage location']
   });
 
+  const syncMeta = await computePreviewSyncMetadata({
+    db: env?.DB,
+    userId,
+    item,
+    outpostState,
+    ebayState,
+    liveOffer
+  });
+  for (const f of fields) {
+    f.sync_status = resolveFieldSyncStatusEntry(f.field, f.changed, syncMeta.field_sync_status, syncMeta.baseline_present);
+    if (!Object.prototype.hasOwnProperty.call(syncMeta.field_sync_status, f.field)) {
+      syncMeta.field_sync_status[f.field] = f.sync_status;
+    }
+  }
+
   return {
     success: true,
     operation: SYNC_OPERATIONS.PULL_FROM_EBAY,
@@ -1088,7 +1197,10 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     selected_fields_default: selectedForApply,
     changed_count: changedFields.length,
     selected_count: selectedForApply.length,
-    no_changes: changedFields.length === 0
+    no_changes: changedFields.length === 0,
+    field_sync_status: syncMeta.field_sync_status,
+    baseline_present: syncMeta.baseline_present,
+    ebay_offer_metadata: syncMeta.ebay_offer_metadata
   };
 }
 
@@ -1405,6 +1517,41 @@ export async function buildPushPreview({
   if (isImplicitCompare && !titleDiffers) titleDiff.changed = false;
   fields.push(titleDiff);
   allRiskFlags.push(...titleRisk);
+
+  // Subtitle (push-protected, optional, omitted from changed_fields when empty on both sides)
+  const hasSubtitle = patch.subtitle !== undefined;
+  const subtitleExplicitlySelected = explicitSelectedSet !== null && explicitSelectedSet.has('subtitle');
+  const liveSubtitle = String(ebayState.subtitle || '').trim();
+  const outpostSubtitle = String(outpostState.subtitle || '').trim();
+  const requestedSubtitle = hasSubtitle ? String(patch.subtitle == null ? '' : patch.subtitle).trim() : outpostSubtitle;
+  const subtitleDiffers = requestedSubtitle !== liveSubtitle;
+  const subtitleRequested = hasSubtitle || subtitleExplicitlySelected;
+  const subtitleChanged = subtitleRequested && subtitleDiffers;
+  if (requestedSubtitle || liveSubtitle || hasSubtitle || subtitleExplicitlySelected) {
+    const subtitleRisk = [];
+    if (subtitleChanged && requestedSubtitle.length > 0) {
+      const subWarn = {
+        code: 'SUBTITLE_UPGRADE_FEE_NOTICE',
+        severity: 'warning',
+        field: 'subtitle',
+        message: 'eBay may charge a paid listing upgrade fee when adding or revising a non-empty subtitle. Verify Seller Hub fees before confirming.'
+      };
+      subtitleRisk.push(subWarn);
+      warnings.push(subWarn);
+      allRiskFlags.push(subWarn);
+    }
+    fields.push(makeDiffField({
+      field: 'subtitle',
+      outpost_value: requestedSubtitle,
+      ebay_value: liveSubtitle,
+      proposed_value: subtitleChanged ? requestedSubtitle : liveSubtitle,
+      winning_side: subtitleChanged ? 'outpost' : 'none',
+      direction: 'push',
+      risk_flags: subtitleRisk,
+      default_selected: false,
+      isChanged: subtitleChanged
+    }));
+  }
 
   // Condition field - normalized diff using valuesEqualNormalized logic.
   // Condition is push-protected: it is only surfaced as a push diff when the caller explicitly
@@ -1970,6 +2117,22 @@ export async function buildPushPreview({
     w.code === 'SEALED_CLAIM_UNSUPPORTED'
   );
 
+  const syncMeta = await computePreviewSyncMetadata({
+    db: env?.DB,
+    userId,
+    item,
+    outpostState,
+    ebayState,
+    liveOffer,
+    snapshotRow
+  });
+  for (const f of fields) {
+    f.sync_status = resolveFieldSyncStatusEntry(f.field, f.changed, syncMeta.field_sync_status, syncMeta.baseline_present);
+    if (!Object.prototype.hasOwnProperty.call(syncMeta.field_sync_status, f.field)) {
+      syncMeta.field_sync_status[f.field] = f.sync_status;
+    }
+  }
+
   return {
     success: true,
     operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
@@ -2011,7 +2174,10 @@ export async function buildPushPreview({
     aspects_merged: (hasAspects || placeholderBrandRemovals.length > 0 || semRemovalRes.semantic_removals.length > 0) ? mergedAspects : null,
     inventory_description_skipped: inventoryDescriptionSkipped,
     inventory_weight_dropped: inventoryWeightDropped,
-    no_changes: changedFields.length === 0
+    no_changes: changedFields.length === 0,
+    field_sync_status: syncMeta.field_sync_status,
+    baseline_present: syncMeta.baseline_present,
+    ebay_offer_metadata: syncMeta.ebay_offer_metadata
   };
 }
 
@@ -2118,6 +2284,9 @@ export async function executePushWrite({
     : {};
 
   const titleChanged = canonSelectedFields.includes('title') && patch.title !== undefined && String(patch.title).trim() !== liveTitle;
+  const liveSubtitle = String(liveInventory?.product?.subtitle || '').trim();
+  const nextSubtitle = patch.subtitle !== undefined ? String(patch.subtitle == null ? '' : patch.subtitle).trim() : liveSubtitle;
+  const subtitleChanged = canonSelectedFields.includes('subtitle') && patch.subtitle !== undefined && nextSubtitle !== liveSubtitle;
   const liveConditionEnum = String(liveInventory?.condition || '').trim().toUpperCase() || null;
   const nextConditionEnum = patch.condition !== undefined
     ? resolveInventoryConditionEnum(null, String(patch.condition).trim())
@@ -2209,6 +2378,7 @@ export async function executePushWrite({
 
   const changes = [];
   if (titleChanged) changes.push({ field: 'title', before: liveTitle, after: String(patch.title).trim() });
+  if (subtitleChanged) changes.push({ field: 'subtitle', before: liveSubtitle, after: nextSubtitle });
   if (conditionChanged) changes.push({ field: 'condition', before: liveConditionEnum, after: nextConditionEnum });
   if (descriptionChanged) changes.push({ field: 'description', before: liveDescription, after: nextDescription });
   if (conditionDescriptionChanged) changes.push({ field: 'condition_description', before: liveConditionDescription, after: nextConditionDescription });
@@ -2313,11 +2483,15 @@ export async function executePushWrite({
   });
 
   // 2. Build selective Inventory + Offer payloads (never call publishOffer!)
-  const needInventoryWrite = titleChanged || conditionChanged || conditionDescriptionChanged || (descriptionChanged && !inventoryDescriptionSkipped) || aspectsChanged || qtyChanged || photosChanged || descriptionChanged;
+  const needInventoryWrite = titleChanged || subtitleChanged || conditionChanged || conditionDescriptionChanged || (descriptionChanged && !inventoryDescriptionSkipped) || aspectsChanged || qtyChanged || photosChanged || descriptionChanged;
   const needOfferWrite = descriptionChanged || priceChanged || qtyChanged;
 
   const mergedProduct = { ...(liveInventory.product || {}) };
   if (titleChanged) mergedProduct.title = String(patch.title).trim();
+  if (subtitleChanged) {
+    if (nextSubtitle) mergedProduct.subtitle = nextSubtitle;
+    else delete mergedProduct.subtitle;
+  }
   if (descriptionChanged) {
     if (inventoryDescriptionSkipped) delete mergedProduct.description;
     else mergedProduct.description = nextDescription;
@@ -2401,6 +2575,7 @@ export async function executePushWrite({
 
   const invFieldsRequested = [];
   if (titleChanged) invFieldsRequested.push('title');
+  if (subtitleChanged) invFieldsRequested.push('subtitle');
   if (conditionChanged) invFieldsRequested.push('condition');
   if (conditionDescriptionChanged) invFieldsRequested.push('condition_description');
   if (aspectsChanged) invFieldsRequested.push('aspects');
@@ -2602,6 +2777,7 @@ export async function executePushWrite({
     }
   };
   checkReadBack('title', titleChanged, readBackInvOk, String(patch.title || '').trim(), readBackEbayState.title, 'eBay did not persist title after write (read-back value differs from proposed).');
+  checkReadBack('subtitle', subtitleChanged, readBackInvOk, nextSubtitle, readBackEbayState.subtitle, 'eBay did not persist subtitle after write (read-back value differs from proposed).');
   checkReadBack('condition', conditionChanged, readBackInvOk, nextConditionEnum, readBackEbayState.condition, 'eBay did not persist condition after write (read-back value differs from proposed).');
   checkReadBack('condition_description', conditionDescriptionChanged, readBackInvOk, nextConditionDescription, readBackEbayState.condition_description, 'eBay did not persist condition_description after write (read-back value differs from proposed). Verify the category/condition supports conditionDescription.');
   checkReadBack('description', descriptionChanged, readBackOfferOk || (!inventoryDescriptionSkipped && readBackInvOk), nextDescription, readBackEbayState.description, 'eBay did not persist description after write (read-back value differs from proposed).');
@@ -2625,6 +2801,8 @@ export async function executePushWrite({
   }
   const appliedFieldSet = new Set(appliedFields);
   const titleApplied = titleChanged && !failedFieldSet.has('title');
+  const subtitleApplied = subtitleChanged && !failedFieldSet.has('subtitle');
+  const conditionApplied = conditionChanged && !failedFieldSet.has('condition');
   const priceApplied = priceChanged && !failedFieldSet.has('current_list_price');
   const qtyApplied = qtyChanged && !failedFieldSet.has('quantity');
   const descApplied = descriptionChanged && !failedFieldSet.has('description');
@@ -2660,6 +2838,14 @@ export async function executePushWrite({
       ).bind(String(patch.title).trim(), ebayListingId, userId)
     );
   }
+  if (conditionApplied) {
+    const persistedCondition = String(patch.condition || nextConditionEnum || '').trim() || null;
+    statements.push(
+      env.DB.prepare(
+        "UPDATE auction_items SET item_condition = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?"
+      ).bind(persistedCondition, item.id, userId)
+    );
+  }
   if (priceApplied) {
     statements.push(
       env.DB.prepare(
@@ -2687,6 +2873,10 @@ export async function executePushWrite({
   }
   if (titleApplied && (route !== '/api/ebay/revise-item' || Object.prototype.hasOwnProperty.call(nextAttrs, 'ebay_title'))) {
     nextAttrs.ebay_title = String(patch.title).trim();
+    attrsDirty = true;
+  }
+  if (subtitleApplied) {
+    nextAttrs.ebay_subtitle = nextSubtitle || null;
     attrsDirty = true;
   }
   if (descApplied) {
@@ -2769,6 +2959,7 @@ export async function executePushWrite({
     const postItem = {
       ...item,
       listing_status: listingStatusValue || item.listing_status,
+      item_condition: conditionApplied ? (String(patch.condition || nextConditionEnum || '').trim() || null) : item.item_condition,
       condition_notes: condDescApplied ? (nextConditionDescription || null) : item.condition_notes,
       current_list_price: priceApplied ? Number(patch.current_list_price) : item.current_list_price,
       quantity: qtyApplied ? Number(patch.quantity) : item.quantity,
@@ -2784,7 +2975,7 @@ export async function executePushWrite({
       .map(ch => {
       const fallbackVal = ch.field === 'aspects' ? mergedAspects : ch.after;
       let ebayVal = fallbackVal;
-      if (['title', 'aspects', 'image_urls', 'condition_description'].includes(ch.field) && readBackInvOk) {
+      if (['title', 'subtitle', 'condition', 'aspects', 'image_urls', 'condition_description'].includes(ch.field) && readBackInvOk) {
         ebayVal = readBackEbayState[ch.field];
       } else if (ch.field === 'description' && (readBackOfferOk || (!inventoryDescriptionSkipped && readBackInvOk))) {
         ebayVal = readBackEbayState.description;

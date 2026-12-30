@@ -38,7 +38,7 @@ describe('Merged EditTabListing single Push to eBay action', () => {
     try {
       const React = requireFromOutpost('react');
       const { renderToString } = requireFromOutpost('react-dom/server');
-      const { EditTabListing } = await vite.ssrLoadModule('/src/components/edit/EditTabListing.jsx');
+      const { EditItemModal } = await vite.ssrLoadModule('/src/components/EditItemModal.jsx');
 
       const listedItem = {
         id: 'item-sp-listed',
@@ -56,23 +56,25 @@ describe('Merged EditTabListing single Push to eBay action', () => {
       };
 
       const listedHtml = renderToString(
-        React.createElement(EditTabListing, {
+        React.createElement(EditItemModal, {
+          isOpen: true,
           item: listedItem,
-          form: { ...listedItem, current_list_price: '150.00' },
-          updateField: () => {},
-          allPlatforms: ['eBay']
+          initialTab: 'listing',
+          onClose: () => {},
+          onUpdated: () => {}
         })
       ).replace(/<!--\s*-->/g, '');
       assert.equal((listedHtml.match(/data-testid="single-push-to-ebay-btn"/g) || []).length, 1);
-      assert.ok(listedHtml.includes('Push to eBay'));
+      assert.ok(listedHtml.includes('Push final to eBay'));
       assert.ok(listedHtml.includes('Nothing changes on eBay until you confirm'));
 
       const soldHtml = renderToString(
-        React.createElement(EditTabListing, {
+        React.createElement(EditItemModal, {
+          isOpen: true,
           item: { ...listedItem, id: 'item-sp-sold', status: 'Sold', listing_status: 'Sold' },
-          form: { ...listedItem, status: 'Sold', listing_status: 'Sold', current_list_price: '150.00' },
-          updateField: () => {},
-          allPlatforms: ['eBay']
+          initialTab: 'listing',
+          onClose: () => {},
+          onUpdated: () => {}
         })
       );
       assert.equal(soldHtml.includes('data-testid="single-push-to-ebay-btn"'), false);

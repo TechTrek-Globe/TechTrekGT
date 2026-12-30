@@ -154,11 +154,11 @@ describe('Tranche 1: One Listing Surface', () => {
       assert.ok(html.includes('data-testid="single-suggested-price"'), 'Single suggested price must render');
       assert.ok(html.includes('Market Position') || html.includes('Auto-Fetch Comps') || html.includes('Sold Comps'), 'Comps controls must be reachable on the same tab');
 
-      // Exactly one "Save to Outpost" button and one "Push to eBay" button
-      assert.equal((html.match(/data-testid="single-save-to-outpost-btn"/g) || []).length, 1, 'Exactly one Save to Outpost button');
-      assert.equal((html.match(/data-testid="single-push-to-ebay-btn"/g) || []).length, 1, 'Exactly one Push to eBay button');
-      assert.ok(html.includes('Save to Outpost'), 'Save button label must be Save to Outpost');
-      assert.ok(html.includes('Push to eBay'), 'Push button label must be Push to eBay');
+      // Exactly one "Save final to Outpost" button and one "Push final to eBay" button
+      assert.equal((html.match(/data-testid="single-save-to-outpost-btn"/g) || []).length, 1, 'Exactly one Save final to Outpost button');
+      assert.equal((html.match(/data-testid="single-push-to-ebay-btn"/g) || []).length, 1, 'Exactly one Push final to eBay button');
+      assert.ok(html.includes('Save final to Outpost'), 'Save button label must be Save final to Outpost');
+      assert.ok(html.includes('Push final to eBay'), 'Push button label must be Push final to eBay');
       assert.ok(html.includes('never changes live eBay listings') || html.includes('Never pushes to eBay') || html.includes('Does not push to eBay'), 'Save button must explain what it does');
       assert.ok(html.includes('Nothing changes on eBay until you confirm'), 'Push button must explain what it does');
 

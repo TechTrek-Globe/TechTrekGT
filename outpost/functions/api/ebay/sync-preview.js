@@ -25,6 +25,8 @@ import {
 export async function onRequestPost(context) {
   const { request, env } = context;
   return withAuth(async () => {
+    const correlation_id = crypto.randomUUID();
+    const startedAt = Date.now();
     const payload = await requireAuth(request, env);
     if (!env.DB) return err('Database not available', 500);
     const actor = resolveActor(request);
@@ -34,6 +36,19 @@ export async function onRequestPost(context) {
 
     const itemId = typeof body.item_id === 'string' ? body.item_id.trim() : '';
     const direction = typeof body.direction === 'string' ? body.direction.trim().toLowerCase() : '';
+    const logPreview = (outcome, extra = {}) => {
+      console.log(JSON.stringify({
+        scope: 'ebay_sync',
+        correlation_id,
+        route: '/api/ebay/sync-preview',
+        direction: direction || null,
+        actor,
+        item_id: itemId || null,
+        selected_fields: extra.selected_fields || [],
+        outcome,
+        duration_ms: Date.now() - startedAt
+      }));
+    };
     if (!itemId) return err('item_id is required', 400);
     if (direction !== 'pull' && direction !== 'push') {
       return err('direction must be "pull" or "push"', 400);
@@ -95,7 +110,8 @@ export async function onRequestPost(context) {
         liveOffer: liveState.liveOffer,
         selectedFields
       });
-      return ok(preview);
+      logPreview('ok', { selected_fields: selectedFields || preview.selected_fields_default || [] });
+      return ok({ ...preview, correlation_id });
     }
 
     // Push preview
@@ -114,6 +130,7 @@ export async function onRequestPost(context) {
       selectedFields,
       includeStoredAspectsWhenOmitted: true
     });
-    return ok(preview);
+    logPreview('ok', { selected_fields: selectedFields || preview.selected_fields_default || [] });
+    return ok({ ...preview, correlation_id });
   });
 }

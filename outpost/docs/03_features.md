@@ -2805,4 +2805,30 @@ Fixes three eBay condition defects: the push preview omitting condition, revise-
 - **Verification & Plan Retirement**:
   - Added `tests/outpost-ui-redesign-t2.test.js` (`8` tests) and updated `tests/item-modal-tab-consolidation.test.js` line 872 to assert `data-testid="canonical-readiness-pill"` instead of legacy `Ready 6/6`.
   - Gates: `npm run lint` PASS (`317 files syntax-checked, 322 files em-dash scanned, 0 errors.`), `npm test` PASS (`1,680 / 1,680` across `332` suites, `0` failures), `npm run build` PASS (`5.29s` SSR, `5.95s` client).
-  - Retired `docs/_plans/outpost-ui-redesign-t2.md`. Not deployed yet (`1920x800` live browser verification pending post-deploy).
+  - Retired `docs/_plans/outpost-ui-redesign-t2.md`. Deployed in `techtrek-outpost` Version ID **`524e91ef-f5e5-41c9-ab61-25c264c2ee34`** (`https://techtrekgt.com/outpost/`; `1920x800` live browser verification pending).
+
+
+## Outpost UI Redesign Tranche 3 (T3): Per-Section Listing Builder & Unified Reconcile UI [ACTION ID: UI-REDESIGN-T3]
+
+- **Unified 8-section Listing Builder (`src/utils/listingSections.js`, `src/components/listing/ListingSectionCard.jsx`, `src/components/listing/ListingSectionBoard.jsx`, `src/components/edit/EditTabListing.jsx`)**:
+  - Consolidated the Listing tab onto 8 ordered per-section cards: `Title`, `Subtitle`, `Description`, `Item Specifics`, `Condition`, `Photos`, `Price & Offers`, and `Shipping & Returns`.
+  - Each card renders 3 compact columns (`Outpost copy`, `eBay live copy`, `Final copy (editable)`), a status pill (`In sync`, `Differs`, `Outpost newer`, `eBay newer`, `Outpost draft`), and per-section actions (`Use Outpost`, `Use eBay`, `Pull section`, `Push section`).
+  - Collapsed cards keep their body mounted with `hidden` and `aria-hidden={!isOpen}` (0px collapsed height at 1920x800 while preserving all DOM anchors and read-only/checklist `data-testid` targets in SSR and in-app anchor jumps).
+  - Non-mutating `livePreviewState` keeps `isDirty` false on clean open when fetching live eBay comparison copy or account policies.
+  - Preserved T2 single editable price invariant (`id="listing-current-price"` owned by Listing tab; Pricing tab stays read-only), `eBay Condition Details` descriptor heading, and exact currency text inside `data-testid="single-suggested-price"`.
+- **Sticky Listing Footer & Bulk Actions (`src/components/edit/EditModalFooter.jsx`, `src/components/EditItemModal.jsx`)**:
+  - Footer on Listing tab renders `Save final to Outpost`, `Preview full diff`, and `Push final to eBay` with `"$0.00 to check. Nothing changes on eBay until you confirm."`.
+  - Preserved `handleOpenPushPreview(customPatch = null)` signature via `pendingSyncSectionRef` + `handleOpenPushPreviewForSection` wrapper for `tests/sync-preview-auto-recovery.test.js` parity.
+  - Removed duplicate inline Push button from tab body; whole-listing Pull/Push bulk actions live in the compact `listing-workspace-toolbar`.
+- **Unified Reconcile & Attention Conflict Resolution (`src/components/sync/SyncDiffModal.jsx`, `src/components/sync/ReconcileQueueModal.jsx`, `src/components/AttentionView.jsx`, `src/utils/attentionHelpers.js`, `src/utils/plainEnglishCopy.js`)**:
+  - `SyncDiffModal` reuses the exact same `ListingSectionBoard` / `ListingSectionCard` component (added `initialSection`, `conflictGuidance`, `allowDirectionSwitch`, Pull/Push toggle, `"$0.00 to check"` header, and checkbox `stopPropagation` guard).
+  - `ReconcileQueueModal` routes conflict rows to a single `Resolve Conflict` button opening unified `SyncDiffModal` on the conflicted section.
+  - `AttentionView` displays plain-English severity badges (`ATTENTION_SEVERITY_COPY`), consequence/recommended-value guidance via `buildConflictGuidance`, and opens unified `SyncDiffModal` in-place via `Fix now` (zero new tabs, `< 3` clicks for Simpsons `OP-261116-PG6L`).
+  - `resolveAttentionOpenTarget` routes listing-owned conflict fields (including `condition`) to `tab: 'listing'` while keeping `cert_number` / `authenticator` on `tab: 'details'`.
+- **Additive Backend & Sync Contracts (`functions/utils/itemTypeSchema.js`, `functions/utils/syncModel.js`, `functions/utils/syncPreview.js`, `functions/api/ebay/sync-preview.js`, `functions/api/ebay/sync-apply.js`, `functions/api/ebay/revise-item.js`)**:
+  - Added `ebay_subtitle` allowlist/form mapping (`itemTypeSchema.js`, `syncModel.js`, `itemFormMapper.js`, `syncDiffHelpers.js`, `auctionApi.js`). Subtitle stays push-protected, unchecked by default, omitted when empty on both sides, and emits `SUBTITLE_UPGRADE_FEE_NOTICE` when non-empty.
+  - Fixed `executePushWrite` in `syncPreview.js` to write `auction_items.item_condition` in D1 and advance `ebay_sync_snapshots` read-back baseline when `condition` is pushed.
+  - Added additive response metadata (`correlation_id`, `field_sync_status`, `baseline_present`, `ebay_offer_metadata`, `fields[].sync_status`) and structured JSON logs (`scope: 'ebay_sync'`, zero tokens/secrets/PII).
+  - `sync-apply.js` triggers best-effort D1-only `runAttentionDetection(..., { mode: 'd1_only', trigger: 'sync_apply' })` after apply.
+  - Kept `'condition'` out of `PUSH_SUPPORTED_SNAPSHOT_FIELDS` (`functions/utils/syncSnapshot.js`) so `reconcile-inventory.js` preserves both Coldplay regression contracts in `tests/audit-tranche-1-regressions.test.js` without altering that unapproved test.
+- **Dead Code Deleted**: Removed `src/components/listing/ListingPricingBar.jsx`, `src/components/listing/EbayIntelligenceDrawer.jsx`, `src/components/listing/LiveCompsMarginDrawer.jsx` (zero remaining references), and stale `LiveCompsMarginDrawer` comment in `functions/utils/pricingComps.js`.

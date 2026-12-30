@@ -431,7 +431,7 @@ describe('Outpost Attention Cleanup & Auto-Repair (Dec 29, 2026)', () => {
     assert.equal(ev.conflict_details[0].field, 'condition');
     assert.equal(ev.conflict_details[0].local_value, 'EXCELLENT');
     assert.equal(ev.conflict_details[0].ebay_value, '(blank)');
-    assert.equal(resolveAttentionOpenTarget(ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR, ev.conflict_details[0]).tab, 'details');
+    assert.equal(resolveAttentionOpenTarget(ATTENTION_RULES.RECONCILE_CONFLICT_OR_ERROR, ev.conflict_details[0]).tab, 'listing');
     assert.equal(formatEvidenceEntries(ev).some(e => e.key === 'conflict_details'), false);
 
     // Next identical run increments seen count from 1 -> 2

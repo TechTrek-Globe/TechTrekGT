@@ -972,6 +972,36 @@ describe('POST /api/ebay/revise-item', () => {
         assert.equal(publishCallsOf(stub).length, 0);
       } finally { stub.restore(); }
     });
+
+    test('condition-only dry_run returns 200 with preview_token and correlation_id', async () => {
+      const fixture = await buildFixture();
+      insertItem(fixture.db);
+      const stub = stubEbayRest();
+      try {
+        const res = await reviseItemPost({
+          request: new Request('https://outpost.techtrekgt.test/api/ebay/revise-item', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Cookie: fixture.cookie
+            },
+            body: JSON.stringify({
+              item_id: ITEM_ID,
+              condition: 'USED_GOOD',
+              dry_run: true
+            })
+          }),
+          env: fixture.env
+        });
+        assert.equal(res.status, 200);
+        const body = await res.json();
+        assert.equal(body.dry_run, true);
+        assert.ok(body.preview_token);
+        assert.ok(typeof body.correlation_id === 'string' && body.correlation_id.length > 0);
+        assert.ok(body.changed.includes('condition'));
+        assert.equal(putsOf(stub).length, 0);
+      } finally { stub.restore(); }
+    });
   });
 });
 

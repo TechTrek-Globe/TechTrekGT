@@ -8,6 +8,7 @@ import { DISPLAY_TIMEZONE, formatEasternDateTime, parseUtcDate } from './dateFor
 import { fmtCurrency } from './formulaPreview.js';
 import { resolveGuidedFixTarget } from './completenessFixMap.js';
 import { resolveDefaultItemCondition } from './itemCategories.js';
+import { mapReconcileFieldToSection, SECTION_BY_KEY } from './listingSections.js';
 
 export const EVIDENCE_SKIP_KEYS = new Set([
   'items', 'pair', 'clears_when', 'grouped', 'bulk_edit_supported',
@@ -245,10 +246,28 @@ export function resolveAttentionOpenTarget(rule, rowOrItem = {}) {
 
   if (key === 'reconcile_conflict_or_error') {
     const conflictField = String(row.field || '').toLowerCase();
+    if (['cert_number', 'authenticator'].includes(conflictField)) {
+      return {
+        tab: 'details',
+        highlightDeductionCodes: [],
+        initialFixGuide: null
+      };
+    }
+    const sectionKey = mapReconcileFieldToSection(conflictField);
+    const sectionMeta = sectionKey ? SECTION_BY_KEY[sectionKey] : null;
     return {
-      tab: ['condition', 'item_condition', 'cert_number', 'authenticator'].includes(conflictField) ? 'details' : 'listing',
+      tab: 'listing',
       highlightDeductionCodes: [],
-      initialFixGuide: null
+      initialFixGuide: sectionMeta
+        ? {
+            code: `reconcile_conflict_${sectionKey}`,
+            tab: 'listing',
+            anchorId: sectionMeta.anchorId,
+            title: `Resolve ${sectionMeta.title} conflict`,
+            instructions: 'Compare Outpost copy vs live eBay copy and choose Use Outpost, Use eBay, Pull section, or Push section.',
+            actionType: 'focus_input'
+          }
+        : null
     };
   }
 

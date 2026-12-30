@@ -16,7 +16,9 @@ export const STALE_PULL_CHANGED_NOTICE =
 
 const PUSH_PATCH_ALLOWED_FIELDS = new Set([
   'title',
+  'subtitle',
   'description',
+  'condition',
   'condition_description',
   'aspects',
   'current_list_price',

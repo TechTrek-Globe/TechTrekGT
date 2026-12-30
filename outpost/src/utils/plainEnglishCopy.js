@@ -50,6 +50,40 @@ export const PLAIN_ENGLISH_TOOLTIPS = Object.freeze({
   pillarFloors: 'Compares Break-Even Price ($0 profit, matching computePricingFloors) with Target Margin Price (meets your margin goal).'
 });
 
+export const ATTENTION_SEVERITY_COPY = Object.freeze({
+  critical: Object.freeze({
+    badge: 'Critical - Action needed now',
+    explanation: 'Affects live listing accuracy, orders, or sync safety until resolved.'
+  }),
+  warning: Object.freeze({
+    badge: 'Warning - Review soon',
+    explanation: 'Needs a quick decision so your records and margins stay accurate.'
+  }),
+  info: Object.freeze({
+    badge: 'Info - Store report',
+    explanation: 'Standing store report for routine review.'
+  })
+});
+
+export const LISTING_SYNC_STATUS_LABELS = Object.freeze({
+  in_sync: 'In sync',
+  differs: 'Differs',
+  outpost_newer: 'Outpost newer',
+  ebay_newer: 'eBay newer',
+  draft: 'Outpost draft',
+  previewCostNote: '$0.00 to check - nothing changes on eBay until you confirm.'
+});
+
+/**
+ * Returns plain-English severity badge and explanation (never color alone).
+ * @param {string|null|undefined} severity
+ * @returns {{ badge: string, explanation: string }}
+ */
+export function getAttentionSeverityCopy(severity) {
+  const key = String(severity || '').trim().toLowerCase();
+  return ATTENTION_SEVERITY_COPY[key] || ATTENTION_SEVERITY_COPY.info;
+}
+
 /**
  * Formats a 0-100 listing completeness score in plain English.
  * @param {number|string|null|undefined} score

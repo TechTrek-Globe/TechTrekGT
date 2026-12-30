@@ -749,7 +749,7 @@ export function evaluatePricingGuidance({
 
 /**
  * Adapts a native Browse snapshot + entries + optional sold comps into the
- * legacy response shape consumed by EditItemModal, PricingCard, and LiveCompsMarginDrawer.
+ * legacy response shape consumed by EditItemModal and PricingCard.
  */
 export function adaptSnapshotToLegacyCompsResponse({
   query = '',

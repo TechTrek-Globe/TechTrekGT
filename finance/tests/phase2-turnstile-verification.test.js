@@ -272,6 +272,72 @@ describe('Phase 2: Cloudflare Turnstile Server-Side Verification Tests', () => {
     assert.strictEqual(res.status, 400, 'Must return 400 on Turnstile hostname mismatch');
   });
 
+  test('login succeeds when Turnstile hostname differs only by case or port', async () => {
+    mockSiteverifyHandler = async () => {
+      return new Response(JSON.stringify({ success: true, action: 'login', hostname: 'LOCALHOST:443' }), {
+        headers: { 'Content-Type': 'application/json' }
+      });
+    };
+
+    const pwHash = await hashPassword('Password123!');
+    await mockDb.prepare(
+      'INSERT INTO users (id, email, password_hash, name, role, token_version) VALUES (?, ?, ?, ?, ?, ?)'
+    ).bind('usr-t7', 'turnstile-host-norm@example.com', pwHash, 'Turnstile Norm', 'user', 0).run();
+
+    const req = new Request('https://localhost:8787/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'turnstile-host-norm@example.com',
+        password: 'Password123!',
+        turnstileToken: 'valid-turnstile-token'
+      })
+    });
+
+    const res = await loginPost({ request: req, env, requestId: 'test-ts-host-norm' });
+    assert.strictEqual(res.status, 200, 'Normalized hostname match must succeed');
+  });
+
+  test('verifyTurnstile logs structured failure reason without leaking secret or token', async () => {
+    const logged = [];
+    const origWarn = console.warn;
+    console.warn = (...args) => logged.push(args.join(' '));
+    try {
+      mockSiteverifyHandler = async () => {
+        return new Response(JSON.stringify({
+          success: false,
+          'error-codes': ['invalid-input-response']
+        }), {
+          headers: { 'Content-Type': 'application/json' }
+        });
+      };
+
+      const req = new Request('http://localhost/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          email: 'log-check@example.com',
+          password: 'Password123!',
+          turnstileToken: 'sensitive-raw-turnstile-token-xyz'
+        })
+      });
+
+      const res = await loginPost({ request: req, env, requestId: 'test-ts-log-codes' });
+      assert.strictEqual(res.status, 400);
+
+      const rejectLine = logged.find((line) => line.includes('"type":"turnstile_reject"'));
+      assert.ok(rejectLine, 'Expected structured turnstile_reject log');
+      const parsed = JSON.parse(rejectLine);
+      assert.strictEqual(parsed.requestId, 'test-ts-log-codes');
+      assert.strictEqual(parsed.reason, 'siteverify-error-codes');
+      assert.deepStrictEqual(parsed.errorCodes, ['invalid-input-response']);
+      assert.ok(!rejectLine.includes('sensitive-raw-turnstile-token-xyz'), 'Must never log raw Turnstile token');
+      assert.ok(!rejectLine.includes(TEST_TURNSTILE_SECRET), 'Must never log TURNSTILE_SECRET_KEY');
+    } finally {
+      console.warn = origWarn;
+    }
+  });
+
   test('when TURNSTILE_SECRET_KEY is unset, verification is skipped gracefully', async () => {
     const envNoSecret = {
       DB: mockDb,
@@ -321,7 +387,7 @@ describe('Phase 2: Cloudflare Turnstile Server-Side Verification Tests', () => {
 });
 
 describe('TurnstileWidget lifecycle stability (reset-loop regression)', () => {
-  test('TurnstileWidget stores callbacks in refs and effect depends only on siteKey', () => {
+  test('TurnstileWidget stores callbacks in refs and effect depends only on siteKey and action', () => {
     const src = fs.readFileSync(path.join(__dirname, '../src/components/TurnstileWidget.jsx'), 'utf8');
     assert.match(src, /onVerifyRef\s*=\s*useRef\(onVerify\)/);
     assert.match(src, /onExpireRef\s*=\s*useRef\(onExpire\)/);
@@ -329,8 +395,24 @@ describe('TurnstileWidget lifecycle stability (reset-loop regression)', () => {
     assert.match(src, /onVerifyRef\.current\(token\)/);
     assert.match(src, /onExpireRef\.current\(\)/);
     assert.match(src, /onErrorRef\.current\(\)/);
-    assert.match(src, /\},\s*\[siteKey\]\s*\);/);
-    assert.doesNotMatch(src, /\},\s*\[siteKey,\s*onVerify/);
+    assert.match(src, /\},\s*\[siteKey,\s*action\]\s*\);/);
+    assert.doesNotMatch(src, /\},\s*\[siteKey,\s*(?:action,\s*)?onVerify/);
+  });
+
+  test('frontend TurnstileWidget contract passes matching action to turnstile.render across auth screens', () => {
+    const widgetSrc = fs.readFileSync(path.join(__dirname, '../src/components/TurnstileWidget.jsx'), 'utf8');
+    const authPageSrc = fs.readFileSync(path.join(__dirname, '../src/components/AuthPage.jsx'), 'utf8');
+    const authModalSrc = fs.readFileSync(path.join(__dirname, '../src/components/AuthModal.jsx'), 'utf8');
+    const inviteClaimSrc = fs.readFileSync(path.join(__dirname, '../src/components/InviteClaim.jsx'), 'utf8');
+    const loginSrc = fs.readFileSync(path.join(__dirname, '../functions/api/auth/login.js'), 'utf8');
+    const registerSrc = fs.readFileSync(path.join(__dirname, '../functions/api/auth/register.js'), 'utf8');
+
+    assert.match(widgetSrc, /\.\.\.\(action \? \{ action \} : \{\}\)/);
+    assert.match(loginSrc, /action:\s*'login'/);
+    assert.match(registerSrc, /action:\s*'register'/);
+    assert.match(authPageSrc, /action=\{mode === 'register' \? 'register' : 'login'\}/);
+    assert.match(authModalSrc, /action=\{mode === 'register' \? 'register' : 'login'\}/);
+    assert.match(inviteClaimSrc, /action=\{authMode === 'register' \? 'register' : 'login'\}/);
   });
 
   test('AuthPage stabilizes Turnstile callbacks with useCallback', () => {

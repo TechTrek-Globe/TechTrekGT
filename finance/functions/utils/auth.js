@@ -1070,12 +1070,18 @@ export async function issueOneTimeCode(env, {
 /* Turnstile bot verification                                         */
 /* ------------------------------------------------------------------ */
 
+function normalizeTurnstileHostname(value) {
+  if (!value || typeof value !== 'string') return null;
+  return value.trim().toLowerCase().replace(/:\d+$/, '');
+}
+
 // Verifies a client-provided Turnstile token against Cloudflare's siteverify API.
 // Cross-reference: CSP allowlists challenges.cloudflare.com in src/worker.js.
 // Runs on /api/auth/login and /api/auth/register before DB calls or password hashing.
 export async function verifyTurnstile(token, env, ip = null, requestId = null, options = {}) {
   const expectedAction = options && options.action ? options.action : null;
   const expectedHostname = options && options.hostname ? options.hostname : null;
+  const normalizedExpectedHost = normalizeTurnstileHostname(expectedHostname);
 
   // When TURNSTILE_SECRET_KEY is not configured, log a structured warning and skip.
   // This is the only fail-open branch and is limited to non-production/unconfigured runs.
@@ -1086,6 +1092,12 @@ export async function verifyTurnstile(token, env, ip = null, requestId = null, o
 
   // Fail closed when configured but the token is missing or malformed.
   if (!token || typeof token !== 'string' || !token.trim()) {
+    console.warn(JSON.stringify({
+      type: 'turnstile_reject',
+      requestId: requestId || null,
+      reason: 'missing-token',
+      expectedAction
+    }));
     emitMetric('turnstile.missing_token', requestId);
     return { success: false, error: 'MISSING_TOKEN' };
   }
@@ -1105,34 +1117,65 @@ export async function verifyTurnstile(token, env, ip = null, requestId = null, o
     });
 
     if (!res.ok) {
-      console.error('[turnstile] siteverify returned HTTP', res.status, requestId ? { requestId } : '');
+      console.error(JSON.stringify({
+        type: 'turnstile_reject',
+        requestId: requestId || null,
+        reason: 'siteverify-http-error',
+        status: res.status
+      }));
       emitMetric('turnstile.http_error', requestId);
       return { success: false, error: 'HTTP_ERROR' };
     }
 
     const data = await res.json();
     if (!data || !data.success) {
+      const errorCodes = Array.isArray(data?.['error-codes']) ? data['error-codes'] : [];
+      console.warn(JSON.stringify({
+        type: 'turnstile_reject',
+        requestId: requestId || null,
+        reason: 'siteverify-error-codes',
+        errorCodes,
+        expectedAction
+      }));
       emitMetric('turnstile.failure', requestId);
       return { success: false, error: 'INVALID_TOKEN', data };
     }
 
     // Action binding: reject when the widget action does not match the expected action.
     if (expectedAction && data.action !== expectedAction) {
-      console.warn('[turnstile] action mismatch', requestId ? { requestId, expectedAction, gotAction: data.action } : '');
+      console.warn(JSON.stringify({
+        type: 'turnstile_reject',
+        requestId: requestId || null,
+        reason: 'action-mismatch',
+        expectedAction,
+        gotAction: data.action ?? null
+      }));
       emitMetric('turnstile.action_mismatch', requestId);
       return { success: false, error: 'ACTION_MISMATCH' };
     }
 
-    // Hostname binding: reject when the verified hostname does not match the expected hostname.
-    if (expectedHostname && data.hostname && data.hostname !== expectedHostname) {
-      console.warn('[turnstile] hostname mismatch', requestId ? { requestId, expectedHostname, gotHostname: data.hostname } : '');
+    // Hostname binding: reject when the normalized verified hostname does not match.
+    const normalizedGotHost = normalizeTurnstileHostname(data.hostname);
+    if (normalizedExpectedHost && normalizedGotHost && normalizedGotHost !== normalizedExpectedHost) {
+      console.warn(JSON.stringify({
+        type: 'turnstile_reject',
+        requestId: requestId || null,
+        reason: 'hostname-mismatch',
+        expectedHostname: normalizedExpectedHost,
+        gotHostname: normalizedGotHost
+      }));
       emitMetric('turnstile.hostname_mismatch', requestId);
       return { success: false, error: 'HOSTNAME_MISMATCH' };
     }
 
     return { success: true, data };
   } catch (err) {
-    console.error('[turnstile] verification request failed:', requestId ? { requestId } : '', err && err.message);
+    console.error(JSON.stringify({
+      type: 'turnstile_reject',
+      requestId: requestId || null,
+      reason: 'fetch-error',
+      message: err && err.message ? String(err.message) : 'unknown'
+    }));
     emitMetric('turnstile.fetch_error', requestId);
     return { success: false, error: 'FETCH_ERROR' };
   }

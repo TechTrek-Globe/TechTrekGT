@@ -377,6 +377,7 @@ export function InviteClaim() {
               <div className="space-y-1">
                 <TurnstileWidget
                   siteKey={turnstileConfig.siteKey}
+                  action={authMode === 'register' ? 'register' : 'login'}
                   onVerify={(t) => {
                     setTurnstileToken(t);
                     setTurnstileError('');

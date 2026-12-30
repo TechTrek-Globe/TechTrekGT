@@ -623,6 +623,7 @@ export function AuthPage({ onNavigateHome, onAuthSuccess }) {
                   {turnstileConfig?.enabled && turnstileConfig?.siteKey && (mode === 'signin' || mode === 'register') && (
                     <TurnstileWidget
                       siteKey={turnstileConfig.siteKey}
+                      action={mode === 'register' ? 'register' : 'login'}
                       onVerify={handleTurnstileVerify}
                       onExpire={handleTurnstileExpire}
                     />

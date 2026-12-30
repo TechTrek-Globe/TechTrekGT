@@ -531,6 +531,7 @@ export default function AuthModal() {
           {turnstileConfig?.enabled && turnstileConfig?.siteKey && (mode === 'signin' || mode === 'register') && (
             <TurnstileWidget
               siteKey={turnstileConfig.siteKey}
+              action={mode === 'register' ? 'register' : 'login'}
               onVerify={(token) => setTurnstileToken(token)}
               onExpire={() => setTurnstileToken('')}
             />

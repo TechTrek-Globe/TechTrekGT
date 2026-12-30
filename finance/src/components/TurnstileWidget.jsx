@@ -6,13 +6,14 @@ import React, { useEffect, useRef } from 'react';
  *
  * @param {{
  *   siteKey: string|null,
+ *   action?: string,
  *   onVerify: (token: string) => void,
  *   onExpire?: () => void,
  *   onError?: () => void,
  *   className?: string
  * }} props
  */
-export function TurnstileWidget({ siteKey, onVerify, onExpire, onError, className = '' }) {
+export function TurnstileWidget({ siteKey, action, onVerify, onExpire, onError, className = '' }) {
   const containerRef = useRef(null);
   const widgetIdRef = useRef(null);
   const onVerifyRef = useRef(onVerify);
@@ -36,6 +37,7 @@ export function TurnstileWidget({ siteKey, onVerify, onExpire, onError, classNam
         widgetIdRef.current = window.turnstile.render(containerRef.current, {
           sitekey: siteKey,
           theme: 'dark',
+          ...(action ? { action } : {}),
           callback: (token) => {
             if (isMounted && onVerifyRef.current) onVerifyRef.current(token);
           },
@@ -138,7 +140,7 @@ export function TurnstileWidget({ siteKey, onVerify, onExpire, onError, classNam
         } catch {}
       }
     };
-  }, [siteKey]);
+  }, [siteKey, action]);
 
   if (!siteKey) return null;
 

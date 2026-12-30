@@ -13,6 +13,7 @@ import {
   matrixKeyboardCoordinateGetter,
   matrixCollisionDetection
 } from '../src/components/LedgerView.jsx';
+import { createInterestTooltipHandlers } from '../src/utils/interestTooltipController.js';
 import { findActiveCreditMatrixOverrides } from '../src/components/settings/AccountsPeoplePanel.jsx';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -357,5 +358,70 @@ describe('Residual HOLD (6): Unpaid (Planned) badge and compact Ledger legend', 
     expect(badgeMatches.length).toBeGreaterThanOrEqual(2);
     expect(src).toContain('data-testid="ledger-status-legend"');
     expect(src).toContain('Unpaid (Planned)');
+  });
+});
+
+describe('UI Polish (1): Active drop-target highlight ring independent of overlay pill', () => {
+  it('applies high-specificity ring, background, z-index, and data attribute on active drop cell', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'src/components/LedgerView.jsx'), 'utf8');
+    expect(src).toContain('data-drop-target-active={isCellOver ? \'true\' : undefined}');
+    expect(src).toContain('!bg-rose-500/35 ring-2 ring-rose-300 ring-inset');
+    expect(src).toContain('!bg-emerald-500/35 ring-2 ring-emerald-300 ring-inset');
+    expect(src).toContain('relative z-20');
+  });
+});
+
+describe('UI Polish (2): Interest header tooltip expands reliably on first Enter or click', () => {
+  function setupController() {
+    let isOpen = false;
+    const btn = { focus() {} };
+    const refs = {
+      suppressFocusRef: { current: false },
+      pointerDownRef: { current: false },
+      openedViaFocusOnPointerRef: { current: false }
+    };
+    const handlers = createInterestTooltipHandlers({
+      getIsOpen: () => isOpen,
+      setOpen: (open) => { isOpen = Boolean(open); },
+      getButtonEl: () => btn,
+      getAnchorRect: () => ({ left: 0, top: 0, width: 80, height: 24 }),
+      refs,
+      clearHoverTimeout: () => {},
+      doc: { activeElement: btn },
+      scheduleMicrotask: (fn) => fn()
+    });
+    const makeKey = (key) => ({ key, preventDefault() {}, stopPropagation() {} });
+    return { handlers, getIsOpen: () => isOpen, makeKey };
+  }
+
+  it('keeps tooltip expanded on first Enter after focus and closes on second Enter', () => {
+    const { handlers, getIsOpen, makeKey } = setupController();
+    handlers.handleFocus({});
+    expect(getIsOpen()).toBe(true);
+    handlers.handleKeyDown(makeKey('Enter'));
+    expect(getIsOpen()).toBe(true);
+    handlers.handleKeyDown(makeKey('Enter'));
+    expect(getIsOpen()).toBe(false);
+  });
+
+  it('keeps tooltip expanded on first click after focus and closes on second click', () => {
+    const { handlers, getIsOpen } = setupController();
+    handlers.handleFocus({});
+    expect(getIsOpen()).toBe(true);
+    handlers.handlePointerDown();
+    handlers.handleClick({});
+    expect(getIsOpen()).toBe(true);
+    handlers.handlePointerDown();
+    handlers.handleClick({});
+    expect(getIsOpen()).toBe(false);
+  });
+
+  it('expands immediately on first Enter after Escape closes it while focused', () => {
+    const { handlers, getIsOpen, makeKey } = setupController();
+    handlers.handleFocus({});
+    handlers.handleKeyDown(makeKey('Escape'));
+    expect(getIsOpen()).toBe(false);
+    handlers.handleKeyDown(makeKey('Enter'));
+    expect(getIsOpen()).toBe(true);
   });
 });

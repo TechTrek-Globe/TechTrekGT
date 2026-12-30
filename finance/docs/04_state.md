@@ -450,6 +450,10 @@ For every existing user, their personal ledger ID is identical to their user ID 
 - **Last 2 Drag Blockers Fix State (2026-12-29, Local Only / Not Deployed):**
   - `src/components/LedgerView.jsx`: Exported `MatrixPointerSensor` (overrides `handleKeydown` to call `preventDefault()`, `stopPropagation()`, and `this.handleCancel()` on `Escape`), exported `MatrixKeyboardSensor` (overrides `handleCancel` to call `preventDefault()`, `stopPropagation()`, and `super.handleCancel(event)`), switched `useSensors` to `MatrixKeyboardSensor`, exported `MatrixDragOverlayPill` (`inline-flex w-max max-w-none whitespace-nowrap rounded-full -translate-y-full -mt-2`), and passed `style={{ width: 'max-content', height: 'auto', pointerEvents: 'none' }}` to `<DragOverlay>`.
   - `tests/unit-residual-hold-fixes.test.js` & `tests/fix-residual-hold-defects.test.js`: Added tests verifying `Escape` `preventDefault()`/`stopPropagation()`/cancel on both sensors, `DragOverlay` `max-content` width portal, and `MatrixDragOverlayPill` single-line offset classes. Zero D1 migrations; not deployed, not committed (stopped for owner review).
+- **Last 2 Small UI Polish Items State (2026-12-29, Local Only / Not Deployed):**
+  - `src/components/LedgerView.jsx`: `ActiveDroppableCellTdInner` now applies `!bg-rose-500/35`/`!bg-emerald-500/35`, `ring-2 ring-inset`, `relative z-20`, and `data-drop-target-active={isCellOver ? 'true' : undefined}` for clear active drop-target visibility independent of `MatrixDragOverlayPill`.
+  - `src/utils/interestTooltipController.js`: Added closure flag `openedByFocus` so focus-triggered opens are not immediately toggled closed by the first `Enter`/`Space` or `click`; reset on `blur`, `Escape`, and portal close.
+  - `tests/unit-residual-hold-fixes.test.js`: Added unit tests covering the active drop-target highlight classes/attribute and first-Enter/first-click/Escape-then-Enter tooltip controller transitions. Zero D1 migrations; not deployed, not committed (stopped for owner review).
 
 
 

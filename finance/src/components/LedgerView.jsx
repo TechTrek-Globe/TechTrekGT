@@ -668,13 +668,14 @@ const ActiveDroppableCellTdInner = React.memo(function ActiveDroppableCellTdInne
 
   const activeHighlight = isCellOver
     ? isBillField
-      ? 'bg-rose-500/30 ring-2 ring-rose-400 ring-inset shadow-[0_0_10px_rgba(244,63,94,0.3)]'
-      : 'bg-emerald-500/30 ring-2 ring-emerald-400 ring-inset shadow-[0_0_10px_rgba(16,185,129,0.3)]'
+      ? '!bg-rose-500/35 ring-2 ring-rose-300 ring-inset shadow-[0_0_12px_rgba(244,63,94,0.45)] relative z-20'
+      : '!bg-emerald-500/35 ring-2 ring-emerald-300 ring-inset shadow-[0_0_12px_rgba(16,185,129,0.45)] relative z-20'
     : '';
 
   return (
     <td
       ref={setNodeRef}
+      data-drop-target-active={isCellOver ? 'true' : undefined}
       className={`${className} ${activeHighlight}`}
     >
       {children}

@@ -21,6 +21,8 @@ export function createInterestTooltipHandlers({
   doc = (typeof document !== 'undefined' ? document : null),
   scheduleMicrotask = (typeof queueMicrotask === 'function' ? queueMicrotask : (fn) => Promise.resolve().then(fn))
 }) {
+  let openedByFocus = false;
+
   const safeClearSuppressSoon = () => {
     scheduleMicrotask(() => {
       refs.suppressFocusRef.current = false;
@@ -53,8 +55,11 @@ export function createInterestTooltipHandlers({
     const wasOpen = Boolean(getIsOpen());
     const rect = getAnchorRect ? getAnchorRect(e) : null;
     setOpen(true, rect);
-    if (!wasOpen && refs.pointerDownRef.current) {
-      refs.openedViaFocusOnPointerRef.current = true;
+    if (!wasOpen) {
+      openedByFocus = true;
+      if (refs.pointerDownRef.current) {
+        refs.openedViaFocusOnPointerRef.current = true;
+      }
     }
   };
 
@@ -62,10 +67,12 @@ export function createInterestTooltipHandlers({
     refs.pointerDownRef.current = false;
     refs.suppressFocusRef.current = false;
     if (clearHoverTimeout) clearHoverTimeout();
-    if (refs.openedViaFocusOnPointerRef.current) {
+    if (refs.openedViaFocusOnPointerRef.current || (openedByFocus && getIsOpen())) {
       refs.openedViaFocusOnPointerRef.current = false;
+      openedByFocus = false;
       return;
     }
+    openedByFocus = false;
     const nextOpen = !getIsOpen();
     const rect = nextOpen && getAnchorRect ? getAnchorRect(e) : null;
     setOpen(nextOpen, rect);
@@ -75,6 +82,7 @@ export function createInterestTooltipHandlers({
     refs.suppressFocusRef.current = false;
     refs.pointerDownRef.current = false;
     refs.openedViaFocusOnPointerRef.current = false;
+    openedByFocus = false;
     if (getIsOpen()) {
       setOpen(false, null);
     }
@@ -87,6 +95,7 @@ export function createInterestTooltipHandlers({
       e.stopPropagation();
       refs.openedViaFocusOnPointerRef.current = false;
       refs.pointerDownRef.current = false;
+      openedByFocus = false;
       setOpen(false, null);
       focusButtonWithoutReopen();
     } else if (e.key === 'Enter' || isSpaceKey(e)) {
@@ -95,6 +104,13 @@ export function createInterestTooltipHandlers({
       refs.suppressFocusRef.current = false;
       refs.openedViaFocusOnPointerRef.current = false;
       if (clearHoverTimeout) clearHoverTimeout();
+      if (openedByFocus && getIsOpen()) {
+        openedByFocus = false;
+        const rect = getAnchorRect ? getAnchorRect(e) : null;
+        setOpen(true, rect);
+        return;
+      }
+      openedByFocus = false;
       const nextOpen = !getIsOpen();
       const rect = nextOpen && getAnchorRect ? getAnchorRect(e) : null;
       setOpen(nextOpen, rect);
@@ -110,6 +126,7 @@ export function createInterestTooltipHandlers({
   const handleCloseFromPortal = () => {
     refs.openedViaFocusOnPointerRef.current = false;
     refs.pointerDownRef.current = false;
+    openedByFocus = false;
     setOpen(false, null);
     focusButtonWithoutReopen();
   };

@@ -557,4 +557,113 @@ describe('Phase 1 Security Hardening Verification Tests (T1 - T12)', () => {
     const body = await res.json();
     assert.strictEqual(body.error, 'Session expired. Please sign in again.');
   });
+
+  // T13: FIN-SEC-07 health endpoint gating
+  test('T13: GET /finance/api/health returns minimal liveness publicly and full details only to admin or MUSE key', async () => {
+    const pwHash = await hashPassword('HealthAdminPass123!');
+    await mockDb.prepare(
+      'INSERT INTO users (id, email, password_hash, name, role, status, token_version) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).bind('usr-health-admin', 'health-admin@example.com', pwHash, 'Health Admin', 'admin', 'active', 0).run();
+    await mockDb.prepare(
+      'INSERT INTO users (id, email, password_hash, name, role, status, token_version) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).bind('usr-health-user', 'health-user@example.com', pwHash, 'Health User', 'user', 'active', 0).run();
+
+    const envHealth = {
+      DB: mockDb,
+      JWT_SECRET: TEST_JWT_SECRET,
+      ENVIRONMENT: 'production',
+      MUSE_API_KEY: 'muse-health-test-key-123456',
+      MUSE_OWNER_USER_ID: 'usr-health-user'
+    };
+
+    // Unauthenticated
+    const anonRes = await worker.fetch(new Request('https://techtrekgt.com/finance/api/health'), envHealth);
+    assert.strictEqual(anonRes.status, 200);
+    const anonBody = await anonRes.json();
+    assert.deepStrictEqual(anonBody, { ok: true, status: 'ok' });
+    for (const key of ['build_id', 'build_sha', 'build_time', 'worker_version_id', 'deployed_version', 'schema_version', 'version', 'client_schema_version']) {
+      assert.strictEqual(anonBody[key], undefined, `Unauthenticated health must omit ${key}`);
+    }
+
+    // Authenticated non-admin cookie
+    const { token: userToken } = await issueSession(envHealth, { id: 'usr-health-user', email: 'health-user@example.com', name: 'Health User', role: 'user', token_version: 0 }, { rememberMe: false });
+    const userRes = await worker.fetch(new Request('https://techtrekgt.com/finance/api/health', {
+      headers: { Cookie: `auth_token=${userToken}` }
+    }), envHealth);
+    assert.strictEqual(userRes.status, 200);
+    const userBody = await userRes.json();
+    assert.deepStrictEqual(userBody, { ok: true, status: 'ok' });
+
+    // Authenticated admin cookie
+    const { token: adminToken } = await issueSession(envHealth, { id: 'usr-health-admin', email: 'health-admin@example.com', name: 'Health Admin', role: 'admin', token_version: 0 }, { rememberMe: false });
+    const adminRes = await worker.fetch(new Request('https://techtrekgt.com/finance/api/health', {
+      headers: { Cookie: `auth_token=${adminToken}` }
+    }), envHealth);
+    assert.strictEqual(adminRes.status, 200);
+    const adminBody = await adminRes.json();
+    assert.strictEqual(adminBody.ok, true);
+    assert.strictEqual(adminBody.schema_version, 'V11');
+    assert.ok(adminBody.build_id, 'Admin health includes build_id');
+
+    // Valid MUSE API key
+    const museRes = await worker.fetch(new Request('https://techtrekgt.com/finance/api/health', {
+      headers: { 'X-Muse-Api-Key': envHealth.MUSE_API_KEY }
+    }), envHealth);
+    assert.strictEqual(museRes.status, 200);
+    const museBody = await museRes.json();
+    assert.strictEqual(museBody.ok, true);
+    assert.strictEqual(museBody.schema_version, 'V11');
+    assert.ok(museBody.build_id, 'MUSE key health includes build_id');
+
+    // Mixed cookie + MUSE key rejected with 400
+    const mixedRes = await worker.fetch(new Request('https://techtrekgt.com/finance/api/health', {
+      headers: { Cookie: `auth_token=${adminToken}`, 'X-Muse-Api-Key': envHealth.MUSE_API_KEY }
+    }), envHealth);
+    assert.strictEqual(mixedRes.status, 400);
+  });
+
+  // T14: FIN-SEC-10 sensitive-path 404 denylist
+  test('T14: sensitive paths under /finance/ return 404 while valid SPA routes return 200', async () => {
+    const mockAssets = {
+      async fetch() {
+        return new Response('<html><body>SPA</body></html>', {
+          status: 200,
+          headers: { 'Content-Type': 'text/html; charset=utf-8' }
+        });
+      }
+    };
+    const envAssets = { ...env, ENVIRONMENT: 'production', ASSETS: mockAssets };
+
+    const blockedPaths = [
+      '/finance/.env',
+      '/finance/.env.local',
+      '/finance/.dev.vars',
+      '/finance/.git/config',
+      '/finance/.git/HEAD',
+      '/finance/wrangler.toml',
+      '/finance/wrangler.jsonc',
+      '/finance/package.json',
+      '/finance/package-lock.json',
+      '/finance/assets/index-abc123.js.map',
+      '/finance/app.js.map'
+    ];
+    for (const p of blockedPaths) {
+      const res = await worker.fetch(new Request(`https://techtrekgt.com${p}`), envAssets);
+      assert.strictEqual(res.status, 404, `Expected 404 for ${p}, got ${res.status}`);
+      const ct = res.headers.get('Content-Type') || '';
+      assert.ok(!ct.includes('text/html'), `Expected non-HTML 404 for ${p}, got ${ct}`);
+    }
+
+    const allowedRoutes = [
+      '/finance/',
+      '/finance/dashboard',
+      '/finance/ledger',
+      '/finance/settings',
+      '/finance/admin'
+    ];
+    for (const r of allowedRoutes) {
+      const res = await worker.fetch(new Request(`https://techtrekgt.com${r}`), envAssets);
+      assert.strictEqual(res.status, 200, `Expected 200 SPA response for ${r}, got ${res.status}`);
+    }
+  });
 });

@@ -33,6 +33,7 @@ import {
   base64UrlEncodeBytes,
   constantTimeStringEqual,
   setMuseAuthPayload,
+  getMuseAuthPayload,
   toCachedUser,
   MAX_BODY_AUTH,
   MAX_BODY_SYNC,
@@ -75,14 +76,15 @@ export const ALLOWED_ORIGINS = PRODUCTION_ORIGINS.concat(DEV_ORIGINS);
 function buildCsp(nonce) {
   return [
     "default-src 'self'",
+    // 'unsafe-inline' required for JSX style={{...}} attributes (16 usages across 6 components in src/).
     "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
     // No 'unsafe-inline' for scripts. Nonce + strict-dynamic instead.
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic' https://challenges.cloudflare.com`,
     "connect-src 'self' https://techtrekgt.com https://challenges.cloudflare.com",
     "img-src 'self' data: blob: https://challenges.cloudflare.com",
     "font-src 'self' data: https://fonts.gstatic.com",
-    "frame-src 'self' https://challenges.cloudflare.com blob:",
-    "child-src 'self' https://challenges.cloudflare.com blob:",
+    "frame-src 'self' https://challenges.cloudflare.com",
+    "child-src 'self' https://challenges.cloudflare.com",
     "object-src 'none'",
     "frame-ancestors 'none'",
     "form-action 'self'",
@@ -591,8 +593,68 @@ export function isAllowedSchemaMigrationShrink(storedBudget, incomingBudget) {
     && incomingTxns >= storedTxns;
 }
 
+const SENSITIVE_FILENAMES = new Set([
+  'wrangler.toml',
+  'wrangler.jsonc',
+  'wrangler.json',
+  'package.json',
+  'package-lock.json',
+  'tsconfig.json',
+  'jsconfig.json',
+  '.env',
+  '.dev.vars'
+]);
+
+function isSensitivePath(pathname) {
+  let decoded;
+  try {
+    decoded = decodeURIComponent(pathname || '');
+  } catch {
+    decoded = pathname || '';
+  }
+  const normalized = decoded.replace(/\\+/g, '/');
+  const subPath = normalized.startsWith('/finance/')
+    ? normalized.slice('/finance'.length)
+    : normalized === '/finance'
+      ? '/'
+      : normalized;
+  const lower = subPath.toLowerCase();
+
+  // RFC 9116 well-known directory is explicitly public
+  if (lower === '/.well-known/security.txt') return false;
+
+  if (lower.endsWith('.map')) return true;
+
+  const segments = lower.split('/').filter(Boolean);
+  for (const seg of segments) {
+    if (seg.startsWith('.')) return true;
+    if (SENSITIVE_FILENAMES.has(seg)) return true;
+  }
+  return false;
+}
+
 async function handleHealth(context) {
+  const museAuth = getMuseAuthPayload(context.request);
+  let isAuthorizedForDetails = Boolean(museAuth);
+
+  if (!isAuthorizedForDetails) {
+    const cookieHeader = context.request.headers.get('Cookie') || '';
+    const hasAuthCookie = /(?:^|;\s*)auth_token=/.test(cookieHeader);
+    if (hasAuthCookie && context.env?.DB) {
+      const auth = await authenticate(context, { requireCsrf: false });
+      if (!auth.error && String(auth.user?.role || '').toLowerCase() === 'admin') {
+        isAuthorizedForDetails = true;
+      }
+    }
+  }
+
+  if (!isAuthorizedForDetails) {
+    return json({ ok: true, status: 'ok' });
+  }
+
   return json({
+    ok: true,
+    status: 'ok',
     version: 1,
     schema_version: 'V11',
     deployed_version: context.env?.CF_VERSION_METADATA?.id || context.env?.DEPLOYED_VERSION || context.env?.CF_VERSION || BUILD_INFO.buildId,
@@ -1212,6 +1274,7 @@ function isJwtShape(token) {
 
 function isMuseEligibleFinanceRoute(method, apiPath) {
   if (apiPath.startsWith('/api/admin/') || apiPath.startsWith('/api/auth/')) return false;
+  if (method === 'GET' && apiPath === '/api/health') return true;
   if (MUSE_ELIGIBLE_SYNC_PATHS.has(apiPath)) return true;
   if (
     apiPath === '/api/ledgers' ||
@@ -1455,6 +1518,16 @@ const worker = {
         response = await handleMuseRequest(handlerContext);
       } else if (apiPath.startsWith('/api/')) {
         response = fail(ERROR_CODES.NOT_FOUND, 404, 'Endpoint not found', requestId);
+      } else if (
+        url.pathname === '/.well-known/security.txt' ||
+        url.pathname === '/finance/.well-known/security.txt'
+      ) {
+        response = await fetchAsset(env, request, '/.well-known/security.txt');
+      } else if (isSensitivePath(url.pathname)) {
+        response = new Response('Not Found', {
+          status: 404,
+          headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+        });
       } else if (url.pathname.startsWith('/finance/assets/')) {
         response = await fetchAsset(env, request, url.pathname.slice('/finance'.length));
       } else if (url.pathname.startsWith('/finance/') && /\.[a-zA-Z0-9]+$/.test(url.pathname)) {
@@ -1482,5 +1555,5 @@ export async function parseSpreadsheetWorker(fileData, fileName = '', existingBi
   return parseSpreadsheet(fileData, fileName, existingBills);
 }
 
-export { addSecurityHeaders, fetchAsset };
+export { addSecurityHeaders, fetchAsset, buildCsp, isSensitivePath };
 export default worker;

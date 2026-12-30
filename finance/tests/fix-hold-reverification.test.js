@@ -221,9 +221,44 @@ describe('HOLD-2A: V12 migration dirty-flag & sync persistence', () => {
 });
 
 describe('HOLD-2B: Bundle version proof in /api/health and Client UI', () => {
-  it('GET /api/health returns non-null build metadata while preserving MUSE API v1 fields', async () => {
-    const req = new Request('https://techtrekgt.com/finance/api/health', { method: 'GET' });
-    const res = await worker.fetch(req, { ENVIRONMENT: 'production' }, {});
+  it('GET /api/health returns minimal liveness publicly and build metadata to MUSE API key callers', async () => {
+    const anonReq = new Request('https://techtrekgt.com/finance/api/health', { method: 'GET' });
+    const anonRes = await worker.fetch(anonReq, { ENVIRONMENT: 'production' }, {});
+    assert.equal(anonRes.status, 200);
+    const anonBody = await anonRes.json();
+    assert.deepEqual(anonBody, { ok: true, status: 'ok' });
+
+    const mockDb = {
+      prepare() {
+        return {
+          bind() { return this; },
+          async first() {
+            return {
+              id: 'usr-muse-owner',
+              email: 'owner@techtrekgt.com',
+              name: 'Owner',
+              role: 'user',
+              token_version: 0,
+              status: 'active',
+              email_verified: 1,
+              pending_email: null,
+              security_question: null,
+              hasSecurityQuestion: 0
+            };
+          }
+        };
+      }
+    };
+    const req = new Request('https://techtrekgt.com/finance/api/health', {
+      method: 'GET',
+      headers: { 'X-Muse-Api-Key': 'hold-2b-test-key' }
+    });
+    const res = await worker.fetch(req, {
+      ENVIRONMENT: 'production',
+      DB: mockDb,
+      MUSE_API_KEY: 'hold-2b-test-key',
+      MUSE_OWNER_USER_ID: 'usr-muse-owner'
+    }, {});
     assert.equal(res.status, 200);
     const body = await res.json();
     assert.equal(body.version, 1);

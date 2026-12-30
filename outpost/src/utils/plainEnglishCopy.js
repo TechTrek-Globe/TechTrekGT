@@ -74,6 +74,34 @@ export const LISTING_SYNC_STATUS_LABELS = Object.freeze({
   previewCostNote: '$0.00 to check - nothing changes on eBay until you confirm.'
 });
 
+export const SALES_LOG_COPY = Object.freeze({
+  feesLabel: 'eBay fee',
+  feesTotalLabel: 'Fees + ship',
+  feesTooltip: 'Top: marketplace selling fee. Bottom: selling fee plus your shipping label cost (all deductions from gross).',
+  tabs: Object.freeze({
+    ledger: Object.freeze({
+      title: 'Sales Ledger',
+      subtitle: 'Every completed sale with fees, cost, and profit.'
+    }),
+    shipping: Object.freeze({
+      title: 'Shipping Queue',
+      subtitle: 'Orders waiting for a label or tracking number.'
+    }),
+    returns: Object.freeze({
+      title: 'Returns & Cases',
+      subtitle: 'Buyer returns, refunds, and open cases to resolve.'
+    }),
+    fees: Object.freeze({
+      title: 'Fees & Payouts',
+      subtitle: 'Match recorded fees to actual eBay charges and payouts.'
+    }),
+    offers: Object.freeze({
+      title: 'Buyer Offers',
+      subtitle: 'Reply to buyer offers with profit checked first.'
+    })
+  })
+});
+
 /**
  * Returns plain-English severity badge and explanation (never color alone).
  * @param {string|null|undefined} severity

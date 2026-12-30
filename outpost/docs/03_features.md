@@ -2830,5 +2830,26 @@ Fixes three eBay condition defects: the push preview omitting condition, revise-
   - Fixed `executePushWrite` in `syncPreview.js` to write `auction_items.item_condition` in D1 and advance `ebay_sync_snapshots` read-back baseline when `condition` is pushed.
   - Added additive response metadata (`correlation_id`, `field_sync_status`, `baseline_present`, `ebay_offer_metadata`, `fields[].sync_status`) and structured JSON logs (`scope: 'ebay_sync'`, zero tokens/secrets/PII).
   - `sync-apply.js` triggers best-effort D1-only `runAttentionDetection(..., { mode: 'd1_only', trigger: 'sync_apply' })` after apply.
-  - Kept `'condition'` out of `PUSH_SUPPORTED_SNAPSHOT_FIELDS` (`functions/utils/syncSnapshot.js`) so `reconcile-inventory.js` preserves both Coldplay regression contracts in `tests/audit-tranche-1-regressions.test.js` without altering that unapproved test.
+  - Added `'condition'` to `PUSH_SUPPORTED_SNAPSHOT_FIELDS` (`functions/utils/syncSnapshot.js`) so `reconcile-inventory.js` aligns with direct `condition` push support, and aligned the Coldplay assertions in `tests/audit-tranche-1-regressions.test.js`.
 - **Dead Code Deleted**: Removed `src/components/listing/ListingPricingBar.jsx`, `src/components/listing/EbayIntelligenceDrawer.jsx`, `src/components/listing/LiveCompsMarginDrawer.jsx` (zero remaining references), and stale `LiveCompsMarginDrawer` comment in `functions/utils/pricingComps.js`.
+
+
+## Outpost UI Redesign Tranche 4 (T4): Sales Log & Settings [ACTION ID: UI-REDESIGN-T4]
+
+- **Sales Log Ledger (`src/utils/userSettings.js`, `src/utils/plainEnglishCopy.js`, `src/components/SalesLogView.jsx`)**:
+  - Tuned `DEFAULT_SALES_COLUMNS` (`actions` raised to `minWidth: 120, defaultWidth: 128`, `item_name` `120/154`, `platform` `76/88`, `sale_date` `74/78`) for exact `980px` defaultWidth / `880px` minWidth totals so all 12 columns fit `1920x800` (and `1280px`) with compact density (`py-[var(--row-py)]`).
+  - Removed duplicate `All Platforms` dropdown and `platformFilter` state; kept channel chips (`All`, `eBay`, `Facebook`) as the single platform filter.
+  - Added `SALES_LOG_COPY` in `src/utils/plainEnglishCopy.js` and replaced undefined `All: -` Fees subline with labeled `eBay fee` and `Fees + ship` lines plus plain-English tooltip.
+  - Added dashed border, hover highlight, and subtle pencil icon affordances around inline-editable `Gross` and `Shipping` cells (`InlineEditableCell`).
+  - Replaced unlabeled icon-only row actions with labeled `Edit` and `More` (`role="menu"` / `role="menuitem"`, Escape-close) buttons matching T1 Inventory; zero `target="_blank"` links for in-app actions.
+- **5-Tab Chrome & Calm Permission States (`src/components/SalesLogView.jsx`, `src/components/operations/*`)**:
+  - Added `role="tablist"`, `role="tab"`, `aria-selected`, bottom-accent active styling, and a per-tab `data-testid="sales-tab-header"` strip showing tab title, 1-line subtitle, and primary action (`Record sale` on Ledger, `Pull eBay Operations` on Operations tabs). Dropped `subreqs` jargon from the ops sync timestamp.
+  - Updated permission notices across `ShippingQueueTab.jsx`, `ReturnsCasesTab.jsx`, and `FeesPayoutsTab.jsx` to calm slate/cyan non-error styling (`Info` icon); left red styling strictly for genuine errors and overdue/blocking badges.
+- **Offers Tab (`src/components/operations/OffersWatchlistTab.jsx`)**:
+  - Kept `Incoming buyer offers` and `Pending counters` at top; replaced `showAllHistory` slice toggle with a collapsed-by-default `CollapsibleSection` labeled `Expired & Closed (N)` preserving `Watch & history` text and all fail-closed GraphQL/watcher guardrails.
+- **Settings (`src/components/sync/GlobalActivityPanel.jsx`, `src/components/SettingsView.jsx`)**:
+  - Collapsed `GlobalActivityPanel` by default behind `CollapsibleSection` (`settings-activity-log`) with entry count + latest timestamp summary and `15`-row `Show more` pagination (`activity-log-show-more`).
+  - Added sticky top-aligned `settings-fees-save-bar` with dirty indicator and Cancel/Save buttons on the Marketplace Fees tab when editing a platform.
+  - Reordered Data & Reports tab into read-only `Exports & Reports (read-only)` plus a separated `Import / Danger Zone` (`settings-import-danger-zone`) gating `Launch Importer` behind `ConfirmModal`.
+  - Added `Display Density` control (`settings-density-control`) in View & Categories wired to `useInventory()` (`density`/`setDensity`) and listening to `outpost-settings-updated` so it stays bidirectionally synced with T1's global header density toggle.
+- **Chrome Deleted**: Removed duplicate `All Platforms` dropdown, `All: -` Fees subline, unlabeled icon-only Ledger row actions, `showAllHistory` slice toggle in Offers, and `docs/_plans/outpost-ui-redesign-t4.md`.

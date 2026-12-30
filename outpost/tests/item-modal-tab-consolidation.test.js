@@ -891,7 +891,7 @@ describe('Attention Open deep-link hydration and FROM ATTENTION highlight matchi
         onClose: () => {},
         onUpdated: () => {}
       }));
-      assert.ok(stubHtml.includes('Save to Outpost'), 'Stub renders Save to Outpost footer CTA');
+      assert.ok(stubHtml.includes('Save final to Outpost'), 'Stub renders Save final to Outpost footer CTA');
       assert.equal(stubHtml.includes('Publish to eBay'), false, 'Stub must not show Publish to eBay');
 
       // Simulate React 19 stateful hook transition stub -> hydrated (running effects)

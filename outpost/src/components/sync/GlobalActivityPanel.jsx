@@ -7,6 +7,9 @@ import { OPERATION_LABELS, DIRECTION_LABELS, ACTOR_LABELS } from '../../../funct
 import { formatEasternDateTime } from '../../utils/dateFormat';
 import { groupAuditOperations } from '../../utils/auditDisplay';
 import { ExpandableText } from './DiffFieldView';
+import { CollapsibleSection } from '../edit/CollapsibleSection';
+
+const PAGE_SIZE = 15;
 
 const RESULT_BADGE = {
   applied: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/35',
@@ -39,6 +42,7 @@ export function GlobalActivityPanel() {
   const [actor, setActor] = useState('');
   const [direction, setDirection] = useState('');
   const [expandedOps, setExpandedOps] = useState({});
+  const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -58,18 +62,33 @@ export function GlobalActivityPanel() {
     load();
   }, [load]);
 
+  useEffect(() => {
+    setVisibleCount(PAGE_SIZE);
+  }, [actor, direction]);
+
   const operations = useMemo(() => groupAuditOperations(records), [records]);
+  const visibleOperations = useMemo(() => operations.slice(0, visibleCount), [operations, visibleCount]);
+  const remainingOps = Math.max(0, operations.length - visibleOperations.length);
+  const latestAt = operations[0]?.display_at || records[0]?.created_at || null;
+  const summaryText = `${total || records.length} entries${latestAt ? `, latest ${formatEasternDateTime(latestAt)}` : ''}`;
 
   const toggleExpand = (opId) => {
     setExpandedOps(prev => ({ ...prev, [opId]: !prev[opId] }));
   };
 
   return (
-    <div className="p-4 rounded-xl bg-slate-900 border border-slate-700 space-y-3 text-xs">
+    <CollapsibleSection
+      testId="settings-activity-log"
+      title="Activity Log"
+      icon={History}
+      defaultOpen={false}
+      summary={summaryText}
+      className="bg-slate-900 border-slate-700"
+      bodyClassName="space-y-3 text-xs"
+    >
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-        <div className="flex items-center gap-2 text-white font-bold text-sm">
-          <History className="w-4 h-4 text-amber-400" />
-          <span>Recent Activity Log ({operations.length} ops / {total} records)</span>
+        <div className="text-slate-200 font-semibold text-xs">
+          Recent Activity Log ({operations.length} ops / {total} records)
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Filter className="w-3.5 h-3.5 text-slate-300 hidden sm:block" />
@@ -107,7 +126,7 @@ export function GlobalActivityPanel() {
         <div className="py-6 text-center text-slate-200">No audit records match the current filter.</div>
       ) : (
         <div className="space-y-2 max-h-[28rem] overflow-y-auto">
-          {operations.map(rec => {
+          {visibleOperations.map(rec => {
             const isExpanded = Boolean(expandedOps[rec.operation_id]);
             const badgeLabel = rec.needs_attention
               ? 'Needs attention: stuck operation'
@@ -189,8 +208,18 @@ export function GlobalActivityPanel() {
               </div>
             );
           })}
+          {remainingOps > 0 && (
+            <button
+              type="button"
+              data-testid="activity-log-show-more"
+              onClick={() => setVisibleCount(v => v + PAGE_SIZE)}
+              className="w-full py-2 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+            >
+              Show more ({remainingOps} left)
+            </button>
+          )}
         </div>
       )}
-    </div>
+    </CollapsibleSection>
   );
 }

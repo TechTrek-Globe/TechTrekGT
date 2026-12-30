@@ -66,9 +66,9 @@ export const COLUMN_PRESETS = Object.freeze([
 ]);
 
 export const DEFAULT_SALES_COLUMNS = [
-  { key: 'sale_date',            label: 'Sale Date',        defaultVisible: true, minWidth: 76,  defaultWidth: 78,  align: 'left' },
-  { key: 'item_name',            label: 'Item & Details',   defaultVisible: true, minWidth: 130, defaultWidth: 168, align: 'left' },
-  { key: 'platform',             label: 'Platform / Buyer', defaultVisible: true, minWidth: 82,  defaultWidth: 94,  align: 'left' },
+  { key: 'sale_date',            label: 'Sale Date',        defaultVisible: true, minWidth: 74,  defaultWidth: 78,  align: 'left' },
+  { key: 'item_name',            label: 'Item & Details',   defaultVisible: true, minWidth: 120, defaultWidth: 154, align: 'left' },
+  { key: 'platform',             label: 'Platform / Buyer', defaultVisible: true, minWidth: 76,  defaultWidth: 88,  align: 'left' },
   { key: 'gross_sale_price',     label: 'Gross',            defaultVisible: true, minWidth: 66,  defaultWidth: 72,  align: 'right' },
   { key: 'actual_shipping_cost', label: 'Shipping',         defaultVisible: true, minWidth: 60,  defaultWidth: 64,  align: 'right' },
   { key: 'true_total_cost',      label: 'Cost',             defaultVisible: true, minWidth: 60,  defaultWidth: 64,  align: 'right' },
@@ -77,7 +77,7 @@ export const DEFAULT_SALES_COLUMNS = [
   { key: 'net_profit',           label: 'Net Profit',       defaultVisible: true, minWidth: 72,  defaultWidth: 80,  align: 'right' },
   { key: 'roi_pct',              label: 'ROI %',            defaultVisible: true, minWidth: 54,  defaultWidth: 58,  align: 'right' },
   { key: 'days_to_sell',         label: 'Days',             defaultVisible: true, minWidth: 44,  defaultWidth: 48,  align: 'right' },
-  { key: 'actions',              label: 'Actions',          defaultVisible: true, minWidth: 78,  defaultWidth: 84,  align: 'center' },
+  { key: 'actions',              label: 'Actions',          defaultVisible: true, minWidth: 120, defaultWidth: 128, align: 'center' },
 ];
 
 export const BUILT_IN_SAVED_VIEWS = Object.freeze([

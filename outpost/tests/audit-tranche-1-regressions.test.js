@@ -986,7 +986,7 @@ describe('MUSE Stage 1 HOLD #1b: Reconcile queue vs Pull Diff condition parity',
     };
     const ebayBaseline = {
       ...outpostBaseline,
-      condition: 'USED_GOOD'
+      condition: 'Brand New'
     };
     const pair = await buildSnapshotPair(outpostBaseline, ebayBaseline);
     db._raw.prepare(`

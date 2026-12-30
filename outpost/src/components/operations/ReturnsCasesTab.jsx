@@ -663,7 +663,7 @@ export function ReturnsCasesTab({ refreshTick = 0, onMutated }) {
         {anyUngranted && (
           <a
             href="/outpost/settings"
-            className="text-[11px] font-semibold text-amber-300 hover:text-amber-200 underline ml-1"
+            className="text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 underline ml-1"
           >
             Update eBay permissions in Settings
           </a>

@@ -114,8 +114,18 @@ export function SettingsView() {
     listedCounts,
     ebaySyncing, vscoutSyncing,
     handleSyncEbay, handleSyncVScout,
-    refreshCompleteness, refreshAttentionSummary
+    refreshCompleteness, refreshAttentionSummary,
+    density, setDensity
   } = useInventory();
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onSettingsUpdated = (e) => {
+      if (e?.detail) setUserSettingsState(e.detail);
+    };
+    window.addEventListener('outpost-settings-updated', onSettingsUpdated);
+    return () => window.removeEventListener('outpost-settings-updated', onSettingsUpdated);
+  }, []);
 
   const [savingTrackingPref, setSavingTrackingPref] = useState(null);
 
@@ -677,8 +687,45 @@ export function SettingsView() {
         {/* ============================================================ */}
         {/* TAB 1: MARKETPLACE FEES                                      */}
         {/* ============================================================ */}
-        {activeTab === 'platforms' && (
+        {activeTab === 'platforms' && (() => {
+          const editingPlatform = editingId ? platforms.find(p => p.id === editingId) : null;
+          const feesDirty = Boolean(editingPlatform) && ['name', 'fee_pct', 'flat_fee', 'notes', 'is_default']
+            .some(k => String(editForm[k] ?? '') !== String(editingPlatform[k] ?? ''));
+          return (
           <div className="space-y-6 animate-fade-in">
+            {editingId && (
+              <div
+                data-testid="settings-fees-save-bar"
+                className="sticky top-0 z-20 flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl bg-amber-500/10 border border-amber-500/40 backdrop-blur"
+              >
+                <div className="flex items-center gap-2 text-xs text-amber-100">
+                  <span className={`w-2 h-2 rounded-full ${feesDirty ? 'bg-amber-400' : 'bg-slate-500'}`} />
+                  <span>
+                    {feesDirty
+                      ? `Unsaved fee changes for ${editingPlatform?.name || 'platform'}`
+                      : `Editing ${editingPlatform?.name || 'platform'} - no changes yet`}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditingId(null)}
+                    className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!feesDirty}
+                    onClick={() => handleSaveEdit(editingId)}
+                    className="px-3 py-1 rounded-lg text-xs font-bold bg-emerald-500 hover:bg-emerald-400 text-slate-950 disabled:opacity-40 disabled:cursor-not-allowed flex items-center gap-1 cursor-pointer"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    <span>Save fees</span>
+                  </button>
+                </div>
+              </div>
+            )}
             <div className="glass-card rounded-2xl p-6 border border-slate-800 space-y-5">
               <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/60 pb-4">
                 <div>
@@ -869,7 +916,8 @@ export function SettingsView() {
               )}
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* ============================================================ */}
         {/* TAB 2: INTEGRATIONS & API                                    */}
@@ -1347,36 +1395,21 @@ export function SettingsView() {
         {/* ============================================================ */}
         {activeTab === 'data' && (
           <div className="space-y-6 animate-fade-in">
-            {/* Quick Action Tools Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {/* Spreadsheet Importer */}
-              <div className="glass-card rounded-2xl p-5 border border-amber-500/30 bg-amber-500/5 flex flex-col justify-between space-y-4">
-                <div>
-                  <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center text-amber-400 mb-3">
-                    <FileSpreadsheet className="w-5 h-5" />
-                  </div>
-                  <h3 className="text-sm font-bold text-white">Spreadsheet Data Importer</h3>
-                  <p className="text-xs text-slate-400 mt-1 leading-relaxed">
-                    Upload Pristine Auction Tracker Excel workbooks (.xlsx, .csv) to batch-import inventory, purchase batches, and sales records.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setImporterOpen(true)}
-                  className="btn-primary w-full py-2 text-xs flex items-center justify-center gap-2"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  <span>Launch Importer</span>
-                </button>
+            {/* Read-Only Exports & Reports */}
+            <div className="space-y-4">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400 px-1">
+                Exports &amp; Reports (read-only)
               </div>
 
               {/* Tax Report */}
-              <div className="glass-card rounded-2xl p-5 border border-emerald-500/30 bg-emerald-500/5 flex flex-col justify-between space-y-4">
-                <div>
-                  <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400 mb-3">
-                    <Calculator className="w-5 h-5" />
+              <div className="glass-card rounded-2xl p-5 border border-emerald-500/30 bg-emerald-500/5 flex flex-wrap items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <div className="w-8 h-8 rounded-xl bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
+                      <Calculator className="w-4 h-4" />
+                    </div>
+                    <h3 className="text-sm font-bold text-white">IRS Schedule C Tax Reports</h3>
                   </div>
-                  <h3 className="text-sm font-bold text-white">IRS Schedule C Tax Reports</h3>
                   <p className="text-xs text-slate-400 mt-1 leading-relaxed">
                     Generate CPA-ready Schedule C tax reports with gross receipts, COGS, platform fees, shipping expenses, and ending valuation.
                   </p>
@@ -1384,7 +1417,7 @@ export function SettingsView() {
                 <button
                   type="button"
                   onClick={() => setTaxReportOpen(true)}
-                  className="w-full py-2 rounded-xl text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-emerald-400 hover:from-amber-300 hover:to-emerald-300 transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20"
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-slate-950 bg-gradient-to-r from-amber-400 to-emerald-400 hover:from-amber-300 hover:to-emerald-300 transition-all flex items-center justify-center gap-2 shadow-lg shadow-emerald-500/20 shrink-0 cursor-pointer"
                 >
                   <FileSpreadsheet className="w-3.5 h-3.5" />
                   <span>Generate Tax Report</span>
@@ -1472,6 +1505,47 @@ export function SettingsView() {
                 </div>
               </div>
             </div>
+
+            {/* Separated Import / Danger Zone (confirmation-gated) */}
+            <div data-testid="settings-import-danger-zone" className="rounded-2xl p-5 border border-red-500/40 bg-red-950/20 space-y-3">
+              <div>
+                <h2 className="text-sm font-bold text-red-200 flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 text-red-400" />
+                  Import / Danger Zone
+                </h2>
+                <p className="text-xs text-slate-300 mt-0.5">
+                  Imports add or overwrite inventory, batches, and sales records. Export a backup above first if unsure.
+                </p>
+              </div>
+              <div className="rounded-xl p-4 border border-amber-500/30 bg-slate-950/60 flex flex-wrap items-center justify-between gap-4">
+                <div className="min-w-0">
+                  <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                    <FileSpreadsheet className="w-4 h-4 text-amber-400" />
+                    Spreadsheet Data Importer
+                  </h3>
+                  <p className="text-xs text-slate-400 mt-0.5">
+                    Upload Pristine Auction Tracker Excel workbooks (.xlsx, .csv) to batch-import inventory, purchase batches, and sales records.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setConfirmModal({
+                    title: 'Open spreadsheet importer?',
+                    message: 'Importing can add or overwrite inventory, purchase batches, and sales. Export a backup first if unsure.',
+                    variant: 'danger',
+                    confirmLabel: 'Continue to importer',
+                    onConfirm: () => {
+                      setConfirmModal(null);
+                      setImporterOpen(true);
+                    }
+                  })}
+                  className="btn-primary w-auto px-4 py-2 text-xs flex items-center justify-center gap-2 shrink-0 cursor-pointer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>Launch Importer</span>
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
@@ -1480,6 +1554,44 @@ export function SettingsView() {
         {/* ============================================================ */}
         {activeTab === 'preferences' && (
           <div className="space-y-6 animate-fade-in">
+            {/* Display Density Control (synced with global header toggle) */}
+            <div data-testid="settings-density-control" className="glass-card rounded-2xl p-5 border border-slate-800 flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-sm font-bold text-slate-100 flex items-center gap-2">
+                  <Sliders className="w-4 h-4 text-amber-400" />
+                  Display Density
+                </h2>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  Synced with the density toggle in the top header bar for quick switching.
+                </p>
+              </div>
+              <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-slate-950 border border-slate-700/80" role="group" aria-label="Display density">
+                <button
+                  type="button"
+                  aria-pressed={density !== 'comfortable'}
+                  onClick={() => setDensity?.('compact')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    density !== 'comfortable'
+                      ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
+                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  }`}
+                >
+                  Compact
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={density === 'comfortable'}
+                  onClick={() => setDensity?.('comfortable')}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                    density === 'comfortable'
+                      ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
+                      : 'text-slate-400 hover:text-slate-200 border border-transparent'
+                  }`}
+                >
+                  Comfortable
+                </button>
+              </div>
+            </div>
             <div className="glass-card rounded-2xl p-6 border border-slate-800 space-y-4">
               <div className="border-b border-slate-800/60 pb-4">
                 <h2 className="text-base font-bold text-slate-100 flex items-center gap-2">

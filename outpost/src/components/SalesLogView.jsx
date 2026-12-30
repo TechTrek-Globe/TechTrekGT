@@ -21,6 +21,7 @@ import { InlineEditableCell } from './ui/InlineEditableCell';
 import { ConfirmModal } from './ui/ConfirmModal';
 import { resolvePlatformSaleDefaults } from '../utils/platformSaleDefaults';
 import { formatEasternDate, formatEasternDateTime } from '../utils/dateFormat';
+import { SALES_LOG_COPY } from '../utils/plainEnglishCopy';
 
 const OPS_TABS = [
   { id: 'ledger', label: 'Sales Ledger' },
@@ -104,7 +105,6 @@ export function SalesLogView() {
   const [error, setError] = useState('');
   const [platforms, setPlatforms] = useState([]);
   const [search, setSearch] = useState('');
-  const [platformFilter, setPlatformFilter] = useState('');
   const [channelGroupFilter, setChannelGroupFilter] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
@@ -190,6 +190,16 @@ export function SalesLogView() {
   const [savingCellMap, setSavingCellMap] = useState({});
   const [editingCell, setEditingCell] = useState(null);
   const [editingPlatformSaleId, setEditingPlatformSaleId] = useState(null);
+  const [rowMenuId, setRowMenuId] = useState(null);
+
+  useEffect(() => {
+    if (rowMenuId == null) return;
+    const onKey = (e) => {
+      if (e.key === 'Escape') setRowMenuId(null);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [rowMenuId]);
 
   const handleItemNameMouseEnter = (sale, e) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -229,7 +239,6 @@ export function SalesLogView() {
     try {
       const params = { page, limit: 50 };
       if (search) params.q = search;
-      if (platformFilter) params.platform = platformFilter;
       if (channelGroupFilter) params.channel_group = channelGroupFilter;
       if (fromDate) params.from = fromDate;
       if (toDate) params.to = toDate;
@@ -258,7 +267,7 @@ export function SalesLogView() {
         setLoading(false);
       }
     }
-  }, [search, platformFilter, channelGroupFilter, fromDate, toDate, excludeVine, reconciledOnly]);
+  }, [search, channelGroupFilter, fromDate, toDate, excludeVine, reconciledOnly]);
 
   const fetchPlatforms = useCallback(async () => {
     try {
@@ -522,7 +531,7 @@ export function SalesLogView() {
     <div className="w-full flex-1 flex flex-col min-h-0 space-y-1">
       {/* Segmented Sales & Operations Sub-Tab Bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 flex-shrink-0 bg-slate-900/80 px-2.5 py-1.5 rounded-xl border border-slate-800/80">
-        <div className="flex flex-wrap items-center gap-1 min-w-0">
+        <div role="tablist" aria-label="Sales and operations views" className="flex flex-wrap items-center gap-1 min-w-0">
           {OPS_TABS.map(tab => {
             const c = opsSummary?.counts || {};
             const badge = tab.id === 'shipping' ? c.needs_to_ship
@@ -535,11 +544,14 @@ export function SalesLogView() {
               <button
                 key={tab.id}
                 type="button"
+                role="tab"
+                aria-selected={active}
+                data-testid={`sales-tab-${tab.id}`}
                 id={`sales-tab-${tab.id}`}
                 onClick={() => switchSalesTab(tab.id)}
                 className={`px-2.5 py-1 rounded-lg text-xs font-semibold border transition-colors flex items-center gap-1.5 cursor-pointer ${
                   active
-                    ? 'bg-amber-500/20 text-amber-200 border-amber-500/40'
+                    ? 'bg-amber-500/20 text-amber-100 border-amber-400 shadow-[inset_0_-2px_0_0_rgb(251,191,36)]'
                     : 'bg-slate-950/60 text-slate-300 border-slate-800 hover:border-slate-700'
                 }`}
               >
@@ -561,9 +573,56 @@ export function SalesLogView() {
         <div className="flex flex-wrap items-center gap-2 ml-auto">
           {opsSummary?.last_synced_at && (
             <span className="text-[10px] font-mono text-slate-400 hidden sm:inline">
-              Ops: {formatEasternDateTime(opsSummary.last_synced_at)} ({opsSummary?.funds?.last_pull_subreqs ?? 0} subreqs)
+              Ops synced {formatEasternDateTime(opsSummary.last_synced_at)}
             </span>
           )}
+          {activeTab === 'ledger' && (
+            <button
+              type="button"
+              id="btn-pull-ebay-operations"
+              onClick={handlePullOperations}
+              disabled={opsPulling}
+              className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-200 border border-cyan-500/35 flex items-center gap-1.5 disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3 h-3 ${opsPulling ? 'animate-spin' : ''}`} />
+              <span>{opsPulling ? 'Pulling...' : 'Pull eBay Operations'}</span>
+            </button>
+          )}
+        </div>
+      </div>
+
+      {opsBanner && (
+        <div className={`px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 flex-shrink-0 ${
+          opsBanner.type === 'success'
+            ? 'bg-emerald-950/40 border-emerald-500/35 text-emerald-200'
+            : 'bg-slate-900/70 border-slate-700/80 text-slate-200'
+        }`}>
+          <span className="min-w-0 break-words">{opsBanner.message}</span>
+          <button type="button" onClick={() => setOpsBanner(null)} className="text-slate-300 hover:text-white flex-shrink-0 cursor-pointer" aria-label="Dismiss banner">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Per-tab Header Strip */}
+      <div
+        data-testid="sales-tab-header"
+        className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1 rounded-lg bg-slate-900/60 border border-slate-800 flex-shrink-0"
+      >
+        <div className="min-w-0">
+          <span className="text-xs font-black text-white">{SALES_LOG_COPY.tabs[activeTab]?.title || 'Sales Ledger'}</span>
+          <span className="ml-2 text-[11px] text-slate-400">{SALES_LOG_COPY.tabs[activeTab]?.subtitle || ''}</span>
+        </div>
+        {activeTab === 'ledger' ? (
+          <button
+            type="button"
+            onClick={handleOpenNewSale}
+            className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 flex items-center gap-1 cursor-pointer"
+          >
+            <Plus className="w-3 h-3" />
+            <span>Record sale</span>
+          </button>
+        ) : (
           <button
             type="button"
             id="btn-pull-ebay-operations"
@@ -574,21 +633,8 @@ export function SalesLogView() {
             <RefreshCw className={`w-3 h-3 ${opsPulling ? 'animate-spin' : ''}`} />
             <span>{opsPulling ? 'Pulling...' : 'Pull eBay Operations'}</span>
           </button>
-        </div>
+        )}
       </div>
-
-      {opsBanner && (
-        <div className={`px-3 py-2 rounded-xl border text-xs flex items-center justify-between gap-2 flex-shrink-0 ${
-          opsBanner.type === 'success'
-            ? 'bg-emerald-950/40 border-emerald-500/35 text-emerald-200'
-            : 'bg-amber-950/40 border-amber-500/35 text-amber-200'
-        }`}>
-          <span className="min-w-0 break-words">{opsBanner.message}</span>
-          <button type="button" onClick={() => setOpsBanner(null)} className="text-slate-300 hover:text-white flex-shrink-0 cursor-pointer" aria-label="Dismiss banner">
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
 
       {activeTab !== 'ledger' ? (
         <div className="flex-1 min-h-0 overflow-y-auto pr-0.5">
@@ -659,7 +705,6 @@ export function SalesLogView() {
                 type="button"
                 onClick={() => {
                   setChannelGroupFilter(ch.id);
-                  if (ch.id) setPlatformFilter('');
                 }}
                 className={`px-2 py-0.5 rounded text-[11px] font-bold transition-colors cursor-pointer ${
                   channelGroupFilter === ch.id
@@ -671,22 +716,6 @@ export function SalesLogView() {
               </button>
             ))}
           </div>
-
-          {/* Platform Filter Dropdown */}
-          <select
-            value={platformFilter}
-            onChange={e => setPlatformFilter(e.target.value)}
-            className={`bg-slate-950 border rounded-lg py-1 sm:py-0.5 px-2 text-xs sm:text-[11px] outline-none transition-colors cursor-pointer flex-shrink-0 h-8 sm:h-7 ${
-              platformFilter
-                ? 'border-amber-500/50 text-amber-400 font-semibold bg-amber-500/10'
-                : 'border-slate-700/80 text-slate-300 focus:border-amber-500'
-            }`}
-          >
-            <option value="">All Platforms</option>
-            {platforms.map(p => (
-              <option key={p.id || p.name} value={p.name}>{p.name}</option>
-            ))}
-          </select>
 
           <input
             type="date"
@@ -1080,7 +1109,7 @@ export function SalesLogView() {
                           minWidth: '90px',
                           maxWidth: `${getColWidth('platform')}px`
                         }}
-                        className="py-1 px-2 whitespace-nowrap overflow-hidden text-left"
+                        className="py-[var(--row-py)] px-2 whitespace-nowrap overflow-hidden text-left"
                       >
                         {editingPlatformSaleId === sale.id ? (
                           <select
@@ -1127,24 +1156,27 @@ export function SalesLogView() {
                           minWidth: '70px',
                           maxWidth: `${getColWidth('gross_sale_price')}px`
                         }}
-                        className="py-1 px-1.5 font-mono font-bold text-slate-100 text-right whitespace-nowrap text-xs overflow-hidden"
+                        className="py-[var(--row-py)] px-1.5 font-mono font-bold text-slate-100 text-right whitespace-nowrap text-xs overflow-hidden"
                       >
-                        <InlineEditableCell
-                          value={sale.gross_sale_price}
-                          displayValue={fmtCurrency(sale.gross_sale_price)}
-                          onSave={(newVal) => handleInlineSaleUpdate(sale.id, 'gross_sale_price', newVal)}
-                          isSaving={Boolean(savingCellMap[`${sale.id}-gross_sale_price`])}
-                          ariaLabel={`Sale price for ${sale.item_name}`}
-                          colHeader="Sale Price"
-                          align="right"
-                          textClassName="font-bold text-slate-100 underline decoration-dotted decoration-slate-700 hover:decoration-amber-400"
-                          onEditStart={() => {
-                            setEditingCell(`${sale.id}-gross_sale_price`);
-                            hideTooltip();
-                          }}
-                          onEditEnd={() => setEditingCell(null)}
-                          onMobileFallback={() => handleEditSale(sale)}
-                        />
+                        <span className="inline-flex items-center gap-0.5 px-1 rounded border border-dashed border-slate-600/70 hover:border-amber-400/70 hover:bg-slate-800/60 cursor-text" title="Click to edit">
+                          <InlineEditableCell
+                            value={sale.gross_sale_price}
+                            displayValue={fmtCurrency(sale.gross_sale_price)}
+                            onSave={(newVal) => handleInlineSaleUpdate(sale.id, 'gross_sale_price', newVal)}
+                            isSaving={Boolean(savingCellMap[`${sale.id}-gross_sale_price`])}
+                            ariaLabel={`Sale price for ${sale.item_name}`}
+                            colHeader="Sale Price"
+                            align="right"
+                            textClassName="font-bold text-slate-100 underline decoration-dotted decoration-slate-700 hover:decoration-amber-400"
+                            onEditStart={() => {
+                              setEditingCell(`${sale.id}-gross_sale_price`);
+                              hideTooltip();
+                            }}
+                            onEditEnd={() => setEditingCell(null)}
+                            onMobileFallback={() => handleEditSale(sale)}
+                          />
+                          <Pencil className="w-2.5 h-2.5 text-slate-500 flex-shrink-0" aria-hidden="true" />
+                        </span>
                         {sale.listing_price_at_sale != null && Math.abs(Number(sale.listing_price_at_sale) - Number(sale.gross_sale_price || 0)) >= 0.01 && (
                           <div className="text-[9.5px] font-normal text-slate-500 leading-tight">
                             Listed {fmtCurrency(sale.listing_price_at_sale)}
@@ -1159,24 +1191,27 @@ export function SalesLogView() {
                           minWidth: '65px',
                           maxWidth: `${getColWidth('actual_shipping_cost')}px`
                         }}
-                        className="py-1 px-1.5 font-mono text-slate-300 text-right whitespace-nowrap text-xs overflow-hidden"
+                        className="py-[var(--row-py)] px-1.5 font-mono text-slate-300 text-right whitespace-nowrap text-xs overflow-hidden"
                       >
-                        <InlineEditableCell
-                          value={sale.actual_shipping_cost ?? 0}
-                          displayValue={fmtCurrency(sale.actual_shipping_cost ?? 0)}
-                          onSave={(newVal) => handleInlineSaleUpdate(sale.id, 'actual_shipping_cost', newVal)}
-                          isSaving={Boolean(savingCellMap[`${sale.id}-actual_shipping_cost`])}
-                          ariaLabel={`Actual shipping cost for ${sale.item_name}`}
-                          colHeader="Actual Shipping Cost"
-                          align="right"
-                          textClassName="text-slate-300 underline decoration-dotted decoration-slate-700 hover:decoration-amber-400"
-                          onEditStart={() => {
-                            setEditingCell(`${sale.id}-actual_shipping_cost`);
-                            hideTooltip();
-                          }}
-                          onEditEnd={() => setEditingCell(null)}
-                          onMobileFallback={() => handleEditSale(sale)}
-                        />
+                        <span className="inline-flex items-center gap-0.5 px-1 rounded border border-dashed border-slate-600/70 hover:border-amber-400/70 hover:bg-slate-800/60 cursor-text" title="Click to edit">
+                          <InlineEditableCell
+                            value={sale.actual_shipping_cost ?? 0}
+                            displayValue={fmtCurrency(sale.actual_shipping_cost ?? 0)}
+                            onSave={(newVal) => handleInlineSaleUpdate(sale.id, 'actual_shipping_cost', newVal)}
+                            isSaving={Boolean(savingCellMap[`${sale.id}-actual_shipping_cost`])}
+                            ariaLabel={`Actual shipping cost for ${sale.item_name}`}
+                            colHeader="Actual Shipping Cost"
+                            align="right"
+                            textClassName="text-slate-300 underline decoration-dotted decoration-slate-700 hover:decoration-amber-400"
+                            onEditStart={() => {
+                              setEditingCell(`${sale.id}-actual_shipping_cost`);
+                              hideTooltip();
+                            }}
+                            onEditEnd={() => setEditingCell(null)}
+                            onMobileFallback={() => handleEditSale(sale)}
+                          />
+                          <Pencil className="w-2.5 h-2.5 text-slate-500 flex-shrink-0" aria-hidden="true" />
+                        </span>
                       </td>
 
                       {/* Landed Cost (with Hover Breakdown) */}
@@ -1188,7 +1223,7 @@ export function SalesLogView() {
                           minWidth: '65px',
                           maxWidth: `${getColWidth('true_total_cost')}px`
                         }}
-                        className="py-1 px-2 font-mono text-slate-400 text-right whitespace-nowrap text-xs cursor-help hover:text-amber-300 transition-colors overflow-hidden truncate"
+                        className="py-[var(--row-py)] px-2 font-mono text-slate-400 text-right whitespace-nowrap text-xs cursor-help hover:text-amber-300 transition-colors overflow-hidden truncate"
                       >
                         <span className="underline decoration-dotted decoration-slate-700 hover:decoration-amber-400">
                           {fmtCurrency(sale.true_total_cost)}
@@ -1199,19 +1234,21 @@ export function SalesLogView() {
                       <td
                         onMouseEnter={(e) => showTooltip('fees', sale, e)}
                         onMouseLeave={hideTooltip}
+                        title={SALES_LOG_COPY.feesTooltip}
                         style={{
                           width: `${getColWidth('fees_shipping')}px`,
                           minWidth: '75px',
                           maxWidth: `${getColWidth('fees_shipping')}px`
                         }}
-                        className="py-1 px-2 font-mono text-right whitespace-nowrap text-xs cursor-help hover:text-red-300 transition-colors overflow-hidden truncate"
+                        className="py-[var(--row-py)] px-2 font-mono text-right whitespace-nowrap text-xs cursor-help hover:text-red-300 transition-colors overflow-hidden truncate"
                       >
                         <span className="underline decoration-dotted decoration-slate-700 hover:decoration-red-400 text-slate-300">
+                          <span className="text-[9px] text-slate-500 mr-1">{SALES_LOG_COPY.feesLabel}</span>
                           {fmtCurrency(sale.platform_fees_amt)}
                         </span>
-                        {totalDeductions > (sale.platform_fees_amt || 0) && (
-                          <p className="text-[9px] text-slate-400 font-mono truncate" title="Total fees & shipping deductions">
-                            All: -{fmtCurrency(totalDeductions)}
+                        {totalDeductions > 0 && (
+                          <p className="text-[9px] text-slate-400 font-mono truncate">
+                            <span className="mr-1">{SALES_LOG_COPY.feesTotalLabel}</span>-{fmtCurrency(totalDeductions)}
                           </p>
                         )}
                       </td>
@@ -1225,7 +1262,7 @@ export function SalesLogView() {
                           minWidth: '75px',
                           maxWidth: `${getColWidth('net_proceeds')}px`
                         }}
-                        className="py-1 px-2 font-mono font-semibold text-blue-300 text-right whitespace-nowrap text-xs cursor-help hover:text-blue-200 transition-colors overflow-hidden truncate"
+                        className="py-[var(--row-py)] px-2 font-mono font-semibold text-blue-300 text-right whitespace-nowrap text-xs cursor-help hover:text-blue-200 transition-colors overflow-hidden truncate"
                       >
                         <span className="underline decoration-dotted decoration-slate-700 hover:decoration-blue-400">
                           {fmtCurrency(sale.net_proceeds)}
@@ -1241,7 +1278,7 @@ export function SalesLogView() {
                           minWidth: '75px',
                           maxWidth: `${getColWidth('net_profit')}px`
                         }}
-                        className="py-1 px-2 font-mono font-black text-right whitespace-nowrap text-xs cursor-help hover:opacity-80 transition-opacity overflow-hidden truncate"
+                        className="py-[var(--row-py)] px-2 font-mono font-black text-right whitespace-nowrap text-xs cursor-help hover:opacity-80 transition-opacity overflow-hidden truncate"
                       >
                         <span className={`underline decoration-dotted decoration-slate-700 hover:decoration-amber-400 ${sale.net_profit >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
                           {fmtCurrency(sale.net_profit)}
@@ -1255,7 +1292,7 @@ export function SalesLogView() {
                           minWidth: '60px',
                           maxWidth: `${getColWidth('roi_pct')}px`
                         }}
-                        className="py-1 px-2 font-mono text-right whitespace-nowrap overflow-hidden"
+                        className="py-[var(--row-py)] px-2 font-mono text-right whitespace-nowrap overflow-hidden"
                       >
                         <span className={`inline-flex items-center px-1 py-0.2 rounded text-[9.5px] font-bold ${
                           sale.roi_pct >= 0
@@ -1282,65 +1319,80 @@ export function SalesLogView() {
                       <td
                         style={{
                           width: `${getColWidth('actions')}px`,
-                          minWidth: '78px',
+                          minWidth: '120px',
                           maxWidth: `${getColWidth('actions')}px`
                         }}
-                        className="py-1 px-2 whitespace-nowrap text-center overflow-hidden"
+                        className="py-[var(--row-py)] px-2 whitespace-nowrap text-center relative"
                       >
-                        <div className="flex items-center justify-center gap-1.5 sm:gap-0.5">
-                          {isEbay && (
-                            <button
-                              type="button"
-                              onClick={() => setExpandedFeeRow(prev => prev === sale.id ? null : sale.id)}
-                              aria-label={`Pull eBay fees for ${sale.item_name || 'sale'}`}
-                              className={`w-7 h-7 sm:w-5 sm:h-5 rounded flex items-center justify-center transition-all cursor-pointer ${
-                                expandedFeeRow === sale.id
-                                  ? 'text-amber-400 bg-amber-500/20 border border-amber-500/40'
-                                  : 'text-slate-400 hover:text-amber-400 hover:bg-slate-800'
-                              }`}
-                              title="Pull eBay fees"
-                            >
-                              <DollarSign className="w-3.5 h-3.5 sm:w-2.5 sm:h-2.5" />
-                            </button>
-                          )}
+                        <div className="flex items-center justify-center gap-1">
                           <button
                             type="button"
                             onClick={() => handleEditSale(sale)}
                             aria-label={`Edit sale details for ${sale.item_name || 'sale'}`}
-                            className="w-7 h-7 sm:w-5 sm:h-5 rounded flex items-center justify-center text-slate-400 hover:text-amber-400 hover:bg-slate-800 transition-all cursor-pointer"
-                            title="Edit sale details"
+                            className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-800 border border-slate-700 text-slate-200 hover:text-amber-300 hover:border-amber-500/40 cursor-pointer"
                           >
-                            <Pencil className="w-3.5 h-3.5 sm:w-2.5 sm:h-2.5" />
+                            Edit
                           </button>
                           <button
                             type="button"
-                            onClick={() => {
-                              setPendingReturnSale(sale);
-                              setReturnTargetStatus('Returned');
-                              setReturnShippingLoss(String(sale.actual_shipping_cost || 0));
-                            }}
-                            disabled={deletingId === sale.id}
-                            aria-label={`Record buyer return or refund for ${sale.item_name || 'sale'}`}
-                            className="w-7 h-7 sm:w-5 sm:h-5 rounded flex items-center justify-center text-slate-400 hover:text-cyan-400 hover:bg-slate-800 transition-all disabled:opacity-50 cursor-pointer"
-                            title="Record buyer return / refund"
+                            aria-haspopup="menu"
+                            aria-expanded={rowMenuId === sale.id}
+                            onClick={() => setRowMenuId(prev => prev === sale.id ? null : sale.id)}
+                            className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-800 border border-slate-700 text-slate-200 hover:text-white cursor-pointer"
                           >
-                            <RotateCcw className="w-3.5 h-3.5 sm:w-2.5 sm:h-2.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSale(sale.id)}
-                            disabled={deletingId === sale.id}
-                            aria-label={`Delete sale and revert ${sale.item_name || 'item'}`}
-                            className="w-7 h-7 sm:w-5 sm:h-5 rounded flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-slate-800 transition-all disabled:opacity-50 cursor-pointer"
-                            title="Delete sale and revert item"
-                          >
-                            {deletingId === sale.id ? (
-                              <Loader2 className="w-3.5 h-3.5 sm:w-2.5 sm:h-2.5 animate-spin" />
-                            ) : (
-                              <Trash2 className="w-3.5 h-3.5 sm:w-2.5 sm:h-2.5" />
-                            )}
+                            More
                           </button>
                         </div>
+                        {rowMenuId === sale.id && (
+                          <div
+                            role="menu"
+                            className="absolute right-1 top-full z-30 mt-0.5 w-44 rounded-lg bg-slate-900 border border-slate-700 shadow-xl text-left py-1"
+                          >
+                            {isEbay && (
+                              <button
+                                type="button"
+                                role="menuitem"
+                                onClick={() => {
+                                  setRowMenuId(null);
+                                  setExpandedFeeRow(prev => prev === sale.id ? null : sale.id);
+                                }}
+                                aria-label={`Pull eBay fees for ${sale.item_name || 'sale'}`}
+                                className="w-full px-3 py-1.5 text-[11px] text-slate-200 hover:bg-slate-800 hover:text-amber-300 text-left cursor-pointer"
+                              >
+                                Pull eBay fees
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setRowMenuId(null);
+                                setPendingReturnSale(sale);
+                                setReturnTargetStatus('Returned');
+                                setReturnShippingLoss(String(sale.actual_shipping_cost || 0));
+                              }}
+                              disabled={deletingId === sale.id}
+                              aria-label={`Record buyer return or refund for ${sale.item_name || 'sale'}`}
+                              className="w-full px-3 py-1.5 text-[11px] text-slate-200 hover:bg-slate-800 hover:text-cyan-300 text-left disabled:opacity-50 cursor-pointer"
+                            >
+                              Record return / refund
+                            </button>
+                            <button
+                              type="button"
+                              role="menuitem"
+                              onClick={() => {
+                                setRowMenuId(null);
+                                handleDeleteSale(sale.id);
+                              }}
+                              disabled={deletingId === sale.id}
+                              aria-label={`Delete sale and revert ${sale.item_name || 'item'}`}
+                              className="w-full px-3 py-1.5 text-[11px] text-red-300 hover:bg-slate-800 hover:text-red-200 text-left disabled:opacity-50 flex items-center gap-1.5 cursor-pointer"
+                            >
+                              {deletingId === sale.id && <Loader2 className="w-3 h-3 animate-spin" />}
+                              <span>Delete sale</span>
+                            </button>
+                          </div>
+                        )}
                       </td>
                     </tr>
 

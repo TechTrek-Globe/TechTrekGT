@@ -11,7 +11,8 @@ import {
   RefreshCw,
   CheckCircle2,
   Plus,
-  X
+  X,
+  Info
 } from 'lucide-react';
 import {
   getOperationsOrders,
@@ -447,18 +448,18 @@ export function ShippingQueueTab({
             <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-semibold ${
               fulfillmentReadReady
                 ? 'bg-emerald-500/15 text-emerald-200 border-emerald-500/35'
-                : 'bg-amber-500/15 text-amber-200 border-amber-500/35'
+                : 'bg-slate-900/70 text-slate-200 border-slate-700/80'
             }`}>
-              {fulfillmentReadReady ? <CheckCircle2 className="w-3 h-3" /> : <AlertTriangle className="w-3 h-3" />}
+              {fulfillmentReadReady ? <CheckCircle2 className="w-3 h-3" /> : <Info className="w-3 h-3 text-cyan-400" />}
               <span>Order tracking: {fulfillmentReadReady ? 'Ready' : PERMISSION_REQUIRED_COPY}</span>
             </span>
 
             <span className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border font-semibold ${
               shippingLabelsReady
                 ? 'bg-slate-800 text-slate-200 border-slate-700'
-                : 'bg-amber-500/15 text-amber-200 border-amber-500/35'
+                : 'bg-slate-900/70 text-slate-200 border-slate-700/80'
             }`}>
-              {shippingLabelsReady ? <Truck className="w-3 h-3 text-slate-300" /> : <AlertTriangle className="w-3 h-3" />}
+              {shippingLabelsReady ? <Truck className="w-3 h-3 text-slate-300" /> : <Info className="w-3 h-3 text-cyan-400" />}
               <span>Shipping labels: {shippingLabelsReady ? 'Available in Seller Hub' : PERMISSION_REQUIRED_COPY}</span>
             </span>
           </div>
@@ -475,11 +476,14 @@ export function ShippingQueueTab({
         </div>
 
         {missingAnyPermission && (
-          <div className="p-2.5 rounded-lg bg-amber-950/35 border border-amber-500/30 text-amber-200 text-xs flex flex-wrap items-center justify-between gap-2">
-            <span>Some shipping actions are {PERMISSION_REQUIRED_COPY.toLowerCase()}. Saved orders remain ready to view here.</span>
+          <div className="p-2.5 rounded-lg bg-slate-900/70 border border-slate-700/80 text-slate-200 text-xs flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-2 min-w-0">
+              <Info className="w-3.5 h-3.5 text-cyan-400 flex-shrink-0" />
+              <span>Some shipping actions are {PERMISSION_REQUIRED_COPY.toLowerCase()}. Saved orders remain ready to view here.</span>
+            </span>
             <a
               href="/outpost/settings?tab=integrations"
-              className="font-semibold underline underline-offset-2 text-amber-100 hover:text-white whitespace-nowrap"
+              className="font-semibold underline underline-offset-2 text-cyan-200 hover:text-white whitespace-nowrap"
             >
               Update permissions in Settings
             </a>

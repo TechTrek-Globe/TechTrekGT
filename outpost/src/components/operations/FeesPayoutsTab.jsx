@@ -132,10 +132,10 @@ export function FeesPayoutsTab({ refreshTick = 0, highlightSaleId = '', onMutate
         <div className="pt-2 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-2 text-[11px]" data-testid="fees-promotions-status-note">
           {data?.capabilities?.promotions && !data.capabilities.promotions.promotions_write ? (
             <>
-              <span className="text-amber-200">
+              <span className="text-slate-200">
                 Promoted Listings: Available after updating eBay permissions
               </span>
-              <a href="/outpost/settings?tab=integrations" className="font-bold text-amber-300 underline hover:text-amber-200">
+              <a href="/outpost/settings?tab=integrations" className="font-bold text-cyan-300 underline hover:text-cyan-200">
                 Open Settings
               </a>
             </>

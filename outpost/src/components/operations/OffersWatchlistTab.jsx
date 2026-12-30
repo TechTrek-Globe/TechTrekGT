@@ -15,6 +15,7 @@ import { computeFeeBreakdown } from '../../utils/feeEngine';
 import { getItemFloorMetrics, formatOfferDropdownLabel } from '../../utils/pricingMetrics';
 import { fmtCurrency, fmtPct } from '../../utils/formulaPreview';
 import { formatEasternDateTime } from '../../utils/dateFormat';
+import { CollapsibleSection } from '../edit/CollapsibleSection';
 
 const STATUS_LABELS = Object.freeze({
   open: 'Needs reply',
@@ -390,7 +391,6 @@ export function OffersWatchlistTab({ items = [], refreshTick = 0 }) {
   const [saving, setSaving] = useState(false);
   const [showLogForm, setShowLogForm] = useState(false);
   const [showEligibleWatchers, setShowEligibleWatchers] = useState(false);
-  const [showAllHistory, setShowAllHistory] = useState(false);
   const [previewTarget, setPreviewTarget] = useState(null);
 
   const [selectedItemId, setSelectedItemId] = useState('');
@@ -528,7 +528,6 @@ export function OffersWatchlistTab({ items = [], refreshTick = 0 }) {
     () => offers.filter(o => o.status !== 'open' && o.status !== 'countered'),
     [offers]
   );
-  const visibleHistory = showAllHistory ? historyOffers : historyOffers.slice(0, 5);
   const canSendLive = Boolean(capabilities.offers && capabilities.actions_enabled);
   const canCheckEbay = Boolean(capabilities.offers || capabilities.watcher_offers_read);
 
@@ -712,33 +711,24 @@ export function OffersWatchlistTab({ items = [], refreshTick = 0 }) {
             )}
           </section>
 
-          {/* Section 3: Watch & history */}
-          <section className="space-y-2">
-            <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-black uppercase tracking-wider text-slate-300">
-                Watch &amp; history ({historyOffers.length})
-              </h3>
-              {historyOffers.length > 5 && (
-                <button
-                  type="button"
-                  onClick={() => setShowAllHistory(v => !v)}
-                  className="inline-flex items-center gap-1 text-xs font-semibold text-amber-300 hover:text-amber-200 cursor-pointer"
-                >
-                  <span>{showAllHistory ? 'Show fewer' : `Show all ${historyOffers.length}`}</span>
-                  {showAllHistory ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
-                </button>
-              )}
-            </div>
+          {/* Section 3: Expired & Closed (Watch & history, collapsed by default) */}
+          <CollapsibleSection
+            testId="offers-expired-closed"
+            title={`Expired & Closed (${historyOffers.length})`}
+            defaultOpen={false}
+            summary={<>Watch &amp; history: accepted, declined, expired, and withdrawn offers</>}
+            bodyClassName="space-y-2"
+          >
             {historyOffers.length === 0 ? (
               <div className="p-4 rounded-xl border border-slate-800 bg-slate-900/40 text-slate-400 text-xs">
                 No past offers saved yet.
               </div>
             ) : (
               <div className="space-y-2">
-                {visibleHistory.map(o => renderOfferRow(o))}
+                {historyOffers.map(o => renderOfferRow(o))}
               </div>
             )}
-          </section>
+          </CollapsibleSection>
 
           {/* Collapsible Eligible Watcher Offers Sub-Section (inside Offers tab) */}
           <section className="rounded-2xl bg-slate-900/70 border border-slate-800 overflow-hidden">

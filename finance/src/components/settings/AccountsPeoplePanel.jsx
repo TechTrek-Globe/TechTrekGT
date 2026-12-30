@@ -241,7 +241,9 @@ export function AccountsPeoplePanel() {
         apyPercent: Math.max(0, Number(interestDraft.apyPercent) || 0),
         scheduleType: interestDraft.scheduleType,
         nominalDay: interestDraft.scheduleType === 'last_business_day' ? 'last' : (parseInt(interestDraft.nominalDay, 10) || 15),
-        businessDayAdjustment: interestDraft.businessDayAdjustment || 'prior',
+        businessDayAdjustment: interestDraft.businessDayAdjustment || 'preceding_friday',
+        rateBasis: interestDraft.rateBasis === 'apr_linear' ? 'apr_linear' : 'apy_daily_compound',
+        accrualResetMode: interestDraft.accrualResetMode === 'scheduled' ? 'scheduled' : 'actual_or_scheduled',
         balanceBasis: 'ledger_total_end',
         roundingMode: 'half_up',
         actualMatchWindowDays
@@ -1878,7 +1880,7 @@ export function AccountsPeoplePanel() {
                   <label className="block text-slate-300 font-medium mb-1">APY Percent (%)</label>
                   <input
                     type="number"
-                    step="0.01"
+                    step="0.001"
                     min="0"
                     value={interestDraft.apyPercent}
                     onChange={e => setInterestDraft({ ...interestDraft, apyPercent: parseFloat(e.target.value) || 0 })}
@@ -1923,6 +1925,7 @@ export function AccountsPeoplePanel() {
                     onChange={e => setInterestDraft({ ...interestDraft, businessDayAdjustment: e.target.value })}
                     className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 focus:outline-none focus:border-emerald-500"
                   >
+                    <option value="preceding_friday">Preceding Friday (Weekend Roll Only)</option>
                     <option value="prior">Prior Business Day</option>
                     <option value="next">Next Business Day</option>
                     <option value="none">None</option>
@@ -1953,8 +1956,9 @@ export function AccountsPeoplePanel() {
                 </div>
 
                 <div className="col-span-2 p-2.5 rounded-lg bg-slate-950/60 border border-slate-800 text-[10.5px] text-slate-400 space-y-1">
+                  <div><strong className="text-slate-300">Schedule Note:</strong> Month-end uses the last calendar day of the month (28/29 in Feb, 30, or 31). Preceding Friday rolls Sat/Sun back to Friday while keeping weekday bank holidays on their nominal date; Prior Business Day also rolls back before US Federal Reserve holidays.</div>
                   <div><strong className="text-slate-300">Balance Basis:</strong> Ledger Total End (Reg + Extra, pre-interest on credit date)</div>
-                  <div><strong className="text-slate-300">Accrual Period:</strong> Day after prior scheduled credit date through current credit date (actual/365)</div>
+                  <div><strong className="text-slate-300">Accrual Period:</strong> Day after prior actual or scheduled credit date through current credit date (actual/365, {interestDraft.rateBasis === 'apr_linear' ? 'APR linear' : 'APY daily compound'})</div>
                   <div><strong className="text-slate-300">Rounding:</strong> Nearest cent, half up</div>
                 </div>
               </div>
@@ -1992,7 +1996,9 @@ export function AccountsPeoplePanel() {
                         apyPercent: Math.max(0, Number(interestDraft.apyPercent) || 0),
                         scheduleType: interestDraft.scheduleType,
                         nominalDay: interestDraft.scheduleType === 'last_business_day' ? 'last' : (parseInt(interestDraft.nominalDay, 10) || 15),
-                        businessDayAdjustment: interestDraft.businessDayAdjustment || 'prior',
+                        businessDayAdjustment: interestDraft.businessDayAdjustment || 'preceding_friday',
+                        rateBasis: interestDraft.rateBasis === 'apr_linear' ? 'apr_linear' : 'apy_daily_compound',
+                        accrualResetMode: interestDraft.accrualResetMode === 'scheduled' ? 'scheduled' : 'actual_or_scheduled',
                         balanceBasis: 'ledger_total_end',
                         roundingMode: 'half_up',
                         actualMatchWindowDays: (() => {

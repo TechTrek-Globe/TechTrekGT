@@ -334,7 +334,7 @@ describe('Single Interest Estimate Calculation Path', () => {
     // Average daily balance ~$2,800 (~$0.02 at 0.01% APY over 31 days),
     // but balance jumps to $3,500 on 2027-01-15 (single-day formula would wrongly round to $0.03).
     const budget = {
-      schemaVersion: 12,
+      schemaVersion: 13,
       accounts: [
         {
           id: 'acc-mortgage',

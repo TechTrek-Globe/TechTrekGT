@@ -267,7 +267,7 @@ describe('HOLD-2B: Bundle version proof in /api/health and Client UI', () => {
     assert.equal(body.build_id, BUILD_INFO.buildId);
     assert.equal(body.build_sha, BUILD_INFO.gitSha);
     assert.equal(body.build_time, BUILD_INFO.buildTime);
-    assert.equal(body.client_schema_version, 12);
+    assert.equal(body.client_schema_version, 13);
   });
 
   it('wires BUILD_INFO into main.jsx, AppLayout.jsx, and SyncQueueSubPanel.jsx', () => {

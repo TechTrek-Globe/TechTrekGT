@@ -8,6 +8,7 @@ import {
   runBudgetMigrations,
   CURRENT_BUDGET_SCHEMA_VERSION
 } from '../src/migrations/budgetMigrations.js';
+import { isPureInterestDescription } from '../src/utils/interestClassifier.js';
 
 function makeBaseBudget(accounts) {
   return {
@@ -317,7 +318,6 @@ describe('Finance OS: Interest -> Reg, Other -> Extra, and Unified Formatter', (
 
     const { budget: migrated, wasMigrated, details } = runBudgetMigrations(budget);
     assert.equal(wasMigrated, true);
-    assert.equal(migrated.schemaVersion, 11);
     assert.equal(migrated.schemaVersion, CURRENT_BUDGET_SCHEMA_VERSION);
     assert.equal(details.v11.migratedInterestCount, 2);
 
@@ -437,5 +437,88 @@ describe('Finance OS: Interest -> Reg, Other -> Extra, and Unified Formatter', (
     assert.equal(bal.extraEnding, 0);
     assert.equal(bal.regEnding, 195.01);
     assert.equal(bal.totalEnd, 195.01);
+  });
+
+  it('migrates pure "Interest Paid" cells in V13 while keeping extended strings rejected and remaining idempotent', () => {
+    assert.equal(isPureInterestDescription('Interest Paid'), true);
+    assert.equal(isPureInterestDescription('  INTEREST PAID  '), true);
+    assert.equal(isPureInterestDescription('Loan Interest Paid'), false);
+    assert.equal(isPureInterestDescription('Interest Paid | Fee'), false);
+    assert.equal(isPureInterestDescription('Interest Earned Bonus'), false);
+
+    const budget = {
+      schemaVersion: 12,
+      accounts: [
+        {
+          id: 'acc-hoa',
+          name: 'HOA Savings',
+          startingBalance: 1000,
+          extraStartingBalance: 200,
+          startDate: '2026-11-01',
+          enableExtraSavings: true,
+          interestSettings: {
+            enabled: true,
+            apyPercent: 0.01,
+            scheduleType: 'last_business_day',
+            nominalDay: 'last',
+            businessDayAdjustment: 'prior',
+            balanceBasis: 'ledger_total_end',
+            roundingMode: 'half_up',
+            actualMatchWindowDays: 10
+          }
+        }
+      ],
+      people: [],
+      bills: [],
+      lineItems: [],
+      transactions: [],
+      dailyMatrix: {
+        'acc-hoa_2026-11_30_other_amount': 0.02,
+        'acc-hoa_2026-11_30_other_desc': '  Interest Paid  ',
+        'acc-hoa_2026-10_30_other_amount': -5.00,
+        'acc-hoa_2026-10_30_other_desc': 'Interest Paid | Fee'
+      }
+    };
+
+    const balBefore = calculateRunningBalanceAsOf({
+      targetAccountId: 'acc-hoa',
+      targetDate: '2026-12-01',
+      metadataState: budget,
+      dailyMatrix: budget.dailyMatrix,
+      detailed: true
+    });
+
+    const { budget: migrated, wasMigrated, details } = runBudgetMigrations(budget);
+    assert.equal(wasMigrated, true);
+    assert.equal(migrated.schemaVersion, 13);
+    assert.equal(details.v13.migratedInterestCount, 1);
+    assert.equal(details.v13.accountsUpdatedCount, 1);
+
+    assert.equal(migrated.dailyMatrix['acc-hoa_2026-11_30_interest_amount'], 0.02);
+    assert.equal(migrated.dailyMatrix['acc-hoa_2026-11_30_other_amount'], undefined);
+    assert.equal(migrated.dailyMatrix['acc-hoa_2026-11_30_other_desc'], undefined);
+    // Merged description untouched
+    assert.equal(migrated.dailyMatrix['acc-hoa_2026-10_30_other_amount'], -5.00);
+    assert.equal(migrated.dailyMatrix['acc-hoa_2026-10_30_other_desc'], 'Interest Paid | Fee');
+    // Untouched V12 default upgraded to preceding_friday + apy_daily_compound + actual_or_scheduled
+    assert.equal(migrated.accounts[0].interestSettings.businessDayAdjustment, 'preceding_friday');
+    assert.equal(migrated.accounts[0].interestSettings.rateBasis, 'apy_daily_compound');
+    assert.equal(migrated.accounts[0].interestSettings.accrualResetMode, 'actual_or_scheduled');
+
+    const balAfter = calculateRunningBalanceAsOf({
+      targetAccountId: 'acc-hoa',
+      targetDate: '2026-12-01',
+      metadataState: migrated,
+      dailyMatrix: migrated.dailyMatrix,
+      detailed: true
+    });
+    assert.equal(balAfter.totalEnd, balBefore.totalEnd);
+    assert.equal(balAfter.regEnding, 1000.02);
+    assert.equal(balAfter.extraEnding, 195.00);
+
+    // Strictly idempotent
+    const secondRun = runBudgetMigrations(migrated);
+    assert.equal(secondRun.wasMigrated, false);
+    assert.deepEqual(secondRun.budget.dailyMatrix, migrated.dailyMatrix);
   });
 });

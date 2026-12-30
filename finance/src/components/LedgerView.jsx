@@ -36,6 +36,7 @@ import {
   resolveAccountInterestConfig,
   resolveAccountInterestForDate,
   getNextInterestCreditDate,
+  getInterestAccrualPeriodForMonth,
   getAccountInterestYtd,
   describeInterestSchedule,
   DEFAULT_INTEREST_ALIASES
@@ -1509,7 +1510,15 @@ function DailySpreadsheetMatrix() {
             });
             let accBills = 0;
             allBillsForMath.forEach(b => {
-              if (b.accountId === a.id) accBills = round2(accBills + (billValues[b.id] || 0));
+              if (b.accountId !== a.id) return;
+              const monthState = getCachedBillMonthState(b, a.id, monthKey);
+              const resolvedAccBill = resolveBillDayValue(b, a.id, year, month, day, {
+                dailyMatrix: matrixObj,
+                monthState,
+                isLockedDay: isAccLocked,
+                todayStr
+              });
+              accBills = round2(accBills + resolvedAccBill.amount);
             });
             const accOther = round2(
               parseMoney(getDailyMatrixCell(a.id, monthKey, day, 'other_amount'), 0) +
@@ -2317,7 +2326,16 @@ function DailySpreadsheetMatrix() {
     const cfg = resolveAccountInterestConfig(selectedAccount);
     const nextCreditDate = cfg.enabled ? getNextInterestCreditDate(cfg, todayIso) : null;
     let nextEstimatedAmount = 0;
+    let accrualWindowLabel = null;
     if (nextCreditDate) {
+      const [ny, nm] = nextCreditDate.split('-').map(Number);
+      const period = getInterestAccrualPeriodForMonth(cfg, ny, nm - 1, {
+        accountId: selectedAccountId,
+        dailyMatrix: matrixObj,
+        transactions: transactions || budget.transactions || []
+      });
+      accrualWindowLabel = `${period.startIso.slice(5)} - ${period.endIso.slice(5)} (${period.days}d)`;
+
       const nextRow = matrixData.find(r => `${r.monthKey}-${String(r.day).padStart(2, '0')}` === nextCreditDate);
       if (nextRow) {
         nextEstimatedAmount = round2(nextRow.interestAmt || 0);
@@ -2341,6 +2359,7 @@ function DailySpreadsheetMatrix() {
       enabled: cfg.enabled,
       apyPercent: cfg.apyPercent,
       scheduleLabel: describeInterestSchedule(cfg),
+      accrualWindowLabel,
       nextCreditDate,
       nextEstimatedAmount,
       ytdTotal,

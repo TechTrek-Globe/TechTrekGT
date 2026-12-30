@@ -40,6 +40,7 @@ import { calculateRunningBalanceAsOf } from '../src/utils/ledgerEngine.js';
 import { buildAccountLedgerRows } from '../src/utils/ledgerRows.js';
 import { processSpreadsheetImport } from '../src/utils/spreadsheet.js';
 import { handleAccounts, handleDashboard } from '../functions/api/muse/handlers.js';
+import { validateBudgetPayloadDetailed } from '../src/worker.js';
 import { round2 } from '../src/utils/formatters.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -383,6 +384,7 @@ describe('3. Automatic per-account Interest calculation, scheduling, and overrid
     assert.equal(nov13Res.isEstimated, false);
 
     // Jan 15 2027 projects estimated interest in Reg (no double count, Reg+Extra=Total)
+    // Actual Dec 21 posting resets Jan accrual period to 2026-12-22..2027-01-15 (25d -> $2000 * 0.0001 * 25/365 = 0.0137 -> 1 cent)
     const janRows = buildAccountLedgerRows({
       accountId: mtgAcc.id,
       fromIso: '2027-01-01',
@@ -392,7 +394,7 @@ describe('3. Automatic per-account Interest calculation, scheduling, and overrid
       dailyMatrix
     });
     const jan15Row = janRows.find(r => r.date === '2027-01-15');
-    assert.equal(jan15Row.interest_cents, 2);
+    assert.equal(jan15Row.interest_cents, 1);
     assert.equal(jan15Row.interest_status, 'estimated');
     assert.equal(jan15Row.interest_is_estimated, true);
     assert.equal(jan15Row.reg_plus_extra_equals_total_end, true);
@@ -524,5 +526,130 @@ describe('4. Interest header history tooltip parity & accessibility', () => {
     assert.ok(ledgerSrc.includes('onBlur='));
     assert.ok(ledgerSrc.includes("if (e.key === 'Escape')"));
     assert.ok(describeInterestSchedule(getDefaultInterestSettingsForAccount({ name: 'Mortgage' })).includes('15th'));
+  });
+});
+
+describe('5. V13 Per-Account Posting Schedule, Preceding-Friday Roll, Accrual Reset & Validation', () => {
+  it('matches all 18 Mortgage 15th bank actual dates (2025-07 to 2026-12)', () => {
+    const mtg = getDefaultInterestSettingsForAccount({ id: 'acc-mortgage', name: 'USAA Mortgage Checking' });
+    assert.equal(mtg.businessDayAdjustment, 'preceding_friday');
+    const expected = [
+      '2025-07-15', '2025-08-15', '2025-09-15', '2025-10-15', '2025-11-14', '2025-12-15',
+      '2026-01-15', '2026-02-13', '2026-03-13', '2026-04-15', '2026-05-15', '2026-06-15',
+      '2026-07-15', '2026-08-14', '2026-09-15', '2026-10-15', '2026-11-13', '2026-12-15'
+    ];
+    for (let i = 0; i < expected.length; i++) {
+      const d = new Date(2025, 6 + i, 1);
+      assert.equal(formatLocalIso(getInterestCreditDateForMonth(mtg, d.getFullYear(), d.getMonth())), expected[i]);
+    }
+  });
+
+  it('matches all 18 HOA month-end bank actual dates (2025-06 to 2026-11)', () => {
+    const hoa = getDefaultInterestSettingsForAccount({ id: 'acc-hoa', name: 'USAA HOA Savings' });
+    assert.equal(hoa.businessDayAdjustment, 'preceding_friday');
+    const expected = [
+      '2025-06-30', '2025-07-31', '2025-08-29', '2025-09-30', '2025-10-31', '2025-11-28',
+      '2025-12-31', '2026-01-30', '2026-02-27', '2026-03-31', '2026-04-30', '2026-05-29',
+      '2026-06-30', '2026-07-31', '2026-08-31', '2026-09-30', '2026-10-30', '2026-11-30'
+    ];
+    for (let i = 0; i < expected.length; i++) {
+      const d = new Date(2025, 5 + i, 1);
+      assert.equal(formatLocalIso(getInterestCreditDateForMonth(hoa, d.getFullYear(), d.getMonth())), expected[i]);
+    }
+  });
+
+  it('distinguishes preceding_friday (weekend-only) from prior (Fed holiday) and respects businessDayAdjustment on month-end', () => {
+    const mtgFri = { scheduleType: 'monthly_day', nominalDay: 15, businessDayAdjustment: 'preceding_friday' };
+    const mtgPrior = { scheduleType: 'monthly_day', nominalDay: 15, businessDayAdjustment: 'prior' };
+    // 2027-02-15 is Presidents Day (Monday)
+    assert.equal(formatLocalIso(getInterestCreditDateForMonth(mtgFri, 2027, 1)), '2027-02-15');
+    assert.equal(formatLocalIso(getInterestCreditDateForMonth(mtgPrior, 2027, 1)), '2027-02-12');
+
+    const hoaFri = { scheduleType: 'last_business_day', nominalDay: 'last', businessDayAdjustment: 'preceding_friday' };
+    const hoaPrior = { scheduleType: 'last_business_day', nominalDay: 'last', businessDayAdjustment: 'prior' };
+    const hoaNone = { scheduleType: 'last_business_day', nominalDay: 'last', businessDayAdjustment: 'none' };
+    const hoaNext = { scheduleType: 'last_business_day', nominalDay: 'last', businessDayAdjustment: 'next' };
+    // 2027-05-31 is Memorial Day (Monday)
+    assert.equal(formatLocalIso(getInterestCreditDateForMonth(hoaFri, 2027, 4)), '2027-05-31');
+    assert.equal(formatLocalIso(getInterestCreditDateForMonth(hoaPrior, 2027, 4)), '2027-05-28');
+    // 2027-02-28 is Sunday
+    assert.equal(formatLocalIso(getInterestCreditDateForMonth(hoaNone, 2027, 1)), '2027-02-28');
+    assert.equal(formatLocalIso(getInterestCreditDateForMonth(hoaNext, 2027, 1)), '2027-03-01');
+    assert.equal(formatLocalIso(getInterestCreditDateForMonth(hoaFri, 2027, 1)), '2027-02-26');
+    // Schedule labels reflect adjustment rule
+    assert.equal(describeInterestSchedule({ enabled: true, ...hoaNone }), 'Last calendar day of month');
+    assert.equal(describeInterestSchedule({ enabled: true, ...hoaFri }), 'Last day of month (preceding Friday)');
+    assert.equal(describeInterestSchedule({ enabled: true, ...hoaPrior }), 'Last business day of month');
+    assert.equal(describeInterestSchedule({ enabled: true, ...hoaNext }), 'Last day of month (next business day)');
+  });
+
+  it('clamps February short months properly across non-leap 2027 and leap 2024/2028', () => {
+    const lastFri = { scheduleType: 'last_business_day', nominalDay: 'last', businessDayAdjustment: 'preceding_friday' };
+    const day31None = { scheduleType: 'monthly_day', nominalDay: 31, businessDayAdjustment: 'none' };
+    assert.equal(formatLocalIso(getInterestCreditDateForMonth(lastFri, 2027, 1)), '2027-02-26');
+    assert.equal(formatLocalIso(getInterestCreditDateForMonth(day31None, 2027, 1)), '2027-02-28');
+    assert.equal(formatLocalIso(getInterestCreditDateForMonth(lastFri, 2028, 1)), '2028-02-29');
+    assert.equal(formatLocalIso(getInterestCreditDateForMonth(day31None, 2028, 1)), '2028-02-29');
+    assert.equal(formatLocalIso(getInterestCreditDateForMonth(lastFri, 2024, 1)), '2024-02-29');
+  });
+
+  it('resets accrual period start to day after off-schedule actual posting date', () => {
+    const cfg = getDefaultInterestSettingsForAccount({ name: 'Mortgage Checking' });
+    const dailyMatrix = {
+      'acc-mortgage_2026-12_21_interest_amount': 0.03
+    };
+    const janPeriod = getInterestAccrualPeriodForMonth(cfg, 2027, 0, {
+      accountId: 'acc-mortgage',
+      dailyMatrix,
+      transactions: []
+    });
+    assert.equal(janPeriod.priorCreditIso, '2026-12-21');
+    assert.equal(janPeriod.startIso, '2026-12-22');
+    assert.equal(janPeriod.endIso, '2027-01-15');
+    assert.equal(janPeriod.days, 25);
+
+    // Suppressed zero falls back to scheduled prior date (2026-12-15)
+    const suppressedMatrix = {
+      'acc-mortgage_2026-12_15_interest_amount': 0
+    };
+    const janFallback = getInterestAccrualPeriodForMonth(cfg, 2027, 0, {
+      accountId: 'acc-mortgage',
+      dailyMatrix: suppressedMatrix,
+      transactions: []
+    });
+    assert.equal(janFallback.priorCreditIso, '2026-12-15');
+    assert.equal(janFallback.startIso, '2026-12-16');
+    assert.equal(janFallback.days, 31);
+  });
+
+  it('computes apy_daily_compound vs apr_linear accurately', () => {
+    // At 0.01% APY, both produce identical rounded cents
+    assert.equal(computeEstimatedInterest({ avgDailyBalance: 1500, apyPercent: 0.01, accrualDays: 31, rateBasis: 'apy_daily_compound' }), 0.01);
+    assert.equal(computeEstimatedInterest({ avgDailyBalance: 1500, apyPercent: 0.01, accrualDays: 31, rateBasis: 'apr_linear' }), 0.01);
+    assert.equal(computeEstimatedInterest({ avgDailyBalance: 2000, apyPercent: 0.01, accrualDays: 31, rateBasis: 'apy_daily_compound' }), 0.02);
+    assert.equal(computeEstimatedInterest({ avgDailyBalance: 2000, apyPercent: 0.01, accrualDays: 31, rateBasis: 'apr_linear' }), 0.02);
+    // At 4.00% APY over 31 days on $5,000, APY daily compound = $16.68 vs APR linear = $16.99
+    assert.equal(computeEstimatedInterest({ avgDailyBalance: 5000, apyPercent: 4.0, accrualDays: 31, rateBasis: 'apy_daily_compound' }), 16.68);
+    assert.equal(computeEstimatedInterest({ avgDailyBalance: 5000, apyPercent: 4.0, accrualDays: 31, rateBasis: 'apr_linear' }), 16.99);
+  });
+
+  it('validates account.interestSettings in worker payload validator', () => {
+    const base = { accounts: [{ id: 'acc-1', name: 'Checking', interestSettings: { enabled: true, apyPercent: 0.01, scheduleType: 'monthly_day', nominalDay: 15, businessDayAdjustment: 'preceding_friday', rateBasis: 'apy_daily_compound', accrualResetMode: 'actual_or_scheduled', actualMatchWindowDays: 10 } }] };
+    assert.equal(validateBudgetPayloadDetailed(base).valid, true);
+
+    const negApy = { accounts: [{ id: 'acc-1', interestSettings: { apyPercent: -0.5 } }] };
+    assert.equal(validateBudgetPayloadDetailed(negApy).valid, false);
+
+    const badSched = { accounts: [{ id: 'acc-1', interestSettings: { scheduleType: 'weekly' } }] };
+    assert.equal(validateBudgetPayloadDetailed(badSched).valid, false);
+
+    const badDay = { accounts: [{ id: 'acc-1', interestSettings: { nominalDay: 32 } }] };
+    assert.equal(validateBudgetPayloadDetailed(badDay).valid, false);
+
+    const badAdj = { accounts: [{ id: 'acc-1', interestSettings: { businessDayAdjustment: 'invalid' } }] };
+    assert.equal(validateBudgetPayloadDetailed(badAdj).valid, false);
+
+    const badWin = { accounts: [{ id: 'acc-1', interestSettings: { actualMatchWindowDays: 25 } }] };
+    assert.equal(validateBudgetPayloadDetailed(badWin).valid, false);
   });
 });

@@ -7,10 +7,10 @@
  */
 import { parseMoney, round2 } from './formatters.js';
 
-export const PURE_INTEREST_DESC = ['interest', 'interest credit', 'interest earned'];
+export const PURE_INTEREST_DESC = ['interest', 'interest credit', 'interest earned', 'interest paid'];
 
 /**
- * Strict full-string match (trimmed, case-insensitive) against the V11 pure
+ * Strict full-string match (trimmed, case-insensitive) against the pure
  * Interest descriptions. Never matches `|`-merged or extended descriptions.
  * @param {any} desc
  * @returns {boolean}
@@ -18,7 +18,7 @@ export const PURE_INTEREST_DESC = ['interest', 'interest credit', 'interest earn
 export function isPureInterestDescription(desc) {
   if (typeof desc !== 'string') return false;
   const normalized = desc.trim().toLowerCase();
-  return normalized === 'interest' || normalized === 'interest credit' || normalized === 'interest earned';
+  return normalized === 'interest' || normalized === 'interest credit' || normalized === 'interest earned' || normalized === 'interest paid';
 }
 
 /**

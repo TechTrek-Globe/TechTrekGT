@@ -291,6 +291,39 @@ function validateStringMap(map, maxKeyLen = BUDGET_LIMITS.MAX_ID_LEN) {
   return true;
 }
 
+function validateInterestSettings(cfg, idx) {
+  if (!isObject(cfg)) return `accounts[${idx}].interestSettings must be an object`;
+  if (cfg.enabled !== undefined && typeof cfg.enabled !== 'boolean') {
+    return `accounts[${idx}].interestSettings.enabled invalid`;
+  }
+  if (cfg.apyPercent !== undefined && (!isFiniteNumber(cfg.apyPercent) || cfg.apyPercent < 0 || cfg.apyPercent > 100)) {
+    return `accounts[${idx}].interestSettings.apyPercent invalid`;
+  }
+  if (cfg.scheduleType !== undefined && cfg.scheduleType !== 'monthly_day' && cfg.scheduleType !== 'last_business_day') {
+    return `accounts[${idx}].interestSettings.scheduleType invalid`;
+  }
+  if (cfg.nominalDay !== undefined) {
+    const isLast = cfg.nominalDay === 'last';
+    const isValidDay = typeof cfg.nominalDay === 'number' && Number.isInteger(cfg.nominalDay) && cfg.nominalDay >= 1 && cfg.nominalDay <= 31;
+    if (!isLast && !isValidDay) {
+      return `accounts[${idx}].interestSettings.nominalDay invalid`;
+    }
+  }
+  if (cfg.businessDayAdjustment !== undefined && !['preceding_friday', 'prior', 'next', 'none'].includes(cfg.businessDayAdjustment)) {
+    return `accounts[${idx}].interestSettings.businessDayAdjustment invalid`;
+  }
+  if (cfg.actualMatchWindowDays !== undefined && (typeof cfg.actualMatchWindowDays !== 'number' || !Number.isInteger(cfg.actualMatchWindowDays) || cfg.actualMatchWindowDays < 0 || cfg.actualMatchWindowDays > 20)) {
+    return `accounts[${idx}].interestSettings.actualMatchWindowDays invalid`;
+  }
+  if (cfg.rateBasis !== undefined && cfg.rateBasis !== 'apy_daily_compound' && cfg.rateBasis !== 'apr_linear') {
+    return `accounts[${idx}].interestSettings.rateBasis invalid`;
+  }
+  if (cfg.accrualResetMode !== undefined && cfg.accrualResetMode !== 'actual_or_scheduled' && cfg.accrualResetMode !== 'scheduled') {
+    return `accounts[${idx}].interestSettings.accrualResetMode invalid`;
+  }
+  return null;
+}
+
 /**
  * Validates incoming budget payload against explicit schema, type, and length constraints.
  * Rejects unknown top-level keys to prevent unauthorized or unexpected field injection.
@@ -334,6 +367,10 @@ export function validateBudgetPayloadDetailed(payload) {
       if (item.overflowSplits !== undefined && item.overflowSplits !== null && !validateStringMap(item.overflowSplits)) return { valid: false, reason: `accounts[${i}].overflowSplits invalid` };
       if (item.saveExtraSplits !== undefined && item.saveExtraSplits !== null && !validateStringMap(item.saveExtraSplits)) return { valid: false, reason: `accounts[${i}].saveExtraSplits invalid` };
       if (item.importedLedgerRows !== undefined && item.importedLedgerRows !== null && !isObject(item.importedLedgerRows)) return { valid: false, reason: `accounts[${i}].importedLedgerRows invalid` };
+      if (item.interestSettings !== undefined && item.interestSettings !== null) {
+        const isErr = validateInterestSettings(item.interestSettings, i);
+        if (isErr) return { valid: false, reason: isErr };
+      }
     }
   }
 

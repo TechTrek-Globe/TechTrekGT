@@ -10,7 +10,7 @@ import { findMatchingBill } from '../utils/spreadsheetParser.js';
 import { computeEffectiveLockBoundary } from '../utils/ledgerEngine.js';
 import { getDefaultInterestSettingsForAccount } from '../utils/interestEngine.js';
 
-export const CURRENT_BUDGET_SCHEMA_VERSION = 12;
+export const CURRENT_BUDGET_SCHEMA_VERSION = 13;
 
 /**
  * Returns proposed legacy bill corrections for owner approval without mutating real data.
@@ -642,6 +642,30 @@ export function runBudgetMigrations(budget, options = {}) {
     };
 
     migrated.schemaVersion = 12;
+    wasMigrated = true;
+    currentVersion = 12;
+  }
+
+  // Migration V12 -> V13: Re-run pure Interest migration to pick up exact "Interest Paid"
+  // entries and upgrade untouched V12 default interestSettings to preceding_friday,
+  // apy_daily_compound, and actual_or_scheduled without overwriting owner overrides.
+  if (currentVersion < 13) {
+    const {
+      budget: v13Budget,
+      migratedInterestCount,
+      accountsUpdatedCount
+    } = migrateInterestTimingV13(migrated);
+
+    if (migratedInterestCount > 0 || accountsUpdatedCount > 0) {
+      migrated = v13Budget;
+    }
+
+    migrationDetails.v13 = {
+      migratedInterestCount,
+      accountsUpdatedCount
+    };
+
+    migrated.schemaVersion = 13;
     wasMigrated = true;
   }
 
@@ -1388,6 +1412,75 @@ export function migrateGymCreditAndInterestDefaults(budget, options = {}) {
     gymUpdated,
     removedProjectionsCount,
     accountsWithInterestDefaults
+  };
+}
+
+/**
+ * Migration V13:
+ *   1. Re-runs `migratePureInterestEntries` so legacy pure "Interest Paid" cells move
+ *      from `other_amount` to `interest_amount` (Reg) while preserving totalEnd to the cent.
+ *   2. Upgrades untouched V12 default interestSettings (`enabled === true`, `apyPercent === 0.01`,
+ *      `businessDayAdjustment === 'prior'`, and `rateBasis`/`accrualResetMode` unset) to
+ *      `businessDayAdjustment: 'preceding_friday'`, `rateBasis: 'apy_daily_compound'`,
+ *      and `accrualResetMode: 'actual_or_scheduled'`. Never overwrites user-disabled accounts,
+ *      custom APY values, or custom schedules.
+ *
+ * @param {Object} budget
+ * @returns {{ budget: Object, migratedInterestCount: number, accountsUpdatedCount: number }}
+ */
+export function migrateInterestTimingV13(budget) {
+  if (!budget || typeof budget !== 'object') {
+    return { budget, migratedInterestCount: 0, accountsUpdatedCount: 0 };
+  }
+
+  const {
+    budget: interestMigrated,
+    modifiedCount: migratedInterestCount
+  } = migratePureInterestEntries(budget);
+
+  const working = migratedInterestCount > 0 ? interestMigrated : budget;
+  const rawAccounts = Array.isArray(working.accounts) ? working.accounts : [];
+  let accountsUpdatedCount = 0;
+
+  const updatedAccounts = rawAccounts.map(acc => {
+    if (!acc || typeof acc !== 'object') return acc;
+    const raw = acc.interestSettings;
+    if (!raw || typeof raw !== 'object') return acc;
+
+    const isUntouchedV12Default =
+      raw.enabled === true &&
+      Number(raw.apyPercent) === 0.01 &&
+      raw.businessDayAdjustment === 'prior' &&
+      raw.rateBasis === undefined &&
+      raw.accrualResetMode === undefined &&
+      ((raw.scheduleType === 'monthly_day' && Number(raw.nominalDay) === 15) ||
+        (raw.scheduleType === 'last_business_day' && (raw.nominalDay === 'last' || raw.nominalDay === undefined)));
+
+    if (!isUntouchedV12Default) return acc;
+
+    accountsUpdatedCount += 1;
+    return {
+      ...acc,
+      interestSettings: {
+        ...raw,
+        businessDayAdjustment: 'preceding_friday',
+        rateBasis: 'apy_daily_compound',
+        accrualResetMode: 'actual_or_scheduled'
+      }
+    };
+  });
+
+  if (migratedInterestCount === 0 && accountsUpdatedCount === 0) {
+    return { budget, migratedInterestCount: 0, accountsUpdatedCount: 0 };
+  }
+
+  return {
+    budget: {
+      ...working,
+      accounts: accountsUpdatedCount > 0 ? updatedAccounts : rawAccounts
+    },
+    migratedInterestCount,
+    accountsUpdatedCount
   };
 }
 

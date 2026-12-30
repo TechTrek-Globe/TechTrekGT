@@ -33,7 +33,9 @@ export const DEFAULT_INTEREST_SETTINGS = {
   apyPercent: 0,
   scheduleType: 'last_business_day',
   nominalDay: 'last',
-  businessDayAdjustment: 'prior',
+  businessDayAdjustment: 'preceding_friday',
+  rateBasis: 'apy_daily_compound',
+  accrualResetMode: 'actual_or_scheduled',
   balanceBasis: 'ledger_total_end',
   roundingMode: 'half_up',
   actualMatchWindowDays: 10
@@ -41,7 +43,7 @@ export const DEFAULT_INTEREST_SETTINGS = {
 
 /**
  * Returns default interest settings for a given account based on its name/id.
- * Used during migration V12 and fallback resolution when `account.interestSettings` is absent.
+ * Used during migration V12/V13 and fallback resolution when `account.interestSettings` is absent.
  * @param {Object} account
  * @returns {Object}
  */
@@ -55,7 +57,9 @@ export function getDefaultInterestSettingsForAccount(account) {
       apyPercent: 0.01,
       scheduleType: 'monthly_day',
       nominalDay: 15,
-      businessDayAdjustment: 'prior',
+      businessDayAdjustment: 'preceding_friday',
+      rateBasis: 'apy_daily_compound',
+      accrualResetMode: 'actual_or_scheduled',
       balanceBasis: 'ledger_total_end',
       roundingMode: 'half_up',
       actualMatchWindowDays: 10
@@ -68,7 +72,9 @@ export function getDefaultInterestSettingsForAccount(account) {
       apyPercent: 0.01,
       scheduleType: 'last_business_day',
       nominalDay: 'last',
-      businessDayAdjustment: 'prior',
+      businessDayAdjustment: 'preceding_friday',
+      rateBasis: 'apy_daily_compound',
+      accrualResetMode: 'actual_or_scheduled',
       balanceBasis: 'ledger_total_end',
       roundingMode: 'half_up',
       actualMatchWindowDays: 10
@@ -113,12 +119,17 @@ export function resolveAccountInterestConfig(account) {
     ? matchWindowRaw
     : 10;
 
+  const rateBasis = raw.rateBasis === 'apr_linear' ? 'apr_linear' : 'apy_daily_compound';
+  const accrualResetMode = raw.accrualResetMode === 'scheduled' ? 'scheduled' : 'actual_or_scheduled';
+
   return {
     enabled: Boolean(raw.enabled),
     apyPercent,
     scheduleType,
     nominalDay,
     businessDayAdjustment: normalizeBusinessDayAdjustment(raw.businessDayAdjustment || defaults.businessDayAdjustment),
+    rateBasis,
+    accrualResetMode,
     balanceBasis: raw.balanceBasis === 'ledger_total_end' ? 'ledger_total_end' : 'ledger_total_end',
     roundingMode: raw.roundingMode === 'half_up' ? 'half_up' : 'half_up',
     actualMatchWindowDays
@@ -149,6 +160,10 @@ export function describeInterestSchedule(config) {
     return 'Auto-interest disabled';
   }
   if (config.scheduleType === 'last_business_day' || config.nominalDay === 'last') {
+    const mode = normalizeBusinessDayAdjustment(config.businessDayAdjustment || 'prior');
+    if (mode === 'none') return 'Last calendar day of month';
+    if (mode === 'preceding_friday') return 'Last day of month (preceding Friday)';
+    if (mode === 'next') return 'Last day of month (next business day)';
     return 'Last business day of month';
   }
   const day = parseInt(config.nominalDay, 10) || 15;
@@ -181,7 +196,8 @@ function getOrdinalSuffix(n) {
 export function getInterestCreditDateForMonth(config, year, month) {
   const daysInMonth = new Date(year, month + 1, 0).getDate();
   if (!config || config.scheduleType === 'last_business_day' || config.nominalDay === 'last') {
-    return adjustToBusinessDay(new Date(year, month, daysInMonth), 'prior');
+    const adjustment = config?.businessDayAdjustment || 'prior';
+    return adjustToBusinessDay(new Date(year, month, daysInMonth), adjustment);
   }
   const targetDay = Math.min(Math.max(1, parseInt(config.nominalDay, 10) || 15), daysInMonth);
   const adjustment = config.businessDayAdjustment || 'prior';
@@ -189,29 +205,65 @@ export function getInterestCreditDateForMonth(config, year, month) {
 }
 
 /**
- * Returns the accrual period `{ startIso, endIso, days }` for a given scheduled credit month.
- * Period is the day after the prior month's scheduled credit date through the current credit date (inclusive).
+ * Returns the accrual period `{ startIso, endIso, days, priorCreditIso }` for a given scheduled credit month.
+ * Period is the day after the prior credit date (actual posting date when lookup context is supplied
+ * and `accrualResetMode !== 'scheduled'`, otherwise scheduled prior credit date) through the current credit date (inclusive).
  * @param {Object} config
  * @param {number} year
  * @param {number} month - 0-indexed
+ * @param {Object} [options]
  * @returns {{ startIso: string, endIso: string, days: number, priorCreditIso: string }}
  */
-export function getInterestAccrualPeriodForMonth(config, year, month) {
+export function getInterestAccrualPeriodForMonth(config, year, month, options = {}) {
   const prevMonthDate = new Date(year, month - 1, 1);
-  const priorCredit = getInterestCreditDateForMonth(config, prevMonthDate.getFullYear(), prevMonthDate.getMonth());
+  const priorScheduled = getInterestCreditDateForMonth(config, prevMonthDate.getFullYear(), prevMonthDate.getMonth());
   const currentCredit = getInterestCreditDateForMonth(config, year, month);
 
-  const periodStart = new Date(priorCredit.getFullYear(), priorCredit.getMonth(), priorCredit.getDate() + 1);
-  const startIso = formatLocalIso(periodStart);
+  const priorScheduledIso = formatLocalIso(priorScheduled);
   const endIso = formatLocalIso(currentCredit);
-  const priorCreditIso = formatLocalIso(priorCredit);
-  const days = Math.max(0, diffCalendarDays(startIso, endIso) + 1);
 
-  return { startIso, endIso, days, priorCreditIso };
+  let priorAnchorIso = priorScheduledIso;
+  let priorAnchorDate = priorScheduled;
+
+  if (options && config?.accrualResetMode !== 'scheduled') {
+    let matchedDate = options.priorActualMatch?.hasActual && !options.priorActualMatch?.isSuppressedZero
+      ? options.priorActualMatch.matchedDate
+      : null;
+
+    if (!matchedDate && options.accountId && (options.dailyMatrix || options.transactions || options.accountInterestTxns)) {
+      const priorMatch = findActualInterestInWindow({
+        accountId: options.accountId,
+        creditIso: priorScheduledIso,
+        dailyMatrix: options.dailyMatrix || {},
+        transactions: options.transactions || [],
+        windowDays: config?.actualMatchWindowDays ?? 10,
+        accountInterestTxns: options.accountInterestTxns || null
+      });
+      if (priorMatch.hasActual && !priorMatch.isSuppressedZero && priorMatch.matchedDate) {
+        matchedDate = priorMatch.matchedDate;
+      }
+    }
+
+    if (matchedDate && matchedDate < endIso) {
+      const parsedMatch = parseLocalIso(matchedDate);
+      if (parsedMatch) {
+        priorAnchorIso = matchedDate;
+        priorAnchorDate = parsedMatch;
+      }
+    }
+  }
+
+  const periodStart = new Date(priorAnchorDate.getFullYear(), priorAnchorDate.getMonth(), priorAnchorDate.getDate() + 1);
+  const startIso = formatLocalIso(periodStart);
+  const rawDays = Math.max(0, diffCalendarDays(startIso, endIso) + 1);
+  const days = Math.min(65, rawDays);
+
+  return { startIso, endIso, days, priorCreditIso: priorAnchorIso };
 }
 
 /**
  * Computes estimated interest for an accrual period using actual/365 and half-up cent rounding.
+ * Supports `apy_daily_compound` (default) and `apr_linear`.
  * Deposit APY produces $0.00 on zero or negative average daily balances.
  * Manual or imported negative interest entries remain supported separately as signed charges.
  *
@@ -220,13 +272,15 @@ export function getInterestAccrualPeriodForMonth(config, year, month) {
  * @param {number} params.apyPercent - e.g. 0.01 for 0.01% APY
  * @param {number} params.accrualDays - actual calendar days in accrual period
  * @param {string} [params.roundingMode='half_up']
+ * @param {string} [params.rateBasis='apy_daily_compound']
  * @returns {number}
  */
 export function computeEstimatedInterest({
   avgDailyBalance = 0,
   apyPercent = 0,
   accrualDays = 0,
-  roundingMode = 'half_up'
+  roundingMode = 'half_up',
+  rateBasis = 'apy_daily_compound'
 } = {}) {
   const bal = Number(avgDailyBalance);
   const apy = Number(apyPercent);
@@ -235,7 +289,10 @@ export function computeEstimatedInterest({
   if (!Number.isFinite(bal) || !Number.isFinite(apy) || !Number.isFinite(days)) return 0;
   if (bal <= 0 || apy <= 0 || days <= 0) return 0;
 
-  const raw = bal * (apy / 100) * (days / 365);
+  const r = apy / 100;
+  const raw = rateBasis === 'apr_linear'
+    ? bal * r * (days / 365)
+    : bal * (Math.pow(1 + r, days / 365) - 1);
   if (roundingMode === 'half_up') {
     return roundHalfUp2(raw);
   }
@@ -561,7 +618,12 @@ export function resolveAccountInterestForDate({
     return { amount: 0, status: 'locked_none', isEstimated: false };
   }
 
-  const period = getInterestAccrualPeriodForMonth(config, year, month);
+  const period = getInterestAccrualPeriodForMonth(config, year, month, {
+    accountId: account.id,
+    dailyMatrix,
+    transactions,
+    accountInterestTxns
+  });
   const { avgDailyBalance, days } = computeAverageDailyBalance({
     startIso: period.startIso,
     endIso: period.endIso,
@@ -573,7 +635,8 @@ export function resolveAccountInterestForDate({
     avgDailyBalance,
     apyPercent: config.apyPercent,
     accrualDays: days,
-    roundingMode: config.roundingMode
+    roundingMode: config.roundingMode,
+    rateBasis: config.rateBasis
   });
 
   if (isLockedDay && monthKey === todayMonthKey) {

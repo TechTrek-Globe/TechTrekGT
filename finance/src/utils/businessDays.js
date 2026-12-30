@@ -164,12 +164,15 @@ export function isBusinessDay(dateOrIso, customHolidays = null) {
 }
 
 /**
- * Normalizes business-day adjustment aliases to 'none' | 'prior' | 'next'.
+ * Normalizes business-day adjustment aliases to 'none' | 'prior' | 'next' | 'preceding_friday'.
  * @param {string} adjustment
- * @returns {'none'|'prior'|'next'}
+ * @returns {'none'|'prior'|'next'|'preceding_friday'}
  */
 export function normalizeBusinessDayAdjustment(adjustment) {
   const raw = String(adjustment || 'none').toLowerCase().trim().replace(/[\s-]+/g, '_');
+  if (raw === 'preceding_friday' || raw === 'weekend_prior' || raw === 'friday_prior') {
+    return 'preceding_friday';
+  }
   if (raw === 'prior' || raw === 'preceding' || raw === 'prior_business_day' || raw === 'previous' || raw === 'prev') {
     return 'prior';
   }
@@ -182,7 +185,7 @@ export function normalizeBusinessDayAdjustment(adjustment) {
 /**
  * Adjusts a date to a business day according to the given rule.
  * @param {string|Date} dateOrIso
- * @param {'none'|'prior'|'next'} [adjustment='none']
+ * @param {'none'|'prior'|'next'|'preceding_friday'} [adjustment='none']
  * @param {Set<string>} [customHolidays]
  * @returns {Date}
  */
@@ -192,8 +195,17 @@ export function adjustToBusinessDay(dateOrIso, adjustment = 'none', customHolida
   const mode = normalizeBusinessDayAdjustment(adjustment);
   if (mode === 'none') return base;
 
-  const step = mode === 'prior' ? -1 : 1;
   const out = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+  if (mode === 'preceding_friday') {
+    let guard = 0;
+    while ((out.getDay() === 0 || out.getDay() === 6) && guard < 7) {
+      out.setDate(out.getDate() - 1);
+      guard += 1;
+    }
+    return out;
+  }
+
+  const step = mode === 'prior' ? -1 : 1;
   let guard = 0;
   while (!isBusinessDay(out, customHolidays) && guard < 15) {
     out.setDate(out.getDate() + step);
@@ -236,6 +248,7 @@ export function addBusinessDays(dateOrIso, offset = 0, customHolidays = null) {
  */
 export function formatBusinessDayAdjustment(adjustment) {
   const mode = normalizeBusinessDayAdjustment(adjustment);
+  if (mode === 'preceding_friday') return 'preceding Friday (weekend roll)';
   if (mode === 'prior') return 'prior business day';
   if (mode === 'next') return 'next business day';
   return 'no adjustment';

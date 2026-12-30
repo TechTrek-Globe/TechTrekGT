@@ -286,6 +286,14 @@ export function ColumnHeaderHoverTooltip({
               {interestMeta.scheduleLabel || 'Auto-interest disabled'}
             </span>
           </div>
+          {interestMeta.accrualWindowLabel && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-slate-400">Accrual Window</span>
+              <span className="font-mono text-slate-300">
+                {interestMeta.accrualWindowLabel}
+              </span>
+            </div>
+          )}
           <div className="flex items-center justify-between gap-2">
             <span className="text-slate-400">Next Expected</span>
             <span className="font-mono text-slate-200 font-semibold">

@@ -30,7 +30,7 @@ import { ColumnHeaderHoverTooltip } from './ColumnHeaderHoverTooltip';
 
 import { fmtMoney, fmtNum, fmtGrid, fmtDebit, fmtSignedMoney, round2, parseMoney, formatSafeLabel } from '../utils/formatters';
 import { isBillDueInMonth, isPersonDepositDay, effectiveDueDay, getPersonDepositAmountForAccount, getPersonExtraSavingsDepositAmountForAccount } from '../utils/paydayUtils';
-import { allocateEarnerCredit, computeEffectiveLockBoundary, applyBucketRoutingAndSpillover, buildAccountStartingBalancePatch, resolveBillMonthState, resolveBillDayValue } from '../utils/ledgerEngine';
+import { allocateEarnerCredit, computeEffectiveLockBoundary, applyBucketRoutingAndSpillover, buildAccountStartingBalancePatch, resolveBillMonthState, resolveBillDayValue, calculateRunningBalanceAsOf } from '../utils/ledgerEngine';
 import {
   resolveAccountInterestConfig,
   resolveAccountInterestForDate,
@@ -40,6 +40,7 @@ import {
   DEFAULT_INTEREST_ALIASES
 } from '../utils/interestEngine';
 import { estimateAccountInterestForCreditDate } from '../utils/ledgerRows';
+import { createInterestTooltipHandlers } from '../utils/interestTooltipController';
 import { formatLocalIso } from '../utils/businessDays';
 import { logTransaction, logMatrix, logLedger } from '../utils/logger';
 
@@ -696,6 +697,45 @@ function DailySpreadsheetMatrix() {
   const hoverTimeoutRef = useRef(null);
   const interestHeaderBtnRef = useRef(null);
   const suppressInterestFocusRef = useRef(false);
+  const interestPointerDownRef = useRef(false);
+  const interestOpenedViaFocusRef = useRef(false);
+  const hoveredHeaderRef = useRef(null);
+  hoveredHeaderRef.current = hoveredHeader;
+
+  const interestTooltipHandlers = useMemo(() => createInterestTooltipHandlers({
+    getIsOpen: () => hoveredHeaderRef.current?.type === 'interest',
+    setOpen: (open, rect) => {
+      if (!open) {
+        setHoveredHeader(prev => (prev?.type === 'interest' ? null : prev));
+      } else {
+        const th = interestHeaderBtnRef.current?.closest('th') || interestHeaderBtnRef.current;
+        const resolvedRect = rect || (th ? th.getBoundingClientRect() : null);
+        if (!resolvedRect) return;
+        setHoveredHeader({
+          column: { id: 'interest', name: 'Interest' },
+          type: 'interest',
+          rect: resolvedRect
+        });
+      }
+    },
+    getButtonEl: () => interestHeaderBtnRef.current,
+    getAnchorRect: (e) => {
+      const target = e?.currentTarget || interestHeaderBtnRef.current;
+      const th = target?.closest?.('th') || target;
+      return th?.getBoundingClientRect ? th.getBoundingClientRect() : null;
+    },
+    refs: {
+      suppressFocusRef: suppressInterestFocusRef,
+      pointerDownRef: interestPointerDownRef,
+      openedViaFocusOnPointerRef: interestOpenedViaFocusRef
+    },
+    clearHoverTimeout: () => {
+      if (hoverTimeoutRef.current) {
+        clearTimeout(hoverTimeoutRef.current);
+        hoverTimeoutRef.current = null;
+      }
+    }
+  }), []);
   const [activeDragField, setActiveDragField] = useState(null);
   const [undoClearState, setUndoClearState] = useState(null);
   const isDraggingRef = useRef(false);
@@ -1137,15 +1177,55 @@ function DailySpreadsheetMatrix() {
 
     let runningRegBeg = initialRegBeg;
     let runningExtraBeg = initialExtraBeg;
-    const singleAccBalanceHistory = new Map();
+    const firstMonthStartDate = new Date(monthList[0].year, monthList[0].month, 1);
+    const dayBeforeFirstMonth = new Date(firstMonthStartDate);
+    dayBeforeFirstMonth.setDate(dayBeforeFirstMonth.getDate() - 1);
+    const singleAccMeta = {
+      ...budget,
+      accounts: budget.accounts || [],
+      people: budget.people || [],
+      bills: budget.bills || [],
+      lineItems: lineItems || []
+    };
+    const singleAccSeed = (selectedAccountId !== 'all' && selectedAccount)
+      ? calculateRunningBalanceAsOf({
+          targetAccountId: selectedAccountId,
+          targetDate: dayBeforeFirstMonth,
+          metadataState: singleAccMeta,
+          dailyMatrix: matrixObj,
+          transactions: transactions || [],
+          lineItems: lineItems || [],
+          detailed: true,
+          includeBalanceHistory: true,
+          todayStr
+        })
+      : null;
+    const singleAccBalanceHistory = singleAccSeed?.balanceHistory instanceof Map ? singleAccSeed.balanceHistory : new Map();
     const singleAccFallbackStart = selectedAccount
       ? round2(parseMoney(selectedAccount.startingBalance, 0) + (showExtraColumns ? parseMoney(selectedAccount.extraStartingBalance, 0) : 0))
       : 0;
     const perAccBalanceHistory = new Map();
+    const perAccRunningState = new Map();
     const perAccLockBoundaries = new Map();
+    const depositDaysCache = new Map();
     if (selectedAccountId === 'all') {
       (budget.accounts || []).forEach(a => {
-        perAccBalanceHistory.set(a.id, new Map());
+        const seed = calculateRunningBalanceAsOf({
+          targetAccountId: a.id,
+          targetDate: dayBeforeFirstMonth,
+          metadataState: singleAccMeta,
+          dailyMatrix: matrixObj,
+          transactions: transactions || [],
+          lineItems: lineItems || [],
+          detailed: true,
+          includeBalanceHistory: true,
+          todayStr
+        });
+        perAccBalanceHistory.set(a.id, seed?.balanceHistory instanceof Map ? seed.balanceHistory : new Map());
+        perAccRunningState.set(a.id, {
+          reg: seed?.regEnding || 0,
+          extra: a.enableExtraSavings !== false ? (seed?.extraEnding || 0) : 0
+        });
         perAccLockBoundaries.set(a.id, computeEffectiveLockBoundary({
           account: a,
           transactions,
@@ -1207,7 +1287,8 @@ function DailySpreadsheetMatrix() {
           const alloc = allocateEarnerCredit(p, selectedAccountId, year, month, day, budget, matrixObj, {
             isLockedDay: isLockedDay,
             planDeposit: plan?.planDeposit,
-            planExtra: plan?.planExtra
+            planExtra: plan?.planExtra,
+            depositDaysCache
           });
           personCredits[p.id] = alloc.earnerDeposit;
 
@@ -1247,10 +1328,43 @@ function DailySpreadsheetMatrix() {
           let anyUnpaid = false;
           let anyActual = false;
           budget.accounts.forEach(a => {
+            const accShowExtra = a.enableExtraSavings !== false;
             const accLock = perAccLockBoundaries.get(a.id);
             const isAccLocked = Boolean(accLock?.isImportMode && accLock?.effectiveLockEnd && isoDate <= accLock.effectiveLockEnd);
-            const accFallback = round2(parseMoney(a.startingBalance, 0) + (a.enableExtraSavings !== false ? parseMoney(a.extraStartingBalance, 0) : 0));
+            const accFallback = round2(parseMoney(a.startingBalance, 0) + (accShowExtra ? parseMoney(a.extraStartingBalance, 0) : 0));
             const accHist = perAccBalanceHistory.get(a.id);
+            const accRun = perAccRunningState.get(a.id) || { reg: parseMoney(a.startingBalance, 0), extra: accShowExtra ? parseMoney(a.extraStartingBalance, 0) : 0 };
+            const accPeople = (a.enabledEarners && Array.isArray(a.enabledEarners) && a.enabledEarners.length > 0)
+              ? people.filter(p => a.enabledEarners.includes(p.id))
+              : people;
+            let accRegCredits = 0;
+            let accExtraAdd = 0;
+            accPeople.forEach(p => {
+              const alloc = allocateEarnerCredit(p, a.id, year, month, day, budget, matrixObj, {
+                isLockedDay: isAccLocked,
+                depositDaysCache
+              });
+              accRegCredits = round2(accRegCredits + alloc.earnerReg);
+              accExtraAdd = round2(accExtraAdd + alloc.earnerExtra);
+            });
+            let accBills = 0;
+            allBillsForMath.forEach(b => {
+              if (b.accountId === a.id) accBills = round2(accBills + (billValues[b.id] || 0));
+            });
+            const accOther = round2(
+              parseMoney(getDailyMatrixCell(a.id, monthKey, day, 'other_amount'), 0) +
+              parseMoney(getDailyMatrixCell(a.id, monthKey, day, 'other_credit_amount'), 0)
+            );
+            const accPreInt = applyBucketRoutingAndSpillover({
+              runningReg: accRun.reg,
+              runningExtra: accRun.extra,
+              regCredits: accRegCredits,
+              dayBills: accBills,
+              interestAmt: 0,
+              extraAdd: accExtraAdd,
+              otherAmt: accOther,
+              showExtra: accShowExtra
+            });
             const res = resolveAccountInterestForDate({
               account: a,
               year,
@@ -1261,9 +1375,23 @@ function DailySpreadsheetMatrix() {
               isLockedDay: isAccLocked,
               todayStr,
               balanceHistory: accHist,
-              currentDayPreInterestBalance: round2(runningRegBeg + (showExtraColumns ? runningExtraBeg : 0) + totalRegCredits + dayExtraAdd - totalDayBills),
+              currentDayPreInterestBalance: accPreInt.totalEnd,
               fallbackBalance: accFallback
             });
+            const accPostInt = applyBucketRoutingAndSpillover({
+              runningReg: accRun.reg,
+              runningExtra: accRun.extra,
+              regCredits: accRegCredits,
+              dayBills: accBills,
+              interestAmt: res.amount,
+              extraAdd: accExtraAdd,
+              otherAmt: accOther,
+              showExtra: accShowExtra
+            });
+            accRun.reg = accPostInt.regEnding;
+            accRun.extra = accPostInt.extraEnding;
+            perAccRunningState.set(a.id, accRun);
+            if (accHist) accHist.set(isoDate, accPostInt.totalEnd);
             interestAmt = round2(interestAmt + res.amount);
             if (res.status === 'actual' && res.amount !== 0) anyActual = true;
             if (res.status === 'unpaid_planned' && res.amount !== 0) anyUnpaid = true;
@@ -2059,7 +2187,7 @@ function DailySpreadsheetMatrix() {
         ? selectedAccount.interestAliases
         : DEFAULT_INTEREST_ALIASES
     };
-  }, [selectedAccountId, selectedAccount, budget.accounts, budget.transactions, transactions, getDailyMatrix, tooltipCutoffDate, todayObj, matrixData, matrixVersion, getCalculatedBalanceAsOf]);
+  }, [selectedAccountId, selectedAccount, budget.accounts, budget.bills, budget.people, budget.fundingGoals, budget.transactions, transactions, lineItems, getDailyMatrix, tooltipCutoffDate, todayObj, matrixData, matrixVersion, getCalculatedBalanceAsOf]);
 
   return (
     <DndContext
@@ -2474,66 +2602,12 @@ function DailySpreadsheetMatrix() {
                   aria-label={`Interest history, ${interestHeaderMeta.enabled ? `${Number(interestHeaderMeta.apyPercent || 0).toFixed(2)}% APY, ${interestHeaderMeta.scheduleLabel}${interestHeaderMeta.nextCreditDate ? `, next ${interestHeaderMeta.nextCreditDate}` : ''}` : 'auto-interest disabled'}, routes to Reg`}
                   aria-describedby={hoveredHeader?.type === 'interest' ? 'interest-header-tooltip' : undefined}
                   aria-expanded={hoveredHeader?.type === 'interest'}
-                  onClick={(e) => {
-                    suppressInterestFocusRef.current = false;
-                    if (hoverTimeoutRef.current) {
-                      clearTimeout(hoverTimeoutRef.current);
-                      hoverTimeoutRef.current = null;
-                    }
-                    const th = e.currentTarget.closest('th') || e.currentTarget;
-                    setHoveredHeader(prev => (
-                      prev?.type === 'interest'
-                        ? null
-                        : {
-                            column: { id: 'interest', name: 'Interest' },
-                            type: 'interest',
-                            rect: th.getBoundingClientRect()
-                          }
-                    ));
-                  }}
-                  onFocus={(e) => {
-                    if (suppressInterestFocusRef.current) {
-                      suppressInterestFocusRef.current = false;
-                      return;
-                    }
-                    if (hoverTimeoutRef.current) {
-                      clearTimeout(hoverTimeoutRef.current);
-                      hoverTimeoutRef.current = null;
-                    }
-                    const th = e.currentTarget.closest('th') || e.currentTarget;
-                    setHoveredHeader({
-                      column: { id: 'interest', name: 'Interest' },
-                      type: 'interest',
-                      rect: th.getBoundingClientRect()
-                    });
-                  }}
-                  onBlur={() => {
-                    suppressInterestFocusRef.current = false;
-                    setHoveredHeader(prev => (prev?.type === 'interest' ? null : prev));
-                  }}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Escape') {
-                      e.preventDefault();
-                      suppressInterestFocusRef.current = true;
-                      setHoveredHeader(null);
-                      if (interestHeaderBtnRef.current) {
-                        interestHeaderBtnRef.current.focus();
-                      }
-                    } else if (e.key === 'Enter' || e.key === ' ') {
-                      e.preventDefault();
-                      suppressInterestFocusRef.current = false;
-                      const th = e.currentTarget.closest('th') || e.currentTarget;
-                      setHoveredHeader(prev => (
-                        prev?.type === 'interest'
-                          ? null
-                          : {
-                              column: { id: 'interest', name: 'Interest' },
-                              type: 'interest',
-                              rect: th.getBoundingClientRect()
-                            }
-                      ));
-                    }
-                  }}
+                  onPointerDown={interestTooltipHandlers.handlePointerDown}
+                  onClick={interestTooltipHandlers.handleClick}
+                  onFocus={interestTooltipHandlers.handleFocus}
+                  onBlur={interestTooltipHandlers.handleBlur}
+                  onKeyDown={interestTooltipHandlers.handleKeyDown}
+                  onKeyUp={interestTooltipHandlers.handleKeyUp}
                   className="w-full text-right text-[11px] leading-tight font-bold text-emerald-300 focus:outline-none focus:underline decoration-emerald-400 cursor-help"
                 >
                   Interest
@@ -3233,11 +3307,10 @@ function DailySpreadsheetMatrix() {
           onUpdateAliases={handleUpdateAliases}
           onUpdateName={handleUpdateColumnName}
           onClose={() => {
-            const wasInterest = hoveredHeader?.type === 'interest';
-            setHoveredHeader(null);
-            if (wasInterest && interestHeaderBtnRef.current) {
-              suppressInterestFocusRef.current = true;
-              interestHeaderBtnRef.current.focus();
+            if (hoveredHeader?.type === 'interest') {
+              interestTooltipHandlers.handleCloseFromPortal();
+            } else {
+              setHoveredHeader(null);
             }
           }}
           onMouseEnter={() => {

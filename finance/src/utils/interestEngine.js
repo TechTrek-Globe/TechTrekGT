@@ -318,7 +318,8 @@ export function findActualInterestInWindow({
   creditIso,
   dailyMatrix = {},
   transactions = [],
-  windowDays = 10
+  windowDays = 10,
+  accountInterestTxns = null
 } = {}) {
   if (!accountId || !creditIso) {
     return { hasActual: false, matchedDate: null, amount: null, isSuppressedZero: false };
@@ -360,11 +361,14 @@ export function findActualInterestInWindow({
   }
 
   // Scan active transactions tagged/described as interest within +/- windowDays
-  if (Array.isArray(transactions)) {
-    for (const tx of transactions) {
-      if (!isInterestTransactionRecord(tx)) continue;
-      if (tx.accountId && tx.accountId !== accountId) continue;
-      if (!tx.date) continue;
+  const txSource = Array.isArray(accountInterestTxns) ? accountInterestTxns : transactions;
+  if (Array.isArray(txSource)) {
+    for (const tx of txSource) {
+      if (!accountInterestTxns) {
+        if (!isInterestTransactionRecord(tx)) continue;
+        if (tx.accountId && tx.accountId !== accountId) continue;
+      }
+      if (!tx || !tx.date) continue;
       const dist = Math.abs(diffCalendarDays(creditIso, tx.date));
       if (dist <= maxDist) {
         const num = round2(parseMoney(tx.amount, 0));
@@ -498,7 +502,10 @@ export function resolveAccountInterestForDate({
   todayStr = null,
   balanceHistory = null,
   currentDayPreInterestBalance = 0,
-  fallbackBalance = 0
+  fallbackBalance = 0,
+  config: preResolvedConfig = null,
+  creditIsoForMonth = null,
+  accountInterestTxns = null
 } = {}) {
   if (!account || !account.id) {
     return { amount: 0, status: 'none', isEstimated: false };
@@ -517,13 +524,12 @@ export function resolveAccountInterestForDate({
     };
   }
 
-  const config = resolveAccountInterestConfig(account);
+  const config = preResolvedConfig || resolveAccountInterestConfig(account);
   if (!config.enabled || config.apyPercent <= 0) {
     return { amount: 0, status: 'none', isEstimated: false };
   }
 
-  const creditDate = getInterestCreditDateForMonth(config, year, month);
-  const creditIso = formatLocalIso(creditDate);
+  const creditIso = creditIsoForMonth || formatLocalIso(getInterestCreditDateForMonth(config, year, month));
   if (creditIso !== isoDate) {
     return { amount: 0, status: 'none', isEstimated: false };
   }
@@ -534,7 +540,8 @@ export function resolveAccountInterestForDate({
     creditIso,
     dailyMatrix,
     transactions,
-    windowDays: config.actualMatchWindowDays
+    windowDays: config.actualMatchWindowDays,
+    accountInterestTxns
   });
   if (actualMatch.hasActual) {
     return {

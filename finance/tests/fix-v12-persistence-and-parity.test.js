@@ -212,7 +212,7 @@ describe('V12 Migration Persistence & Idempotency', () => {
     assert.match(metaSrc, /clearDidMigrateOnLoad/);
     assert.match(ledgerSrc, /needsPostRestoreSync/);
     assert.match(ledgerSrc, /cloudSchemaVer < localSchemaVer \|\| didMigrateOnLoad/);
-    assert.match(ledgerSrc, /if \(didMigrateOnLoad\)/);
+    assert.match(ledgerSrc, /if \(didMigrateOnLoad \|\| autoPushPendingRef\.current \|\| migrationSyncPendingRef\.current\)/);
   });
 });
 
@@ -435,8 +435,8 @@ describe('Schedule Editor Truthfulness & Gym Regression', () => {
 
     const panelSrc = fs.readFileSync(path.join(ROOT, 'src/components/settings/AccountsPeoplePanel.jsx'), 'utf8');
     assert.match(panelSrc, /Calendar Day Offset \(legacy\)/);
-    assert.match(panelSrc, /payOffsetDays: parseInt\(person\.payOffsetDays, 10\) \|\| 0/);
-    assert.match(panelSrc, /payOffsetDays: parseInt\(scheduleDraft\.payOffsetDays, 10\) \|\| 0/);
+    assert.match(panelSrc, /normalizeEarnerSchedule\(person\)/);
+    assert.match(panelSrc, /payOffsetDaysRaw: String\(norm\.payOffsetDays\)/);
   });
 
   it('keeps Gym Credit -1 biz day projected dates unchanged', () => {
@@ -469,7 +469,7 @@ describe('Interest Tooltip Keyboard Accessibility', () => {
     const ledgerSrc = fs.readFileSync(path.join(ROOT, 'src/components/LedgerView.jsx'), 'utf8');
     assert.match(ledgerSrc, /interestHeaderBtnRef/);
     assert.match(ledgerSrc, /suppressInterestFocusRef/);
-    assert.match(ledgerSrc, /e\.key === 'Enter' \|\| e\.key === ' '/);
+    assert.match(ledgerSrc, /createInterestTooltipHandlers/);
     assert.match(ledgerSrc, /aria-expanded=\{hoveredHeader\?\.type === 'interest'\}/);
     assert.match(ledgerSrc, /aria-describedby=\{hoveredHeader\?\.type === 'interest' \? 'interest-header-tooltip' : undefined\}/);
     assert.match(ledgerSrc, /routes to Reg/);

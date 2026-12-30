@@ -9,10 +9,10 @@ import {
   readExistingTransactionVersions,
   readStructuredBudget
 } from '../../utils/structuredBudgetStore.js';
-import { buildAccountLedgerRows, estimateAccountInterestForCreditDate, sumMonthlyTotals, parseEntryId, buildEntryId } from '../../../src/utils/ledgerRows.js';
+import { buildAccountLedgerRows, sumMonthlyTotals, parseEntryId, buildEntryId } from '../../../src/utils/ledgerRows.js';
 import { classifyInterestVsOther, centsToDollars, dollarsToCents } from '../../../src/utils/interestClassifier.js';
 import { round2 } from '../../../src/utils/formatters.js';
-import { calculateRunningBalanceAsOf, computeEffectiveLockBoundary } from '../../../src/utils/ledgerEngine.js';
+import { calculateRunningBalanceAsOf, computeEffectiveLockBoundary, simulateAccountDailySeries, estimateAccountInterestForCreditDate } from '../../../src/utils/ledgerEngine.js';
 import {
   resolveAccountInterestConfig,
   getDefaultInterestSettingsForAccount,
@@ -97,7 +97,24 @@ export function withV12ReadDefaults(budget) {
   return changed ? { ...budget, accounts } : budget;
 }
 
-function buildAccountInterestPreview(acc, budget, todayStr) {
+function groupTransactionsByAccount(transactions) {
+  const map = new Map();
+  const list = Array.isArray(transactions) ? transactions : [];
+  for (let i = 0; i < list.length; i++) {
+    const t = list[i];
+    if (!t || t.status === 'voided') continue;
+    const accId = t.accountId || '__unscoped__';
+    let bucket = map.get(accId);
+    if (!bucket) {
+      bucket = [];
+      map.set(accId, bucket);
+    }
+    bucket.push(t);
+  }
+  return map;
+}
+
+function buildAccountInterestPreview(acc, budget, todayStr, txByAccount = null) {
   const cfg = resolveAccountInterestConfig(acc);
   if (!cfg.enabled || cfg.apyPercent <= 0) {
     return { nextCreditDate: null, nextEstimatedCents: 0 };
@@ -106,11 +123,12 @@ function buildAccountInterestPreview(acc, budget, todayStr) {
   if (!nextCreditDate) {
     return { nextCreditDate: null, nextEstimatedCents: 0 };
   }
+  const scopedTx = txByAccount ? (txByAccount.get(acc.id) || []) : (budget.transactions || []);
   const est = estimateAccountInterestForCreditDate({
     accountId: acc.id,
     creditIso: nextCreditDate,
     todayStr,
-    budget,
+    budget: txByAccount ? { ...budget, transactions: scopedTx } : budget,
     dailyMatrix: budget.dailyMatrix || {}
   });
   return { nextCreditDate, nextEstimatedCents: est.amountCents };
@@ -187,19 +205,32 @@ export async function handleDashboard(ctx) {
   const todayStr = ISO_RE.test(rawToday)
     ? rawToday
     : `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const txByAccount = groupTransactionsByAccount(budget.transactions);
   const accounts = (budget.accounts || []).map(acc => {
-    const bal = calculateRunningBalanceAsOf({
+    const cfg = resolveAccountInterestConfig(acc);
+    const nextCreditDate = (cfg.enabled && cfg.apyPercent > 0) ? getNextInterestCreditDate(cfg, todayStr) : null;
+    const scopedTx = txByAccount.get(acc.id) || [];
+    const targetEndIso = (nextCreditDate && nextCreditDate >= todayStr) ? nextCreditDate : todayStr;
+    const sampleDates = nextCreditDate ? new Set([todayStr, nextCreditDate]) : new Set([todayStr]);
+    const sim = simulateAccountDailySeries({
       targetAccountId: acc.id,
-      targetDate: todayStr,
+      targetDate: targetEndIso,
       metadataState: budget,
       dailyMatrix: budget.dailyMatrix || {},
-      transactions: budget.transactions || [],
+      transactions: scopedTx,
       lineItems: budget.lineItems || [],
-      detailed: true,
-      todayStr
+      todayStr,
+      sampleDates
     });
-    const preview = buildAccountInterestPreview(acc, budget, todayStr);
-    return accountPublicShape(acc, dollarsToCents(bal.total), preview);
+    const todaySample = sim.samplesByIso.get(todayStr);
+    const todayTotal = todaySample ? todaySample.total : sim.total;
+    let preview = { nextCreditDate: null, nextEstimatedCents: 0 };
+    if (nextCreditDate) {
+      const creditSample = sim.samplesByIso.get(nextCreditDate);
+      const cents = creditSample ? Math.round(round2(creditSample.interestAmount || 0) * 100) : 0;
+      preview = { nextCreditDate, nextEstimatedCents: cents };
+    }
+    return accountPublicShape(acc, dollarsToCents(todayTotal), preview);
   });
   return json({ schema_version: SCHEMA_VERSION, month: monthKey, accounts });
 }
@@ -211,8 +242,9 @@ export async function handleAccounts(ctx) {
   const todayStr = ISO_RE.test(rawToday)
     ? rawToday
     : `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const txByAccount = groupTransactionsByAccount(budget.transactions);
   const accounts = (budget.accounts || []).map(acc => {
-    const preview = buildAccountInterestPreview(acc, budget, todayStr);
+    const preview = buildAccountInterestPreview(acc, budget, todayStr, txByAccount);
     return accountPublicShape(acc, null, preview);
   });
   return json({ schema_version: SCHEMA_VERSION, accounts });

@@ -544,7 +544,10 @@ export function buildStructuredWriteStatements(db, ledgerId, payload, dataByteLe
       const payFrequency = typeof p.payFrequency === 'string' ? p.payFrequency : 'semi-monthly';
       const payDay1 = p.payDay1 !== undefined && p.payDay1 !== null ? String(p.payDay1) : '15';
       const payDay2 = p.payDay2 !== undefined && p.payDay2 !== null ? String(p.payDay2) : 'last';
-      const payOffsetDays = typeof p.payOffsetDays === 'number' ? p.payOffsetDays : 0;
+      const parsedOffset = Number(p.payOffsetDays);
+      const payOffsetDays = (p.payOffsetDays !== '' && p.payOffsetDays !== null && p.payOffsetDays !== undefined && Number.isFinite(parsedOffset))
+        ? Math.trunc(parsedOffset)
+        : 0;
       const accountAllocations = JSON.stringify(p.accountAllocations ?? {});
       const grossPerPay = typeof p.grossPerPay === 'number' ? p.grossPerPay : 0;
       const netPerPay = typeof p.netPerPay === 'number' ? p.netPerPay : 0;
@@ -1197,6 +1200,9 @@ export async function readStructuredBudget(db, ledgerId, fallbackJsonStr = null)
         if (k !== '__presentKeys') {
           result[k] = v;
         }
+      }
+      if (result.schemaVersion === undefined && settingsRow.version !== null && settingsRow.version !== undefined) {
+        result.schemaVersion = Number(settingsRow.version);
       }
 
       return { ok: true, budget: result };

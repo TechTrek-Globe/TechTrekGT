@@ -5,6 +5,7 @@ import { fmtSignedMoney, formatErrorMessage } from '../utils/formatters';
 import { getPendingSync } from '../utils/api';
 import { deriveSyncStatus } from '../utils/syncStatus';
 import { ConfirmDialog } from './ConfirmDialog';
+import { BUILD_INFO } from '../generated/buildInfo.js';
 import {
   LayoutDashboard,
   ReceiptText,
@@ -136,6 +137,15 @@ const SidebarContent = ({ collapsed, activeView = 'dashboard', cashOnHand, netIn
         {!collapsed && <span className="font-semibold">Launch Pad</span>}
         {!collapsed && <span className="ml-auto text-[10px] text-slate-500">↗</span>}
       </a>
+      {!collapsed && (
+        <div
+          className="mt-1.5 px-2 text-[10px] font-mono text-slate-500 truncate text-center"
+          title={`Build ${BUILD_INFO.buildId} (${BUILD_INFO.buildTime})`}
+          data-sidebar-build-id={BUILD_INFO.buildId}
+        >
+          v{BUILD_INFO.appVersion} - {BUILD_INFO.gitSha} - V{BUILD_INFO.clientSchemaVersion}
+        </div>
+      )}
     </div>
   </div>
   );
@@ -196,6 +206,7 @@ export function AppLayout({ children, onNavigateHome, onNavigateView, activeView
       } catch {}
       const payload = {
         timestamp: new Date().toISOString(),
+        buildInfo: BUILD_INFO,
         userAgent: typeof navigator !== 'undefined' ? navigator.userAgent : 'unknown',
         dbLoadError: dbLoadError || null,
         saveError: saveError || null,
@@ -315,7 +326,10 @@ export function AppLayout({ children, onNavigateHome, onNavigateView, activeView
   const isLight = theme === 'light';
 
   return (
-    <div className={`h-screen overflow-hidden font-sans selection:bg-blue-500 selection:text-white flex transition-colors duration-200 ${
+    <div
+      data-build-id={BUILD_INFO.buildId}
+      data-build-sha={BUILD_INFO.gitSha}
+      className={`h-screen overflow-hidden font-sans selection:bg-blue-500 selection:text-white flex transition-colors duration-200 ${
       isLight ? 'bg-slate-100 text-slate-900 light' : 'bg-slate-950 text-slate-100 dark'
     }`}>
 

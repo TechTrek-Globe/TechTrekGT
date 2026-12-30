@@ -8,7 +8,12 @@ import {
   isBillDueInMonth
 } from './paydayUtils.js';
 import { round2, parseMoney } from './formatters.js';
-import { resolveAccountInterestForDate } from './interestEngine.js';
+import {
+  resolveAccountInterestConfig,
+  getInterestCreditDateForMonth,
+  resolveAccountInterestForDate
+} from './interestEngine.js';
+import { formatLocalIso } from './businessDays.js';
 
 export const LEDGER_SOURCE = {
   PROJECTED: 'projected',
@@ -284,7 +289,7 @@ export function resolveBillMonthState(bill, accountId, monthKey, {
     actualAmount = txnActualTotal;
   }
 
-  let paidDate = null;
+  let paidDate;
   if (hasMatrixActualInMonth) {
     paidDate = `${monthKey}-${String(matrixActualDays[0]).padStart(2, '0')}`;
   } else {
@@ -567,7 +572,18 @@ export function allocateEarnerCredit(person, accountId, year, month, day, budget
   const mKey = year + '-' + String(month + 1).padStart(2, '0');
   const c = dailyMatrix[accountId + '_' + mKey + '_' + day + '_credit_' + person.id];
   const ec = dailyMatrix[accountId + '_' + mKey + '_' + day + '_extra_credit_' + person.id];
-  const isDepDay = isPersonDepositDay(person, year, month, day);
+  let isDepDay;
+  if (options.depositDaysCache instanceof Map) {
+    const depCacheKey = `${person.id}_${year}_${month}`;
+    let depDaySet = options.depositDaysCache.get(depCacheKey);
+    if (!depDaySet) {
+      depDaySet = new Set(getPersonDepositDatesForMonth(person, year, month).map(d => d.getDate()));
+      options.depositDaysCache.set(depCacheKey, depDaySet);
+    }
+    isDepDay = depDaySet.has(day);
+  } else {
+    isDepDay = isPersonDepositDay(person, year, month, day);
+  }
   const projectedPlanDeposit = options.planDeposit !== undefined ? options.planDeposit : round2(getPersonDepositAmountForAccount(person, accountId, budget));
   const projectedPlanExtra = (!showExtra) ? 0 : (options.planExtra !== undefined ? options.planExtra : (projectedPlanDeposit > 0 ? round2(getPersonExtraSavingsDepositAmountForAccount(person, accountId, budget)) : 0));
   const projectedDeposit = (!options.isLockedDay && isDepDay) ? projectedPlanDeposit : 0;
@@ -586,7 +602,7 @@ export function allocateEarnerCredit(person, accountId, year, month, day, budget
     }
   } else {
     let finalProjected = projectedDeposit;
-    if (finalProjected > 0 && hasImportedCreditInPayPeriod(person, accountId, year, month, day, budget, dailyMatrix)) {
+    if (finalProjected > 0 && hasImportedCreditInPayPeriod(person, accountId, year, month, day, budget, dailyMatrix, options.depositDaysCache)) {
       finalProjected = 0;
     }
     earnerDeposit = finalProjected;
@@ -615,13 +631,24 @@ export function allocateEarnerCredit(person, accountId, year, month, day, budget
  * Checks whether an imported/stored credit exists for a person in the given account
  * within the pay period corresponding to the specified day.
  */
-export function hasImportedCreditInPayPeriod(person, accountId, year, month, day, budget, dailyMatrix = {}) {
+export function hasImportedCreditInPayPeriod(person, accountId, year, month, day, budget, dailyMatrix = {}, depositDaysCache = null) {
   if (!person || !accountId || !dailyMatrix) return false;
   const mKey = `${year}-${String(month + 1).padStart(2, '0')}`;
   const daysInMonth = new Date(year, month + 1, 0).getDate();
 
-  const targetDates = getPersonDepositDatesForMonth(person, year, month);
-  const targetDays = targetDates.map(d => d.getDate()).sort((a, b) => a - b);
+  let targetDays;
+  if (depositDaysCache instanceof Map) {
+    const depCacheKey = `${person.id}_${year}_${month}`;
+    let depDaySet = depositDaysCache.get(depCacheKey);
+    if (!depDaySet) {
+      depDaySet = new Set(getPersonDepositDatesForMonth(person, year, month).map(d => d.getDate()));
+      depositDaysCache.set(depCacheKey, depDaySet);
+    }
+    targetDays = Array.from(depDaySet).sort((a, b) => a - b);
+  } else {
+    const targetDates = getPersonDepositDatesForMonth(person, year, month);
+    targetDays = targetDates.map(d => d.getDate()).sort((a, b) => a - b);
+  }
   if (targetDays.length === 0) return false;
 
   let startDay = 1;
@@ -642,6 +669,35 @@ export function hasImportedCreditInPayPeriod(person, accountId, year, month, day
     if (val !== undefined && val !== null && val !== '') {
       const num = parseMoney(val, 0);
       if (num > 0) return true;
+    }
+  }
+
+  // Cross-month boundary check ONLY when the earner actually has a non-zero offset
+  // that can shift a nominal payday across a month boundary (e.g. Jan 1 - 2 days = Dec 30).
+  const hasOffset = (parseInt(person.postingOffsetBusinessDays, 10) || 0) !== 0
+    || (parseInt(person.payOffsetDays, 10) || 0) !== 0;
+  if (hasOffset) {
+    if (day <= 3) {
+      const prevMonthDate = new Date(year, month, 0);
+      const prevMKey = `${prevMonthDate.getFullYear()}-${String(prevMonthDate.getMonth() + 1).padStart(2, '0')}`;
+      const prevDays = prevMonthDate.getDate();
+      for (let d = prevDays - 2; d <= prevDays; d++) {
+        const val = dailyMatrix[`${accountId}_${prevMKey}_${d}_credit_${person.id}`];
+        if (val !== undefined && val !== null && val !== '') {
+          const num = parseMoney(val, 0);
+          if (num > 0) return true;
+        }
+      }
+    } else if (day >= daysInMonth - 2) {
+      const nextMonthDate = new Date(year, month + 1, 1);
+      const nextMKey = `${nextMonthDate.getFullYear()}-${String(nextMonthDate.getMonth() + 1).padStart(2, '0')}`;
+      for (let d = 1; d <= 3; d++) {
+        const val = dailyMatrix[`${accountId}_${nextMKey}_${d}_credit_${person.id}`];
+        if (val !== undefined && val !== null && val !== '') {
+          const num = parseMoney(val, 0);
+          if (num > 0) return true;
+        }
+      }
     }
   }
 
@@ -719,70 +775,88 @@ function parseIsoDate(val) {
   return null;
 }
 
+function isInterestTxForEngine(tx) {
+  if (!tx || tx.status === 'voided') return false;
+  const desc = String(tx.description || '').toLowerCase();
+  const notes = String(tx.notes || '').toLowerCase();
+  const cat = String(tx.category || '').toLowerCase();
+  return desc.includes('interest') || notes.includes('interest') || cat.includes('interest');
+}
+
 /**
- * Canonical running balance calculator for Finance OS.
- * Unifies balance simulation across LedgerDataContext and spreadsheet export.
+ * Single-pass O(D) daily balance & interest simulation for one account.
+ * Replaces repeated calls to calculateRunningBalanceAsOf across accrual windows.
  *
  * @param {Object} options
- * @param {string} options.targetAccountId
- * @param {string|Date} options.targetDate
- * @param {Object} options.metadataState - { accounts, people, bills, lineItems }
- * @param {Object} [options.dailyMatrix]
- * @param {Array} [options.transactions]
- * @param {Array} [options.lineItems]
- * @param {boolean} [options.detailed] - If true, returns balance breakdown object
- * @param {string} [options.todayStr] - Custom ISO date string for today lock clamp
- * @param {number} [options.maxDays] - Safety cap for simulation loop iterations (default 1826: 5 years)
- * @returns {number|{reg: number, extra: number, total: number, regEnding: number, extraEnding: number, totalEnd: number}}
+ * @returns {{ reg: number, extra: number, total: number, regEnding: number, extraEnding: number, totalEnd: number, balanceHistory: Map<string, number>, samplesByIso: Map<string, Object>, iterations: number, lastDayInterest: Object }}
  */
-export function calculateRunningBalanceAsOf({
+export function simulateAccountDailySeries({
   targetAccountId,
   targetDate,
   metadataState = {},
   dailyMatrix = {},
   transactions = [],
   lineItems = null,
-  detailed = false,
   todayStr: customTodayStr = null,
-  maxDays = 1826
+  maxDays = 1826,
+  sampleDates = null
 }) {
   const accounts = metadataState.accounts || [];
   const targetAcc = accounts.find(a => a.id === targetAccountId) || accounts[0];
+  const samplesByIso = new Map();
+  const balanceHistory = new Map();
+  const emptyInterest = { amount: 0, status: 'none', isEstimated: false };
+
   if (!targetAcc) {
-    const empty = { reg: 0, extra: 0, total: 0, regEnding: 0, extraEnding: 0, totalEnd: 0 };
-    return detailed ? empty : 0;
+    return { reg: 0, extra: 0, total: 0, regEnding: 0, extraEnding: 0, totalEnd: 0, balanceHistory, samplesByIso, iterations: 0, lastDayInterest: emptyInterest };
   }
 
+  const resolvedAccId = targetAcc.id || targetAccountId;
   const showExtra = targetAcc.enableExtraSavings !== false;
   const startReg = parseMoney(targetAcc.startingBalance, 0);
   const startExtra = showExtra ? parseMoney(targetAcc.extraStartingBalance, 0) : 0;
-  const activeTransactions = (transactions || []).filter(isActiveTransaction);
   const effectiveStartDateStr = targetAcc.balanceAsOfDate || targetAcc.startDate || '2024-01-01';
 
   if (!targetDate) {
     const total = round2(startReg + startExtra);
-    const res = { reg: startReg, extra: startExtra, total, regEnding: startReg, extraEnding: startExtra, totalEnd: total };
-    return detailed ? res : total;
+    return { reg: startReg, extra: startExtra, total, regEnding: startReg, extraEnding: startExtra, totalEnd: total, balanceHistory, samplesByIso, iterations: 0, lastDayInterest: emptyInterest };
   }
 
+  const accActiveTransactions = (transactions || []).filter(t => isActiveTransaction(t) && (!t.accountId || t.accountId === targetAccountId || t.accountId === resolvedAccId));
   const startDateObj = parseIsoDate(effectiveStartDateStr) || new Date(2024, 0, 1);
   const targetDateObj = parseIsoDate(targetDate);
 
   if (!targetDateObj || targetDateObj < startDateObj) {
-    const targetIsoStr = targetDateObj ? `${targetDateObj.getFullYear()}-${String(targetDateObj.getMonth() + 1).padStart(2, '0')}-${String(targetDateObj.getDate()).padStart(2, '0')}` : '';
-    const accTxns = activeTransactions.filter(t => t.accountId === targetAccountId && t.date && t.date <= targetIsoStr);
-    const sum = accTxns.reduce((s, t) => s + parseMoney(t.amount, 0), 0);
+    const targetIsoStr = targetDateObj
+      ? `${targetDateObj.getFullYear()}-${String(targetDateObj.getMonth() + 1).padStart(2, '0')}-${String(targetDateObj.getDate()).padStart(2, '0')}`
+      : '';
+    const sum = accActiveTransactions
+      .filter(t => t.accountId === targetAccountId && t.date && t.date <= targetIsoStr)
+      .reduce((s, t) => s + parseMoney(t.amount, 0), 0);
     const reg = round2(startReg + sum);
     const total = round2(reg + startExtra);
-    const res = { reg, extra: startExtra, total, regEnding: reg, extraEnding: startExtra, totalEnd: total };
-    return detailed ? res : total;
+    if (sampleDates && targetIsoStr && sampleDates.has(targetIsoStr)) {
+      samplesByIso.set(targetIsoStr, {
+        reg, extra: startExtra, total, regEnding: reg, extraEnding: startExtra, totalEnd: total,
+        interestAmount: 0, interestStatus: 'none', interestIsEstimated: false,
+        spilloverToReg: 0, spilloverToExtra: 0
+      });
+    }
+    return { reg, extra: startExtra, total, regEnding: reg, extraEnding: startExtra, totalEnd: total, balanceHistory, samplesByIso, iterations: 0, lastDayInterest: emptyInterest };
   }
 
-  const allAccTxnDates = activeTransactions
-    .filter(t => t.accountId === targetAccountId && t.date)
-    .map(t => t.date)
-    .sort();
-  const earliestTxnDate = allAccTxnDates.length > 0 ? parseIsoDate(allAccTxnDates[0]) : null;
+  let earliestTxnDate = null;
+  const accountInterestTxns = [];
+  for (let i = 0; i < accActiveTransactions.length; i++) {
+    const t = accActiveTransactions[i];
+    if (t.accountId === targetAccountId && t.date) {
+      const pd = parseIsoDate(t.date);
+      if (pd && (!earliestTxnDate || pd < earliestTxnDate)) earliestTxnDate = pd;
+    }
+    if (isInterestTxForEngine(t)) {
+      accountInterestTxns.push(t);
+    }
+  }
 
   let simulationStartDate = startDateObj;
   if (earliestTxnDate && earliestTxnDate < simulationStartDate) {
@@ -797,7 +871,7 @@ export function calculateRunningBalanceAsOf({
 
   const { isImportMode, effectiveLockEnd } = computeEffectiveLockBoundary({
     account: targetAcc,
-    transactions: activeTransactions,
+    transactions: accActiveTransactions,
     dailyMatrix,
     todayStr: customTodayStr
   });
@@ -809,6 +883,7 @@ export function calculateRunningBalanceAsOf({
     earnerPlanCache.set(p.id, { planDeposit: planDep, planExtra });
   });
 
+  const depositDaysCache = new Map();
   const resolvedLineItems = lineItems || metadataState.lineItems || [];
   const billMonthStateCache = new Map();
   const getBillMonthState = (bill, mKey) => {
@@ -817,19 +892,24 @@ export function calculateRunningBalanceAsOf({
       billMonthStateCache.set(cacheKey, resolveBillMonthState(bill, targetAccountId, mKey, {
         dailyMatrix,
         lineItems: resolvedLineItems,
-        transactions: activeTransactions,
+        transactions: accActiveTransactions,
         todayStr: customTodayStr
       }));
     }
     return billMonthStateCache.get(cacheKey);
   };
 
+  const interestConfig = resolveAccountInterestConfig(targetAcc);
+  const interestEnabled = Boolean(interestConfig.enabled && interestConfig.apyPercent > 0);
+  const interestCreditIsoByMonth = new Map();
+  const monthPrefix = `${targetAccountId}_`;
+
   let runningReg = startReg;
   let runningExtra = startExtra;
   const fallbackStartTotal = round2(startReg + (showExtra ? startExtra : 0));
-  const balanceHistory = new Map();
+  let lastDayInterest = emptyInterest;
 
-  let cur = new Date(simulationStartDate);
+  const cur = new Date(simulationStartDate);
   let iterations = 0;
   while (cur <= targetDateObj && iterations < maxDays) {
     iterations++;
@@ -837,25 +917,41 @@ export function calculateRunningBalanceAsOf({
     const m = cur.getMonth();
     const d = cur.getDate();
     const mKey = `${y}-${String(m + 1).padStart(2, '0')}`;
-    const isoDate = `${y}-${String(m + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+    const isoDate = `${mKey}-${String(d).padStart(2, '0')}`;
+    const dayPrefix = `${monthPrefix}${mKey}_${d}_`;
     const isLockedDay = Boolean(isImportMode && effectiveLockEnd && isoDate <= effectiveLockEnd);
 
     let dayCredits = 0;
     let dayExtraCredits = 0;
-    people.forEach(p => {
+    for (let pi = 0; pi < people.length; pi++) {
+      const p = people[pi];
+      const depCacheKey = `${p.id}_${y}_${m}`;
+      let depDaySet = depositDaysCache.get(depCacheKey);
+      if (!depDaySet) {
+        depDaySet = new Set(getPersonDepositDatesForMonth(p, y, m).map(dt => dt.getDate()));
+        depositDaysCache.set(depCacheKey, depDaySet);
+      }
+      const cRaw = dailyMatrix[`${dayPrefix}credit_${p.id}`];
+      const hasExplicitCredit = cRaw !== undefined && cRaw !== null && cRaw !== '';
+      if (!hasExplicitCredit && (isLockedDay || !depDaySet.has(d))) continue;
       const plan = earnerPlanCache.get(p.id);
       const alloc = allocateEarnerCredit(p, targetAccountId, y, m, d, metadataState, dailyMatrix, {
         isLockedDay,
         planDeposit: plan?.planDeposit,
-        planExtra: plan?.planExtra
+        planExtra: plan?.planExtra,
+        depositDaysCache
       });
       dayCredits = round2(dayCredits + alloc.earnerReg);
       dayExtraCredits = round2(dayExtraCredits + alloc.earnerExtra);
-    });
+    }
 
     let dayBills = 0;
-    bills.forEach(b => {
+    for (let bi = 0; bi < bills.length; bi++) {
+      const b = bills[bi];
+      const bRaw = dailyMatrix[`${dayPrefix}bill_${b.id}`];
+      const hasExplicitBill = bRaw !== undefined && bRaw !== null && bRaw !== '';
       const monthState = getBillMonthState(b, mKey);
+      if (!hasExplicitBill && monthState.dueDay !== d) continue;
       const resolved = resolveBillDayValue(b, targetAccountId, y, m, d, {
         dailyMatrix,
         monthState,
@@ -863,43 +959,62 @@ export function calculateRunningBalanceAsOf({
         todayStr: customTodayStr
       });
       dayBills = round2(dayBills + resolved.amount);
-    });
+    }
 
-    const oVal = dailyMatrix[`${targetAccountId}_${mKey}_${d}_other_amount`];
-    const dayOther = (oVal !== undefined && oVal !== null && oVal !== '') ? parseMoney(oVal, 0) : 0;
+    const oVal = dailyMatrix[`${dayPrefix}other_amount`];
+    const dayOther = typeof oVal === 'number' ? oVal : ((oVal !== undefined && oVal !== null && oVal !== '') ? parseMoney(oVal, 0) : 0);
 
-    const ocVal = dailyMatrix[`${targetAccountId}_${mKey}_${d}_other_credit_amount`];
-    const dayOtherCredit = (ocVal !== undefined && ocVal !== null && ocVal !== '') ? parseMoney(ocVal, 0) : 0;
+    const ocVal = dailyMatrix[`${dayPrefix}other_credit_amount`];
+    const dayOtherCredit = typeof ocVal === 'number' ? ocVal : ((ocVal !== undefined && ocVal !== null && ocVal !== '') ? parseMoney(ocVal, 0) : 0);
 
     const netOther = round2(dayOther + dayOtherCredit);
 
-    // Compute pre-interest totalEnd to avoid circularity on interest credit dates
-    const preInterest = applyBucketRoutingAndSpillover({
-      runningReg,
-      runningExtra,
-      regCredits: dayCredits,
-      dayBills,
-      interestAmt: 0,
-      extraAdd: dayExtraCredits,
-      otherAmt: netOther,
-      showExtra
-    });
-    const resolvedInterest = resolveAccountInterestForDate({
-      account: targetAcc,
-      year: y,
-      month: m,
-      day: d,
-      dailyMatrix,
-      transactions: activeTransactions,
-      isLockedDay,
-      todayStr: customTodayStr,
-      balanceHistory,
-      currentDayPreInterestBalance: preInterest.totalEnd,
-      fallbackBalance: fallbackStartTotal
-    });
-    const dayInterest = resolvedInterest.amount;
+    let resolvedInterest = emptyInterest;
+    const rawIntCell = dailyMatrix[`${dayPrefix}interest_amount`];
+    const hasExplicitInt = rawIntCell !== undefined && rawIntCell !== null && rawIntCell !== '';
 
-    const { regEnding, extraEnding, totalEnd: dayTotalEnd } = applyBucketRoutingAndSpillover({
+    let creditIsoForMonth = null;
+    if (interestEnabled) {
+      creditIsoForMonth = interestCreditIsoByMonth.get(mKey);
+      if (creditIsoForMonth === undefined) {
+        creditIsoForMonth = formatLocalIso(getInterestCreditDateForMonth(interestConfig, y, m));
+        interestCreditIsoByMonth.set(mKey, creditIsoForMonth);
+      }
+    }
+
+    if (hasExplicitInt || (interestEnabled && isoDate === creditIsoForMonth)) {
+      const preInterest = applyBucketRoutingAndSpillover({
+        runningReg,
+        runningExtra,
+        regCredits: dayCredits,
+        dayBills,
+        interestAmt: 0,
+        extraAdd: dayExtraCredits,
+        otherAmt: netOther,
+        showExtra
+      });
+      resolvedInterest = resolveAccountInterestForDate({
+        account: targetAcc,
+        year: y,
+        month: m,
+        day: d,
+        dailyMatrix,
+        transactions: accActiveTransactions,
+        isLockedDay,
+        todayStr: customTodayStr,
+        balanceHistory,
+        currentDayPreInterestBalance: preInterest.totalEnd,
+        fallbackBalance: fallbackStartTotal,
+        config: interestConfig,
+        creditIsoForMonth,
+        accountInterestTxns
+      });
+    }
+
+    const dayInterest = resolvedInterest.amount;
+    lastDayInterest = resolvedInterest;
+
+    const { regEnding, extraEnding, totalEnd: dayTotalEnd, spilloverToReg, spilloverToExtra } = applyBucketRoutingAndSpillover({
       runningReg,
       runningExtra,
       regCredits: dayCredits,
@@ -914,17 +1029,138 @@ export function calculateRunningBalanceAsOf({
     runningExtra = extraEnding;
     balanceHistory.set(isoDate, dayTotalEnd);
 
+    if (sampleDates && sampleDates.has(isoDate)) {
+      samplesByIso.set(isoDate, {
+        reg: runningReg,
+        extra: runningExtra,
+        total: dayTotalEnd,
+        regEnding: runningReg,
+        extraEnding: runningExtra,
+        totalEnd: dayTotalEnd,
+        interestAmount: dayInterest,
+        interestStatus: resolvedInterest.status,
+        interestIsEstimated: Boolean(resolvedInterest.isEstimated),
+        spilloverToReg: spilloverToReg || 0,
+        spilloverToExtra: spilloverToExtra || 0
+      });
+    }
+
     cur.setDate(cur.getDate() + 1);
   }
 
   const total = round2(runningReg + (showExtra ? runningExtra : 0));
-  const res = {
+  return {
     reg: runningReg,
     extra: runningExtra,
     total,
     regEnding: runningReg,
     extraEnding: runningExtra,
-    totalEnd: total
+    totalEnd: total,
+    balanceHistory,
+    samplesByIso,
+    iterations,
+    lastDayInterest
   };
-  return detailed ? res : total;
+}
+
+/**
+ * Canonical single-pass O(D) estimator for an account's interest credit on a given ISO date.
+ * Shared by Settings preview modal, Interest header tooltip, Ledger, and MUSE API so every
+ * surface produces the exact same cent value from the same accrual-period average daily balance.
+ */
+export function estimateAccountInterestForCreditDate({
+  accountId,
+  creditIso,
+  todayStr,
+  budget = {},
+  dailyMatrix = {},
+  interestConfigOverride = null
+} = {}) {
+  if (!accountId || !ISO_DATE_RE.test(creditIso || '')) {
+    return { amount: 0, amountCents: 0, status: 'none', isEstimated: false };
+  }
+  const effectiveBudget = interestConfigOverride
+    ? {
+        ...budget,
+        accounts: (budget.accounts || []).map(a =>
+          a.id === accountId ? { ...a, interestSettings: interestConfigOverride } : a
+        )
+      }
+    : budget;
+
+  const sim = simulateAccountDailySeries({
+    targetAccountId: accountId,
+    targetDate: creditIso,
+    metadataState: effectiveBudget,
+    dailyMatrix: dailyMatrix || effectiveBudget.dailyMatrix || {},
+    transactions: effectiveBudget.transactions || [],
+    lineItems: effectiveBudget.lineItems || [],
+    todayStr,
+    sampleDates: new Set([creditIso])
+  });
+  const sample = sim.samplesByIso.get(creditIso);
+  if (!sample) {
+    return { amount: 0, amountCents: 0, status: 'none', isEstimated: false };
+  }
+  const amt = round2(sample.interestAmount || 0);
+  const cents = Math.round(amt * 100);
+  return {
+    amount: amt,
+    amountCents: cents,
+    status: sample.interestStatus || 'none',
+    isEstimated: Boolean(sample.interestIsEstimated)
+  };
+}
+
+/**
+ * Canonical running balance calculator for Finance OS.
+ * Unifies balance simulation across LedgerDataContext and spreadsheet export.
+ *
+ * @param {Object} options
+ * @param {string} options.targetAccountId
+ * @param {string|Date} options.targetDate
+ * @param {Object} options.metadataState - { accounts, people, bills, lineItems }
+ * @param {Object} [options.dailyMatrix]
+ * @param {Array} [options.transactions]
+ * @param {Array} [options.lineItems]
+ * @param {boolean} [options.detailed] - If true, returns balance breakdown object
+ * @param {boolean} [options.includeBalanceHistory] - If true with detailed, includes balanceHistory Map
+ * @param {string} [options.todayStr] - Custom ISO date string for today lock clamp
+ * @param {number} [options.maxDays] - Safety cap for simulation loop iterations (default 1826: 5 years)
+ * @returns {number|{reg: number, extra: number, total: number, regEnding: number, extraEnding: number, totalEnd: number, balanceHistory?: Map<string, number>}}
+ */
+export function calculateRunningBalanceAsOf({
+  targetAccountId,
+  targetDate,
+  metadataState = {},
+  dailyMatrix = {},
+  transactions = [],
+  lineItems = null,
+  detailed = false,
+  includeBalanceHistory = false,
+  todayStr: customTodayStr = null,
+  maxDays = 1826
+}) {
+  const sim = simulateAccountDailySeries({
+    targetAccountId,
+    targetDate,
+    metadataState,
+    dailyMatrix,
+    transactions,
+    lineItems,
+    todayStr: customTodayStr,
+    maxDays
+  });
+  const res = {
+    reg: sim.reg,
+    extra: sim.extra,
+    total: sim.total,
+    regEnding: sim.regEnding,
+    extraEnding: sim.extraEnding,
+    totalEnd: sim.totalEnd
+  };
+  if (includeBalanceHistory) {
+    res.balanceHistory = sim.balanceHistory;
+  }
+  return detailed ? res : sim.total;
 }

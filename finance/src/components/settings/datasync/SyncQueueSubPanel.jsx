@@ -17,7 +17,8 @@ import {
   Loader2, 
   Check 
 } from 'lucide-react';
-import { getPendingSync, clearPendingSync, flushPendingCloudSync } from '../../../utils/api';
+import { apiFetch, getPendingSync, clearPendingSync, flushPendingCloudSync } from '../../../utils/api';
+import { BUILD_INFO } from '../../../generated/buildInfo.js';
 import { formatSyncTime } from '../../../utils/syncStatus';
 import { logSync } from '../../../utils/logger';
 
@@ -33,6 +34,23 @@ export function SyncQueueSubPanel() {
   const [isFlushing, setIsFlushing] = useState(false);
   const [actionStatus, setActionStatus] = useState(null);
   const [confirmPurge, setConfirmPurge] = useState(false);
+  const [serverHealth, setServerHealth] = useState(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await apiFetch('/api/health');
+        const data = await res.json().catch(() => null);
+        if (!cancelled && res.ok && data) {
+          setServerHealth(data);
+        }
+      } catch {
+        // Non-fatal diagnostics lookup
+      }
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   const refreshQueue = useCallback(() => {
     setPendingSync(getPendingSync(currentUserId));
@@ -321,6 +339,38 @@ export function SyncQueueSubPanel() {
             </p>
           </div>
         )}
+      </div>
+
+      {/* Bundle & Server Version Proof */}
+      <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800 space-y-2.5">
+        <div className="flex items-center justify-between flex-wrap gap-2">
+          <div className="text-xs font-bold text-slate-200">Bundle &amp; Server Version Proof</div>
+          {serverHealth?.build_id ? (
+            <span className={`text-[10px] font-mono px-2 py-0.5 rounded-full border font-semibold ${
+              serverHealth.build_id === BUILD_INFO.buildId
+                ? 'bg-emerald-950 text-emerald-300 border-emerald-800'
+                : 'bg-amber-950 text-amber-300 border-amber-800'
+            }`}>
+              {serverHealth.build_id === BUILD_INFO.buildId ? 'Matched' : 'Stale Client Cache'}
+            </span>
+          ) : (
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 border border-slate-700">
+              Checking /api/health
+            </span>
+          )}
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] font-mono">
+          <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
+            <div className="text-[10px] text-slate-400 font-sans uppercase mb-1">Client Bundle</div>
+            <div className="text-slate-200 truncate" title={BUILD_INFO.buildId}>build_id: {BUILD_INFO.buildId}</div>
+            <div className="text-slate-400">sha: {BUILD_INFO.gitSha} | schema: V{BUILD_INFO.clientSchemaVersion}</div>
+          </div>
+          <div className="p-2.5 rounded-lg bg-slate-950/70 border border-slate-800">
+            <div className="text-[10px] text-slate-400 font-sans uppercase mb-1">Server (/api/health)</div>
+            <div className="text-slate-200 truncate" title={serverHealth?.build_id || ''}>build_id: {serverHealth?.build_id || 'unavailable'}</div>
+            <div className="text-slate-400 truncate" title={serverHealth?.deployed_version || ''}>deployed: {serverHealth?.deployed_version || 'unavailable'}</div>
+          </div>
+        </div>
       </div>
 
       {/* Diagnostics & Debugging Bridge (Admin only - P1-9) */}

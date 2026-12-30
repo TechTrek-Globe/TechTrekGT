@@ -195,6 +195,83 @@ export function getPersonDepositDatesForMonth(person, year, month) {
   return depositDates;
 }
 
+function clampSignedInt(val, min = -10, max = 10, fallback = 0) {
+  if (val === undefined || val === null || val === '') return fallback;
+  const trimmed = typeof val === 'string' ? val.trim() : val;
+  if (trimmed === '' || trimmed === '-' || trimmed === '+') return fallback;
+  const n = Number(trimmed);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
+function normalizeNominalPayDay(val, fallback) {
+  if (val === undefined || val === null || val === '') return fallback;
+  const str = String(val).trim().toLowerCase();
+  if (str.includes('last') || str.includes('end')) return 'last';
+  const match = str.match(/\d+/);
+  if (!match) return fallback;
+  const n = parseInt(match[0], 10);
+  if (!Number.isFinite(n) || n < 1) return fallback;
+  return Math.min(31, n);
+}
+
+/**
+ * Single-source-of-truth normalizer for earner schedule fields.
+ * Used identically across Earners table, Schedule Editor draft/preview/save,
+ * Ledger simulation, and API helpers.
+ * @param {Object} person
+ * @returns {Object}
+ */
+export function normalizeEarnerSchedule(person) {
+  const src = person && typeof person === 'object' ? person : {};
+  const rawFreq = String(src.payFrequency || 'bi-weekly').toLowerCase().trim();
+  const payFrequency = (rawFreq === 'weekly' || rawFreq === 'bi-weekly' || rawFreq === 'semi-monthly' || rawFreq === 'monthly')
+    ? rawFreq
+    : 'bi-weekly';
+  const rawWeekday = Number(src.payWeekday);
+  const payWeekday = (src.payWeekday !== '' && src.payWeekday !== null && src.payWeekday !== undefined && Number.isInteger(rawWeekday))
+    ? Math.min(6, Math.max(0, rawWeekday))
+    : 5;
+
+  return {
+    payFrequency,
+    payDay1: normalizeNominalPayDay(src.payDay1, payFrequency === 'monthly' ? 1 : 15),
+    payDay2: normalizeNominalPayDay(src.payDay2, 'last'),
+    anchorDate: String(src.anchorDate || src.payAnchorDate || '').trim(),
+    payWeekday,
+    businessDayAdjustment: normalizeBusinessDayAdjustment(src.businessDayAdjustment || 'none'),
+    postingOffsetBusinessDays: clampSignedInt(src.postingOffsetBusinessDays, -10, 10, 0),
+    payOffsetDays: clampSignedInt(src.payOffsetDays, -10, 10, 0),
+    isActive: src.isActive !== false
+  };
+}
+
+/**
+ * Resolves an earner's normalized schedule, active offset mode, label, and next dates
+ * using a single explicit local ISO reference date.
+ * @param {Object} person
+ * @param {{ refIso?: string|null, count?: number }} [options]
+ * @returns {{ schedule: Object, description: string, offsetMode: 'business'|'calendar'|'none', nextDate: string|null, nextOccurrences: string[] }}
+ */
+export function resolveEarnerScheduleDates(person, { refIso = null, count = 6 } = {}) {
+  const schedule = normalizeEarnerSchedule(person);
+  const resolvedRefIso = (typeof refIso === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(refIso))
+    ? refIso
+    : formatLocalIso(new Date());
+  const nextOccurrences = getPersonNextOccurrences(schedule, resolvedRefIso, count);
+  const offsetMode = schedule.postingOffsetBusinessDays !== 0
+    ? 'business'
+    : (schedule.payOffsetDays !== 0 ? 'calendar' : 'none');
+
+  return {
+    schedule,
+    description: describeEarnerSchedule(schedule),
+    offsetMode,
+    nextDate: nextOccurrences[0] || null,
+    nextOccurrences
+  };
+}
+
 /**
  * Returns the next `count` deposit occurrence ISO dates (YYYY-MM-DD) on or after `refDate`.
  * @param {Object} person

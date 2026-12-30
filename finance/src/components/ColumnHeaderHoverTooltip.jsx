@@ -56,6 +56,7 @@ export function ColumnHeaderHoverTooltip({
   useEffect(() => {
     if (!onClose) return undefined;
     const handleKeyDown = (e) => {
+      if (e.defaultPrevented) return;
       if (e.key === 'Escape') {
         onClose();
       }

@@ -41,6 +41,7 @@ import {
 } from '../functions/utils/auth.js';
 import { enforceRateLimit } from '../functions/utils/rateLimit.js';
 import { handleMuseRequest, isMuseApiPath } from '../functions/api/muse/index.js';
+import { BUILD_INFO } from './generated/buildInfo.js';
 
 export { RateLimiter } from './RateLimiter.js';
 
@@ -594,7 +595,12 @@ async function handleHealth(context) {
   return json({
     version: 1,
     schema_version: 'V11',
-    deployed_version: context.env?.DEPLOYED_VERSION || context.env?.CF_VERSION || null
+    deployed_version: context.env?.CF_VERSION_METADATA?.id || context.env?.DEPLOYED_VERSION || context.env?.CF_VERSION || BUILD_INFO.buildId,
+    worker_version_id: context.env?.CF_VERSION_METADATA?.id || null,
+    build_id: BUILD_INFO.buildId,
+    build_sha: BUILD_INFO.gitSha,
+    build_time: BUILD_INFO.buildTime,
+    client_schema_version: BUILD_INFO.clientSchemaVersion
   });
 }
 

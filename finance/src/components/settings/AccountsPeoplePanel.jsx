@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useState, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useBudgetMetadata, useLedgerDataDispatch, useLedgerDataState } from '../../context/BudgetContext';
 import { 
   Plus, 
@@ -31,6 +31,8 @@ import {
   getPersonExtraSavingsDepositAmountForAccount,
   getPersonNextOccurrences,
   describeEarnerSchedule,
+  normalizeEarnerSchedule,
+  resolveEarnerScheduleDates,
   goalPerPay,
   goalMonthlyDisplay,
   calculateDashboardTotalsForContributor,
@@ -86,6 +88,40 @@ export function AccountsPeoplePanel() {
   const [isClearAccConfirmOpen, setIsClearAccConfirmOpen] = useState(false);
   const [clearAccStatus, setClearAccStatus] = useState(null);
   const [deleteConfirm, setDeleteConfirm] = useState(null);
+  const todayIso = useMemo(() => formatLocalIso(new Date()), []);
+
+  const interestPreviewEst = useMemo(() => {
+    if (!interestEditingAccount || !interestDraft || !interestDraft.enabled || Number(interestDraft.apyPercent) <= 0) {
+      return 0;
+    }
+    const nextCreditIso = getNextInterestCreditDate(interestDraft, todayIso);
+    if (!nextCreditIso) return 0;
+    const parsedWin = parseInt(interestDraft.actualMatchWindowDays, 10);
+    const actualMatchWindowDays = Number.isFinite(parsedWin) ? Math.min(20, Math.max(0, parsedWin)) : 10;
+    const estRes = estimateAccountInterestForCreditDate({
+      accountId: interestEditingAccount.id,
+      creditIso: nextCreditIso,
+      todayStr: todayIso,
+      budget: {
+        ...budget,
+        transactions: transactions || budget.transactions || [],
+        lineItems: lineItems || budget.lineItems || []
+      },
+      dailyMatrix: getDailyMatrix ? getDailyMatrix() : {},
+      interestConfigOverride: {
+        ...interestDraft,
+        enabled: true,
+        apyPercent: Math.max(0, Number(interestDraft.apyPercent) || 0),
+        scheduleType: interestDraft.scheduleType,
+        nominalDay: interestDraft.scheduleType === 'last_business_day' ? 'last' : (parseInt(interestDraft.nominalDay, 10) || 15),
+        businessDayAdjustment: interestDraft.businessDayAdjustment || 'prior',
+        balanceBasis: 'ledger_total_end',
+        roundingMode: 'half_up',
+        actualMatchWindowDays
+      }
+    });
+    return estRes.amount;
+  }, [interestEditingAccount, interestDraft, todayIso, budget, transactions, lineItems, getDailyMatrix]);
 
   const [newAccForm, setNewAccForm] = useState({
     name: '',
@@ -1013,34 +1049,29 @@ export function AccountsPeoplePanel() {
                       </td>
                       <td className="px-3 py-1.5">
                         {(() => {
-                          const nextDates = getPersonNextOccurrences(person, new Date(), 1);
-                          const nextIso = nextDates[0] || null;
+                          const resolved = resolveEarnerScheduleDates(person, { refIso: todayIso, count: 1 });
+                          const nextIso = resolved.nextDate;
                           return (
                             <button
                               type="button"
                               onClick={() => {
+                                const norm = normalizeEarnerSchedule(person);
                                 setScheduleEditingPerson(person);
                                 setScheduleDraft({
-                                  payFrequency: person.payFrequency || 'bi-weekly',
-                                  payDay1: person.payDay1 ?? 15,
-                                  payDay2: person.payDay2 ?? 'last',
-                                  anchorDate: person.anchorDate || person.payAnchorDate || '',
-                                  payWeekday: person.payWeekday ?? 5,
-                                  businessDayAdjustment: person.businessDayAdjustment || 'none',
-                                  postingOffsetBusinessDays: parseInt(person.postingOffsetBusinessDays, 10) || 0,
-                                  payOffsetDays: parseInt(person.payOffsetDays, 10) || 0,
-                                  isActive: person.isActive !== false
+                                  ...norm,
+                                  postingOffsetBusinessDaysRaw: String(norm.postingOffsetBusinessDays),
+                                  payOffsetDaysRaw: String(norm.payOffsetDays)
                                 });
                               }}
                               className="w-full text-left px-2 py-1 rounded-lg bg-slate-900/80 hover:bg-slate-800 border border-slate-800 hover:border-purple-600/60 transition-colors cursor-pointer"
-                              title={describeEarnerSchedule(person)}
+                              title={resolved.description}
                             >
                               <span className="flex items-center gap-1 text-[10.5px] text-purple-300 font-medium truncate">
                                 <Calendar className="w-3 h-3 shrink-0" />
                                 <span className="truncate">{nextIso ? `Next: ${nextIso}` : 'Configure'}</span>
                               </span>
                               <span className="block text-[9.5px] text-slate-500 truncate mt-0.5">
-                                {describeEarnerSchedule(person)}
+                                {resolved.description}
                               </span>
                             </button>
                           );
@@ -1367,13 +1398,21 @@ export function AccountsPeoplePanel() {
 
       {/* Earner Schedule Editor Modal */}
       {scheduleEditingPerson && scheduleDraft && (() => {
-        const previewPerson = { ...scheduleEditingPerson, ...scheduleDraft };
-        const next6 = getPersonNextOccurrences(previewPerson, new Date(), 6);
-        const monthlyIncomePreview = scheduleDraft.payFrequency === 'semi-monthly'
+        const previewSchedule = normalizeEarnerSchedule({
+          ...scheduleDraft,
+          postingOffsetBusinessDays: scheduleDraft.postingOffsetBusinessDaysRaw ?? scheduleDraft.postingOffsetBusinessDays,
+          payOffsetDays: scheduleDraft.payOffsetDaysRaw ?? scheduleDraft.payOffsetDays
+        });
+        const previewResolved = resolveEarnerScheduleDates(
+          { ...scheduleEditingPerson, ...previewSchedule },
+          { refIso: todayIso, count: 6 }
+        );
+        const next6 = previewResolved.nextOccurrences;
+        const monthlyIncomePreview = previewSchedule.payFrequency === 'semi-monthly'
           ? round2((parseMoney(scheduleEditingPerson.netPerPay, 0)) * 2)
-          : scheduleDraft.payFrequency === 'bi-weekly'
+          : previewSchedule.payFrequency === 'bi-weekly'
             ? round2((parseMoney(scheduleEditingPerson.netPerPay, 0) * 26) / 12)
-            : scheduleDraft.payFrequency === 'weekly'
+            : previewSchedule.payFrequency === 'weekly'
               ? round2((parseMoney(scheduleEditingPerson.netPerPay, 0) * 52) / 12)
               : round2(parseMoney(scheduleEditingPerson.netPerPay, 0));
 
@@ -1455,9 +1494,11 @@ export function AccountsPeoplePanel() {
                   </div>
                 )}
 
-                {(scheduleDraft.payFrequency === 'semi-monthly' || scheduleDraft.payFrequency === 'monthly') && (
+                {(scheduleDraft.payFrequency === 'semi-monthly' || scheduleDraft.payFrequency === 'monthly' || (scheduleDraft.payFrequency === 'bi-weekly' && !scheduleDraft.anchorDate)) && (
                   <div>
-                    <label className="block text-slate-300 font-medium mb-1">Nominal Day 1</label>
+                    <label className="block text-slate-300 font-medium mb-1">
+                      {scheduleDraft.payFrequency === 'bi-weekly' ? 'Fallback Nominal Day 1' : 'Nominal Day 1'}
+                    </label>
                     <input
                       type="text"
                       value={scheduleDraft.payDay1}
@@ -1468,9 +1509,11 @@ export function AccountsPeoplePanel() {
                   </div>
                 )}
 
-                {scheduleDraft.payFrequency === 'semi-monthly' && (
+                {(scheduleDraft.payFrequency === 'semi-monthly' || (scheduleDraft.payFrequency === 'bi-weekly' && !scheduleDraft.anchorDate)) && (
                   <div>
-                    <label className="block text-slate-300 font-medium mb-1">Nominal Day 2</label>
+                    <label className="block text-slate-300 font-medium mb-1">
+                      {scheduleDraft.payFrequency === 'bi-weekly' ? 'Fallback Nominal Day 2' : 'Nominal Day 2'}
+                    </label>
                     <input
                       type="text"
                       value={scheduleDraft.payDay2}
@@ -1497,27 +1540,48 @@ export function AccountsPeoplePanel() {
                 <div>
                   <label className="block text-slate-300 font-medium mb-1">Posting Offset (biz days)</label>
                   <input
-                    type="number"
-                    min={-10}
-                    max={10}
-                    step={1}
-                    value={scheduleDraft.postingOffsetBusinessDays}
-                    onChange={e => setScheduleDraft({ ...scheduleDraft, postingOffsetBusinessDays: parseInt(e.target.value, 10) || 0 })}
+                    type="text"
+                    inputMode="numeric"
+                    value={scheduleDraft.postingOffsetBusinessDaysRaw ?? String(scheduleDraft.postingOffsetBusinessDays ?? 0)}
+                    onChange={e => {
+                      const raw = e.target.value;
+                      if (/^-?\d*$/.test(raw)) {
+                        setScheduleDraft({ ...scheduleDraft, postingOffsetBusinessDaysRaw: raw });
+                      }
+                    }}
                     className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 font-mono focus:outline-none focus:border-purple-500"
                   />
                   <span className="text-[10px] text-slate-500 block mt-0.5">-1 = 1 business day prior (overrides calendar offset)</span>
                 </div>
 
                 <div className="col-span-2">
-                  <label htmlFor="schedule-calendar-day-offset" className="block text-slate-300 font-medium mb-1">Calendar Day Offset (legacy)</label>
+                  <div className="flex items-center justify-between mb-1">
+                    <label htmlFor="schedule-calendar-day-offset" className="block text-slate-300 font-medium">Calendar Day Offset (legacy)</label>
+                    <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
+                      previewResolved.offsetMode === 'business'
+                        ? 'bg-purple-950/60 border-purple-700/60 text-purple-300'
+                        : previewResolved.offsetMode === 'calendar'
+                          ? 'bg-amber-950/60 border-amber-700/60 text-amber-300'
+                          : 'bg-slate-900 border-slate-700 text-slate-400'
+                    }`}>
+                      {previewResolved.offsetMode === 'business'
+                        ? `Active: Business Day (${previewSchedule.postingOffsetBusinessDays} biz day${Math.abs(previewSchedule.postingOffsetBusinessDays) === 1 ? '' : 's'})`
+                        : previewResolved.offsetMode === 'calendar'
+                          ? `Active: Calendar Day (${previewSchedule.payOffsetDays} day${Math.abs(previewSchedule.payOffsetDays) === 1 ? '' : 's'})`
+                          : 'Active: No Offset'}
+                    </span>
+                  </div>
                   <input
                     id="schedule-calendar-day-offset"
-                    type="number"
-                    min={-10}
-                    max={10}
-                    step={1}
-                    value={scheduleDraft.payOffsetDays ?? 0}
-                    onChange={e => setScheduleDraft({ ...scheduleDraft, payOffsetDays: parseInt(e.target.value, 10) || 0 })}
+                    type="text"
+                    inputMode="numeric"
+                    value={scheduleDraft.payOffsetDaysRaw ?? String(scheduleDraft.payOffsetDays ?? 0)}
+                    onChange={e => {
+                      const raw = e.target.value;
+                      if (/^-?\d*$/.test(raw)) {
+                        setScheduleDraft({ ...scheduleDraft, payOffsetDaysRaw: raw });
+                      }
+                    }}
                     className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 font-mono focus:outline-none focus:border-purple-500"
                   />
                   <span className="text-[10px] text-slate-500 block mt-0.5">
@@ -1561,23 +1625,12 @@ export function AccountsPeoplePanel() {
                 <button
                   type="button"
                   onClick={() => {
-                    const p1 = String(scheduleDraft.payDay1).trim().toLowerCase() === 'last'
-                      ? 'last'
-                      : (parseInt(scheduleDraft.payDay1, 10) || 15);
-                    const p2 = String(scheduleDraft.payDay2).trim().toLowerCase() === 'last'
-                      ? 'last'
-                      : (parseInt(scheduleDraft.payDay2, 10) || 'last');
-                    updatePerson(scheduleEditingPerson.id, {
-                      payFrequency: scheduleDraft.payFrequency,
-                      payDay1: p1,
-                      payDay2: p2,
-                      anchorDate: scheduleDraft.anchorDate || '',
-                      payWeekday: scheduleDraft.payWeekday,
-                      businessDayAdjustment: scheduleDraft.businessDayAdjustment,
-                      postingOffsetBusinessDays: parseInt(scheduleDraft.postingOffsetBusinessDays, 10) || 0,
-                      payOffsetDays: parseInt(scheduleDraft.payOffsetDays, 10) || 0,
-                      isActive: scheduleDraft.isActive !== false
+                    const saved = normalizeEarnerSchedule({
+                      ...scheduleDraft,
+                      postingOffsetBusinessDays: scheduleDraft.postingOffsetBusinessDaysRaw ?? scheduleDraft.postingOffsetBusinessDays,
+                      payOffsetDays: scheduleDraft.payOffsetDaysRaw ?? scheduleDraft.payOffsetDays
                     });
+                    updatePerson(scheduleEditingPerson.id, saved);
                     setScheduleEditingPerson(null);
                     setScheduleDraft(null);
                   }}
@@ -1593,34 +1646,8 @@ export function AccountsPeoplePanel() {
 
       {/* Account Auto-Interest Settings Modal */}
       {interestEditingAccount && interestDraft && (() => {
-        const todayIso = formatLocalIso(new Date());
         const nextCreditIso = interestDraft.enabled ? getNextInterestCreditDate(interestDraft, todayIso) : null;
-        let previewEst = 0;
-        if (nextCreditIso && interestDraft.enabled && Number(interestDraft.apyPercent) > 0) {
-          const estRes = estimateAccountInterestForCreditDate({
-            accountId: interestEditingAccount.id,
-            creditIso: nextCreditIso,
-            todayStr: todayIso,
-            budget: {
-              ...budget,
-              transactions: transactions || budget.transactions || [],
-              lineItems: lineItems || budget.lineItems || []
-            },
-            dailyMatrix: getDailyMatrix ? getDailyMatrix() : {},
-            interestConfigOverride: {
-              ...interestDraft,
-              enabled: true,
-              apyPercent: Math.max(0, Number(interestDraft.apyPercent) || 0),
-              scheduleType: interestDraft.scheduleType,
-              nominalDay: interestDraft.scheduleType === 'last_business_day' ? 'last' : (parseInt(interestDraft.nominalDay, 10) || 15),
-              businessDayAdjustment: interestDraft.businessDayAdjustment || 'prior',
-              balanceBasis: 'ledger_total_end',
-              roundingMode: 'half_up',
-              actualMatchWindowDays: Math.min(20, Math.max(0, parseInt(interestDraft.actualMatchWindowDays, 10) || 10))
-            }
-          });
-          previewEst = estRes.amount;
-        }
+        const previewEst = interestPreviewEst;
 
         return (
           <div
@@ -1737,7 +1764,18 @@ export function AccountsPeoplePanel() {
                     min="0"
                     max="20"
                     value={interestDraft.actualMatchWindowDays ?? 10}
-                    onChange={e => setInterestDraft({ ...interestDraft, actualMatchWindowDays: Math.min(20, Math.max(0, parseInt(e.target.value, 10) || 0)) })}
+                    onChange={e => {
+                      const raw = e.target.value;
+                      if (raw === '') {
+                        setInterestDraft({ ...interestDraft, actualMatchWindowDays: 0 });
+                        return;
+                      }
+                      const parsed = parseInt(raw, 10);
+                      setInterestDraft({
+                        ...interestDraft,
+                        actualMatchWindowDays: Number.isFinite(parsed) ? Math.min(20, Math.max(0, parsed)) : 10
+                      });
+                    }}
                     className="w-full px-2.5 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-slate-100 font-mono focus:outline-none focus:border-emerald-500"
                   />
                 </div>
@@ -1785,7 +1823,10 @@ export function AccountsPeoplePanel() {
                         businessDayAdjustment: interestDraft.businessDayAdjustment || 'prior',
                         balanceBasis: 'ledger_total_end',
                         roundingMode: 'half_up',
-                        actualMatchWindowDays: Math.min(20, Math.max(0, parseInt(interestDraft.actualMatchWindowDays, 10) || 10))
+                        actualMatchWindowDays: (() => {
+                          const parsed = parseInt(interestDraft.actualMatchWindowDays, 10);
+                          return Number.isFinite(parsed) ? Math.min(20, Math.max(0, parsed)) : 10;
+                        })()
                       }
                     });
                     setInterestEditingAccount(null);

@@ -80,6 +80,7 @@ test('GET /accounts redacts account numbers to last 4', async () => {
   assert.equal(body.accounts[0].last4, '7890');
   const raw = JSON.stringify(body);
   assert.ok(!raw.includes('1234567890'));
+  assert.equal(body.schema_version, 'V11');
 });
 
 test('PATCH /ledger/entries reclassifies Other -> Interest (moves amount, routes to Reg)', async () => {

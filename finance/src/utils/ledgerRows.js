@@ -13,8 +13,10 @@ import {
   applyBucketRoutingAndSpillover,
   resolveBillMonthState,
   resolveBillDayValue,
-  isActiveTransaction
+  isActiveTransaction,
+  estimateAccountInterestForCreditDate
 } from './ledgerEngine.js';
+export { estimateAccountInterestForCreditDate };
 import {
   getPersonDepositAmountForAccount,
   getPersonExtraSavingsDepositAmountForAccount,
@@ -23,7 +25,12 @@ import {
 } from './paydayUtils.js';
 import { round2, parseMoney } from './formatters.js';
 import { dollarsToCents } from './interestClassifier.js';
-import { resolveAccountInterestForDate } from './interestEngine.js';
+import {
+  resolveAccountInterestConfig,
+  getInterestCreditDateForMonth,
+  resolveAccountInterestForDate
+} from './interestEngine.js';
+import { formatLocalIso } from './businessDays.js';
 
 const ISO_RE = /^\d{4}-\d{2}-\d{2}$/;
 const MONTH_KEY_RE = /^\d{4}-\d{2}$/;
@@ -158,14 +165,28 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
     return billMonthStateCache.get(cacheKey);
   };
 
+  const depositDaysCache = new Map();
+  const interestConfig = resolveAccountInterestConfig(targetAcc);
+  const interestEnabled = Boolean(interestConfig.enabled && interestConfig.apyPercent > 0);
+  const interestCreditIsoByMonth = new Map();
+  const accActiveTransactions = transactions.filter(t => !t.accountId || t.accountId === accountId);
+  const accountInterestTxns = accActiveTransactions.filter(t => {
+    const desc = String(t.description || '').toLowerCase();
+    const notes = String(t.notes || '').toLowerCase();
+    const cat = String(t.category || '').toLowerCase();
+    return desc.includes('interest') || notes.includes('interest') || cat.includes('interest');
+  });
+
+  // Single O(D) pass replaces the former 66x calculateRunningBalanceAsOf seed loop.
   const initial = calculateRunningBalanceAsOf({
     targetAccountId: accountId,
     targetDate: prevDayIso(fmtIso(from)),
     metadataState: budget,
     dailyMatrix,
-    transactions,
+    transactions: accActiveTransactions,
     lineItems,
     detailed: true,
+    includeBalanceHistory: true,
     todayStr: today
   });
 
@@ -175,26 +196,7 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
   const fallbackStartTotal = round2(
     parseMoney(targetAcc.startingBalance, 0) + (showExtra ? parseMoney(targetAcc.extraStartingBalance, 0) : 0)
   );
-  const balanceHistory = new Map();
-
-  // Seed up to 65 prior days into balanceHistory so the first month's accrual period has exact balances
-  const seedStart = new Date(from.getFullYear(), from.getMonth(), from.getDate() - 65);
-  const seedCursor = new Date(seedStart < simulationStartDate ? simulationStartDate : seedStart);
-  while (seedCursor < from) {
-    const sIso = fmtIso(seedCursor);
-    const sBal = calculateRunningBalanceAsOf({
-      targetAccountId: accountId,
-      targetDate: sIso,
-      metadataState: budget,
-      dailyMatrix,
-      transactions,
-      lineItems,
-      detailed: true,
-      todayStr: today
-    });
-    balanceHistory.set(sIso, round2(sBal.total || 0));
-    seedCursor.setDate(seedCursor.getDate() + 1);
-  }
+  const balanceHistory = initial.balanceHistory instanceof Map ? initial.balanceHistory : new Map();
 
   const rows = [];
   const maxDays = 3700;
@@ -261,7 +263,8 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
         const alloc = allocateEarnerCredit(p, accountId, y, m, d, budget, dailyMatrix, {
           isLockedDay: isLocked,
           planDeposit: plan?.planDeposit,
-          planExtra: plan?.planExtra
+          planExtra: plan?.planExtra,
+          depositDaysCache
         });
         dayCredits = round2(dayCredits + alloc.earnerReg);
         dayExtraCredits = round2(dayExtraCredits + alloc.earnerExtra);
@@ -279,32 +282,50 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
         dayBills = round2(dayBills + resolved.amount);
       });
 
-      const preInterest = applyBucketRoutingAndSpillover({
-        runningReg: prevReg,
-        runningExtra: prevExtra,
-        regCredits: dayCredits,
-        dayBills,
-        interestAmt: 0,
-        extraAdd: dayExtraCredits,
-        otherAmt: netOther,
-        showExtra
-      });
-      const resolvedInterest = resolveAccountInterestForDate({
-        account: targetAcc,
-        year: y,
-        month: m,
-        day: d,
-        dailyMatrix,
-        transactions,
-        isLockedDay: isLocked,
-        todayStr: today,
-        balanceHistory,
-        currentDayPreInterestBalance: preInterest.totalEnd,
-        fallbackBalance: fallbackStartTotal
-      });
-      dayInterest = resolvedInterest.amount;
-      interestStatus = resolvedInterest.status;
-      interestIsEstimated = resolvedInterest.isEstimated;
+      let creditIsoForMonth = null;
+      if (interestEnabled) {
+        creditIsoForMonth = interestCreditIsoByMonth.get(mKey);
+        if (creditIsoForMonth === undefined) {
+          creditIsoForMonth = formatLocalIso(getInterestCreditDateForMonth(interestConfig, y, m));
+          interestCreditIsoByMonth.set(mKey, creditIsoForMonth);
+        }
+      }
+      const hasExplicitInt = interestVal !== undefined && interestVal !== null && interestVal !== '';
+      if (hasExplicitInt || (interestEnabled && iso === creditIsoForMonth)) {
+        const preInterest = applyBucketRoutingAndSpillover({
+          runningReg: prevReg,
+          runningExtra: prevExtra,
+          regCredits: dayCredits,
+          dayBills,
+          interestAmt: 0,
+          extraAdd: dayExtraCredits,
+          otherAmt: netOther,
+          showExtra
+        });
+        const resolvedInterest = resolveAccountInterestForDate({
+          account: targetAcc,
+          year: y,
+          month: m,
+          day: d,
+          dailyMatrix,
+          transactions: accActiveTransactions,
+          isLockedDay: isLocked,
+          todayStr: today,
+          balanceHistory,
+          currentDayPreInterestBalance: preInterest.totalEnd,
+          fallbackBalance: fallbackStartTotal,
+          config: interestConfig,
+          creditIsoForMonth,
+          accountInterestTxns
+        });
+        dayInterest = resolvedInterest.amount;
+        interestStatus = resolvedInterest.status;
+        interestIsEstimated = resolvedInterest.isEstimated;
+      } else {
+        dayInterest = 0;
+        interestStatus = 'none';
+        interestIsEstimated = false;
+      }
 
       const routed = applyBucketRoutingAndSpillover({
         runningReg: prevReg,
@@ -378,61 +399,6 @@ export function buildAccountLedgerRows({ accountId, fromIso, toIso, todayStr, bu
   }
 
   return rows;
-}
-
-/**
- * Canonical single-path estimator for an account's interest credit on a given ISO date.
- * Shared by Settings preview modal, Interest header tooltip, Ledger, and MUSE API so every
- * surface produces the exact same cent value from the same accrual-period average daily balance.
- *
- * @param {object} opts
- * @param {string} opts.accountId
- * @param {string} opts.creditIso - YYYY-MM-DD
- * @param {string} [opts.todayStr]
- * @param {object} [opts.budget]
- * @param {object} [opts.dailyMatrix]
- * @param {object} [opts.interestConfigOverride] - Optional draft interestSettings for Settings preview
- * @returns {{ amount: number, amountCents: number, status: string, isEstimated: boolean }}
- */
-export function estimateAccountInterestForCreditDate({
-  accountId,
-  creditIso,
-  todayStr,
-  budget = {},
-  dailyMatrix = {},
-  interestConfigOverride = null
-} = {}) {
-  if (!accountId || !ISO_RE.test(creditIso || '')) {
-    return { amount: 0, amountCents: 0, status: 'none', isEstimated: false };
-  }
-  const effectiveBudget = interestConfigOverride
-    ? {
-        ...budget,
-        accounts: (budget.accounts || []).map(a =>
-          a.id === accountId ? { ...a, interestSettings: interestConfigOverride } : a
-        )
-      }
-    : budget;
-
-  const rows = buildAccountLedgerRows({
-    accountId,
-    fromIso: creditIso,
-    toIso: creditIso,
-    todayStr,
-    budget: effectiveBudget,
-    dailyMatrix: dailyMatrix || effectiveBudget.dailyMatrix || {}
-  });
-  const row = rows[0];
-  if (!row) {
-    return { amount: 0, amountCents: 0, status: 'none', isEstimated: false };
-  }
-  const cents = Number(row.interest_cents) || 0;
-  return {
-    amount: round2(cents / 100),
-    amountCents: cents,
-    status: row.interest_status || 'none',
-    isEstimated: Boolean(row.interest_is_estimated)
-  };
 }
 
 /**

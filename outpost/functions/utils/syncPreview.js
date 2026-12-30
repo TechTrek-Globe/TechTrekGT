@@ -954,6 +954,9 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
   const ebayState = buildEbayComparableState(liveInventory, liveOffer, fallbackListing);
   const dupCheck = await checkDuplicateItemConflicts(env.DB, userId, item);
   const effectiveFloor = resolveItemEffectiveFloor(item);
+  // Known non-persistence (e.g. condition_description on unsupported eBay condition enums):
+  // excluded from conflicts and changed fields so it never produces a permanent phantom conflict.
+  const condDescNp = await loadCondDescNonPersistenceContext(env?.DB, userId, item?.id);
 
   const candidateFields = [
     'listing_status',
@@ -1033,7 +1036,18 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
       riskFlags.some(f => f.code === 'status_conflict');
     const isCertConflict = field === 'cert_number' && riskFlags.some(f => f.code === 'cert_mismatch');
     const isSharedDiff = !EBAY_AUTHORITATIVE_SET.has(field) && !isFieldEqual;
-    const conflict = Boolean(isStatusSoldConflict || isCertConflict);
+    const condDescNpResult = field === 'condition_description'
+      ? evaluateConditionDescriptionNonPersistence({
+          outpostValue: outpostVal,
+          ebayValue: ebayVal,
+          ebayCondition: ebayState.condition,
+          nonPersistentMeta: condDescNp.nonPersistentMeta,
+          dismissedMeta: condDescNp.dismissedMeta,
+          verifiedNonPersistentAudit: condDescNp.verifiedAudit
+        })
+      : null;
+    const isKnownNonPersistent = Boolean(condDescNpResult?.isNonPersistent);
+    const conflict = !isKnownNonPersistent && Boolean(isStatusSoldConflict || isCertConflict);
 
     // Safe defaults on pull (AI-008 Issue 20):
     // - Preserve photos-only default (image_urls) when changed and not pending manual review
@@ -1062,6 +1076,17 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
       default_selected: defaultSelected,
       isChanged: !isFieldEqual
     });
+
+    // Known non-persistence: never a conflict, never a changed field, never default selected.
+    if (isKnownNonPersistent) {
+      entry.changed = false;
+      entry.conflict = false;
+      entry.default_selected = false;
+      entry.winning_side = 'none';
+      entry.known_non_persistence = true;
+      entry.non_persistence_reason = condDescNpResult?.reason || null;
+      entry.non_persistence_source = condDescNpResult?.source || null;
+    }
 
     if (field === 'current_list_price' && entry.risk_flags.length > 0) {
       allRiskFlags.push(...entry.risk_flags);
@@ -1188,6 +1213,13 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     duplicate_conflicts: dupCheck.conflicts,
     sale_conflict: saleConflict,
     conflicts,
+    known_non_persistence: fields
+      .filter(f => f.known_non_persistence)
+      .map(f => ({
+        field: f.field,
+        reason: f.non_persistence_reason || null,
+        source: f.non_persistence_source || null
+      })),
     risk_flags: allRiskFlags,
     warnings: pullWarnings,
     fields,

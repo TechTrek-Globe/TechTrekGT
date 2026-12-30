@@ -34,6 +34,7 @@ export const V1_ROUTE_CATALOG = Object.freeze({
   'GET /api/items/reprice-candidates': { group: 'Items', summary: 'List aging decay reprice candidates', payload: '?tier', audit: 'Read-only' },
   'POST /api/items/reprice-apply': { group: 'Items', summary: 'Apply repricing changes (preview_token required)', payload: '{ items, preview_token, idempotency_key? }', audit: 'sync_audit (reprice_apply)' },
   'POST /api/items/bulk-update': { group: 'Items', summary: 'Bulk update inventory items', payload: '{ item_ids, patch }', audit: 'sync_audit (bulk_update)' },
+  'POST /api/items/merge-duplicate': { group: 'Items', summary: 'Preview-token-gated duplicate cleanup: merge gap-fill fields into surviving item and delete the empty duplicate', payload: '{ mode, duplicate_item_id, target_item_id, preview_token? }', audit: 'sync_audit (duplicate_merged)' },
   'GET /api/items/:id': { group: 'Items', summary: 'Get single item with attributes, comps, sale, and bundle info', payload: 'None', audit: 'Read-only' },
   'PUT /api/items/:id': { group: 'Items', summary: 'Update item fields and attributes (strict 400 on unknown fields)', payload: '{ item_name?, status?, source?, date_acquired?, asin?, notes?, dry_run?, ... }', audit: 'sync_audit (local_edit with operation_id & before/after)' },
   'DELETE /api/items/:id': { group: 'Items', summary: 'Delete unsold item (requires confirm: true or preview_token)', payload: '{ confirm: true } | { preview_token } | { dry_run: true }', audit: 'sync_audit (item_delete)' },

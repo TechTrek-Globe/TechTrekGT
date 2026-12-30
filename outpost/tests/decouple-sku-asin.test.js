@@ -131,6 +131,7 @@ describe('Decouple SKU Generation from Amazon ASIN', () => {
         asin: sharedAsin,
         title: 'Noise Cancelling Earbuds - Unit 2',
         order_id: '111-2000002-2000002',
+        add_another_unit: true,
         vine_value: 39.99,
         tax_value: 2.80,
         images: ['https://example.com/img2.jpg']
@@ -247,7 +248,8 @@ describe('Decouple SKU Generation from Amazon ASIN', () => {
       },
       body: JSON.stringify({
         asin: sharedAsin,
-        title: 'Physical Unit 2'
+        title: 'Physical Unit 2',
+        add_another_unit: true
       })
     });
 
@@ -277,7 +279,7 @@ describe('Decouple SKU Generation from Amazon ASIN', () => {
       request: new Request('https://techtrekgt.com/outpost/api/import/amazon', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'X-VineScout-Auth': apiSecret },
-        body: JSON.stringify({ asin: sharedAsin, title: 'Unit B', order_id: 'ord-B-2' })
+        body: JSON.stringify({ asin: sharedAsin, title: 'Unit B', order_id: 'ord-B-2', add_another_unit: true })
       }),
       env
     });

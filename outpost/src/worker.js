@@ -28,6 +28,7 @@ import { onRequestGet as itemPlatformListingsGetHandler, onRequestPost as itemPl
 import { onRequestGet as repriceCandidatesHandler } from '../functions/api/items/reprice-candidates.js';
 import { onRequestPost as repriceApplyHandler } from '../functions/api/items/reprice-apply.js';
 import { onRequestPost as itemsBulkUpdateHandler } from '../functions/api/items/bulk-update.js';
+import { onRequestPost as itemsMergeDuplicateHandler } from '../functions/api/items/merge-duplicate.js';
 import { onRequestGet as salesListHandler, onRequestPost as salesCreateHandler } from '../functions/api/sales/index.js';
 import { onRequestGet as saleGetHandler, onRequestPut as salePutHandler, onRequestDelete as saleDeleteHandler } from '../functions/api/sales/[id].js';
 import { onRequestGet as platformsListHandler, onRequestPost as platformsCreateHandler } from '../functions/api/platforms/index.js';
@@ -321,6 +322,7 @@ export const ROUTES = [
   { method: 'GET',    pattern: '/api/items/reprice-candidates', handler: repriceCandidatesHandler,  auth: 'session' },
   { method: 'POST',   pattern: '/api/items/reprice-apply',      handler: repriceApplyHandler,       auth: 'session' },
   { method: 'POST',   pattern: '/api/items/bulk-update',        handler: itemsBulkUpdateHandler,    auth: 'session' },
+  { method: 'POST',   pattern: '/api/items/merge-duplicate',    handler: itemsMergeDuplicateHandler, auth: 'session' },
   { method: 'GET',    pattern: '/api/items',                  handler: itemsListHandler,            auth: 'session' },
   { method: 'POST',   pattern: '/api/items',                  handler: itemsCreateHandler,          auth: 'session' },
   { method: 'GET',    pattern: '/api/items/:id/history',      handler: itemHistoryHandler,          auth: 'session' },

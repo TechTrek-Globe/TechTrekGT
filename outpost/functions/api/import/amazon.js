@@ -10,6 +10,11 @@ import {
 import { generateSku, generateUniqueSku } from '../utils/sku.js';
 import { resolveIntegrationUserId } from '../../utils/apiIntegrations.js';
 import {
+  findDuplicateInventoryMatch,
+  isDuplicateBlockingStatus,
+  auditDuplicateBlocked
+} from '../../utils/duplicateGuard.js';
+import {
   ALL_ITEM_CATEGORIES,
   ITEM_TYPES,
   normalizeConditionLabel,
@@ -119,10 +124,13 @@ export async function onRequestPost(context) {
       `SELECT fee_pct, flat_fee, name FROM auction_platforms WHERE user_id = ? AND is_default = 1 LIMIT 1`
     ).bind(userId).first() || { name: 'eBay', fee_pct: DEFAULT_PLATFORM_FEE_PCT, flat_fee: DEFAULT_PLATFORM_FLAT_FEE };
 
+    // Duplicate guard: ASIN, Amazon order ID, or normalized title + source.
+    // An explicit add_another_unit flag is required to create a true second unit.
+    const addAnotherUnit = body.add_another_unit === true || body.addAnotherUnit === true;
+
     // Check whether an inventory item with this order_id already exists in D1.
-    // When order_id is absent, each import generates a distinct item and unique SKU.
     let existingItem = null;
-    if (normalizedOrderId) {
+    if (normalizedOrderId && !addAnotherUnit) {
       existingItem = await env.DB.prepare(`
         SELECT i.id, i.sku, i.invoice_id, i.attributes, i.notes, i.status, i.addon_cost, i.est_shipping_cost
         FROM auction_items i
@@ -135,8 +143,64 @@ export async function onRequestPost(context) {
       `).bind(userId, normalizedOrderId, normalizedOrderId, `%Order ID: ${normalizedOrderId}%`).first();
     }
 
-    if (existingItem?.status === 'Sold') {
-      return err('Cannot re-import or overwrite an item that has already been sold', 400);
+    let duplicateMatch = { match: null, matched_by: null, matched_value: null };
+    if (!existingItem && !addAnotherUnit) {
+      duplicateMatch = await findDuplicateInventoryMatch(env.DB, userId, {
+        asin: cleanAsin,
+        orderId: normalizedOrderId,
+        title,
+        source: 'amazon_vinescout'
+      });
+    }
+    const duplicateCandidate = duplicateMatch.match || null;
+
+    // Sold / Listed duplicates block creation: link the source, audit duplicate_blocked with both SKUs.
+    if ((existingItem && existingItem.status === 'Sold') ||
+        (duplicateCandidate && isDuplicateBlockingStatus(duplicateCandidate.status))) {
+      const existing = existingItem || duplicateCandidate;
+      const attemptedSku = await generateUniqueSku(env.DB, userId, new Date(), 5);
+      const matchedBy = existingItem ? 'order_id' : duplicateMatch.matched_by;
+      const matchedValue = existingItem ? normalizedOrderId : duplicateMatch.matched_value;
+      const audit = await auditDuplicateBlocked(env, {
+        userId,
+        actor: 'system_job',
+        route: 'POST /api/import/amazon',
+        existing,
+        attempted: {
+          sku: attemptedSku,
+          title,
+          asin: cleanAsin,
+          order_id: normalizedOrderId
+        },
+        matched_by: matchedBy,
+        matched_value: matchedValue,
+        source: 'amazon_vinescout'
+      });
+      return ok({
+        success: false,
+        error: 'duplicate_blocked',
+        message: `Duplicate inventory match (${matchedBy}): existing ${existing.status} item ${existing.sku || existing.id}. Pass add_another_unit: true to create a true second unit.`,
+        duplicate_blocked: {
+          matched_by: matchedBy,
+          matched_value: matchedValue,
+          existing_item_id: existing.id,
+          existing_sku: existing.sku || null,
+          existing_status: existing.status,
+          existing_title: existing.item_name || null,
+          attempted_sku: attemptedSku,
+          requires_add_another_unit: true
+        },
+        audit_id: audit?.id || null,
+        operation_id: audit?.operation_id || null
+      }, 409);
+    }
+
+    // Available duplicate: link the incoming Amazon source to the existing row instead of creating a new item.
+    if (!existingItem && duplicateCandidate) {
+      existingItem = duplicateCandidate;
+    }
+    if (addAnotherUnit) {
+      existingItem = null;
     }
 
   // Build structured attributes JSON blob

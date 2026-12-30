@@ -12,8 +12,8 @@ import {
 } from '../src/worker.js';
 
 describe('T-05: Route Table & Route Shadowing Elimination', () => {
-  it('defines exactly 168 routes in the route table with explicit auth descriptors', () => {
-    assert.equal(ROUTES.length, 168, `Expected exactly 168 routes, found ${ROUTES.length}`);
+  it('defines exactly 169 routes in the route table with explicit auth descriptors', () => {
+    assert.equal(ROUTES.length, 169, `Expected exactly 169 routes, found ${ROUTES.length}`);
     for (const r of ROUTES) {
       assert.ok(r.method, `Route ${r.pattern} must specify HTTP method`);
       assert.ok(r.pattern, `Route must specify pattern`);
@@ -25,8 +25,8 @@ describe('T-05: Route Table & Route Shadowing Elimination', () => {
     }
   });
 
-  it('exports ROUTE_MANIFEST with 168 entries', () => {
-    assert.equal(ROUTE_MANIFEST.length, 168);
+  it('exports ROUTE_MANIFEST with 169 entries', () => {
+    assert.equal(ROUTE_MANIFEST.length, 169);
     for (const item of ROUTE_MANIFEST) {
       assert.ok(item.method);
       assert.ok(item.pattern);

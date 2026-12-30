@@ -328,13 +328,19 @@ export async function onRequestGet(context) {
           i.sku,
           i.item_name,
           i.category,
+          i.status,
           i.unit_price,
           i.true_total_cost,
           i.min_sell_price,
           i.suggested_list_price,
           i.created_at,
           i.image_url,
-          inv.invoice_ref
+          inv.invoice_ref,
+          COALESCE(
+            NULLIF(TRIM(CASE WHEN json_valid(i.attributes) THEN json_extract(i.attributes, '$.source') END), ''),
+            NULLIF(TRIM(i.source_vendor), ''),
+            'Unknown'
+          ) AS source
         FROM auction_items i
         LEFT JOIN auction_invoices inv ON i.invoice_id = inv.id
         WHERE i.user_id = ? AND i.status = 'Available'

@@ -630,6 +630,9 @@ export function DashboardView({ onNavigate, initialData = null }) {
                     <div className="min-w-0">
                       <p className="text-xs font-semibold text-slate-100 truncate">{item.item_name}</p>
                       <p className="text-[10.5px] text-slate-400 font-mono truncate">
+                        {item.sku || 'No SKU'} · {item.status || 'Available'} · Created {item.created_at ? formatEasternDate(item.created_at) : 'unknown'} · Source {item.source || 'Unknown'}
+                      </p>
+                      <p className="text-[10.5px] text-slate-400 font-mono truncate">
                         {item.category || 'General'} · Cost {fmtCurrency(item.true_total_cost)} · {PLAIN_ENGLISH_LABELS.breakEvenFloor} {fmtCurrency(item.min_sell_price)}
                       </p>
                     </div>

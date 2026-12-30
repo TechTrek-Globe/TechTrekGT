@@ -167,7 +167,7 @@ describe('VineScout Sync Authentication and Token Resolution', () => {
         'Content-Type': 'application/json',
         'Cookie': `auth_token=${jwtToken}`
       },
-      body: JSON.stringify({ ...payload, asin: 'B0TESTASIN2' })
+      body: JSON.stringify({ ...payload, asin: 'B0TESTASIN2', add_another_unit: true })
     });
     const resCookie = await amazonImportPost({ request: reqCookie, env });
     assert.strictEqual(resCookie.status, 201);

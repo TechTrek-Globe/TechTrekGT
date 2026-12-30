@@ -4,7 +4,7 @@ Generated directly from `ROUTES` / `ROUTE_MANIFEST` in `outpost/src/worker.js` a
 
 - **Canonical Prefix**: `/outpost/api/v1/*` (emits `X-Outpost-Api-Version: 1`)
 - **Legacy Alias Prefix**: `/outpost/api/*` (emits `X-Outpost-Api-Version: 1` and `X-Outpost-Api-Alias: legacy`)
-- **Total Routes**: 168
+- **Total Routes**: 169
 - **Muse Auth Header**: `X-Muse-Api-Key: <key>` (owner-scoped across all `session` and `bearer_or_secret` routes; `session_admin` routes are cookie-only)
 - **Strict Validation**: Write endpoints (`POST /v1/items`, `PUT /v1/items/:id`, `POST /v1/items/:id/duplicate`, `POST /v1/sales`, `PUT /v1/sales/:id`, `POST /v1/items/:id/ebay/relist`) return HTTP `400` naming any unknown or disallowed field.
 - **End-Listing Note**: No standalone `end-listing` route exists in the Outpost route table; listings are ended in eBay Seller Hub or transitioned via Sale/Relist flows.
@@ -109,6 +109,7 @@ Generated directly from `ROUTES` / `ROUTE_MANIFEST` in `outpost/src/worker.js` a
 | Items | `GET` | `/outpost/api/v1/items/enriched` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `?q&status&channel&category&page&limit` | Read-only | Enriched inventory search with status counts and ?channel= filter |
 | Items | `GET` | `/outpost/api/v1/items/image-preview` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `?url\|asin\|item_id` | Read-only | Preview external product image URL (no D1 write) |
 | Items | `POST` | `/outpost/api/v1/items/image-preview` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ item_id, image_url }` | sync_audit (pull_item_image) | Pull and persist item primary image URL |
+| Items | `POST` | `/outpost/api/v1/items/merge-duplicate` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ mode, duplicate_item_id, target_item_id, preview_token? }` | sync_audit (duplicate_merged) | Preview-token-gated duplicate cleanup: merge gap-fill fields into surviving item and delete the empty duplicate |
 | Items | `POST` | `/outpost/api/v1/items/reprice-apply` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{ items, preview_token, idempotency_key? }` | sync_audit (reprice_apply) | Apply repricing changes (preview_token required) |
 | Items | `GET` | `/outpost/api/v1/items/reprice-candidates` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `?tier` | Read-only | List aging decay reprice candidates |
 | Alerts | `POST` | `/outpost/api/v1/market-alerts/refresh-all` | Muse API Key (`X-Muse-Api-Key`) or Session Cookie | `{}` | sync_audit (pull_ebay_comps) | Refresh active comp alerts |

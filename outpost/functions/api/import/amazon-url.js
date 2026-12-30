@@ -7,6 +7,12 @@ import {
   enforceMinShippingCost
 } from '../../utils/constants.js';
 import { fetchWithTimeout } from '../ebay/tokenHelper.js';
+import { generateUniqueSku } from '../utils/sku.js';
+import {
+  findDuplicateInventoryMatch,
+  isDuplicateBlockingStatus,
+  auditDuplicateBlocked
+} from '../../utils/duplicateGuard.js';
 import {
   ALL_ITEM_CATEGORIES,
   resolveItemType,
@@ -124,6 +130,64 @@ export async function onRequestPost(context) {
     gatewayCategory = matchedCategory;
     const normalizedCondition = normalizeConditionLabel('New / Unopened');
     const resolvedItemType = resolveItemType(gatewayCategory, gatewayTitle, false);
+
+    // Duplicate guard (shared matcher): ASIN, order ID, or normalized title + source.
+    // An explicit add_another_unit flag is required to create a true second unit.
+    const addAnotherUnit = body.add_another_unit === true || body.addAnotherUnit === true;
+    if (!addAnotherUnit) {
+      const duplicateMatch = await findDuplicateInventoryMatch(env.DB, userId, {
+        asin: cleanAsin,
+        title: gatewayTitle,
+        source: 'amazon_url'
+      });
+      const duplicateCandidate = duplicateMatch.match || null;
+      if (duplicateCandidate && isDuplicateBlockingStatus(duplicateCandidate.status)) {
+        const attemptedSku = await generateUniqueSku(env.DB, userId, new Date(), 5);
+        const audit = await auditDuplicateBlocked(env, {
+          userId,
+          actor: 'system_job',
+          route: 'POST /api/import/amazon-url',
+          existing: duplicateCandidate,
+          attempted: {
+            sku: attemptedSku,
+            title: gatewayTitle,
+            asin: cleanAsin,
+            order_id: null
+          },
+          matched_by: duplicateMatch.matched_by,
+          matched_value: duplicateMatch.matched_value,
+          source: 'amazon_url'
+        });
+        return ok({
+          success: false,
+          error: 'duplicate_blocked',
+          message: `Duplicate inventory match (${duplicateMatch.matched_by}): existing ${duplicateCandidate.status} item ${duplicateCandidate.sku || duplicateCandidate.id}. Pass add_another_unit: true to create a true second unit.`,
+          duplicate_blocked: {
+            matched_by: duplicateMatch.matched_by,
+            matched_value: duplicateMatch.matched_value,
+            existing_item_id: duplicateCandidate.id,
+            existing_sku: duplicateCandidate.sku || null,
+            existing_status: duplicateCandidate.status,
+            existing_title: duplicateCandidate.item_name || null,
+            attempted_sku: attemptedSku,
+            requires_add_another_unit: true
+          },
+          audit_id: audit?.id || null,
+          operation_id: audit?.operation_id || null
+        }, 409);
+      }
+      if (duplicateCandidate) {
+        return ok({
+          success: true,
+          item_id: duplicateCandidate.id,
+          sku: duplicateCandidate.sku || null,
+          is_existing: true,
+          duplicate_linked: true,
+          matched_by: duplicateMatch.matched_by,
+          message: `Linked to existing ${duplicateCandidate.status} item ${duplicateCandidate.sku || duplicateCandidate.id} instead of creating a duplicate.`
+        }, 200);
+      }
+    }
 
     // --- Build attributes JSON blob ---
     const attributes = JSON.stringify({

@@ -784,7 +784,12 @@ export async function executeReconcileInventory(env, userId, options = {}) {
                   warnings: reviewWarnings
                 };
               }
-              if (reviewWarnings.length > 0 && outcome === 'pull_available') {
+              // Known non-persistence fields (e.g. condition_description) never trigger a conflict on their own.
+              const knownNonPersistenceFields = new Set(
+                knownNonPersistence.map(np => (typeof np === 'string' ? np : np?.field)).filter(Boolean)
+              );
+              const actionablePullFields = safeAdditions.filter(f => !knownNonPersistenceFields.has(f));
+              if (reviewWarnings.length > 0 && outcome === 'pull_available' && actionablePullFields.length > 0) {
                 // Keep polluted entertainment/sport items flagged as conflict/review rather than safe bulk pull
                 outcome = 'conflict';
               }

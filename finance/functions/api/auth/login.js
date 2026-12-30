@@ -20,7 +20,10 @@ export async function onRequestPost(context) {
     // Runs before account rate limiting, DB lookups, or password hashing.
     const turnstileToken = body.turnstileToken || body['cf-turnstile-response'];
     const ip = getClientIp(request, env);
-    const turnstileCheck = await verifyTurnstile(turnstileToken, env, ip, requestId);
+    const turnstileCheck = await verifyTurnstile(turnstileToken, env, ip, requestId, {
+      action: 'login',
+      hostname: new URL(request.url).hostname
+    });
     if (!turnstileCheck.success) {
       return fail(ERROR_CODES.VALIDATION_ERROR, 400, 'Security verification failed. Please try again.', requestId);
     }

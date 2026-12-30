@@ -466,7 +466,7 @@ describe('Phase 1 Security Hardening Verification Tests (T1 - T12)', () => {
     assert.strictEqual(resCorrect.status, 200);
     const bodyCorrect = await resCorrect.json();
     assert.strictEqual(bodyCorrect.success, true);
-    assert.strictEqual(bodyCorrect.token, 'vault-unlocked');
+    assert.strictEqual(bodyCorrect.verified, true);
 
     // 4. Per-account brute force throttling independently of source IP
     const kvStore = new Map();

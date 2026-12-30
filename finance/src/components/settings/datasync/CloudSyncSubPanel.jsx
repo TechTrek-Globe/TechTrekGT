@@ -1,13 +1,12 @@
 // @ts-nocheck
 import React, { useState, useEffect, useCallback } from 'react';
-import { apiFetch, fetchBackupVersions, restoreBackupVersion, deleteBackupVersion, getPendingSync } from '../../../utils/api';
+import { fetchBackupVersions, restoreBackupVersion, deleteBackupVersion, getPendingSync } from '../../../utils/api';
 import { deriveSyncStatus, formatSyncTime } from '../../../utils/syncStatus';
 import { useBudgetMetadata, useLedgerDataState, useLedgerDataDispatch } from '../../../context/BudgetContext';
 import { useAuth } from '../../../context/AuthContext';
 import { 
   Cloud, 
   Lock, 
-  KeyRound, 
   Loader2, 
   ShieldCheck, 
   CheckCircle2, 
@@ -35,8 +34,6 @@ export function CloudSyncSubPanel() {
 
   const { isAuthenticated, user, currentUserId } = useAuth();
   const {
-    syncPasscode: cloudPasscode,
-    isSyncUnlocked: isCloudUnlocked,
     isCloudSyncing: isContextSyncing,
     cloudSyncError,
     lastSyncedAt,
@@ -48,53 +45,12 @@ export function CloudSyncSubPanel() {
     hydrateLastSyncedAt,
     pullCloudRestore,
     restoreFromBackup,
-    setSyncPasscode: setCloudPasscode,
-    setIsSyncUnlocked: setIsCloudUnlocked,
   } = useLedgerDataDispatch();
 
   // Cloud sync state
-  const [passcodeInput, setPasscodeInput] = useState('');
-  const [passcodeError, setPasscodeError] = useState('');
-  const [isVerifyingCode, setIsVerifyingCode] = useState(false);
   const [cloudSyncStatus, setCloudSyncStatus] = useState(null);
   const [isCloudSyncing, setIsCloudSyncing] = useState(false);
   const [isPushing, setIsPushing] = useState(false);
-
-  const handleUnlockCloudVault = async (e) => {
-    if (e) e.preventDefault();
-    if (!passcodeInput) return;
-    setPasscodeError('');
-    setIsVerifyingCode(true);
-
-    try {
-      // Contract note: POST /api/verify-sync-code requires an active authenticated session
-      // (credentials: 'include' + X-CSRF-Token attached via apiFetch). Pre-login invocation is not supported.
-      const res = await apiFetch('/api/verify-sync-code', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ code: passcodeInput })
-      });
-      const data = await res.json().catch(() => ({}));
-      if (res.ok && data.success) {
-        setCloudPasscode(passcodeInput);
-        setIsCloudUnlocked(true);
-        setPasscodeInput('');
-        setCloudSyncStatus({ type: 'success', message: 'Cloud Vault unlocked successfully!' });
-      } else {
-        setPasscodeError(data.error || 'Invalid access passcode.');
-      }
-    } catch (err) {
-      setPasscodeError(`Verification failed: ${err.message}`);
-    } finally {
-      setIsVerifyingCode(false);
-    }
-  };
-
-  const handleLockCloudVault = () => {
-    setIsCloudUnlocked(false);
-    setCloudPasscode('');
-    setCloudSyncStatus(null);
-  };
 
   const [versions, setVersions] = useState([]);
   const [ongoingSyncInfo, setOngoingSyncInfo] = useState(null);
@@ -132,7 +88,7 @@ export function CloudSyncSubPanel() {
     setIsPushing(true);
     setCloudSyncStatus({ type: 'info', message: 'Saving manual backup snapshot to Cloud Vault...' });
     try {
-      const res = await pushCloudBackup(cloudPasscode, { manual: true, force: true });
+      const res = await pushCloudBackup('', { manual: true, force: true });
       if (res && res.success) {
         setCloudSyncStatus({ type: 'success', message: `Manual backup saved to Cloud Vault! (${new Date().toLocaleTimeString()})` });
         await loadVersions();
@@ -517,36 +473,6 @@ export function CloudSyncSubPanel() {
           </div>
         )}
       </div>
-
-      {/* Passcode Unlock Form (if protected) */}
-      {!isCloudUnlocked && (
-        <div className="p-4 rounded-xl bg-slate-900/60 border border-slate-800/80 space-y-3">
-          <div className="flex items-center gap-2 text-xs font-bold text-slate-300">
-            <KeyRound className="w-4 h-4 text-purple-400" />
-            <span>Vault Passcode Verification (Optional Extra Layer)</span>
-          </div>
-          <form onSubmit={handleUnlockCloudVault} className="flex items-center gap-2">
-            <input
-              type="password"
-              placeholder="Enter SYNC_UNLOCK_CODE..."
-              value={passcodeInput}
-              onChange={(e) => setPasscodeInput(e.target.value)}
-              className="flex-1 px-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs text-slate-100 placeholder-slate-500 focus:outline-none focus:border-purple-500"
-            />
-            <button
-              type="submit"
-              disabled={isVerifyingCode || !passcodeInput}
-              className="px-4 py-2 bg-purple-600/80 hover:bg-purple-600 disabled:opacity-50 text-white rounded-xl text-xs font-bold transition-all cursor-pointer flex items-center gap-1.5"
-            >
-              {isVerifyingCode && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
-              <span>Unlock</span>
-            </button>
-          </form>
-          {passcodeError && (
-            <p className="text-[11px] text-rose-400 font-medium">{passcodeError}</p>
-          )}
-        </div>
-      )}
 
       {/* 2-Way Conflict Handling & Architecture Notice */}
       <div className="p-4 rounded-xl bg-slate-950/40 border border-slate-800/60 text-xs text-slate-400 space-y-2">

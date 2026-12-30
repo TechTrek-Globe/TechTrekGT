@@ -454,6 +454,11 @@ For every existing user, their personal ledger ID is identical to their user ID 
   - `src/components/LedgerView.jsx`: `ActiveDroppableCellTdInner` now applies `!bg-rose-500/35`/`!bg-emerald-500/35`, `ring-2 ring-inset`, `relative z-20`, and `data-drop-target-active={isCellOver ? 'true' : undefined}` for clear active drop-target visibility independent of `MatrixDragOverlayPill`.
   - `src/utils/interestTooltipController.js`: Added closure flag `openedByFocus` so focus-triggered opens are not immediately toggled closed by the first `Enter`/`Space` or `click`; reset on `blur`, `Escape`, and portal close.
   - `tests/unit-residual-hold-fixes.test.js`: Added unit tests covering the active drop-target highlight classes/attribute and first-Enter/first-click/Escape-then-Enter tooltip controller transitions. Zero D1 migrations; not deployed, not committed (stopped for owner review).
+- **Tranche 1 Security Hardening State (2026-12-30, Local Only / Not Deployed):**
+  - **Turnstile (`functions/utils/auth.js`, `functions/api/auth/login.js`, `functions/api/auth/register.js`):** `verifyTurnstile` now fails closed on missing/invalid tokens and binds siteverify `action`/`hostname`; logs a structured warning only when `TURNSTILE_SECRET_KEY` is unset.
+  - **Admin step-up + audit (`functions/utils/auth.js`, `functions/api/admin/*`, `src/components/AdminView.jsx`, `migrations/0016_admin_audit.sql`):** `user-status`, `user-verify`, and `user-delete` require `confirmation: true` and a fresh D1-verified current password, then append a `finance_admin_audit` row (actor from session). Migration 0016 adds the table with rollback/forward-fix comments; not applied to remote D1.
+  - **MUSE invalid-key throttling (`src/worker.js`, `functions/api/muse/auth.js`):** per-IP 429 + Retry-After on repeated invalid key attempts, falling through to 401 when no limiter is bound.
+  - **Identifier + passcode hygiene (`src/utils/indexedDB.js`, `src/utils/api.js`, `src/components/settings/datasync/CloudSyncSubPanel.jsx`, `src/worker.js`):** removed `tt_user_id` cookie fallback and the dead `X-Sync-Passcode`/vault-unlocked gate; sync enrollment is auth-only.
 
 
 

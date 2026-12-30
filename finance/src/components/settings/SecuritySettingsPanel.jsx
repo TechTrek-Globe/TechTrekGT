@@ -194,6 +194,9 @@ export function SecuritySettingsPanel() {
             <label className="block text-xs font-medium text-slate-300 mb-1">Current Password</label>
             <input
               type="password"
+              id="current-password"
+              name="current-password"
+              autoComplete="current-password"
               placeholder="••••••••"
               value={profileForm.currentPassword}
               onChange={e => setProfileForm({ ...profileForm, currentPassword: e.target.value })}
@@ -204,6 +207,9 @@ export function SecuritySettingsPanel() {
             <label className="block text-xs font-medium text-slate-300 mb-1">New Password</label>
             <input
               type="password"
+              id="new-password"
+              name="new-password"
+              autoComplete="new-password"
               placeholder="••••••••"
               value={profileForm.newPassword}
               onChange={e => setProfileForm({ ...profileForm, newPassword: e.target.value })}

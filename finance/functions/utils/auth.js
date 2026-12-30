@@ -1073,14 +1073,20 @@ export async function issueOneTimeCode(env, {
 // Verifies a client-provided Turnstile token against Cloudflare's siteverify API.
 // Cross-reference: CSP allowlists challenges.cloudflare.com in src/worker.js.
 // Runs on /api/auth/login and /api/auth/register before DB calls or password hashing.
-export async function verifyTurnstile(token, env, ip = null, requestId = null) {
-  // If TURNSTILE_SECRET_KEY is not configured (e.g. in dev or testing without Turnstile),
-  // skip verification gracefully so standard auth flows remain functional.
+export async function verifyTurnstile(token, env, ip = null, requestId = null, options = {}) {
+  const expectedAction = options && options.action ? options.action : null;
+  const expectedHostname = options && options.hostname ? options.hostname : null;
+
+  // When TURNSTILE_SECRET_KEY is not configured, log a structured warning and skip.
+  // This is the only fail-open branch and is limited to non-production/unconfigured runs.
   if (!env?.TURNSTILE_SECRET_KEY) {
+    console.warn('[turnstile] TURNSTILE_SECRET_KEY unset; verification skipped (unconfigured)');
     return { success: true, skipped: true };
   }
 
-  if (!token || typeof token !== 'string') {
+  // Fail closed when configured but the token is missing or malformed.
+  if (!token || typeof token !== 'string' || !token.trim()) {
+    emitMetric('turnstile.missing_token', requestId);
     return { success: false, error: 'MISSING_TOKEN' };
   }
 
@@ -1100,14 +1106,84 @@ export async function verifyTurnstile(token, env, ip = null, requestId = null) {
 
     if (!res.ok) {
       console.error('[turnstile] siteverify returned HTTP', res.status, requestId ? { requestId } : '');
+      emitMetric('turnstile.http_error', requestId);
       return { success: false, error: 'HTTP_ERROR' };
     }
 
     const data = await res.json();
-    return { success: Boolean(data?.success), data };
+    if (!data || !data.success) {
+      emitMetric('turnstile.failure', requestId);
+      return { success: false, error: 'INVALID_TOKEN', data };
+    }
+
+    // Action binding: reject when the widget action does not match the expected action.
+    if (expectedAction && data.action !== expectedAction) {
+      console.warn('[turnstile] action mismatch', requestId ? { requestId, expectedAction, gotAction: data.action } : '');
+      emitMetric('turnstile.action_mismatch', requestId);
+      return { success: false, error: 'ACTION_MISMATCH' };
+    }
+
+    // Hostname binding: reject when the verified hostname does not match the expected hostname.
+    if (expectedHostname && data.hostname && data.hostname !== expectedHostname) {
+      console.warn('[turnstile] hostname mismatch', requestId ? { requestId, expectedHostname, gotHostname: data.hostname } : '');
+      emitMetric('turnstile.hostname_mismatch', requestId);
+      return { success: false, error: 'HOSTNAME_MISMATCH' };
+    }
+
+    return { success: true, data };
   } catch (err) {
     console.error('[turnstile] verification request failed:', requestId ? { requestId } : '', err && err.message);
+    emitMetric('turnstile.fetch_error', requestId);
     return { success: false, error: 'FETCH_ERROR' };
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Admin step-up re-auth & append-only audit                          */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Verifies the admin caller's current password against a fresh D1 read.
+ * Never trusts the session cache; credentials are re-read on each step-up.
+ */
+export async function verifyAdminStepUp(env, user, currentPassword) {
+  if (!user || !user.id || typeof currentPassword !== 'string' || !currentPassword) return false;
+  if (!env?.DB) return false;
+  try {
+    const row = await env.DB.prepare('SELECT password_hash FROM users WHERE id = ?').bind(user.id).first();
+    if (!row || !row.password_hash) return false;
+    return await verifyPassword(currentPassword, row.password_hash);
+  } catch (err) {
+    console.error('[admin-stepup] verification failed:', err && err.message);
+    return false;
+  }
+}
+
+/**
+ * Writes an append-only admin audit row. Tolerates a missing table so
+ * local/test DBs without migration 0016 do not fail the request.
+ */
+export async function writeAdminAudit(env, entry = {}) {
+  if (!env?.DB) return null;
+  const id = entry.id || `adm_${crypto.randomUUID()}`;
+  try {
+    await env.DB.prepare(
+      `INSERT INTO finance_admin_audit (id, actor_user_id, target_user_id, action, reason, ip, user_agent, request_id, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))`
+    ).bind(
+      id,
+      String(entry.actor_user_id || ''),
+      String(entry.target_user_id || ''),
+      String(entry.action || ''),
+      entry.reason ? String(entry.reason).slice(0, 1000) : null,
+      entry.ip || null,
+      entry.user_agent ? String(entry.user_agent).slice(0, 500) : null,
+      entry.request_id || null
+    ).run();
+    return id;
+  } catch (err) {
+    console.error('[admin-audit] write failed:', err && err.message);
+    return null;
   }
 }
 

@@ -171,7 +171,7 @@ describe('REM-17: Authenticated User Session Cache', () => {
         Cookie: `auth_token=${adminToken}; csrf_token=${adminCsrf}`,
         'X-CSRF-Token': adminCsrf
       },
-      body: JSON.stringify({ userId: 'usr-target', status: 'Suspended' })
+      body: JSON.stringify({ userId: 'usr-target', status: 'Suspended', confirmation: true, stepUpPassword: 'AdminPass123!' })
     });
 
     const suspendRes = await userStatusPost({ request: suspendReq, env });

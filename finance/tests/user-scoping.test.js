@@ -70,9 +70,4 @@ describe('CRIT-002: getCurrentUserId reads scoped session marker', () => {
     globalThis.sessionStorage.setItem('tt_signed_in_user_id', 'user-42');
     assert.strictEqual(getCurrentUserId(), 'user-42');
   });
-
-  test('falls back to tt_user_id cookie when sessionStorage is empty', () => {
-    globalThis.document.cookie = 'other=1; tt_user_id=user-7';
-    assert.strictEqual(getCurrentUserId(), 'user-7');
-  });
 });

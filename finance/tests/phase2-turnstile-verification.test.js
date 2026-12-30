@@ -142,7 +142,7 @@ describe('Phase 2: Cloudflare Turnstile Server-Side Verification Tests', () => {
       assert.ok(options.body instanceof FormData);
       assert.strictEqual(options.body.get('secret'), TEST_TURNSTILE_SECRET);
       assert.strictEqual(options.body.get('response'), 'valid-turnstile-token');
-      return new Response(JSON.stringify({ success: true, challenge_ts: new Date().toISOString() }), {
+      return new Response(JSON.stringify({ success: true, action: 'login', hostname: 'localhost', challenge_ts: new Date().toISOString() }), {
         headers: { 'Content-Type': 'application/json' }
       });
     };
@@ -197,7 +197,7 @@ describe('Phase 2: Cloudflare Turnstile Server-Side Verification Tests', () => {
     mockSiteverifyHandler = async (url, options) => {
       siteverifyCalled = true;
       assert.strictEqual(options.body.get('response'), 'valid-reg-token');
-      return new Response(JSON.stringify({ success: true }), {
+      return new Response(JSON.stringify({ success: true, action: 'register', hostname: 'localhost' }), {
         headers: { 'Content-Type': 'application/json' }
       });
     };
@@ -218,6 +218,58 @@ describe('Phase 2: Cloudflare Turnstile Server-Side Verification Tests', () => {
     const res = await registerPost({ request: req, env, requestId: 'test-reg-ts-ok' });
     assert.strictEqual(res.status, 201);
     assert.strictEqual(siteverifyCalled, true);
+  });
+
+  test('login is rejected when Turnstile action does not match the expected action', async () => {
+    mockSiteverifyHandler = async (url, options) => {
+      return new Response(JSON.stringify({ success: true, action: 'register', hostname: 'localhost' }), {
+        headers: { 'Content-Type': 'application/json' }
+      });
+    };
+
+    const pwHash = await hashPassword('Password123!');
+    await mockDb.prepare(
+      'INSERT INTO users (id, email, password_hash, name, role, token_version) VALUES (?, ?, ?, ?, ?, ?)'
+    ).bind('usr-t5', 'turnstile-action-mismatch@example.com', pwHash, 'Turnstile User', 'user', 0).run();
+
+    const req = new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'turnstile-action-mismatch@example.com',
+        password: 'Password123!',
+        turnstileToken: 'valid-turnstile-token'
+      })
+    });
+
+    const res = await loginPost({ request: req, env, requestId: 'test-ts-action-mismatch' });
+    assert.strictEqual(res.status, 400, 'Must return 400 on Turnstile action mismatch');
+  });
+
+  test('login is rejected when Turnstile hostname does not match the request host', async () => {
+    mockSiteverifyHandler = async (url, options) => {
+      return new Response(JSON.stringify({ success: true, action: 'login', hostname: 'evil.example.com' }), {
+        headers: { 'Content-Type': 'application/json' }
+      });
+    };
+
+    const pwHash = await hashPassword('Password123!');
+    await mockDb.prepare(
+      'INSERT INTO users (id, email, password_hash, name, role, token_version) VALUES (?, ?, ?, ?, ?, ?)'
+    ).bind('usr-t6', 'turnstile-hostname-mismatch@example.com', pwHash, 'Turnstile User', 'user', 0).run();
+
+    const req = new Request('http://localhost/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        email: 'turnstile-hostname-mismatch@example.com',
+        password: 'Password123!',
+        turnstileToken: 'valid-turnstile-token'
+      })
+    });
+
+    const res = await loginPost({ request: req, env, requestId: 'test-ts-hostname-mismatch' });
+    assert.strictEqual(res.status, 400, 'Must return 400 on Turnstile hostname mismatch');
   });
 
   test('when TURNSTILE_SECRET_KEY is unset, verification is skipped gracefully', async () => {

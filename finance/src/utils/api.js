@@ -327,9 +327,6 @@ export async function pushCloudBackupOptimistic(passcode, budgetData, options = 
 
   try {
     const headers = { 'Content-Type': 'application/json' };
-    if (passcode) {
-      headers['X-Sync-Passcode'] = passcode;
-    }
 
     const res = await apiFetch('/api/sync/backup', {
       method: 'POST',
@@ -421,9 +418,6 @@ export async function flushPendingCloudSync(passcode, userId = null) {
 
   try {
     const headers = { 'Content-Type': 'application/json' };
-    if (passcode) {
-      headers['X-Sync-Passcode'] = passcode;
-    }
 
     const vKey = effectiveUserId ? `tt_budget_cloud_version:${effectiveUserId}` : 'tt_budget_cloud_version';
     const savedVerStr = typeof localStorage !== 'undefined' ? localStorage.getItem(vKey) : null;

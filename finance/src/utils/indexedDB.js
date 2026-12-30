@@ -52,8 +52,6 @@ export function getCurrentUserId() {
     if (typeof window === 'undefined') return null;
     const raw = window.sessionStorage.getItem('tt_signed_in_user_id');
     if (raw) return raw;
-    const match = document.cookie.match(/(?:^|;\s*)tt_user_id=([^;]+)/);
-    if (match && match[1]) return decodeURIComponent(match[1]);
   } catch {}
   return null;
 }

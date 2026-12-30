@@ -232,7 +232,7 @@ async function handleVerifySyncCode(context) {
     if (!code || !(await constantTimeStringEqual(code, String(secretCode).trim()))) {
       return fail(ERROR_CODES.UNAUTHORIZED, 401, 'Invalid access passcode');
     }
-    return json({ success: true, token: 'vault-unlocked' });
+    return json({ success: true, verified: true });
   } catch (err) {
     console.error('[verify-sync-code] error:', err && err.message);
     return fail(ERROR_CODES.INTERNAL_ERROR, 500, 'Verification failed');
@@ -1274,6 +1274,15 @@ async function resolveMuseUser(env) {
   return { payload, user };
 }
 
+async function rejectInvalidMuseKey(request, env) {
+  const limited = await enforceRateLimit({ request, env }, 'muse-invalid-key', 10, 60);
+  if (limited && limited.status === 429) return limited;
+  return new Response(JSON.stringify({ error: 'Unauthorized: invalid Muse API key' }), {
+    status: 401,
+    headers: { 'Content-Type': 'application/json' }
+  });
+}
+
 async function validateMuseApiKey(request, env) {
   const apiKeyHeader = (request.headers.get('X-Muse-Api-Key') || '').trim();
   const authHeader = (request.headers.get('Authorization') || '').trim();
@@ -1305,10 +1314,7 @@ async function validateMuseApiKey(request, env) {
       });
     }
     if (!(await constantTimeStringEqual(apiKeyHeader, museApiKey))) {
-      return new Response(JSON.stringify({ error: 'Unauthorized: invalid Muse API key' }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' }
-      });
+      return rejectInvalidMuseKey(request, env);
     }
     return await resolveMuseUser(env);
   }
@@ -1321,10 +1327,7 @@ async function validateMuseApiKey(request, env) {
       return null;
     }
     if (museConfigured) {
-      return new Response(JSON.stringify({ error: 'Unauthorized: invalid Muse API key' }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' }
-      });
+      return rejectInvalidMuseKey(request, env);
     }
     return null;
   }

@@ -86,8 +86,31 @@ export function AdminView() {
   };
 
   const [confirmState, setConfirmState] = useState(null);
+  const [stepUpRequest, setStepUpRequest] = useState(null);
+  const [stepUpPassword, setStepUpPassword] = useState('');
+  const [stepUpError, setStepUpError] = useState('');
 
-  const executeToggleStatus = async (targetUser) => {
+  const openStepUp = (confirmMeta, onProceed) => {
+    setStepUpPassword('');
+    setStepUpError('');
+    setStepUpRequest({ confirmMeta, onProceed });
+  };
+
+  const handleStepUpContinue = () => {
+    if (!stepUpRequest) return;
+    if (!stepUpPassword) {
+      setStepUpError('Enter your current password to continue.');
+      return;
+    }
+    const req = stepUpRequest;
+    setStepUpRequest(null);
+    setConfirmState({
+      ...req.confirmMeta,
+      onConfirm: () => req.onProceed(stepUpPassword)
+    });
+  };
+
+  const executeToggleStatus = async (targetUser, stepUpPassword) => {
     const currentStatus = targetUser.status || 'Active';
     const nextStatus = currentStatus === 'Active' ? 'Suspended' : 'Active';
 
@@ -98,7 +121,7 @@ export function AdminView() {
       const res = await apiFetch('/api/admin/user-status', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: targetUser.id, status: nextStatus })
+        body: JSON.stringify({ userId: targetUser.id, status: nextStatus, confirmation: true, stepUpPassword })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -117,19 +140,21 @@ export function AdminView() {
     const currentStatus = targetUser.status || 'Active';
     const nextStatus = currentStatus === 'Active' ? 'Suspended' : 'Active';
     const isSuspending = nextStatus === 'Suspended';
-    setConfirmState({
-      title: isSuspending ? 'Suspend User Account?' : 'Reactivate User Account?',
-      itemName: targetUser.email,
-      message: isSuspending
-        ? 'Suspending this account will immediately invalidate all of their active sessions.'
-        : 'Reactivating this account will allow the user to sign in again.',
-      confirmLabel: isSuspending ? 'Suspend' : 'Reactivate',
-      variant: isSuspending ? 'danger' : 'warning',
-      onConfirm: () => executeToggleStatus(targetUser)
-    });
+    openStepUp(
+      {
+        title: isSuspending ? 'Suspend User Account?' : 'Reactivate User Account?',
+        itemName: targetUser.email,
+        message: isSuspending
+          ? 'Suspending this account will immediately invalidate all of their active sessions.'
+          : 'Reactivating this account will allow the user to sign in again.',
+        confirmLabel: isSuspending ? 'Suspend' : 'Reactivate',
+        variant: isSuspending ? 'danger' : 'warning'
+      },
+      (password) => executeToggleStatus(targetUser, password)
+    );
   };
 
-  const executeVerifyUser = async (targetUser) => {
+  const executeVerifyUser = async (targetUser, stepUpPassword) => {
     setVerifyingUserId(targetUser.id);
     setActionError(null);
     setActionSuccess(null);
@@ -137,7 +162,7 @@ export function AdminView() {
       const res = await apiFetch('/api/admin/user-verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: targetUser.id })
+        body: JSON.stringify({ userId: targetUser.id, confirmation: true, stepUpPassword })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -153,17 +178,19 @@ export function AdminView() {
   };
 
   const handleVerifyUser = (targetUser) => {
-    setConfirmState({
-      title: 'Manually Verify Email?',
-      itemName: targetUser.email,
-      message: 'Mark this account email address as verified immediately?',
-      confirmLabel: 'Verify Email',
-      variant: 'warning',
-      onConfirm: () => executeVerifyUser(targetUser)
-    });
+    openStepUp(
+      {
+        title: 'Manually Verify Email?',
+        itemName: targetUser.email,
+        message: 'Mark this account email address as verified immediately?',
+        confirmLabel: 'Verify Email',
+        variant: 'warning'
+      },
+      (password) => executeVerifyUser(targetUser, password)
+    );
   };
 
-  const executeDeleteUser = async (targetUser) => {
+  const executeDeleteUser = async (targetUser, stepUpPassword) => {
     const isSelf = targetUser.id === user?.id;
     setDeletingUserId(targetUser.id);
     setActionError(null);
@@ -172,7 +199,7 @@ export function AdminView() {
       const res = await apiFetch('/api/admin/user-delete', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: targetUser.id })
+        body: JSON.stringify({ userId: targetUser.id, confirmation: true, stepUpPassword })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -195,16 +222,18 @@ export function AdminView() {
 
   const handleDeleteUser = (targetUser) => {
     const isSelf = targetUser.id === user?.id;
-    setConfirmState({
-      title: isSelf ? 'CRITICAL: Delete Your Own Admin Account?' : 'Permanently Delete User Account?',
-      itemName: targetUser.name ? `${targetUser.email} (${targetUser.name})` : targetUser.email,
-      message: isSelf
-        ? 'You are about to permanently delete your OWN administrator account. All your budgets, backups, shares, and sessions will be deleted immediately and you will be signed out.'
-        : 'This cannot be undone and will permanently remove all of this user\'s budgets, backups, shares, and invitations across the platform.',
-      confirmLabel: 'Permanently Delete',
-      variant: 'danger',
-      onConfirm: () => executeDeleteUser(targetUser)
-    });
+    openStepUp(
+      {
+        title: isSelf ? 'CRITICAL: Delete Your Own Admin Account?' : 'Permanently Delete User Account?',
+        itemName: targetUser.name ? `${targetUser.email} (${targetUser.name})` : targetUser.email,
+        message: isSelf
+          ? 'You are about to permanently delete your OWN administrator account. All your budgets, backups, shares, and sessions will be deleted immediately and you will be signed out.'
+          : 'This cannot be undone and will permanently remove all of this user\'s budgets, backups, shares, and invitations across the platform.',
+        confirmLabel: 'Permanently Delete',
+        variant: 'danger'
+      },
+      (password) => executeDeleteUser(targetUser, password)
+    );
   };
 
   const executeDisconnectUser = async (targetUserId, ledgerId) => {
@@ -553,6 +582,31 @@ export function AdminView() {
           </table>
         </div>
       </div>
+
+      {stepUpRequest && (
+        <div className="fixed inset-0 z-[10001] flex items-center justify-center p-4 bg-slate-950/80 backdrop-blur-sm animate-fade-in">
+          <div role="dialog" aria-modal="true" className="w-full max-w-md rounded-2xl bg-slate-900 border border-amber-700/70 p-5 shadow-2xl text-slate-100 space-y-4">
+            <div className="space-y-1">
+              <h3 className="text-sm font-bold text-white">Re-authenticate to Continue</h3>
+              <p className="text-xs text-slate-400">Enter your current admin password to authorize this action.</p>
+            </div>
+            <input
+              type="password"
+              autoComplete="current-password"
+              placeholder="Current password"
+              value={stepUpPassword}
+              onChange={(e) => { setStepUpPassword(e.target.value); setStepUpError(''); }}
+              onKeyDown={(e) => { if (e.key === 'Enter') handleStepUpContinue(); }}
+              className="w-full px-3 py-2 text-sm bg-slate-950 border border-slate-700 rounded-xl text-slate-100 focus:outline-none focus:border-amber-500"
+            />
+            {stepUpError && <p className="text-[11px] text-rose-400 font-medium">{stepUpError}</p>}
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-800">
+              <button type="button" onClick={() => setStepUpRequest(null)} className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-semibold border border-slate-700 transition-colors cursor-pointer">Cancel</button>
+              <button type="button" disabled={!stepUpPassword} onClick={handleStepUpContinue} className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-xs font-bold transition-colors cursor-pointer">Continue</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       <ConfirmDialog
         isOpen={Boolean(confirmState)}

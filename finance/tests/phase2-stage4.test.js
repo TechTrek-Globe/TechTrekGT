@@ -88,9 +88,10 @@ describe('Phase 2 Stage 4: Schema and Data Integrity', () => {
   // S4T2: Admin user can change status of another user to Suspended
   test('S4T2: admin user can change status of another user to Suspended', async () => {
     const adminUser = { id: 'usr-admin', email: 'admin@example.com', name: 'Admin', role: 'admin', token_version: 0 };
+    const adminPwHash = await hashPassword('AdminPass123!');
     await mockDb.prepare(
       'INSERT INTO users (id, email, password_hash, name, role, token_version, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    ).bind(adminUser.id, adminUser.email, 'hash', adminUser.name, 'admin', 0, 'Active', new Date().toISOString()).run();
+    ).bind(adminUser.id, adminUser.email, adminPwHash, adminUser.name, 'admin', 0, 'Active', new Date().toISOString()).run();
 
     const targetUser = { id: 'usr-target-1', email: 'target1@example.com', name: 'Target 1', role: 'user', token_version: 0 };
     await mockDb.prepare(
@@ -106,7 +107,7 @@ describe('Phase 2 Stage 4: Schema and Data Integrity', () => {
         Cookie: `auth_token=${token}; csrf_token=${csrf}`,
         'X-CSRF-Token': csrf
       },
-      body: JSON.stringify({ status: 'Suspended' })
+      body: JSON.stringify({ status: 'Suspended', confirmation: true, stepUpPassword: 'AdminPass123!' })
     });
 
     const res = await adminUserStatusPost({ request: req, env, ctx: {}, params: { id: targetUser.id } });
@@ -196,9 +197,10 @@ describe('Phase 2 Stage 4: Schema and Data Integrity', () => {
   // S4T6: Changing status to Suspended increments token_version
   test('S4T6: suspending a user increments token_version to invalidate active sessions', async () => {
     const adminUser = { id: 'usr-admin-s4t6', email: 'admin6@example.com', name: 'Admin 6', role: 'admin', token_version: 0 };
+    const adminPwHash = await hashPassword('AdminPass123!');
     await mockDb.prepare(
       'INSERT INTO users (id, email, password_hash, name, role, token_version, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    ).bind(adminUser.id, adminUser.email, 'hash', adminUser.name, 'admin', 0, 'Active', new Date().toISOString()).run();
+    ).bind(adminUser.id, adminUser.email, adminPwHash, adminUser.name, 'admin', 0, 'Active', new Date().toISOString()).run();
 
     const targetUser = { id: 'usr-target-6', email: 'target6@example.com', name: 'Target 6', role: 'user', token_version: 5 };
     await mockDb.prepare(
@@ -214,7 +216,7 @@ describe('Phase 2 Stage 4: Schema and Data Integrity', () => {
         Cookie: `auth_token=${token}; csrf_token=${csrf}`,
         'X-CSRF-Token': csrf
       },
-      body: JSON.stringify({ status: 'Suspended' })
+      body: JSON.stringify({ status: 'Suspended', confirmation: true, stepUpPassword: 'AdminPass123!' })
     });
 
     const res = await adminUserStatusPost({ request: req, env, ctx: {}, params: { id: targetUser.id } });
@@ -259,9 +261,10 @@ describe('Phase 2 Stage 4: Schema and Data Integrity', () => {
   // S4T8: Admin can re-activate a Suspended user back to Active
   test('S4T8: admin can re-activate a suspended user', async () => {
     const adminUser = { id: 'usr-admin-s4t8', email: 'admin8@example.com', name: 'Admin 8', role: 'admin', token_version: 0 };
+    const adminPwHash = await hashPassword('AdminPass123!');
     await mockDb.prepare(
       'INSERT INTO users (id, email, password_hash, name, role, token_version, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-    ).bind(adminUser.id, adminUser.email, 'hash', adminUser.name, 'admin', 0, 'Active', new Date().toISOString()).run();
+    ).bind(adminUser.id, adminUser.email, adminPwHash, adminUser.name, 'admin', 0, 'Active', new Date().toISOString()).run();
 
     const pwHash = await hashPassword('ValidPass123!');
     const targetUser = { id: 'usr-target-8', email: 'target8@example.com', name: 'Target 8', role: 'user', token_version: 0 };
@@ -278,7 +281,7 @@ describe('Phase 2 Stage 4: Schema and Data Integrity', () => {
         Cookie: `auth_token=${token}; csrf_token=${csrf}`,
         'X-CSRF-Token': csrf
       },
-      body: JSON.stringify({ status: 'Active' })
+      body: JSON.stringify({ status: 'Active', confirmation: true, stepUpPassword: 'AdminPass123!' })
     });
 
     const res = await adminUserStatusPost({ request: req, env, ctx: {}, params: { id: targetUser.id } });

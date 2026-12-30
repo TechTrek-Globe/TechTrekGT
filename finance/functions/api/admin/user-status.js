@@ -1,8 +1,8 @@
-import { authenticate, readJson, json, fail, MAX_BODY_AUTH, ERROR_CODES, invalidateCachedUser } from '../../utils/auth.js';
-import { enforceRateLimit } from '../../utils/rateLimit.js';
+import { authenticate, readJson, json, fail, MAX_BODY_AUTH, ERROR_CODES, invalidateCachedUser, verifyAdminStepUp, writeAdminAudit, emitMetric } from '../../utils/auth.js';
+import { enforceRateLimit, getClientIp } from '../../utils/rateLimit.js';
 
 export async function onRequestPost(context) {
-  const { request, env } = context;
+  const { request, env, requestId } = context;
 
   const limited = await enforceRateLimit(context, 'admin-status', 30, 60);
   if (limited) return limited;
@@ -39,6 +39,16 @@ export async function onRequestPost(context) {
       return fail(ERROR_CODES.VALIDATION_ERROR, 400, 'Cannot suspend your own account');
     }
 
+    // FIN-SEC-05: require fresh step-up re-auth + explicit confirmation before mutation.
+    if (body.confirmation !== true) {
+      return fail(ERROR_CODES.VALIDATION_ERROR, 400, 'Confirmation is required for this action.', requestId);
+    }
+    const stepUpOk = await verifyAdminStepUp(env, caller, typeof body.stepUpPassword === 'string' ? body.stepUpPassword : '');
+    if (!stepUpOk) {
+      emitMetric('admin.stepup_failed', requestId);
+      return fail(ERROR_CODES.INVALID_CREDENTIALS, 401, 'Current password verification failed. Please re-authenticate.', requestId);
+    }
+
     const targetUser = await env.DB.prepare(
       'SELECT id, email, status, token_version FROM users WHERE id = ?'
     ).bind(targetUserId).first();
@@ -56,6 +66,16 @@ export async function onRequestPost(context) {
     ).bind(status, newTv, targetUserId).run();
 
     await invalidateCachedUser(targetUserId, env);
+
+    await writeAdminAudit(env, {
+      actor_user_id: caller.id,
+      target_user_id: targetUserId,
+      action: status === 'Suspended' ? 'suspend' : 'activate',
+      reason: `Status set to ${status}`,
+      ip: getClientIp(request, env),
+      user_agent: request.headers.get('user-agent') || null,
+      request_id: requestId || null
+    });
 
     return json({
       success: true,

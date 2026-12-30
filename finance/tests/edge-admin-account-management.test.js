@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from 'vitest';
 import worker from '../src/worker.js';
 import { createMockD1 } from './helpers/mockD1.js';
 import { createMockKV } from './helpers/mockKV.js';
-import { createToken } from '../functions/utils/auth.js';
+import { createToken, hashPassword } from '../functions/utils/auth.js';
 
 describe('Admin Cross-App Account Separation, Ledger Association, & Account Deletion', () => {
   let db;
@@ -54,11 +54,12 @@ describe('Admin Cross-App Account Separation, Ledger Association, & Account Dele
       { id: unaffiliatedUserId, email: unaffiliatedEmail, name: 'Unaffiliated User', role: 'user' }
     ];
 
+    const seededHash = await hashPassword('AdminPass123!');
     for (const u of users) {
       await db.prepare(
         `INSERT INTO users (id, email, password_hash, name, status, role, token_version, email_verified)
-         VALUES (?, ?, 'hash', ?, 'Active', ?, 1, 1)`
-      ).bind(u.id, u.email, u.name, u.role).run();
+         VALUES (?, ?, ?, ?, 'Active', ?, 1, 1)`
+      ).bind(u.id, u.email, seededHash, u.name, u.role).run();
     }
 
     // Seed finance user with a backup and ledger
@@ -205,7 +206,7 @@ describe('Admin Cross-App Account Separation, Ledger Association, & Account Dele
       const req = new Request('http://localhost:3000/api/admin/user-delete', {
         method: 'POST',
         headers: adminHeaders,
-        body: JSON.stringify({ userId: unaffiliatedUserId })
+        body: JSON.stringify({ userId: unaffiliatedUserId, confirmation: true, stepUpPassword: 'AdminPass123!' })
       });
 
       const res = await worker.fetch(req, env, {});

@@ -1960,3 +1960,7 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `isBlankSyncFieldValue('description', ...)` catches empty/HTML-blank eBay descriptions so Pull defaults unchecked with warning and accurate apply-button count.
 - **Dashboard bug fix**: `functions/api/dashboard.js` line 521 fixed `payload.userId` -> `userId` for `getStoreReports`.
 - **Settings cron copy**: Confirmed Cloudflare Worker cron wording in `SettingsView.jsx` with zero Vercel references.
+- **Deployed live Worker Version ID**: **`a087dbc1-b985-43f9-be8d-e3e4efa8b912`** (superseding `5e25428a-4efe-496f-ad70-ca38af346645`, URL `https://techtrekgt.com/outpost/`, Total Upload `3498.61 KiB / gzip: 744.24 KiB`, startup `4 ms`, `17` assets uploaded).
+- **Rollback command**: `npx wrangler rollback 5e25428a-4efe-496f-ad70-ca38af346645`.
+- **Live smoke checks**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`status: ok`), `GET https://techtrekgt.com/outpost/` -> `200` (`len=2834`).
+- **CI note**: `.github` does not exist in `e:/TechTrekGT` and GitHub Actions API reports `total_count=0` (no CI workflows configured on `TechTrek-Globe/TechTrekGT`).

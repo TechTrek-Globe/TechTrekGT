@@ -1928,5 +1928,6 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - `src/components/ui/ErrorBoundary.jsx` exports `AppErrorBoundary` (mounted above `MainContent` and per `activeView` in `src/App.jsx`) and `TileErrorBoundary` (wrapping 6 major sections in `src/components/DashboardView.jsx`).
   - `AppErrorBoundary` generates a `ui-*` `correlation_id`, logs structured error metadata with zero secrets/PII, and renders a plain-English recovery card with `Reload` and `Sign out` buttons.
   - `TileErrorBoundary` generates a `tile-*` `correlation_id` and isolates individual section failures with a `Retry` button so the rest of Dashboard remains usable.
+- **Deployed live Worker Version ID**: **`9dce82b3-db40-416e-ae67-26675708b7ab`** (commit `754c87b9`, superseding `66d5e6bb-1469-4b23-98bc-a3ac87792bb5`, URL `https://techtrekgt.com/outpost/`, Total Upload `3467.67 KiB / gzip: 737.48 KiB`, startup `5 ms`, `17` assets uploaded).
 - **Previous live Worker Version ID (rollback target)**: `66d5e6bb-1469-4b23-98bc-a3ac87792bb5` (`npx wrangler rollback 66d5e6bb-1469-4b23-98bc-a3ac87792bb5`).
 - **Regression test**: `tests/dashboard-auth-render-regression.test.js` covers signed-in owner-shaped `AppLayout` + `DashboardView`, null/missing dashboard fields, `AppErrorBoundary` fallback/logging, and `TileErrorBoundary` isolation.

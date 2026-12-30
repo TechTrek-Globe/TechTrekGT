@@ -64,6 +64,14 @@ function addCorsHeaders(response, origin, isLocalhost) {
   });
 }
 
+const SECURITY_TXT = [
+  'Contact: mailto:security@techtrekgt.com',
+  'Expires: 2027-12-31T23:59:59.000Z',
+  'Preferred-Languages: en',
+  'Canonical: https://techtrekgt.com/.well-known/security.txt',
+  ''
+].join('\n');
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -154,6 +162,18 @@ export default {
       }
 
       return addCorsHeaders(response, origin, isLocalhost);
+    }
+
+    // 3b. RFC 9116 security.txt
+    if (pathname === '/.well-known/security.txt' && (request.method === 'GET' || request.method === 'HEAD')) {
+      return new Response(request.method === 'HEAD' ? null : SECURITY_TXT, {
+        status: 200,
+        headers: {
+          'Content-Type': 'text/plain; charset=utf-8',
+          'Cache-Control': 'public, max-age=86400',
+          'X-Content-Type-Options': 'nosniff'
+        }
+      });
     }
 
     // 4. Static asset fallback for landing page HTML, CSS, JS

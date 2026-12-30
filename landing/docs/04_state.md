@@ -107,3 +107,11 @@ Static frontend assets (HTML, CSS, images, SVGs, web manifest) are managed by Cl
 - `getEbayUserToken` refresh UPDATE touches only `access_token`, `access_token_exp`, and `last_refreshed_at`, so populated `scopes` values are never overwritten.
 - Recorded in [agent-failures.md](file:///e:/TechTrekGT/landing/docs/agent-failures.md) and amended in [ADR-0001](file:///e:/TechTrekGT/landing/docs/adr/0001-ebay-insights-shutdown-and-oauth-scope-expansion.md).
 - Pending owner action after deploy: one re-consent pass (Approve only, since Cancel already passed) restores all 18 scopes cleanly in `outpost-db.ebay_oauth_tokens`.
+
+## 11. RFC 9116 `/.well-known/security.txt` (2026-12-30)
+
+- Deployed `techtrek-landing` Version ID: `c33d2858-aa23-4b53-9db7-9fbc2ef4047c` (prior deploy `2047f850-80bb-4cd5-b879-ea06db3e51a5`).
+- Stateless Worker route in [landing/src/worker.js](file:///e:/TechTrekGT/landing/src/worker.js) serves `GET` and `HEAD /.well-known/security.txt` before `env.ASSETS.fetch(request)` with HTTP `200`, `Content-Type: text/plain; charset=utf-8`, `Cache-Control: public, max-age=86400`, and `X-Content-Type-Options: nosniff`.
+- Body matches Finance OS RFC 9116 fields (`Contact: mailto:security@techtrekgt.com`, `Expires: 2027-12-31T23:59:59.000Z`, `Preferred-Languages: en`, `Canonical: https://techtrekgt.com/.well-known/security.txt`). Zero D1, KV, or API Gateway route changes.
+- Unit tests added in [landing/tests/security-txt.test.js](file:///e:/TechTrekGT/landing/tests/security-txt.test.js) and verified passing (`17/17` total tests in `npm test`).
+- Live verification: `Invoke-WebRequest -Uri "https://techtrekgt.com/.well-known/security.txt" -UseBasicParsing` returned HTTP `200` with `text/plain; charset=utf-8` and the exact RFC 9116 body.

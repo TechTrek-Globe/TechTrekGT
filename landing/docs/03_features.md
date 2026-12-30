@@ -66,3 +66,9 @@ The main cards grid presents all satellite applications in a responsive visual h
 - Hero Header: Implements a panoramic visual header with dark gradient overlays, system brand pill badges, and active operational status badges.
 - Glassmorphic Cards: Each destination card incorporates custom border glows tailored to its application brand colors (blue for Finance, amber for Outpost, emerald for VineScout, cyan for BigWorm, and warm brass for Bourbon).
 - Performance Optimization: High-priority hero image loading using fetchpriority="high", responsive image scaling, and lazy loading for off-screen logos and icons.
+
+### 2.3 RFC 9116 Security Disclosure (`/.well-known/security.txt`)
+
+- Worker Route: `GET` and `HEAD /.well-known/security.txt` handled directly in [landing/src/worker.js](file:///e:/TechTrekGT/landing/src/worker.js) before the `ASSETS` fallback (deployed `techtrek-landing` Version ID `c33d2858-aa23-4b53-9db7-9fbc2ef4047c`, 2026-12-30).
+- Response: HTTP `200`, `Content-Type: text/plain; charset=utf-8`, `Cache-Control: public, max-age=86400`, `X-Content-Type-Options: nosniff`, with exact RFC 9116 fields (`Contact`, `Expires`, `Preferred-Languages`, `Canonical`).
+- Tests: Covered by [landing/tests/security-txt.test.js](file:///e:/TechTrekGT/landing/tests/security-txt.test.js) (included in `npm test`).

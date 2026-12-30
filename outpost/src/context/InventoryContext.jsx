@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import { getEnrichedItems, getPlatforms, updateItem, getSyncSettings, updateSyncSettings, syncAllEbayItems, getVineScoutCatalog, getAttention, getItemsCompleteness, getPhotoVerificationSummary } from '../utils/auctionApi';
 import { getApiUrl } from '../utils/api';
-import { getStoredUserSettings, DEFAULT_CATEGORIES } from '../utils/userSettings';
+import { getStoredUserSettings, saveUserSettings, sanitizeDensity, DEFAULT_CATEGORIES } from '../utils/userSettings';
 import { computeFeeBreakdown } from '../utils/feeEngine';
 import { getStatusRank } from '../utils/constants';
 
@@ -43,8 +43,20 @@ export function InventoryProvider({ children }) {
   const [listedCounts, setListedCounts] = useState(null);
   const [portfolioKpis, setPortfolioKpis] = useState(null);
 
-  // --- User Settings (column visibility, widths, category order) ---
+  // --- User Settings (column visibility, widths, category order, density) ---
   const [userSettings, setUserSettings] = useState(getStoredUserSettings);
+  const density = sanitizeDensity(userSettings?.density);
+
+  useEffect(() => {
+    if (typeof document !== 'undefined') {
+      document.documentElement.dataset.density = density;
+    }
+  }, [density]);
+
+  const setDensity = useCallback((nextMode) => {
+    const clean = sanitizeDensity(nextMode);
+    setUserSettings(prev => saveUserSettings({ ...prev, density: clean }));
+  }, []);
 
   // --- Sync Engine State ---
   const [syncSettings, setSyncSettings] = useState(null);
@@ -526,6 +538,7 @@ export function InventoryProvider({ children }) {
     portfolioKpis,
     // Settings
     userSettings, setUserSettings,
+    density, setDensity,
     // Sync Engine
     syncSettings, setSyncSettings,
     ebaySyncing, vscoutSyncing,
@@ -546,6 +559,7 @@ export function InventoryProvider({ children }) {
     sortConfig, sortPreset, applySortPreset,
     loading, error, pendingSaleItem, pendingCommandAction, portfolioKpis,
     userSettings,
+    density, setDensity,
     syncSettings, ebaySyncing, vscoutSyncing, handleSyncEbay, handleSyncVScout,
     attentionSummary, refreshAttentionSummary,
     completenessMap, completenessSummary, refreshCompleteness,

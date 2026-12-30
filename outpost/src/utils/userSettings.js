@@ -6,13 +6,20 @@ import { MEMORABILIA_CATEGORIES, GENERAL_CATEGORIES } from './itemCategories.js'
  * Persists immediately to localStorage for snappy UX and syncs to backend.
  */
 
+export const DENSITY_MODES = Object.freeze(['compact', 'comfortable']);
+export const DEFAULT_DENSITY = 'compact';
+
+export function sanitizeDensity(val) {
+  return val === 'comfortable' ? 'comfortable' : DEFAULT_DENSITY;
+}
+
 export const DEFAULT_COLUMNS = [
-  { key: 'actions',              label: 'Actions',          defaultVisible: true, minWidth: 195, defaultWidth: 195 },
+  { key: 'actions',              label: 'Actions',          defaultVisible: true, minWidth: 150, defaultWidth: 156 },
   { key: 'image',                label: 'Item Photo',       defaultVisible: true, minWidth: 44,  defaultWidth: 44 },
   { key: 'item_name',            label: 'Item / Description', defaultVisible: true, minWidth: 160, defaultWidth: 220 },
   { key: 'status',               label: 'Status',           defaultVisible: true, minWidth: 100, defaultWidth: 120 },
   { key: 'current_list_price',   label: 'List Price',       defaultVisible: true, minWidth: 95,  defaultWidth: 110 },
-  { key: 'landed_floor',         label: 'Landed & Floor',   defaultVisible: true, minWidth: 130, defaultWidth: 150 },
+  { key: 'landed_floor',         label: 'Cost & Break-Even', defaultVisible: true, minWidth: 130, defaultWidth: 150 },
   { key: 'suggested_list_price', label: 'Stored Target List', defaultVisible: false, minWidth: 95, defaultWidth: 110 },
   { key: 'listing_format',       label: 'Format',           defaultVisible: false, minWidth: 90, defaultWidth: 110 },
   { key: 'athlete_person',       label: 'Athlete / Signer', defaultVisible: false, minWidth: 110, defaultWidth: 140 },
@@ -115,7 +122,8 @@ export function getStoredUserSettings() {
       categoryOrder: Array.isArray(parsed.categoryOrder) && parsed.categoryOrder.length > 0
         ? parsed.categoryOrder
         : DEFAULT_CATEGORIES,
-      savedViews: Array.isArray(parsed.savedViews) ? parsed.savedViews : []
+      savedViews: Array.isArray(parsed.savedViews) ? parsed.savedViews : [],
+      density: sanitizeDensity(parsed.density)
     };
   } catch (e) {
     return getDefaultUserSettings();
@@ -140,7 +148,8 @@ export function getDefaultUserSettings() {
     columnWidths: getDefaultWidths(),
     salesColumnWidths: getDefaultSalesWidths(),
     categoryOrder: [...DEFAULT_CATEGORIES],
-    savedViews: []
+    savedViews: [],
+    density: DEFAULT_DENSITY
   };
 }
 
@@ -153,7 +162,8 @@ export function saveUserSettings(settings) {
       columnWidths: settings.columnWidths || current.columnWidths,
       salesColumnWidths: settings.salesColumnWidths || current.salesColumnWidths,
       categoryOrder: settings.categoryOrder || current.categoryOrder,
-      savedViews: Array.isArray(settings.savedViews) ? settings.savedViews : (current.savedViews || [])
+      savedViews: Array.isArray(settings.savedViews) ? settings.savedViews : (current.savedViews || []),
+      density: sanitizeDensity(settings.density !== undefined ? settings.density : current.density)
     };
     localStorage.setItem(getScopedStorageKey(), JSON.stringify(updated));
 

@@ -471,8 +471,10 @@ describe('Outpost Attention Cleanup & Auto-Repair (Dec 29, 2026)', () => {
       assert.ok(rep.report_basis, 'each store report row must carry plain-English basis');
     }
 
-    // Verify AppLayout badge source counts critical + warning only
+    // Verify AppLayout badge source delegates to canonical selector counting critical + warning only
     const appLayoutSrc = fs.readFileSync('src/components/AppLayout.jsx', 'utf8');
-    assert.match(appLayoutSrc, /Number\(attentionCounts\?\.critical \|\| 0\) \+ Number\(attentionCounts\?\.warning \|\| 0\)/);
+    const canonicalSrc = fs.readFileSync('src/utils/canonicalMetrics.js', 'utf8');
+    assert.match(appLayoutSrc, /selectAttentionCounts\(inventoryCtx\?\.attentionSummary\)/);
+    assert.match(canonicalSrc, /actionableTotal:\s*critical \+ warning/);
   });
 });

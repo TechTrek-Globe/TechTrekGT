@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Copy, DollarSign, Trash2, Pencil, Loader2, Edit3, ShoppingBag, RefreshCw, Shield, ShieldCheck, ExternalLink, CircleDollarSign, Package, Lock, Unlock } from 'lucide-react';
+import React, { useState, useRef, useEffect } from 'react';
+import { Copy, DollarSign, Trash2, Pencil, Loader2, Edit3, ShoppingBag, RefreshCw, Shield, ShieldCheck, ExternalLink, CircleDollarSign, Package, Lock, Unlock, MoreHorizontal, Wrench } from 'lucide-react';
 import { InlineEditCell } from './InlineEditCell';
 import { InlineStatusSelect } from './InlineStatusSelect';
 import { InlineSelectCell } from './InlineSelectCell';
@@ -14,6 +14,7 @@ import { AUTHENTICATORS, getCertVerificationUrl } from '../../utils/certLookup';
 import { ITEM_CONDITIONS, PREP_STATUSES, FRAMING_STATUSES, SOURCE_VENDORS } from '../../utils/itemCategories';
 import { resolvePlatformSaleDefaults } from '../../utils/platformSaleDefaults';
 import { computeListingReadiness } from '../../utils/listingReadiness';
+import { PLAIN_ENGLISH_LABELS, PLAIN_ENGLISH_TOOLTIPS, formatQualityScore } from '../../utils/plainEnglishCopy';
 import { useInventory } from '../../context/InventoryContext';
 import { computeDaysOnMarket } from '../../../functions/utils/auction.js';
 
@@ -74,6 +75,7 @@ export function InventoryGridRow({
   onUpdateItem,
   onDelete,
   onOpenEditModal,
+  onOpenFixTarget,
   onOpenQuickEdit,
   onOpenCopyModal,
   onOpenSaleModal,
@@ -98,6 +100,34 @@ export function InventoryGridRow({
   const [titleDraft, setTitleDraft] = useState('');
   const [savingTitle, setSavingTitle] = useState(false);
   const [togglingLock, setTogglingLock] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!moreOpen) return;
+    const onPointerDown = (e) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target)) setMoreOpen(false);
+    };
+    const onEsc = (e) => {
+      if (e.key === 'Escape') setMoreOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onEsc);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onEsc);
+    };
+  }, [moreOpen]);
+
+  const openInAppFix = (tab, fixGuide = null, highlightCodes = []) => {
+    if (onOpenFixTarget) {
+      onOpenFixTarget(item, tab, fixGuide, highlightCodes);
+    } else if (tab === 'listing' && onOpenCopyModal) {
+      onOpenCopyModal(item);
+    } else if (onOpenEditModal) {
+      onOpenEditModal(item);
+    }
+  };
 
   const commitInlineTitle = async () => {
     const trimmed = titleDraft.trim();
@@ -144,9 +174,26 @@ export function InventoryGridRow({
   const isEven = index % 2 === 0;
   const rowBg = isEven ? 'bg-[#0b101d]' : 'bg-[#141d30]';
   const stickyBg = isEven ? 'bg-[#0b101d]' : 'bg-[#141d30]';
-  const actionsWidth = Math.max(195, columnWidths.actions || 195);
+  const actionsWidth = Math.max(150, columnWidths.actions || 156);
   const imageWidth = columnWidths.image || 44;
   const isImageVisible = columnVisibility.image !== false;
+
+  const photoStatus = invCtx?.photoSummaryByItem?.[item.id] || null;
+  const hasPhotoIssue = Number(photoStatus?.broken_url_count || 0) > 0 || photoStatus?.visual_status === 'mismatch_flagged';
+  const compInfo = invCtx?.completenessMap?.[item.id] || null;
+  const rowFloorMetrics = !item.bundle_parent_id ? getItemFloorMetrics(item) : null;
+  const isBelowBreakEven = Boolean(rowFloorMetrics && rowFloorMetrics.listPrice > 0 && rowFloorMetrics.breakEvenFloor > 0 && rowFloorMetrics.listPrice < rowFloorMetrics.breakEvenFloor);
+  const isPoorQuality = Boolean(compInfo && compInfo.score < 60 && !['Sold', 'Kept for Self', 'Returned'].includes(item.status));
+  const needsFbDelist = item.fb_channel_status === 'needs_delist';
+  const primaryFixTarget = isBelowBreakEven
+    ? { tab: 'listing', anchor: 'fix-anchor-list-price', codes: ['price_below_floor'], label: PLAIN_ENGLISH_LABELS.belowBreakEven }
+    : hasPhotoIssue
+      ? { tab: 'details', anchor: 'item-photo-manager', codes: [], label: PLAIN_ENGLISH_LABELS.photoLinkChecks }
+      : needsFbDelist
+        ? { tab: 'listing', anchor: null, codes: [], label: 'Facebook delist needed' }
+        : isPoorQuality
+          ? { tab: 'readiness', anchor: null, codes: (compInfo?.deductions || []).map(d => d?.code).filter(Boolean), label: formatQualityScore(compInfo?.score) }
+          : null;
 
   // Detect if item was imported via VScout / Amazon Vine
   const isVineItem = Boolean(
@@ -162,15 +209,15 @@ export function InventoryGridRow({
 
   return (
     <tr className={`border-b border-slate-800/70 transition-colors group ${rowBg} hover:bg-amber-500/[0.08]`}>
-      {/* 1. Actions (Sticky Left) */}
+      {/* 1. Actions (Sticky Left): Labeled Edit, Fix now / Listing, More menu */}
       {columnVisibility.actions !== false && (
         <td
           style={{
             width: `${actionsWidth}px`,
-            minWidth: `${DEFAULT_COLUMNS.find(c => c.key === 'actions')?.minWidth || 100}px`,
+            minWidth: `${DEFAULT_COLUMNS.find(c => c.key === 'actions')?.minWidth || 150}px`,
             maxWidth: `${actionsWidth}px`
           }}
-          className={`px-2 py-1.5 whitespace-nowrap overflow-hidden lg:sticky left-0 z-10 border-r border-slate-800/80 shadow-r transition-colors ${stickyBg} group-hover:bg-[#1a263d]`}
+          className={`px-2 py-[var(--row-py)] whitespace-nowrap overflow-visible lg:sticky left-0 ${moreOpen ? 'z-30' : 'z-10'} border-r border-slate-800/80 shadow-r transition-colors ${stickyBg} group-hover:bg-[#1a263d]`}
         >
           <div className="flex items-center gap-1">
             {onToggleSelect && (
@@ -182,129 +229,122 @@ export function InventoryGridRow({
                 className="w-3.5 h-3.5 rounded border-slate-600 bg-slate-950 text-amber-500 focus:ring-0 cursor-pointer flex-shrink-0"
               />
             )}
-            {/* Update / Sync Item Button */}
-            <button
-              type="button"
-              onClick={async () => {
-                if (updating) return;
-                setUpdating(true);
-                try {
-                  if (onUpdateItemSync) {
-                    await onUpdateItemSync(item);
-                  }
-                } finally {
-                  setUpdating(false);
-                }
-              }}
-              disabled={updating}
-              aria-label={item.ebay_listing_id ? `Pull from eBay listing ${item.ebay_listing_id}` : `Refresh details for ${item.item_name || 'item'}`}
-              title={item.ebay_listing_id ? `Pull from eBay #${item.ebay_listing_id} (preview diff)` : 'Refresh item details'}
-              className={`w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center transition-all ${
-                updating
-                  ? 'text-cyan-400 bg-cyan-500/20 animate-pulse'
-                  : 'text-slate-400 hover:text-cyan-400 hover:bg-cyan-500/15'
-              }`}
-            >
-              {updating ? <Loader2 className="w-3.5 h-3.5 sm:w-3 sm:h-3 animate-spin text-cyan-400" /> : <RefreshCw className="w-3.5 h-3.5 sm:w-3 sm:h-3" />}
-            </button>
 
-            {/* Quick Edit & Details Button */}
             <button
               type="button"
               onClick={() => (onOpenEditModal ? onOpenEditModal(item) : (onOpenQuickEdit && onOpenQuickEdit(item)))}
               aria-label={`Edit details for ${item.item_name || 'item'}`}
-              title="Open Item Details & Quick Edit"
-              className="w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center text-slate-400 hover:text-amber-400 hover:bg-amber-500/15 transition-all"
+              className="px-1.5 py-0.5 rounded text-[11px] font-semibold text-slate-200 bg-slate-800/90 hover:bg-slate-700 border border-slate-700 transition-colors cursor-pointer"
             >
-              <Edit3 className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
+              Edit
             </button>
 
-            {/* eBay Listing ID Link Button */}
-            <button
-              type="button"
-              onClick={() => onOpenListingIdModal && onOpenListingIdModal(item)}
-              aria-label={item.ebay_listing_id ? `Manage eBay listing ${item.ebay_listing_id}` : `Link ${item.item_name || 'item'} to active eBay listing`}
-              title={item.ebay_listing_id ? `Linked to eBay #${item.ebay_listing_id} (click to view / edit)` : 'Link to active eBay listing'}
-              className={`w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center transition-all ${
-                item.ebay_listing_id
-                  ? 'text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 shadow-sm'
-                  : 'text-slate-400 hover:text-amber-400 hover:bg-slate-800/80'
-              }`}
-            >
-              <ShoppingBag className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
-            </button>
-
-            {/* Listing Tab Button */}
-            <button
-              type="button"
-              onClick={() => onOpenCopyModal && onOpenCopyModal(item)}
-              aria-label={`Open Listing tab for ${item.item_name || 'item'}`}
-              title={
-                item.fb_channel_status
-                  ? `Facebook: ${item.fb_channel_status.replace(/_/g, ' ')} (click to open Listing tab)`
-                  : 'Open Listing tab'
-              }
-              className={`w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center transition-all relative ${
-                item.fb_channel_status === 'needs_delist'
-                  ? 'text-amber-300 bg-amber-500/20 border border-amber-500/40'
-                  : item.fb_channel_status === 'active' || item.fb_channel_status === 'pending_pickup'
-                    ? 'text-sky-300 bg-sky-500/15 border border-sky-500/35'
-                    : 'text-slate-400 hover:text-amber-400 hover:bg-slate-800/80'
-              }`}
-            >
-              <Copy className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
-              {item.fb_channel_status && (
-                <span
-                  aria-hidden="true"
-                  className={`absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full ${
-                    item.fb_channel_status === 'needs_delist'
-                      ? 'bg-amber-400'
-                      : item.fb_channel_status === 'sold'
-                        ? 'bg-purple-400'
-                        : item.fb_channel_status === 'ended'
-                          ? 'bg-slate-500'
-                          : 'bg-sky-400'
-                  }`}
-                />
-              )}
-            </button>
-
-            {/* Log Sale Button */}
-            {item.status !== 'Sold' && (
+            {primaryFixTarget ? (
               <button
                 type="button"
-                onClick={() => onOpenSaleModal && onOpenSaleModal(item)}
-                aria-label={`Record sale for ${item.item_name || 'item'}`}
-                title="Record sale"
-                className="w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center text-slate-400 hover:text-emerald-400 hover:bg-slate-800/80 transition-all"
+                onClick={() => openInAppFix(primaryFixTarget.tab, primaryFixTarget.anchor ? { anchor: primaryFixTarget.anchor } : null, primaryFixTarget.codes)}
+                title={`Fix now: ${primaryFixTarget.label}`}
+                aria-label={`Fix now: ${primaryFixTarget.label} for ${item.item_name || 'item'}`}
+                className="px-1.5 py-0.5 rounded text-[11px] font-bold text-amber-300 bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 inline-flex items-center gap-0.5 cursor-pointer"
               >
-                <DollarSign className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
+                <Wrench className="w-2.5 h-2.5" />
+                <span>Fix now</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => (onOpenCopyModal ? onOpenCopyModal(item) : openInAppFix('listing'))}
+                aria-label={`Open Listing tab for ${item.item_name || 'item'}`}
+                className="px-1.5 py-0.5 rounded text-[11px] font-semibold text-cyan-200 bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 cursor-pointer"
+              >
+                Listing
               </button>
             )}
 
-            {/* Delete Item Button */}
-            <button
-              type="button"
-              onClick={() => onDelete && onDelete(item.id)}
-              disabled={deleting === item.id || item.status === 'Sold'}
-              aria-label={item.status === 'Sold' ? `Cannot delete sold item ${item.item_name || ''}` : `Delete ${item.item_name || 'item'}`}
-              title={item.status === 'Sold' ? 'Cannot delete a sold item' : 'Delete item'}
-              className="w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center text-slate-400 hover:text-red-400 hover:bg-slate-800/80 transition-all disabled:opacity-20 disabled:cursor-not-allowed"
-            >
-              {deleting === item.id ? <Loader2 className="w-3.5 h-3.5 sm:w-3 sm:h-3 animate-spin" /> : <Trash2 className="w-3.5 h-3.5 sm:w-3 sm:h-3" />}
-            </button>
+            <div className="relative" ref={moreMenuRef}>
+              <button
+                type="button"
+                onClick={() => setMoreOpen(v => !v)}
+                aria-haspopup="menu"
+                aria-expanded={moreOpen}
+                aria-label={`More actions for ${item.item_name || 'item'}`}
+                className="px-1 py-0.5 rounded text-[11px] font-semibold text-slate-300 hover:text-white hover:bg-slate-800 border border-slate-700/80 inline-flex items-center gap-0.5 cursor-pointer"
+              >
+                <MoreHorizontal className="w-3.5 h-3.5" />
+                <span className="sr-only">More</span>
+              </button>
 
-            {/* Pricing & Profit Breakdown Hover Icon */}
-            <button
-              type="button"
-              onMouseEnter={(e) => onShowTooltip && onShowTooltip('pricing_details', item, e)}
-              onMouseLeave={onHideTooltip}
-              onClick={() => onOpenEditModal && onOpenEditModal(item)}
-              aria-label="Pricing & cost breakdown"
-              className="w-7 h-7 sm:w-6 sm:h-6 rounded flex items-center justify-center text-amber-400 hover:text-amber-300 hover:bg-amber-500/20 border border-amber-500/25 shadow-sm transition-all cursor-help"
-            >
-              <CircleDollarSign className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
-            </button>
+              {moreOpen && (
+                <div
+                  role="menu"
+                  className="absolute left-0 top-full mt-1 w-44 p-1 rounded-xl bg-slate-950/95 border border-slate-700 shadow-2xl z-50 text-[11px] space-y-0.5"
+                >
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={async () => {
+                      setMoreOpen(false);
+                      if (updating) return;
+                      setUpdating(true);
+                      try { if (onUpdateItemSync) await onUpdateItemSync(item); } finally { setUpdating(false); }
+                    }}
+                    disabled={updating}
+                    aria-label={item.ebay_listing_id ? `Pull from eBay listing ${item.ebay_listing_id}` : `Refresh details for ${item.item_name || 'item'}`}
+                    className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-slate-200 hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    {updating ? <Loader2 className="w-3 h-3 animate-spin text-cyan-400" /> : <RefreshCw className="w-3 h-3 text-cyan-400" />}
+                    <span>{item.ebay_listing_id ? 'Pull from eBay' : 'Refresh details'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => { setMoreOpen(false); onOpenListingIdModal && onOpenListingIdModal(item); }}
+                    className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-slate-200 hover:bg-slate-800 cursor-pointer"
+                  >
+                    <ShoppingBag className={`w-3 h-3 ${item.ebay_listing_id ? 'text-emerald-400' : 'text-slate-400'}`} />
+                    <span>{item.ebay_listing_id ? 'Manage eBay Link' : 'Link eBay Listing'}</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onMouseEnter={(e) => onShowTooltip && onShowTooltip('pricing_details', item, e)}
+                    onMouseLeave={onHideTooltip}
+                    onClick={() => { setMoreOpen(false); openInAppFix('pricing'); }}
+                    className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-amber-300 hover:bg-slate-800 cursor-pointer"
+                  >
+                    <CircleDollarSign className="w-3 h-3 text-amber-400" />
+                    <span>Pricing Breakdown</span>
+                  </button>
+
+                  {item.status !== 'Sold' && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => { setMoreOpen(false); onOpenSaleModal && onOpenSaleModal(item); }}
+                      aria-label={`Record sale for ${item.item_name || 'item'}`}
+                      className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-emerald-300 hover:bg-slate-800 cursor-pointer"
+                    >
+                      <DollarSign className="w-3 h-3 text-emerald-400" />
+                      <span>Record Sale</span>
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => { setMoreOpen(false); onDelete && onDelete(item.id); }}
+                    disabled={deleting === item.id || item.status === 'Sold'}
+                    aria-label={item.status === 'Sold' ? `Cannot delete sold item ${item.item_name || ''}` : `Delete ${item.item_name || 'item'}`}
+                    className="w-full flex items-center gap-2 px-2 py-1.5 rounded-lg text-red-300 hover:bg-red-950/50 disabled:opacity-30 cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3 text-red-400" />
+                    <span>Delete</span>
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         </td>
       )}
@@ -323,10 +363,10 @@ export function InventoryGridRow({
           <div className="flex items-center justify-center">
             <ItemThumbnailCell
               item={item}
-              photoStatus={invCtx?.photoSummaryByItem?.[item.id] || null}
+              photoStatus={photoStatus}
               onShowTooltip={onShowTooltip}
               onHideTooltip={onHideTooltip}
-              onClick={() => onOpenEditModal ? onOpenEditModal(item) : (onOpenQuickEdit && onOpenQuickEdit(item))}
+              onClick={() => (hasPhotoIssue ? openInAppFix('details', { anchor: 'item-photo-manager' }) : (onOpenEditModal ? onOpenEditModal(item) : (onOpenQuickEdit && onOpenQuickEdit(item))))}
             />
           </div>
         </td>
@@ -341,7 +381,7 @@ export function InventoryGridRow({
             maxWidth: `${columnWidths.item_name || 220}px`,
             left: `${actionsWidth + (isImageVisible ? imageWidth : 0)}px`
           }}
-          className={`px-3 py-1.5 border-r border-slate-800/60 transition-colors overflow-hidden text-xs lg:sticky z-10 ${stickyBg} group-hover:bg-[#1a263d] shadow-r cursor-pointer`}
+          className={`px-3 py-[var(--row-py)] border-r border-slate-800/60 transition-colors overflow-hidden text-xs lg:sticky z-10 ${stickyBg} group-hover:bg-[#1a263d] shadow-r cursor-pointer`}
           onClick={() => { if (!editingTitle && onOpenEditModal) onOpenEditModal(item); }}
           title={editingTitle ? undefined : 'Click to view & edit full item details'}
         >
@@ -406,7 +446,7 @@ export function InventoryGridRow({
         </td>
       )}
 
-      {/* 4. Status */}
+      {/* 4. Status (compact 2-line max for 44-52px row height) */}
       {columnVisibility.status !== false && (
         <td
           style={{
@@ -414,66 +454,19 @@ export function InventoryGridRow({
             minWidth: `${DEFAULT_COLUMNS.find(c => c.key === 'status')?.minWidth || 100}px`,
             maxWidth: `${columnWidths.status || 120}px`
           }}
-          className="px-3 py-1.5 whitespace-nowrap overflow-visible text-xs relative"
+          className="px-3 py-[var(--row-py)] whitespace-nowrap overflow-visible text-xs relative"
         >
-          <InlineStatusSelect
-            itemId={item.id}
-            current={item.status}
-            item={item}
-            onUpdated={onUpdateItem}
-            onMarkSold={onMarkSold}
-          />
-          {item.prep_status && item.prep_status !== 'Ready' && (
-            <div className="mt-1">
+          <div className="flex items-center gap-1">
+            <InlineStatusSelect
+              itemId={item.id}
+              current={item.status}
+              item={item}
+              onUpdated={onUpdateItem}
+              onMarkSold={onMarkSold}
+            />
+            {isListed && daysListed > 0 && (
               <span
-                className="inline-block px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-500/15 text-amber-300 border border-amber-500/30 tracking-wide"
-                title={`Prep Workflow: ${item.prep_status}`}
-              >
-                {item.prep_status}
-              </span>
-            </div>
-          )}
-          {!['Sold', 'Kept for Self', 'Returned'].includes(item.status) && (() => {
-            const readiness = computeListingReadiness(item);
-            const compInfo = invCtx?.completenessMap?.[item.id] || null;
-            return (
-              <div className="mt-1 flex items-center gap-1 flex-wrap">
-                <span
-                  onMouseEnter={(e) => onShowTooltip && onShowTooltip('readiness', item, e)}
-                  onMouseLeave={onHideTooltip}
-                  className={`inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-mono font-bold border cursor-help ${
-                    readiness.level === 'ready'
-                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                      : readiness.level === 'blocked'
-                      ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
-                      : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                  }`}
-                >
-                  {readiness.level === 'ready' ? 'Ready' : readiness.level === 'blocked' ? 'Block' : 'Prep'} {readiness.score}/{readiness.maxScore}
-                </span>
-                {compInfo && (
-                  <span
-                    title={`Listing completeness: ${compInfo.score}/100 (${compInfo.grade})${compInfo.excluded_note ? ` | ${compInfo.excluded_note}` : ''}${compInfo.position && compInfo.position !== 'insufficient_data' ? ` | Market: ${compInfo.position.replace(/_/g, ' ')}` : ''}`}
-                    className={`inline-flex items-center px-1.5 py-0.2 rounded text-[10px] font-mono font-bold border ${
-                      compInfo.score >= 90
-                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
-                        : compInfo.score >= 75
-                        ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
-                        : compInfo.score >= 60
-                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
-                        : 'bg-red-500/15 text-red-300 border-red-500/30'
-                    }`}
-                  >
-                    Q:{compInfo.score}
-                  </span>
-                )}
-              </div>
-            );
-          })()}
-          {isListed && daysListed > 0 && (
-            <div className="flex items-center gap-1 mt-1">
-              <span
-                className={`px-1.5 py-0.2 rounded text-[9.5px] font-mono font-bold border tracking-wide ${
+                className={`px-1 py-0.2 rounded text-[9.5px] font-mono font-bold border ${
                   daysListed > 90
                     ? 'bg-red-500/15 text-red-300 border-red-500/30'
                     : daysListed > 60
@@ -486,21 +479,62 @@ export function InventoryGridRow({
               >
                 {daysListed}d
               </span>
+            )}
+            {isListed && (
               <button
                 type="button"
                 disabled={togglingLock}
                 onClick={handleToggleRepriceLock}
+                aria-label={item.reprice_locked ? 'Unlock price from markdowns' : 'Lock price from markdowns'}
                 className={`p-0.5 rounded transition-colors cursor-pointer disabled:opacity-50 ${
-                  item.reprice_locked
-                    ? 'text-amber-400 hover:text-amber-300 bg-amber-500/10'
-                    : 'text-slate-600 hover:text-slate-400'
+                  item.reprice_locked ? 'text-amber-400 bg-amber-500/10' : 'text-slate-500 hover:text-slate-300'
                 }`}
-                title={item.reprice_locked ? 'Price locked against automated markdowns (click to unlock)' : 'Click to lock price against repricing'}
+                title={item.reprice_locked ? 'Price locked against markdowns (click to unlock)' : 'Lock price against markdowns'}
               >
                 {togglingLock ? <Loader2 className="w-2.5 h-2.5 animate-spin" /> : (item.reprice_locked ? <Lock className="w-2.5 h-2.5" /> : <Unlock className="w-2.5 h-2.5" />)}
               </button>
-            </div>
-          )}
+            )}
+          </div>
+          {!['Sold', 'Kept for Self', 'Returned'].includes(item.status) && (() => {
+            const readiness = computeListingReadiness(item);
+            return (
+              <div className="mt-0.5 flex items-center gap-1 flex-nowrap">
+                <button
+                  type="button"
+                  onMouseEnter={(e) => onShowTooltip && onShowTooltip('readiness', item, e)}
+                  onMouseLeave={onHideTooltip}
+                  onClick={() => openInAppFix('readiness', null, (compInfo?.deductions || []).map(d => d?.code).filter(Boolean))}
+                  className={`inline-flex items-center px-1 py-0.2 rounded text-[9.5px] font-mono font-bold border cursor-pointer ${
+                    readiness.level === 'ready'
+                      ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                      : readiness.level === 'blocked'
+                      ? 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                      : 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                  }`}
+                >
+                  {readiness.score}/{readiness.maxScore}
+                </button>
+                {compInfo && (
+                  <button
+                    type="button"
+                    onClick={() => openInAppFix('readiness', null, (compInfo?.deductions || []).map(d => d?.code).filter(Boolean))}
+                    title={`${PLAIN_ENGLISH_TOOLTIPS.qualityScore} (${compInfo.grade})`}
+                    className={`inline-flex items-center px-1 py-0.2 rounded text-[9.5px] font-mono font-bold border cursor-pointer ${
+                      compInfo.score >= 90
+                        ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                        : compInfo.score >= 75
+                        ? 'bg-cyan-500/15 text-cyan-300 border-cyan-500/30'
+                        : compInfo.score >= 60
+                        ? 'bg-amber-500/15 text-amber-300 border-amber-500/30'
+                        : 'bg-red-500/15 text-red-300 border-red-500/30'
+                    }`}
+                  >
+                    {formatQualityScore(compInfo.score)}
+                  </button>
+                )}
+              </div>
+            );
+          })()}
         </td>
       )}
 
@@ -512,7 +546,7 @@ export function InventoryGridRow({
             minWidth: `${DEFAULT_COLUMNS.find(c => c.key === 'current_list_price')?.minWidth || 95}px`,
             maxWidth: `${columnWidths.current_list_price || 110}px`
           }}
-          className="px-3 py-1.5 whitespace-nowrap overflow-hidden text-xs font-mono font-bold"
+          className="px-3 py-[var(--row-py)] whitespace-nowrap overflow-hidden text-xs font-mono font-bold"
         >
           {item.bundle_parent_id ? (
             <span
@@ -543,7 +577,7 @@ export function InventoryGridRow({
             minWidth: `${DEFAULT_COLUMNS.find(c => c.key === 'landed_floor')?.minWidth || 130}px`,
             maxWidth: `${columnWidths.landed_floor || 150}px`
           }}
-          className="px-3 py-1.5 whitespace-nowrap overflow-hidden text-xs font-mono"
+          className="px-3 py-[var(--row-py)] whitespace-nowrap overflow-hidden text-xs font-mono"
         >
           {(() => {
             const isTiedChild = Boolean(item.bundle_parent_id);
@@ -555,13 +589,13 @@ export function InventoryGridRow({
               return (
                 <div className="flex flex-col leading-tight min-w-0">
                   <span className="text-[10px] text-slate-400 truncate">
-                    Landed {landedVal > 0 ? fmtCurrency(landedVal) : '--'}
+                    Cost {landedVal > 0 ? fmtCurrency(landedVal) : '--'}
                   </span>
                   <span
                     className="text-[10px] text-cyan-400/80 truncate"
-                    title={`Shipping & floor calculated on lead listing: ${item.bundle_parent?.item_name || 'Lead'}`}
+                    title={`Shipping & break-even calculated on lead listing: ${item.bundle_parent?.item_name || 'Lead'}`}
                   >
-                    Floor: In Lead
+                    Break-Even: In Lead
                   </span>
                 </div>
               );
@@ -569,19 +603,19 @@ export function InventoryGridRow({
             let badge = null;
             if (listVal > 0 && floorVal > 0) {
               if (listVal < floorVal) {
-                badge = { text: 'Below floor', cls: 'bg-red-500/15 text-red-300 border-red-500/30' };
+                badge = { text: PLAIN_ENGLISH_LABELS.belowBreakEven, cls: 'bg-red-500/15 text-red-300 border-red-500/30', isFix: true };
               } else if (listVal <= floorVal * 1.05) {
-                badge = { text: 'At floor', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30' };
+                badge = { text: PLAIN_ENGLISH_LABELS.atBreakEven, cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30', isFix: false };
               }
             }
             return (
-              <div className="flex items-center gap-2">
+              <div className="flex items-center gap-1.5">
                 <div className="flex flex-col leading-tight min-w-0">
-                  <span className="text-[10px] text-slate-500 truncate">
-                    Landed {landedVal > 0 ? fmtCurrency(landedVal) : '--'}
+                  <span className="text-[10px] text-slate-400 truncate" title={PLAIN_ENGLISH_TOOLTIPS.cogs}>
+                    Cost {landedVal > 0 ? fmtCurrency(landedVal) : '--'}
                   </span>
-                  <div className="flex items-center gap-1 text-cyan-400 font-semibold">
-                    <span className="text-[10px] text-slate-500 font-normal">Floor</span>
+                  <div className="flex items-center gap-1 text-cyan-400 font-semibold" title={PLAIN_ENGLISH_TOOLTIPS.breakEvenFloor}>
+                    <span className="text-[10px] text-slate-400 font-normal">B/E</span>
                     <InlineEditCell
                       value={floorVal}
                       itemId={item.id}
@@ -594,22 +628,20 @@ export function InventoryGridRow({
                   </div>
                 </div>
                 {badge && (
-                  badge.text === 'Below floor' ? (
-                    <a
-                      href={`/outpost/attention?rule=price_below_floor&item_id=${encodeURIComponent(item.id)}`}
+                  badge.isFix ? (
+                    <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        e.preventDefault();
-                        window.history.pushState({}, '', `/outpost/attention?rule=price_below_floor&item_id=${encodeURIComponent(item.id)}`);
-                        window.dispatchEvent(new PopStateEvent('popstate'));
+                        openInAppFix('listing', { anchor: 'fix-anchor-list-price' }, ['price_below_floor']);
                       }}
-                      className={`px-1.5 py-0.5 rounded border text-[9px] font-bold flex-shrink-0 hover:bg-red-500/25 ${badge.cls}`}
-                      title="Open in Attention Queue"
+                      className={`px-1.5 py-0.5 rounded border text-[9px] font-bold flex-shrink-0 hover:bg-red-500/25 cursor-pointer ${badge.cls}`}
+                      title={`Fix now: ${PLAIN_ENGLISH_TOOLTIPS.breakEvenFloor}`}
                     >
                       {badge.text}
-                    </a>
+                    </button>
                   ) : (
-                    <span className={`px-1.5 py-0.5 rounded border text-[9px] font-bold flex-shrink-0 ${badge.cls}`}>
+                    <span className={`px-1.5 py-0.5 rounded border text-[9px] font-bold flex-shrink-0 ${badge.cls}`} title={PLAIN_ENGLISH_TOOLTIPS.breakEvenFloor}>
                       {badge.text}
                     </span>
                   )

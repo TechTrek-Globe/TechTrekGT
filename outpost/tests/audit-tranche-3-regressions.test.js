@@ -21,7 +21,7 @@ describe('MUSE Audit Tranche 3 Regressions (#11, #12, #15)', () => {
       const cmdBar = readRel('src/components/inventory/InventoryCommandBar.jsx');
       assert.ok(cmdBar.includes('flex flex-wrap items-center gap-1.5 min-w-0 max-w-full'), 'InventoryCommandBar right group must wrap');
       assert.equal(cmdBar.includes('flex items-center gap-1.5 flex-shrink-0 ml-auto'), false, 'Old non-wrapping right group must be removed');
-      assert.ok(cmdBar.includes('Reprice Engine'));
+      assert.ok(cmdBar.includes('Reprice Aging'));
       assert.ok(cmdBar.includes('+ Invoice'));
       assert.ok(cmdBar.includes('id="refresh-btn"'));
     });
@@ -55,30 +55,22 @@ describe('MUSE Audit Tranche 3 Regressions (#11, #12, #15)', () => {
       assert.ok(cardGrid.includes('onClick={onResetFilters}'));
     });
 
-    it('labels COGS and Value totals explicitly as Filtered vs All Inventory', () => {
+    it('labels Cost and Asking totals explicitly as Filtered vs All Inventory', () => {
       const cmdBar = readRel('src/components/inventory/InventoryCommandBar.jsx');
-      assert.ok(cmdBar.includes("isFiltered ? 'Filtered COGS' : 'All Inventory COGS'"));
-      assert.ok(cmdBar.includes("isFiltered ? 'Filtered Val' : 'All Inventory Val'"));
-      assert.ok(cmdBar.includes('isFiltered || totalCost > 0 || totalListValue > 0'));
-
-      const strip = readRel('src/components/inventory/InventoryMetricsStrip.jsx');
-      assert.ok(strip.includes("const scopeLabel = isFiltered ? 'Filtered' : 'All Inventory';"));
-      assert.ok(strip.includes('{scopeLabel} COGS'));
-      assert.ok(strip.includes('{scopeLabel} Value'));
+      assert.ok(cmdBar.includes("isFiltered ? 'Filtered Cost' : 'All Inventory Cost'"));
+      assert.ok(cmdBar.includes("isFiltered ? 'Filtered Asking' : 'All Inventory Asking'"));
+      assert.ok(cmdBar.includes('isFiltered || portfolio.cost > 0 || portfolio.listValue > 0'));
     });
   });
 
   describe('#15 Copy spacing, ReturnReconcilePreviewModal enums, aria-labels, and dark contrast', () => {
     it('pluralizes item, category, entity, and sale counts cleanly with spaces', () => {
       const dash = readRel('src/components/DashboardView.jsx');
-      assert.ok(dash.includes("agingSummary.aging_candidates_count === 1 ? 'item' : 'items'"));
+      assert.ok(dash.includes("aging.candidatesCount === 1 ? 'item' : 'items'"));
       assert.ok(dash.includes("c.item_count === 1 ? 'item' : 'items'"));
       assert.ok(dash.includes("categories.length === 1 ? 'category' : 'categories'"));
       assert.ok(dash.includes("authenticators.length === 1 ? 'entity' : 'entities'"));
       assert.ok(dash.includes("p.sales_count === 1 ? 'sale' : 'sales'"));
-
-      const strip = readRel('src/components/inventory/InventoryMetricsStrip.jsx');
-      assert.ok(strip.includes("activeItems.length === 1 ? 'item' : 'items'"));
 
       const grid = readRel('src/components/inventory/InventoryDataGrid.jsx');
       assert.ok(grid.includes("pagination.total === 1 ? 'item' : 'items'"));
@@ -120,10 +112,6 @@ describe('MUSE Audit Tranche 3 Regressions (#11, #12, #15)', () => {
     });
 
     it('upgrades low-contrast muted labels in touched Inventory and Dashboard surfaces', () => {
-      const strip = readRel('src/components/inventory/InventoryMetricsStrip.jsx');
-      assert.equal(strip.includes('text-slate-500'), false);
-      assert.equal(strip.includes('text-emerald-500/80'), false);
-
       const grid = readRel('src/components/inventory/InventoryDataGrid.jsx');
       assert.equal(grid.includes('text-slate-600 mt-1'), false);
 
@@ -142,7 +130,6 @@ describe('MUSE Audit Tranche 3 Regressions (#11, #12, #15)', () => {
       const files = [
         'src/components/inventory/InventoryCommandBar.jsx',
         'src/components/InventoryHubView.jsx',
-        'src/components/inventory/InventoryMetricsStrip.jsx',
         'src/components/inventory/InventoryDataGrid.jsx',
         'src/components/inventory/PricingCardGrid.jsx',
         'src/components/inventory/InventoryGridRow.jsx',

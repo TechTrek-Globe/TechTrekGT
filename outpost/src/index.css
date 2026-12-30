@@ -13,6 +13,24 @@
   --color-brand-700: 180 83 9;
   --color-brand-800: 146 64 14;
   --color-brand-900: 120 53 15;
+  --row-py: 0.25rem;
+  --card-p: 0.625rem;
+  --section-gap: 0.75rem;
+  --control-h: 2rem;
+}
+
+[data-density="compact"] {
+  --row-py: 0.25rem;
+  --card-p: 0.625rem;
+  --section-gap: 0.75rem;
+  --control-h: 2rem;
+}
+
+[data-density="comfortable"] {
+  --row-py: 0.5rem;
+  --card-p: 1rem;
+  --section-gap: 1.25rem;
+  --control-h: 2.375rem;
 }
 
 /* Guard against iOS Safari forced auto-zoom on narrow mobile viewports (<640px) */

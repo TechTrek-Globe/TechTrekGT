@@ -10,9 +10,7 @@ import { unwrapHydratedItemResponse } from '../utils/attentionHelpers';
 
 // Sub-components
 import { InventoryCommandBar } from './inventory/InventoryCommandBar';
-import { SavedViewsBar } from './inventory/SavedViewsBar';
 import { BulkActionBar } from './inventory/BulkActionBar';
-import { InventoryMetricsStrip } from './inventory/InventoryMetricsStrip';
 import { InventoryDataGrid } from './inventory/InventoryDataGrid';
 import { PricingCardGrid } from './inventory/PricingCardGrid';
 import { QueryEditModal } from './inventory/QueryEditModal';
@@ -102,8 +100,6 @@ export function InventoryHubView({ onNavigate }) {
       localStorage.setItem('outpost_inventory_view_mode', mode);
     } catch (_) {}
   }, []);
-
-  const [showMetrics, setShowMetrics] = useState(false);
 
   // --- Modal States ---
   const [modalOpen, setModalOpen] = useState(false);
@@ -478,8 +474,6 @@ export function InventoryHubView({ onNavigate }) {
         statusCounts={statusCounts}
         listedCounts={listedCounts}
         totalCount={pagination.total}
-        showMetrics={showMetrics}
-        setShowMetrics={setShowMetrics}
         userSettings={userSettings}
         setUserSettings={setUserSettings}
         loading={loading}
@@ -514,23 +508,6 @@ export function InventoryHubView({ onNavigate }) {
           <span>{syncResult.msg}</span>
         </div>
       )}
-
-      {/* Expanded Metrics Strip (Collapsible) */}
-      {showMetrics && <InventoryMetricsStrip items={hasActiveFilters ? displayItems : items} isFiltered={hasActiveFilters} />}
-
-      {/* Saved Filter Views */}
-      <SavedViewsBar
-        userSettings={userSettings}
-        setUserSettings={setUserSettings}
-        currentFilters={{ statusFilter, prepStatusFilter, sourceTypeFilter, dataHealthFilter, sortPreset }}
-        onApplyView={(f) => {
-          if (f.statusFilter !== undefined) setStatusFilter(f.statusFilter);
-          if (f.prepStatusFilter !== undefined) setPrepStatusFilter(f.prepStatusFilter);
-          if (f.sourceTypeFilter !== undefined) setSourceTypeFilter(f.sourceTypeFilter);
-          if (f.dataHealthFilter !== undefined) setDataHealthFilter(f.dataHealthFilter);
-          if (f.sortPreset !== undefined) applySortPreset(f.sortPreset);
-        }}
-      />
 
       {/* Bulk Action Bar (shown when 1+ rows selected) */}
       <BulkActionBar
@@ -589,6 +566,13 @@ export function InventoryHubView({ onNavigate }) {
             onUpdateItem={handleItemLocalUpdate}
             onDelete={handleDelete}
             onOpenEditModal={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
+            onOpenFixTarget={(it, tab = 'readiness', fixGuide = null, highlightCodes = []) => {
+              deepLinkReqIdRef.current += 1;
+              setEditModalTab(tab);
+              setEditModalFixGuide(fixGuide);
+              setEditModalHighlightCodes(Array.isArray(highlightCodes) ? highlightCodes : []);
+              setEditModalItem(it);
+            }}
             onOpenQuickEdit={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
             onOpenCopyModal={(it) => {
               deepLinkReqIdRef.current += 1;
@@ -629,6 +613,13 @@ export function InventoryHubView({ onNavigate }) {
             onItemUpdated={handleItemLocalUpdate}
             onOpenQuickEdit={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
             onOpenEditModal={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('financial'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
+            onOpenFixTarget={(it, tab = 'readiness', fixGuide = null, highlightCodes = []) => {
+              deepLinkReqIdRef.current += 1;
+              setEditModalTab(tab);
+              setEditModalFixGuide(fixGuide);
+              setEditModalHighlightCodes(Array.isArray(highlightCodes) ? highlightCodes : []);
+              setEditModalItem(it);
+            }}
             onOpenListingIdModal={(it) => { deepLinkReqIdRef.current += 1; setEditModalTab('listing'); setEditModalFixGuide(null); setEditModalHighlightCodes([]); setEditModalItem(it); }}
           />
         )}

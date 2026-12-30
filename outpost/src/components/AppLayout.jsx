@@ -12,6 +12,7 @@ import { CommandPalette } from './ui/CommandPalette';
 import { FinanceSyncModal } from './FinanceSyncModal';
 import { TaxReportModal } from './TaxReportModal';
 import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
+import { selectAttentionCounts } from '../utils/canonicalMetrics';
 
 import outpostLogo from '../assets/outpost-logo.webp';
 
@@ -39,13 +40,16 @@ export function AppLayout({ activeView, onNavigate, children }) {
   const [mobileSyncBanner, setMobileSyncBanner] = useState(null);
 
   const isMobileSyncing = Boolean(inventoryCtx?.ebaySyncing);
-  const attentionCounts = inventoryCtx?.attentionSummary?.counts || null;
-  const attentionTotal = Number(attentionCounts?.critical || 0) + Number(attentionCounts?.warning || 0);
-  const attentionBadgeCls = (attentionCounts?.critical || 0) > 0
+  const attention = selectAttentionCounts(inventoryCtx?.attentionSummary);
+  const attentionTotal = attention.actionableTotal;
+  const attentionBadgeCls = attention.critical > 0
     ? 'bg-red-500/20 text-red-200 border-red-500/40'
-    : (attentionCounts?.warning || 0) > 0
+    : attention.warning > 0
       ? 'bg-amber-500/20 text-amber-200 border-amber-500/40'
       : 'bg-slate-800 text-slate-200 border-slate-700';
+  const density = inventoryCtx?.density === 'comfortable' ? 'comfortable' : 'compact';
+  const setDensity = inventoryCtx?.setDensity;
+  const activeViewLabel = visibleNavItems.find(item => item.id === activeView)?.label || 'Outpost';
 
   const handleMobileEbaySync = () => {
     setReconcileOpen(true);
@@ -437,6 +441,45 @@ export function AppLayout({ activeView, onNavigate, children }) {
             </button>
           </div>
         )}
+
+        {/* Persistent global header bar (density control) */}
+        <div className={`flex items-center justify-between gap-2 px-3 border-b border-slate-800/60 bg-slate-900/50 backdrop-blur-sm flex-shrink-0 ${density === 'comfortable' ? 'h-12' : 'h-10'}`}>
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="text-xs font-bold text-slate-200 truncate">{activeViewLabel}</span>
+            <span className="hidden sm:inline text-[10px] text-slate-500">Outpost Tracker</span>
+          </div>
+          <div
+            data-testid="global-density-toggle"
+            role="group"
+            aria-label="Display density"
+            className="flex items-center bg-slate-950/90 p-0.5 rounded-lg border border-slate-800 text-[11px] flex-shrink-0"
+          >
+            <button
+              type="button"
+              onClick={() => setDensity?.('compact')}
+              aria-pressed={density === 'compact'}
+              className={`px-2 py-0.5 rounded-md font-semibold transition-colors cursor-pointer ${
+                density === 'compact'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Compact
+            </button>
+            <button
+              type="button"
+              onClick={() => setDensity?.('comfortable')}
+              aria-pressed={density === 'comfortable'}
+              className={`px-2 py-0.5 rounded-md font-semibold transition-colors cursor-pointer ${
+                density === 'comfortable'
+                  ? 'bg-amber-500 text-slate-950'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              Comfortable
+            </button>
+          </div>
+        </div>
 
         {/* Page content */}
         <main className="flex-1 flex flex-col min-h-0 overflow-hidden p-2 lg:p-3 pb-safe px-safe bg-grid-pattern">

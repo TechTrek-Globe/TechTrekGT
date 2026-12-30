@@ -24,6 +24,7 @@ export function InventoryDataGrid({
   onUpdateItem,
   onDelete,
   onOpenEditModal,
+  onOpenFixTarget,
   onOpenQuickEdit,
   onOpenCopyModal,
   onOpenSaleModal,
@@ -46,7 +47,7 @@ export function InventoryDataGrid({
   const [hoverTooltip, setHoverTooltip] = useState(null);
   const tableRef = useRef(null);
 
-  const actionsWidth = Math.max(195, columnWidths.actions || 195);
+  const actionsWidth = Math.max(150, columnWidths.actions || 156);
   const imageWidth = columnWidths.image || 44;
   const isImageVisible = columnVisibility.image !== false;
   const visibleColCount = DEFAULT_COLUMNS.filter(c => columnVisibility[c.key] !== false).length;
@@ -120,7 +121,7 @@ export function InventoryDataGrid({
                       maxWidth: `${width}px`,
                       left: stickyLeftVal
                     }}
-                    className={`font-semibold py-2 ${key === 'image' ? 'px-1' : 'px-3'} border-b border-slate-800 relative select-none text-[11px] ${
+                    className={`font-semibold py-[var(--row-py)] ${key === 'image' ? 'px-1' : 'px-3'} border-b border-slate-800 relative select-none text-[11px] ${
                       isStickyLeft ? 'lg:sticky bg-slate-900 shadow-r z-30' : ''
                     }`}
                   >
@@ -194,6 +195,7 @@ export function InventoryDataGrid({
                   onUpdateItem={onUpdateItem}
                   onDelete={onDelete}
                   onOpenEditModal={onOpenEditModal}
+                  onOpenFixTarget={onOpenFixTarget}
                   onOpenQuickEdit={onOpenQuickEdit}
                   onOpenCopyModal={onOpenCopyModal}
                   onOpenSaleModal={onOpenSaleModal}

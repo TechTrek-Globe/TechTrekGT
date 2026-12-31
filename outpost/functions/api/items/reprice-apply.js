@@ -29,7 +29,7 @@ function resolvePriceFailureNextStep(verbatimErr) {
     return 'This listing restricts catalog product detail changes on eBay. Use the minimal price update path instead of a full offer replacement.';
   }
   if (errId === 25002) {
-    return 'Add a Custom Label (SKU) to the listing in eBay Seller Hub, then retry with a fresh preview.';
+    return 'eBay rejected the new BIN price because the listing has Best Offer Auto Accept set at or above the new Buy It Now price. Adopt the listing in place so Outpost can lower the Best Offer Auto Accept price below the Buy It Now price in the same update, then retry with a fresh preview.';
   }
   return 'Review the reported eBay error/field and retry with a fresh preview.';
 }

@@ -2464,12 +2464,72 @@ export async function updateEbayListingSku(env, accessToken, listingId, sku, cur
   };
 }
 
+/** Offer fields eBay does not accept back on a PUT offer (mirrors the revise-item replay strip). */
+const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'format', 'status', 'listing'];
+
+/**
+ * GET /sell/inventory/v1/offer/{offerId}: full offer including listingPolicies.bestOfferTerms.
+ * Best effort: returns null on any non-OK or unparseable response.
+ */
+async function getEbayOfferById(env, accessToken, offerId) {
+  const cleanOfferId = String(offerId || '').trim();
+  if (!cleanOfferId) return null;
+  const url = `${getEbayApiBase(env)}/sell/inventory/v1/offer/${encodeURIComponent(cleanOfferId)}`;
+  const result = await ebayRestGetJson(url, accessToken);
+  return result?.ok ? result.data : null;
+}
+
+/**
+ * eBay error 25002 means the Best Offer Auto Accept price is at or above the new Buy It Now price.
+ * This coordinates a lower auto accept price in the SAME update by replaying the live offer with
+ * only pricingSummary.price and listingPolicies.bestOfferTerms.autoAcceptPrice changed.
+ *
+ * Returns null (never throws) when coordination is unnecessary or unsafe:
+ *  - offer has no Best Offer terms, best offer disabled, or auto accept already below the new BIN
+ *  - the live Sell Inventory offer omits listingDescription (partial_detached): a full-offer PUT
+ *    would fail with 25016 or blank the public description, so the caller surfaces the exact 25002
+ */
+async function tryCoordinateBestOfferAutoAccept(env, accessToken, offerId, newPrice) {
+  const liveOffer = await getEbayOfferById(env, accessToken, offerId);
+  if (!liveOffer || typeof liveOffer !== 'object') return null;
+  const bo = liveOffer?.listingPolicies?.bestOfferTerms || null;
+  if (!bo || bo.bestOfferEnabled !== true) return null;
+  const autoAcceptRaw = bo.autoAcceptPrice;
+  const autoAccept = autoAcceptRaw == null || autoAcceptRaw === ''
+    ? null
+    : Number(typeof autoAcceptRaw === 'object' ? autoAcceptRaw.value : autoAcceptRaw);
+  if (autoAccept == null || !Number.isFinite(autoAccept) || autoAccept < newPrice) return null;
+  const desc = typeof liveOffer.listingDescription === 'string' ? liveOffer.listingDescription.trim() : '';
+  if (!desc) return null;
+
+  const body = { ...liveOffer };
+  for (const key of OFFER_READ_ONLY_FIELDS) delete body[key];
+  const price = { currency: 'USD', value: newPrice.toFixed(2) };
+  const lowered = round2(newPrice - 0.01);
+  body.pricingSummary = { ...(body.pricingSummary && typeof body.pricingSummary === 'object' ? body.pricingSummary : {}), price };
+  body.listingPolicies = {
+    ...(body.listingPolicies && typeof body.listingPolicies === 'object' ? body.listingPolicies : {}),
+    bestOfferTerms: { ...bo, autoAcceptPrice: lowered }
+  };
+
+  try {
+    await updateOffer(env, accessToken, offerId, body);
+  } catch (e) {
+    // Never mask the original 25002 cause with a coordination-side error.
+    return null;
+  }
+  return { auto_accept_before: autoAccept, auto_accept_after: lowered };
+}
+
 /**
  * Updates the Buy-It-Now / listing price on an active eBay listing through the Sell Inventory API
  * by updating pricingSummary.price on the offer. Resolves the offer from D1 / getOffers by SKU,
  * migrating a single legacy listing when needed.
  *
- * @returns {Promise<{ success: boolean, message?: string, ack?: string, price: string, offer_id?: string }>}
+ * When eBay rejects the price with error 25002 (Best Offer Auto Accept at or above the new BIN),
+ * the same update retries with a coordinated auto accept price lowered below the new BIN.
+ *
+ * @returns {Promise<{ success: boolean, message?: string, ack?: string, price: string, offer_id?: string, coordinated_best_offer?: object }>}
  */
 export async function updateEbayListingPrice(env, accessToken, listingId, newPrice, skuHint = null, options = {}) {
   const cleanId = String(listingId).replace(/[^0-9]/g, '');
@@ -2495,17 +2555,36 @@ export async function updateEbayListingPrice(env, accessToken, listingId, newPri
   }
 
   const resolvedSku = String(offer.sku || skuHint || '').trim();
-  if (resolvedSku) {
-    await bulkUpdateEbayPriceQuantity(env, accessToken, {
-      sku: resolvedSku,
-      offerId: offer.offerId,
-      price: formattedPrice,
-      correlationId: options?.correlationId || null
-    });
-  } else {
-    await updateOffer(env, accessToken, offer.offerId, {
-      pricingSummary: { price: { currency: 'USD', value: formattedPrice } }
-    });
+  try {
+    if (resolvedSku) {
+      await bulkUpdateEbayPriceQuantity(env, accessToken, {
+        sku: resolvedSku,
+        offerId: offer.offerId,
+        price: formattedPrice,
+        correlationId: options?.correlationId || null
+      });
+    } else {
+      await updateOffer(env, accessToken, offer.offerId, {
+        pricingSummary: { price: { currency: 'USD', value: formattedPrice } }
+      });
+    }
+  } catch (priceErr) {
+    if (Number(priceErr?.errorId) === 25002) {
+      const coordinated = await tryCoordinateBestOfferAutoAccept(env, accessToken, offer.offerId, numPrice);
+      if (coordinated) {
+        return {
+          success: true,
+          message: `Price successfully updated to $${formattedPrice} on eBay listing #${cleanId}. Best Offer auto accept was lowered from $${coordinated.auto_accept_before.toFixed(2)} to $${coordinated.auto_accept_after.toFixed(2)} (below the new Buy It Now price).`,
+          ack: 'Success',
+          price: formattedPrice,
+          offer_id: offer.offerId,
+          sku: resolvedSku || null,
+          method: 'coordinated_offer_update',
+          coordinated_best_offer: coordinated
+        };
+      }
+    }
+    throw priceErr;
   }
 
   return {

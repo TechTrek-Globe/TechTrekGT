@@ -515,9 +515,10 @@ describe('Outpost UI Redesign T3: Per-Section Listing Builder and Unified Reconc
     it('renders all 8 section cards, sticky footer, single price invariant, and unified SyncDiffModal', async () => {
       const vite = await createServer({
         root: outpostRoot,
+        configFile: false,
         logLevel: 'error',
         plugins: [react()],
-        server: { middlewareMode: true },
+        server: { middlewareMode: true, ws: false },
         appType: 'custom'
       });
 

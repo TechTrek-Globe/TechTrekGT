@@ -91,13 +91,13 @@ describe('Photo Drop-In Multimodal Item Interpreter', () => {
             parts: [{
               text: JSON.stringify({
                 item_type: 'autographed_sports_equipment',
-                title: 'Mike Singletary Signed Bears Mini Helmet — JSA',
+                title: 'Mike Singletary Signed Bears Mini Helmet - JSA',
                 brand: 'Riddell',
                 model: 'Speed Mini Helmet',
                 product_type: 'Mini Helmet',
                 condition: 'Like New',
                 condition_header: 'AUTHENTIC HAND-SIGNED MINI HELMET',
-                condition_subheader: 'Clean display crown — JSA sticker verified',
+                condition_subheader: 'Clean display crown - JSA sticker verified',
                 athlete: 'Mike Singletary',
                 team_or_band: 'Chicago Bears',
                 sport_genre: 'NFL',
@@ -111,7 +111,7 @@ describe('Photo Drop-In Multimodal Item Interpreter', () => {
                 features: ['Hand-signed on crown', 'JSA hologram WC827885'],
                 specs: { 'Equipment Model': 'Riddell Speed Mini', 'Ink Color': 'Silver Paint Pen' },
                 included_in_sale: 'Signed mini helmet with JSA COA sticker',
-                description: 'Hand-signed Mike Singletary mini helmet — authentic display piece.',
+                description: 'Hand-signed Mike Singletary mini helmet - authentic display piece.',
                 confidence_notes: 'Read JSA sticker WC827885 clearly from photo 2.',
                 photo_types: ['front', 'auth_sticker'],
                 auth_photo_inspected: true

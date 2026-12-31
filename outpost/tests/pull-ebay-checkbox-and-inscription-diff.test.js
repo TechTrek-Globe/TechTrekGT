@@ -121,8 +121,9 @@ describe('Bug 1: SyncDiffModal checkbox event isolation and footer count', () =>
   test('SyncDiffModal SSR renders field checkboxes and exact Pull N field(s) footer label', async () => {
     const vite = await createServer({
       root: outpostRoot,
+      configFile: false,
       logLevel: 'error',
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, ws: false },
       appType: 'custom'
     });
     try {

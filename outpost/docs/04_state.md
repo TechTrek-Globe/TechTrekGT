@@ -2015,3 +2015,16 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **CI note**: `Test-Path e:/TechTrekGT/.github` -> `False`, so no CI workflow result exists for this deploy.
 - **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
 
+## Best Offer Auto Accept (25002) Coordination, Coldplay Restore & Live Adoption Card State (2026-12-31)
+
+- **Root cause**: eBay Sell Inventory rejects a BIN price push with `errorId 25002` (`The Best Offer Auto Accept Price must be less than the Buy It Now price`) when the listing's Best Offer auto accept price sits at or above the new BIN. Live evidence: `reprice_e05a5b98-5310-493c-93ca-2f9eb8384a64` outcome row shows `before 69.61 -> after 64.09` rejected with 25002 parameters `fixedPrice=64.09`, `ItemID=336925296206`, `SKU=OP-261116-MGUP`, unchanged D1 price, and a fresh retry token.
+- **Code fixes (`tokenHelper.js`, `reprice-apply.js`, `plainEnglishCopy.js`)**:
+  - `updateEbayListingPrice` retries a 25002 by replaying the full live offer (read-only fields stripped) with only `pricingSummary.price` and `listingPolicies.bestOfferTerms.autoAcceptPrice` (lowered 1 cent below the new BIN) changed, returning `coordinated_best_offer`; the retry refuses when the offer omits `listingDescription` so the public description can never be blanked.
+  - `resolvePriceFailureNextStep` and `formatStructuredModalError` now emit Best Offer Auto Accept vs Buy It Now guidance for 25002 with zero Custom Label text.
+- **Live data restore**: Coldplay `OP-261116-MGUP` (`item-dcc4526e-a5d7-46a8-b776-a8c70ddff6eb`, eBay `336925296206`) Outpost asking price restored from `$69.61` to `$68.95` (`UPDATE auction_items`, `updated_at` 2026-12-31 14:27:55). `sync_audit` rows `restore_coldplay_25002` (operation `reprice_apply`, result `applied`, changes `current_list_price 69.61 -> 68.95`) and `backfill_coldplay_snap_meta` (operation `attention_snapshot_backfill`) document the change and the snapshot enrichment. eBay live BIN was last cached at `$64.09`; an authorized price push to eBay remains a follow-up (auto accept coordination is automatic after deploy).
+- **Live adoption card**: `ebay_sync_snapshots.ebay_snapshot_json._meta` for the Coldplay item now carries `managed_status: partial_detached`, `listing_description_present: false`, `policies_present: true`, so `LISTED_WITHOUT_EBAY_ID` fires the actionable card (`Fix now` -> `Adopt listing preview`, in-app modal, zero new tabs).
+- **Zero em dashes**: `tests/phase4-photo-extractor.test.js` fixture strings converted from em dashes to hyphens; tracked tests emit zero em dashes.
+- **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
+- **Deployed live Worker Version ID**: recorded in the Outpost Live Deploy State section below after `npm run deploy`.
+- **Rollback command**: `npx wrangler rollback 8573d377-f232-4327-b564-1b74b458c8b3` (pre-deploy target).
+

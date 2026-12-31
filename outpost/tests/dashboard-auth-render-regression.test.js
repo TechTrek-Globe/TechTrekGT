@@ -97,7 +97,8 @@ let sharedServer = null;
 async function createSsrServer() {
   return createServer({
     root: outpostRoot,
-    server: { middlewareMode: true },
+    configFile: false,
+    server: { middlewareMode: true, ws: false },
     appType: 'custom',
     logLevel: 'error',
     optimizeDeps: {

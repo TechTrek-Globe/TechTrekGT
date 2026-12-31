@@ -187,7 +187,7 @@ export function formatStructuredModalError(err, context = {}) {
     : Number(errorId) === 25019
       ? 'This listing restricts catalog product detail changes on eBay. Use the minimal price update path instead of a full offer replacement.'
       : Number(errorId) === 25002
-        ? 'Add a Custom Label (SKU) to the listing in eBay Seller Hub, then reopen Adopt listing preview.'
+        ? 'Best Offer Auto Accept is set at or above the new Buy It Now price. Lower the Best Offer Auto Accept price below the Buy It Now price in the same update, then retry with a fresh preview.'
         : 'Review the reported field and retry with a fresh preview.';
 
   const nextStep =

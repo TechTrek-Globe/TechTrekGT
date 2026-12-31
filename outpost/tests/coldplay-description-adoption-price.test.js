@@ -430,6 +430,209 @@ describe('Coldplay OP-261116-MGUP: Description honesty, adoption visibility & pr
     });
   });
 
+  it('reprice-apply coordinates Best Offer Auto Accept below the new BIN on error 25002 with a single offer PUT', async () => {
+    seedColdplay();
+    const calls = [];
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      const method = String(init.method || 'GET').toUpperCase();
+      const body = typeof init.body === 'string' && init.body.startsWith('{') ? JSON.parse(init.body) : null;
+      calls.push({ method, url: u, body });
+      if (u.includes('/sell/inventory/v1/offer?') && method === 'GET') {
+        return jsonRes({
+          offers: [{
+            offerId: COLDPLAY_OFFER_ID,
+            sku: COLDPLAY_SKU,
+            status: 'PUBLISHED',
+            listing: { listingId: COLDPLAY_LISTING_ID }
+          }],
+          total: 1
+        });
+      }
+      if (u.includes('/sell/inventory/v1/offer/') && method === 'GET') {
+        return jsonRes({
+          offerId: COLDPLAY_OFFER_ID,
+          sku: COLDPLAY_SKU,
+          marketplaceId: 'EBAY_US',
+          format: 'FIXED_PRICE',
+          status: 'PUBLISHED',
+          listing: { listingId: COLDPLAY_LISTING_ID },
+          categoryId: '261328',
+          availableQuantity: 1,
+          listingDescription: `<div class="outpost">${'Coldplay signed memorabilia detail. '.repeat(30)}</div>`,
+          pricingSummary: { price: { currency: 'USD', value: '69.61' } },
+          listingPolicies: {
+            fulfillmentPolicyId: 'fp',
+            paymentPolicyId: 'pp',
+            returnPolicyId: 'rp',
+            bestOfferTerms: { bestOfferEnabled: true, autoAcceptPrice: 70.00, autoDeclinePrice: 55.00 }
+          }
+        });
+      }
+      if (u.includes('/sell/inventory/v1/offer/') && method === 'PUT') {
+        return jsonRes({});
+      }
+      if (u.includes('/sell/inventory/v1/bulk_update_price_quantity') && method === 'POST') {
+        return jsonRes({
+          responses: [{
+            statusCode: 400,
+            sku: COLDPLAY_SKU,
+            offerId: COLDPLAY_OFFER_ID,
+            errors: [{
+              errorId: 25002,
+              domain: 'API_INVENTORY',
+              category: 'REQUEST',
+              message: 'A user error has occurred. The Best Offer Auto Accept Price must be less than the Buy It Now price.',
+              parameters: [
+                { name: 'fixedPrice', value: '64.09' },
+                { name: 'currency', value: 'USD' },
+                { name: 'ItemID', value: COLDPLAY_LISTING_ID },
+                { name: 'SKU', value: COLDPLAY_SKU }
+              ]
+            }]
+          }]
+        }, 207);
+      }
+      return jsonRes({}, 200);
+    };
+
+    const dryRes = await repriceApplyPost({
+      request: makeReq('https://techtrekgt.com/outpost/api/items/reprice-apply', {
+        cookie,
+        body: { dry_run: true, items: [{ id: COLDPLAY_ID, suggested_price: 64.09, tier: 'comp_guidance' }] }
+      }),
+      env
+    });
+    const dryJson = await dryRes.json();
+    assert.equal(dryRes.status, 200);
+    assert.ok(dryJson.preview_token);
+
+    const okRes = await repriceApplyPost({
+      request: makeReq('https://techtrekgt.com/outpost/api/items/reprice-apply', {
+        cookie,
+        body: {
+          dry_run: false,
+          preview_token: dryJson.preview_token,
+          items: [{ id: COLDPLAY_ID, suggested_price: 64.09, tier: 'comp_guidance', sync_ebay: true }]
+        }
+      }),
+      env
+    });
+    const okJson = await okRes.json();
+    assert.equal(okJson.success, true);
+    assert.equal(okJson.results[0].ebay_sync_status, 'success');
+    assert.equal(okJson.results[0].new_price, 64.09);
+    assert.equal(db._raw.prepare('SELECT current_list_price FROM auction_items WHERE id = ?').get(COLDPLAY_ID).current_list_price, 64.09);
+
+    const offerPut = calls.filter(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/offer/')).pop();
+    assert.ok(offerPut, 'must PUT the coordinated offer update');
+    assert.equal(offerPut.body.pricingSummary.price.value, '64.09');
+    assert.equal(offerPut.body.listingPolicies.bestOfferTerms.autoAcceptPrice, 64.08);
+    assert.ok(!('offerId' in offerPut.body), 'read-only offerId must be stripped');
+    assert.ok(!('sku' in offerPut.body), 'read-only sku must be stripped');
+    assert.ok(!('marketplaceId' in offerPut.body), 'read-only marketplaceId must be stripped');
+    assert.ok(!('format' in offerPut.body), 'read-only format must be stripped');
+    assert.ok(!('status' in offerPut.body), 'read-only status must be stripped');
+    assert.ok(!('listing' in offerPut.body), 'read-only listing must be stripped');
+    assert.ok(offerPut.body.listingDescription && offerPut.body.listingDescription.length > 0, 'managed description must be replayed unchanged');
+  });
+
+  it('reprice-apply surfaces exact 25002, unchanged price, and Best Offer next step (zero Custom Label) when coordination is unsafe', async () => {
+    seedColdplay();
+    globalThis.fetch = async (url, init = {}) => {
+      const u = String(url);
+      const method = String(init.method || 'GET').toUpperCase();
+      if (u.includes('/sell/inventory/v1/offer?') && method === 'GET') {
+        return jsonRes({
+          offers: [{
+            offerId: COLDPLAY_OFFER_ID,
+            sku: COLDPLAY_SKU,
+            status: 'PUBLISHED',
+            listing: { listingId: COLDPLAY_LISTING_ID }
+          }],
+          total: 1
+        });
+      }
+      if (u.includes('/sell/inventory/v1/offer/') && method === 'GET') {
+        return jsonRes({
+          offerId: COLDPLAY_OFFER_ID,
+          sku: COLDPLAY_SKU,
+          status: 'PUBLISHED',
+          listing: { listingId: COLDPLAY_LISTING_ID },
+          availableQuantity: 1,
+          pricingSummary: { price: { currency: 'USD', value: '69.61' } },
+          listingPolicies: {
+            fulfillmentPolicyId: 'fp',
+            paymentPolicyId: 'pp',
+            returnPolicyId: 'rp',
+            bestOfferTerms: { bestOfferEnabled: true, autoAcceptPrice: 70.00 }
+          }
+        });
+      }
+      if (u.includes('/sell/inventory/v1/offer/') && method === 'PUT') {
+        throw new Error('Coordination must never PUT a full offer without a replayed description');
+      }
+      if (u.includes('/sell/inventory/v1/bulk_update_price_quantity') && method === 'POST') {
+        return jsonRes({
+          responses: [{
+            statusCode: 400,
+            sku: COLDPLAY_SKU,
+            offerId: COLDPLAY_OFFER_ID,
+            errors: [{
+              errorId: 25002,
+              domain: 'API_INVENTORY',
+              category: 'REQUEST',
+              message: 'A user error has occurred. The Best Offer Auto Accept Price must be less than the Buy It Now price.',
+              parameters: [
+                { name: 'fixedPrice', value: '64.09' },
+                { name: 'currency', value: 'USD' },
+                { name: 'ItemID', value: COLDPLAY_LISTING_ID },
+                { name: 'SKU', value: COLDPLAY_SKU }
+              ]
+            }]
+          }]
+        }, 207);
+      }
+      return jsonRes({}, 200);
+    };
+
+    const dryRes = await repriceApplyPost({
+      request: makeReq('https://techtrekgt.com/outpost/api/items/reprice-apply', {
+        cookie,
+        body: { dry_run: true, items: [{ id: COLDPLAY_ID, suggested_price: 64.09, tier: 'comp_guidance' }] }
+      }),
+      env
+    });
+    const dryJson = await dryRes.json();
+    assert.ok(dryJson.preview_token);
+
+    const failRes = await repriceApplyPost({
+      request: makeReq('https://techtrekgt.com/outpost/api/items/reprice-apply', {
+        cookie,
+        body: {
+          dry_run: false,
+          preview_token: dryJson.preview_token,
+          items: [{ id: COLDPLAY_ID, suggested_price: 64.09, tier: 'comp_guidance', sync_ebay: true }]
+        }
+      }),
+      env
+    });
+    const failJson = await failRes.json();
+    assert.equal(failJson.success, false);
+    assert.equal(failJson.code, 'EBAY_25002');
+    assert.match(failJson.error, /Best Offer Auto Accept/i);
+    assert.match(failJson.unchanged_note, /68\.95/);
+    assert.match(failJson.next_step, /Best Offer Auto Accept/i);
+    assert.equal(failJson.next_step.includes('Custom Label'), false);
+    assert.ok(failJson.retry_preview_token);
+    assert.equal(db._raw.prepare('SELECT current_list_price FROM auction_items WHERE id = ?').get(COLDPLAY_ID).current_list_price, 68.95);
+
+    const formatted = formatStructuredModalError({ data: failJson, message: failJson.error });
+    assert.equal(formatted.code, 'eBay Error 25002');
+    assert.match(formatted.nextStep, /Best Offer Auto Accept/i);
+    assert.equal(formatted.nextStep.includes('Custom Label'), false);
+  });
+
   it('apiFetch surfaces results[0] error instead of generic "Request failed"', async () => {
     globalThis.fetch = async () => jsonRes({
       success: false,

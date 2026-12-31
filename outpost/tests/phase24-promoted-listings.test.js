@@ -541,9 +541,10 @@ describe('Phase 2.4 Tranche 2.4A: Promoted Listings Guardrails & Plain-English U
 
     const server = await createServer({
       root: ROOT,
+      configFile: false,
       logLevel: 'silent',
       plugins: [react()],
-      server: { middlewareMode: true }
+      server: { middlewareMode: true, ws: false }
     });
     try {
       const { PromotedListingsPanel } = await server.ssrLoadModule('/src/components/edit/EditTabListing.jsx');

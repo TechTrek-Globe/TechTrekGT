@@ -205,7 +205,8 @@ describe('AI-005: Coldplay pilot guardrail gaps (OP-261116-MGUP)', () => {
     // SSR WorkspaceAiPanel renders acknowledgement checkbox and disables Apply button
     const vite = await createServer({
       root: process.cwd(),
-      server: { middlewareMode: true },
+      configFile: false,
+      server: { middlewareMode: true, ws: false },
       appType: 'custom',
       logLevel: 'error',
       ssr: { external: ['react', 'react-dom', 'react-dom/server'] }

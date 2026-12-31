@@ -1980,3 +1980,21 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Rollback target**: `a087dbc1-b985-43f9-be8d-e3e4efa8b912` (`npx wrangler rollback a087dbc1-b985-43f9-be8d-e3e4efa8b912`).
 - **Deployed live Worker Version ID**: **`8573d377-f232-4327-b564-1b74b458c8b3`** (commit `43014ef9`, superseding `a087dbc1-b985-43f9-be8d-e3e4efa8b912`, URL `https://techtrekgt.com/outpost/`, Total Upload `3532.92 KiB / gzip: 752.06 KiB`, startup `8 ms`, `17` assets uploaded).
 - **Live smoke checks**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`status: ok`), `GET https://techtrekgt.com/outpost/` -> `200` (`LEN=2834`).
+
+## Aging Markdown Preview Token & Structured Failure State (2026-12-31)
+
+- **Modal state (`src/components/inventory/AgingMarkdownModal.jsx`)**:
+  - `previewByItem`: `{ [item_id]: { preview_token, old_price, new_price, requested_price, floor_clamped, break_even_floor, ebay_listing_id } }` populated only from `dry_run: true` batch responses.
+  - `previewLoading`, `structuredErrors` (`{ key, itemId, label, card }`), and `failedIds` drive the preview indicator, the 4-part failure cards, and retry scope.
+  - `previewReqIdRef`, `lastPreviewKeyRef`, and `lastAttemptIdsRef` provide monotonic request latching, duplicate dry-run suppression, and retry scoping.
+  - Candidate reloads (`fetchCandidates`) always clear `previewByItem` and the preview key because a reloaded price invalidates every minted token; `preserveOutcome: true` keeps the failure cards and result banner across the post-rejection resync.
+  - Apply button is disabled while `applying || previewLoading || selectedCount === 0`, so no apply can race an in-flight token mint.
+- **Backend invariants relied on (no backend changes, `functions/api/items/reprice-apply.js`)**:
+  - `dry_run: true` returns per-row `preview_token`, `requested_price`, `floor_clamped`, `break_even_floor`, plus a top-level `preview_tokens` map, and performs zero eBay or D1 writes.
+  - Tokens are stateless HMAC and bound to `outpost_hash`/`payload_hash`, so reuse after a committed price change fails closed with `409 STALE_PREVIEW` and a fresh `retry_preview_token`; batch-level aborts return no `results` array, which is why the modal renders one batch card and resyncs the table.
+  - Idempotency keys are read from `entry.idempotency_key` (per item) and persisted to `sync_audit.idempotency_key`, preserving backward compatibility with the existing route contract.
+  - eBay rejections return row-level `success: false` with `code: EBAY_<id>`, `field`, `unchanged_note`, `next_step`, and `retry_preview_token` while the D1 price stays unchanged.
+- **Observed test contract (`tests/aging-markdown-preview-tokens.test.js`, 7 tests)**: dry-run metadata, `floor_clamped` at `$52.22` break-even, 2 minimal `bulk_update_price_quantity` calls, `sync_audit` idempotency key persistence, `409 STALE_PREVIEW` consumption guard, `EBAY_25016` row failure with `unchanged_note` matching `$100.00`, and green retry after a refreshed preview.
+- **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
+- **Not deployed**: stopped before live deploy per task scope. Current live Worker Version ID remains `8573d377-f232-4327-b564-1b74b458c8b3` (rollback target `a087dbc1-b985-43f9-be8d-e3e4efa8b912`, `npx wrangler rollback a087dbc1-b985-43f9-be8d-e3e4efa8b912`).
+- **Test-runner note**: the SSR test uses an isolated Vite server (`configFile: false`, `@vitejs/plugin-react`, no Cloudflare plugin). Creating the SSR server with the default config (which loads `@cloudflare/vite-plugin`) left a lingering process handle and hung the aggregate `npm test` run; the isolated config keeps `npm test` exiting cleanly in ~32s. `npm test` verified at 1737 tests / 346 suites / 0 fail.

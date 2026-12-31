@@ -2919,3 +2919,22 @@ Fixes three eBay condition defects: the push preview omitting condition, revise-
    - Hardened `POST /api/items/reprice-apply`: issues signed `preview_token` on `dry_run: true`, verifies tokens with fresh `retry_preview_token` on 409 or eBay failure, supports `strict_floor` 422 checks and idempotency replay, logs `correlation_id`, keeps Outpost price unchanged on rejection, and emits top-level `code`, `error`, `field`, `ebay_error`, `unchanged_note`, and `next_step`.
    - `apiFetch` hydrates errors from `results[]` when top-level `error` is absent (never throwing bare `"Request failed"`). `formatStructuredModalError` powers consistent 4-part error cards (`Code`, `Plain reason`, `Unchanged`, `Next step`) across `ReviewPriceChangeModal`, `AttentionView`, and `SyncDiffModal`.
    - `SyncDiffModal.jsx` `Retry Failed Fields` now mints a fresh `idempotency_key` and fetches a fresh `preview_token` before retrying.
+
+## Aging Markdown Preview Tokens, Fresh Idempotency Keys & Structured Error Surfacing (2026-12-31)
+
+1. **Preview-first batch gating (`src/components/inventory/AgingMarkdownModal.jsx`)**:
+   - `fetchPreviewBatch` posts `{ dry_run: true, items: [...] }` to `POST /api/items/reprice-apply` (via `applyRepricePreviewOrCommit`) whenever the selected eligible row set changes: row checkbox toggle, select-all toggle, `Push Price to eBay` toggle, or candidate table reload.
+   - Stores per-item `preview_token` plus `old_price`, `new_price`, `requested_price`, `floor_clamped`, `break_even_floor`, and `ebay_listing_id` in `previewByItem`. A monotonic `previewReqIdRef` latch drops out-of-order drafts (AUDIT-004 pattern), and `lastPreviewKeyRef` prevents duplicate dry runs for an unchanged selection key.
+   - Controls bar renders `LISTING_SYNC_STATUS_LABELS.previewCostNote` (`$0.00 to check - nothing changes on eBay until you confirm.`) with a previewed-row count; each eligible row renders `Preview $X` and `(floor clamp)` when the server clamped to the break-even floor.
+2. **Apply contract (fresh idempotency key per attempt, zero token reuse)**:
+   - `buildApplyItems` sends the per-item `preview_token`, the server-clamped `requested_price`, and a fresh `idempotency_key` (`aging_<item_id>_<timestamp>_<rand>`) minted inside each apply attempt.
+   - `handleApplyRepricing` will not apply without a token: any selected row missing a `preview_token` triggers a fresh dry-run preview batch first, and null-return aborts the attempt.
+   - `handleRetryFailed` always reloads a fresh dry-run preview batch before resending, so a consumed (already applied), 409, or eBay-rejected token is never replayed.
+3. **4-part structured error surfacing**:
+   - `runApply` catches `apiFetch` rejections (`success: false` or HTTP 409/422), maps every failed row through `formatStructuredModalError`, and renders `Code`, `Reason`, `Unchanged`, `Next step` cards with a `Retry failed` action. Each card is labeled with the row SKU/title.
+   - Batch-level aborts (409 stale preview token, 422 `PRICE_BELOW_FLOOR`, 403 `EBAY_WRITE_SCOPE_REQUIRED`) render a single batch card and reload candidates with `preserveOutcome: true` so the table shows saved D1 prices; the banner reads `Batch stopped: N item(s) still need a fresh preview` instead of claiming a misleading applied count.
+   - Removed the generic `Failed to apply repricing markdown` fallback from the apply path; preview failures also render a structured card.
+4. **Regression coverage (`tests/aging-markdown-preview-tokens.test.js`)**:
+   - Source-invariant assertions for dry-run wiring, per-item `preview_token`, fresh `idempotency_key`, retry preview refresh, 4-part card fields, `$0.00 to check` copy, and zero em dashes.
+   - SSR render of the modal (`isOpen: true`) via isolated Vite SSR server (`configFile: false`, no Cloudflare plugin) asserting preview-first gate copy and absence of `Request failed`.
+   - Real `reprice-apply` handler contract tests with mocked D1 (`node:sqlite`) and eBay: batch dry run returns per-item tokens plus `floor_clamped`/`break_even_floor` metadata with zero eBay calls; apply consumes per-item tokens and persists idempotency keys in `sync_audit`; a consumed token returns 409 `STALE_PREVIEW` with a new `retry_preview_token` and unchanged D1 price; an eBay `25016` rejection returns a row-level failure with `unchanged_note`, `next_step`, and a retry token while the Outpost price stays unchanged; retry after a refreshed preview completes green.

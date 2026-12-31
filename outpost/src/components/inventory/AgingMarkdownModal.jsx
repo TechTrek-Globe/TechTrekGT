@@ -1,10 +1,11 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   X, Check, AlertCircle, RefreshCw, Loader2, Sparkles,
   TrendingDown, ShieldAlert, Lock, Unlock, CheckCircle2,
   ExternalLink, ArrowDownRight, Tag, DollarSign
 } from 'lucide-react';
-import { apiFetch, updateItem } from '../../utils/auctionApi';
+import { apiFetch, updateItem, applyRepricePreviewOrCommit } from '../../utils/auctionApi';
+import { formatStructuredModalError, LISTING_SYNC_STATUS_LABELS } from '../../utils/plainEnglishCopy';
 import { fmtCurrency, formatPercent } from '../../utils/formulaPreview';
 
 /**
@@ -13,6 +14,11 @@ import { fmtCurrency, formatPercent } from '../../utils/formulaPreview';
  * Automated Repricing & Aging-Inventory Decay Engine Review Modal.
  * Scans active inventory for items in 31-60d (-10%), 61-90d (-20%), and 90d+ (liquidation)
  * decay buckets, validates 0% profit break-even floors, and applies batch revisions to D1 and eBay.
+ *
+ * Preview-first: the selected rows are dry-run through POST /api/items/reprice-apply with
+ * `dry_run: true` to collect per-item preview_token plus floor/clamp metadata before any write.
+ * Apply sends the per-item preview_token with a fresh idempotency_key per attempt; a 409 or an
+ * eBay rejection leaves the Outpost price unchanged and surfaces Code, Reason, Unchanged, Next step.
  */
 export function AgingMarkdownModal({ isOpen, onClose, onApplied }) {
   const [loading, setLoading] = useState(false);
@@ -24,12 +30,26 @@ export function AgingMarkdownModal({ isOpen, onClose, onApplied }) {
   const [activeTierFilter, setActiveTierFilter] = useState('all');
   const [syncEbay, setSyncEbay] = useState(true);
   const [successResult, setSuccessResult] = useState(null);
+  const [previewByItem, setPreviewByItem] = useState({});
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [structuredErrors, setStructuredErrors] = useState([]);
+  const [failedIds, setFailedIds] = useState([]);
+  const previewReqIdRef = useRef(0);
+  const lastPreviewKeyRef = useRef('');
+  const lastAttemptIdsRef = useRef([]);
 
   // Fetch candidates from API
-  const fetchCandidates = async () => {
+  const fetchCandidates = async ({ preserveOutcome = false } = {}) => {
     setLoading(true);
     setError('');
-    setSuccessResult(null);
+    if (!preserveOutcome) {
+      setSuccessResult(null);
+      setStructuredErrors([]);
+      setFailedIds([]);
+    }
+    // Any reload invalidates previously minted preview tokens.
+    setPreviewByItem({});
+    lastPreviewKeyRef.current = '';
     try {
       const data = await apiFetch('/api/items/reprice-candidates');
       if (data?.candidates) {
@@ -46,6 +66,53 @@ export function AgingMarkdownModal({ isOpen, onClose, onApplied }) {
     }
   };
 
+  // Preview-first: dry_run batch returns a signed preview_token plus floor/clamp metadata per row.
+  const fetchPreviewBatch = async (entries) => {
+    if (!Array.isArray(entries) || entries.length === 0) return {};
+    const reqId = ++previewReqIdRef.current;
+    setPreviewLoading(true);
+    try {
+      const res = await applyRepricePreviewOrCommit({ dry_run: true, items: entries });
+      if (reqId !== previewReqIdRef.current) return null;
+      const map = {};
+      for (const row of (res?.results || [])) {
+        if (!row || !row.id || row.success === false) continue;
+        map[row.id] = {
+          preview_token: row.preview_token || res?.preview_tokens?.[row.id] || null,
+          old_price: row.old_price,
+          new_price: row.new_price,
+          requested_price: row.requested_price,
+          floor_clamped: row.floor_clamped === true,
+          break_even_floor: row.break_even_floor,
+          ebay_listing_id: row.ebay_listing_id || null
+        };
+      }
+      setPreviewByItem(prev => ({ ...prev, ...map }));
+      return map;
+    } catch (err) {
+      if (reqId !== previewReqIdRef.current) return null;
+      setStructuredErrors([{
+        key: 'preview',
+        itemId: null,
+        label: 'Preview check',
+        card: formatStructuredModalError(err, {
+          defaultUnchanged: 'Nothing was changed: no Outpost price and no eBay listing was touched.',
+          defaultNextStep: 'Reload the candidate table, confirm the price, then preview again.'
+        })
+      }]);
+      return null;
+    } finally {
+      if (reqId === previewReqIdRef.current) setPreviewLoading(false);
+    }
+  };
+
+  const toPreviewEntry = (candidate) => ({
+    id: candidate.item_id,
+    suggested_price: Number(candidate.suggested_price),
+    tier: candidate.tier,
+    sync_ebay: syncEbay
+  });
+
   useEffect(() => {
     if (isOpen) {
       fetchCandidates();
@@ -59,6 +126,28 @@ export function AgingMarkdownModal({ isOpen, onClose, onApplied }) {
     if (activeTierFilter === 'locked') return candidates.filter(c => c.reprice_locked);
     return candidates.filter(c => c.tier === activeTierFilter);
   }, [candidates, activeTierFilter]);
+
+  // Rows that would actually be applied: selected and eligible.
+  const selectedEligible = useMemo(
+    () => candidates.filter(c => selectedIds.has(c.item_id) && c.eligible),
+    [candidates, selectedIds]
+  );
+
+  // Preview the current selection whenever it changes. Dry run costs $0.00 and writes nothing.
+  useEffect(() => {
+    if (!isOpen) return;
+    if (selectedEligible.length === 0) {
+      lastPreviewKeyRef.current = '';
+      return;
+    }
+    const key = selectedEligible
+      .map(c => `${c.item_id}:${Number(c.suggested_price || 0).toFixed(2)}:${syncEbay ? 1 : 0}`)
+      .sort()
+      .join('|');
+    if (key === lastPreviewKeyRef.current) return;
+    lastPreviewKeyRef.current = key;
+    fetchPreviewBatch(selectedEligible.map(toPreviewEntry));
+  }, [isOpen, selectedEligible, syncEbay]);
 
   // Selection handlers
   const handleToggleSelect = (itemId) => {
@@ -108,44 +197,142 @@ export function AgingMarkdownModal({ isOpen, onClose, onApplied }) {
     }
   };
 
-  // Batch apply repricing
-  const handleApplyRepricing = async () => {
-    const itemsToApply = candidates
-      .filter(c => selectedIds.has(c.item_id) && c.eligible)
-      .map(c => ({
+  // Batch apply repricing (preview_token + fresh idempotency_key per item)
+  const buildApplyItems = (rows, tokenMap) => {
+    const stamp = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+    return rows.map(c => {
+      const pv = tokenMap?.[c.item_id] || previewByItem[c.item_id] || null;
+      return {
         id: c.item_id,
-        suggested_price: c.suggested_price,
+        suggested_price: pv?.requested_price != null ? Number(pv.requested_price) : Number(c.suggested_price),
         tier: c.tier,
-        sync_ebay: syncEbay
-      }));
+        sync_ebay: syncEbay,
+        ...(pv?.preview_token ? { preview_token: pv.preview_token } : {}),
+        idempotency_key: `aging_${c.item_id}_${stamp}`
+      };
+    });
+  };
 
-    if (itemsToApply.length === 0) return;
+  // Turn a rejected batch into 4-part cards: Code, Reason, Unchanged, Next step.
+  const buildApplyOutcome = (rows, err) => {
+    const data = err?.data && typeof err.data === 'object' ? err.data : {};
+    const rawResults = Array.isArray(data.results) ? data.results : [];
+    const failedRows = rawResults.filter(r => r && r.success === false);
+    const cards = failedRows.map(fr => {
+      const cand = rows.find(c => c.item_id === fr.id) || null;
+      const label = cand?.sku || cand?.item_name || fr.id;
+      return {
+        key: fr.id,
+        itemId: fr.id,
+        label,
+        card: formatStructuredModalError({ data: fr, message: fr.error }, {
+          defaultUnchanged: `${label} stayed at ${fmtCurrency(cand?.current_price)} in Outpost and on eBay.`,
+          defaultNextStep: 'Click Retry failed to load a fresh preview, then resend.'
+        })
+      };
+    });
+    if (cards.length === 0) {
+      cards.push({
+        key: 'batch',
+        itemId: null,
+        label: 'Batch rejected',
+        card: formatStructuredModalError(err, {
+          defaultUnchanged: 'The rejected item price was not changed in Outpost or on eBay.',
+          defaultNextStep: 'Click Retry failed to load a fresh preview, then resend.'
+        })
+      });
+    }
+    const failedCount = failedRows.length > 0 ? failedRows.length : rows.length;
+    const succeededCount = data.updated_count != null
+      ? Number(data.updated_count)
+      : Math.max(0, rows.length - failedCount);
+    return {
+      cards,
+      failedCount,
+      succeededCount,
+      countUnknown: failedRows.length === 0,
+      failedIds: failedRows.length > 0 ? failedRows.map(r => r.id) : rows.map(c => c.item_id),
+      rawResults
+    };
+  };
 
+  const runApply = async (rows, tokenMap) => {
+    if (rows.length === 0) return;
     setApplying(true);
     setError('');
+    setStructuredErrors([]);
+    setFailedIds([]);
+    setSuccessResult(null);
+    lastAttemptIdsRef.current = rows.map(c => c.item_id);
     try {
-      const result = await apiFetch('/api/items/reprice-apply', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ items: itemsToApply })
+      const result = await applyRepricePreviewOrCommit({
+        dry_run: false,
+        items: buildApplyItems(rows, tokenMap)
       });
-
       const failedItems = (result.results || []).filter(r => r && r.success === false);
-      const succeededCount = result.updated_count != null
-        ? result.updated_count
-        : Math.max(0, itemsToApply.length - failedItems.length);
       setSuccessResult({
-        count: succeededCount,
+        count: result.updated_count != null
+          ? result.updated_count
+          : Math.max(0, rows.length - failedItems.length),
         failedCount: result.failed_count ?? failedItems.length,
         failedItems,
         results: result.results || []
       });
-
       if (onApplied) {
         onApplied(result);
       }
     } catch (err) {
-      setError(err?.message || 'Failed to apply repricing markdown');
+      // apiFetch throws whenever any row reports success:false or the batch returns 409/422.
+      const outcome = buildApplyOutcome(rows, err);
+      setStructuredErrors(outcome.cards);
+      setFailedIds(outcome.failedIds);
+      setSuccessResult({
+        count: outcome.succeededCount,
+        failedCount: outcome.failedCount,
+        countUnknown: outcome.countUnknown,
+        failedItems: outcome.cards.map(c => ({ id: c.itemId || 'batch', error: c.card.reason })),
+        results: outcome.rawResults
+      });
+      // Resync the table so displayed prices match the saved D1 state after a rejection.
+      await fetchCandidates({ preserveOutcome: true });
+      if (onApplied) {
+        onApplied(err?.data || null);
+      }
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  // Preview-first gating: collect a preview_token for every row before the apply call.
+  const handleApplyRepricing = async () => {
+    const rows = selectedEligible;
+    if (rows.length === 0) return;
+    setApplying(true);
+    try {
+      const missing = rows.filter(c => !previewByItem[c.item_id]?.preview_token);
+      let tokenMap = previewByItem;
+      if (missing.length > 0) {
+        const fresh = await fetchPreviewBatch(missing.map(toPreviewEntry));
+        if (!fresh) return;
+        tokenMap = { ...previewByItem, ...fresh };
+      }
+      await runApply(rows, tokenMap);
+    } finally {
+      setApplying(false);
+    }
+  };
+
+  // Retry always reloads a fresh preview batch: never reuse a consumed, 409, or rejected token.
+  const handleRetryFailed = async () => {
+    const retryIds = failedIds.length > 0 ? failedIds : lastAttemptIdsRef.current;
+    const scoped = selectedEligible.filter(c => retryIds.includes(c.item_id));
+    const targets = scoped.length > 0 ? scoped : selectedEligible;
+    if (targets.length === 0) return;
+    setApplying(true);
+    try {
+      const fresh = await fetchPreviewBatch(targets.map(toPreviewEntry));
+      if (!fresh) return;
+      await runApply(targets, { ...previewByItem, ...fresh });
     } finally {
       setApplying(false);
     }
@@ -155,6 +342,7 @@ export function AgingMarkdownModal({ isOpen, onClose, onApplied }) {
 
   const selectedCount = selectedIds.size;
   const eligibleFilteredCount = filteredCandidates.filter(c => c.eligible).length;
+  const previewReadyCount = selectedEligible.filter(c => previewByItem[c.item_id]?.preview_token).length;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-sm animate-fade-in overflow-y-auto">
@@ -200,21 +388,18 @@ export function AgingMarkdownModal({ isOpen, onClose, onApplied }) {
                   ? <AlertCircle className="w-4 h-4 text-amber-400 flex-shrink-0" />
                   : <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0" />}
                 <span>
-                  Updated <strong>{successResult.count} item(s)</strong>
-                  {successResult.failedCount > 0
-                    ? <> - <strong>{successResult.failedCount} failed</strong> (local price unchanged for failed items).</>
-                    : (syncEbay ? ' and pushed updated prices to eBay.' : ' in Outpost.')}
+                  {successResult.countUnknown ? (
+                    <>Batch stopped: <strong>{successResult.failedCount} item(s) still need a fresh preview</strong> (table refreshed to saved prices).</>
+                  ) : (
+                    <>
+                      Updated <strong>{successResult.count} item(s)</strong>
+                      {successResult.failedCount > 0
+                        ? <> - <strong>{successResult.failedCount} failed</strong> (local price unchanged for failed items).</>
+                        : (syncEbay ? ' and pushed updated prices to eBay.' : ' in Outpost.')}
+                    </>
+                  )}
                 </span>
               </div>
-              {successResult.failedItems?.length > 0 && (
-                <ul className="pl-6 list-disc text-[11px] text-rose-300 space-y-0.5">
-                  {successResult.failedItems.map((fi, idx) => (
-                    <li key={fi.id || idx} className="break-words">
-                      {fi.id}: {fi.error || 'Push to eBay failed'}
-                    </li>
-                  ))}
-                </ul>
-              )}
             </div>
             <button
               onClick={() => {
@@ -225,6 +410,50 @@ export function AgingMarkdownModal({ isOpen, onClose, onApplied }) {
             >
               Refresh Table
             </button>
+          </div>
+        )}
+
+        {/* Structured Failure Cards: Code, Reason, Unchanged, Next step */}
+        {structuredErrors.length > 0 && (
+          <div className="p-3.5 sm:p-4 border-b border-rose-500/40 bg-rose-950/40 space-y-2 max-h-64 overflow-y-auto shrink-0">
+            <div className="flex items-center justify-between gap-3 flex-wrap">
+              <div className="flex items-center gap-2 text-xs font-bold text-rose-200">
+                <AlertCircle className="w-4 h-4 text-rose-300 flex-shrink-0" />
+                <span>
+                  {structuredErrors.length === 1
+                    ? 'Request rejected - Outpost price unchanged'
+                    : `${structuredErrors.length} rows rejected - Outpost prices unchanged`}
+                </span>
+              </div>
+              <button
+                type="button"
+                disabled={applying || previewLoading}
+                onClick={handleRetryFailed}
+                className="px-3 py-1 rounded-lg text-[11px] font-bold bg-amber-500/20 hover:bg-amber-500/30 text-amber-200 border border-amber-500/40 transition-colors shrink-0 disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                {previewLoading ? 'Refreshing preview...' : 'Retry failed'}
+              </button>
+            </div>
+            <div className="space-y-2">
+              {structuredErrors.map(entry => (
+                <div
+                  key={entry.key}
+                  className="rounded-xl border border-rose-500/40 bg-slate-950/70 p-2.5 text-[11px] space-y-1"
+                >
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400 break-words">
+                    {entry.label}
+                  </div>
+                  <div className="font-bold text-rose-200 break-words">{entry.card.code}</div>
+                  <div className="text-rose-100 break-words">{entry.card.reason}</div>
+                  <div className="text-slate-200 break-words">
+                    <strong>Unchanged:</strong> {entry.card.unchanged}
+                  </div>
+                  <div className="text-amber-200 break-words">
+                    <strong>Next step:</strong> {entry.card.nextStep}
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
@@ -312,6 +541,21 @@ export function AgingMarkdownModal({ isOpen, onClose, onApplied }) {
                 />
                 <span className="font-semibold text-[11px]">Push Price to eBay</span>
               </label>
+
+              {previewLoading ? (
+                <span className="flex items-center gap-1.5 text-[11px] text-amber-300">
+                  <Loader2 className="w-3 h-3 animate-spin" />
+                  <span>Checking floor-safe preview...</span>
+                </span>
+              ) : previewReadyCount > 0 ? (
+                <span className="text-[11px] text-slate-400">
+                  {previewReadyCount} row(s) previewed. {LISTING_SYNC_STATUS_LABELS.previewCostNote}
+                </span>
+              ) : (
+                <span className="text-[11px] text-slate-500">
+                  Select at least one eligible row to preview.
+                </span>
+              )}
 
               <button
                 type="button"
@@ -455,6 +699,12 @@ export function AgingMarkdownModal({ isOpen, onClose, onApplied }) {
                               Hold
                             </span>
                           )}
+                          {candidate.eligible && previewByItem[candidate.item_id]?.preview_token && (
+                            <span className="block text-[10px] font-sans font-normal text-slate-400 mt-0.5">
+                              Preview {fmtCurrency(previewByItem[candidate.item_id].new_price)}
+                              {previewByItem[candidate.item_id].floor_clamped ? ' (floor clamp)' : ''}
+                            </span>
+                          )}
                         </td>
 
                         {/* Break-Even Floor */}
@@ -517,7 +767,7 @@ export function AgingMarkdownModal({ isOpen, onClose, onApplied }) {
 
             <button
               type="button"
-              disabled={applying || selectedCount === 0}
+              disabled={applying || previewLoading || selectedCount === 0}
               onClick={handleApplyRepricing}
               className="px-5 py-2 rounded-xl text-xs font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 transition-all flex items-center gap-1.5 shadow-md disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
             >

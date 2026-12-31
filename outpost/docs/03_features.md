@@ -1641,7 +1641,7 @@ Replaces ambiguous bare "Sync" operations across UI, API, and logs with four exp
 
 ### Scope & Honest API Capabilities
 - Implemented **Phase 3A** using the existing 8 granted OAuth scopes (zero reconnect required; `landing/src/gateway/ebayOAuth.js` untouched). **Phase 3B** (`sell.negotiation.readonly`, `sell.payment.dispute`, `sell.fulfillment` write) remains deferred.
-- **Buyer Best Offers limitation**: eBay exposes no modern REST API for buyer Best Offers, and Outpost stays zero-Trading-XML (`tests/ebay-phase2d-zero-trading.test.js`). Phase 3A provides a local Offer Watchlist (`ebay_offers`) with instant net-profit and floor checks via `computeFeeBreakdown` and Seller Hub deep links.
+- **Buyer Best Offers limitation**: eBay exposes no modern REST API for buyer Best Offers, and Outpost stays zero-Trading-XML (`scripts/lint-outpost.mjs` rule 8 `[zero-trading]` forbidden-token scan across `functions/` and `src/`, promoted from the deleted `tests/ebay-phase2d-zero-trading.test.js` in Tranche 4). Phase 3A provides a local Offer Watchlist (`ebay_offers`) with instant net-profit and floor checks via `computeFeeBreakdown` and Seller Hub deep links.
 - **Post-Order API v2 (`Authorization: IAF`)**: Verified **HTTP 200 live** in production, discovering open returns alongside Fulfillment cancellations/refunds and Finances disputes. Fails loudly on 401/403 with honest capability badges.
 - **Zero automated eBay writes**: Outpost never accepts/counters/declines offers, buys shipping labels, or issues eBay refunds.
 

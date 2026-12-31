@@ -1,21 +1,26 @@
 /**
  * scripts/lint-outpost.mjs - Zero-dependency lint gate for Outpost Tracker.
- * Checks:
- *   1. JS syntax (`node --check`) on all .js/.mjs files under functions/, scripts/, src/worker.js, tests/
- *   2. Repo-wide literal em-dash (U+2014) scan across .js/.jsx/.mjs/.md under src/, functions/, scripts/, docs/
+ * Promoted static rules (canonical numbering, mirrored 1:1 by the Rule labels in tests/lint-outpost.test.js):
+ *   1. Repo-wide literal em-dash (U+2014) scan across .js/.jsx/.mjs/.md under src/, functions/, scripts/, docs/
  *      (allows escaped \u2014 in regexes/strings)
+ *   2. D1 INSERT OR REPLACE INTO outpost_sync_settings guard in functions/ (require differential ON CONFLICT DO UPDATE)
  *   3. Plaintext secret/credential copy guard in src/ and functions/ (VScout unlock password, hardcoded Bearer/MUSE_API_KEY literals)
- *   4. D1 INSERT OR REPLACE INTO outpost_sync_settings guard in functions/ (require differential ON CONFLICT DO UPDATE)
- *   5. Attention title guard in functions/utils/attentionEngine.js (forbid "Priced at" interpolating item_landed)
- *   6. JSX missing-space copy guard in src/ .jsx files (forbid }items / }item without intervening space)
- *   7. Static D1 SQL interpolation guard in functions/ (flags unallowlisted prepare(`...${...}`))
- *   8. Zero-Trading guard: retired Trading API XML tokens, wrangler var, migrate-listings route auth, sku-parameterized getOffers
- *   9. Sync interval binding guard: default 30 in sync settings, no hardcoded 55 in settings/banner/interval inputs
- *  10. Command palette wiring guard: CommandPalette exports, aria modal attributes, key nav, Cmd/Ctrl+K shortcut, enriched search rate limit
- *  11. Brand theme token guard: no static hex in tailwind brand palette, rgb(var(--color-brand-*)) mapping, :root brand variables in src/index.css
- *  12. Client static wiring guard: AuthPage explicit useEffect import, TaxReportModal Blob URL CSV export (no data:text/csv)
- *  13. Test-suite hygiene guard: no tests/*.test.js file may be a pure fs.readFileSync grep-only guard
- *      and no tests/*.test.js file may carry an unused named import
+ *   4. Attention title guard in functions/utils/attentionEngine.js (forbid "Priced at" interpolating item_landed)
+ *   5. JSX missing-space copy guard in src/ .jsx files (forbid }items / }item without intervening space)
+ *   6. Zero-Trading guard: retired Trading API XML tokens, wrangler var, migrate-listings route auth, sku-parameterized getOffers
+ *   7. Sync interval binding guard: default 30 in sync settings, no hardcoded 55 in settings/banner/interval inputs
+ *   8. Command palette wiring guard: CommandPalette exports, aria modal attributes, key nav, Cmd/Ctrl+K shortcut, enriched search rate limit
+ *   9. Brand theme token guard: no static hex in tailwind brand palette, rgb(var(--color-brand-*)) mapping
+ *  10. Brand CSS variable guard: :root brand variables and variable-backed utilities in src/index.css
+ *  11. Client static wiring guard: AuthPage explicit useEffect import, TaxReportModal Blob URL CSV export (no data:text/csv)
+ *  12. Grep-only test guard: no tests/*.test.js file may be a pure fs.readFileSync grep-only guard
+ *  13. Unused named import guard: no tests/*.test.js file and no scripts/*.mjs file may carry an unused named import
+ *
+ * Additional unnumbered guards executed in the same run:
+ *  - JS syntax (`node --check`) on all .js/.mjs files under functions/, scripts/, src/worker.js, tests/
+ *  - Static D1 SQL interpolation guard in functions/ (flags unallowlisted prepare(`...${...}`))
+ *  - Marketplace Insights URL/scope guard outside functions/utils/ebayInsightsGuard.js
+ *  - Legacy listing-surface label guard, listing/modal/condition-policy static wiring guards, worker route/config guards
  */
 
 import fs from 'node:fs';
@@ -329,7 +334,10 @@ export function checkGrepOnlyTestFile(text, rel = '<fixture>') {
 export function checkUnusedNamedImports(text, rel = '<fixture>') {
   const errs = [];
   const norm = String(rel).replace(/\\/g, '/');
-  if (!norm.endsWith('.test.js')) return errs;
+  // Scope: tests/*.test.js and scripts/*.mjs. Other source files are out of scope for this guard.
+  const isTestFile = norm.endsWith('.test.js');
+  const isScriptModule = norm.startsWith('scripts/') && norm.endsWith('.mjs');
+  if (!isTestFile && !isScriptModule) return errs;
   // Named bindings only: default and namespace imports are out of scope for this guard
   const importRe = /^[ \t]*import\s+([\s\S]*?)\s+from\s+['"]([^'"]+)['"]\s*;?[ \t]*$/gm;
   const statements = [];
@@ -374,7 +382,7 @@ export function checkUnusedNamedImports(text, rel = '<fixture>') {
 export function runLint(rootDir = ROOT) {
   const errors = [];
 
-  // 1. Syntax check via node --check
+  // Unnumbered guard: syntax check via node --check
   const syntaxTargets = [
     ...walkFiles(path.join(rootDir, 'functions'), ['.js', '.mjs']),
     ...walkFiles(path.join(rootDir, 'scripts'), ['.js', '.mjs']),
@@ -391,7 +399,7 @@ export function runLint(rootDir = ROOT) {
     }
   }
 
-  // 2. Repo-wide literal em-dash (U+2014) scan
+  // Rule 1: repo-wide literal em-dash (U+2014) scan
   const emDashTargets = [
     ...walkFiles(path.join(rootDir, 'src'), ['.js', '.jsx', '.mjs', '.md']),
     ...walkFiles(path.join(rootDir, 'functions'), ['.js', '.jsx', '.mjs', '.md']),
@@ -405,7 +413,7 @@ export function runLint(rootDir = ROOT) {
     errors.push(...checkEmDash(text, rel));
   }
 
-  // 3. Plaintext secret/credential copy guard across src/ (hardcoded tokens + VScout password) and functions/ (VScout password)
+  // Rule 3: plaintext secret/credential copy guard across src/ (hardcoded tokens + VScout password) and functions/ (VScout password)
   const srcSecretTargets = walkFiles(path.join(rootDir, 'src'), ['.js', '.jsx', '.mjs']);
   for (const file of srcSecretTargets) {
     const text = fs.readFileSync(file, 'utf8');
@@ -418,18 +426,18 @@ export function runLint(rootDir = ROOT) {
     const text = fs.readFileSync(file, 'utf8');
     const rel = path.relative(rootDir, file).replace(/\\/g, '/');
     errors.push(...checkSecretLiterals(text, rel, { checkHardcodedTokens: false }));
-    // 4. D1 INSERT OR REPLACE INTO outpost_sync_settings guard
+    // Rule 2: D1 INSERT OR REPLACE INTO outpost_sync_settings guard
     errors.push(...checkOutpostSyncSettingsUpsert(text, rel));
   }
 
-  // 5. Attention title guard in functions/utils/attentionEngine.js
+  // Rule 4: attention title guard in functions/utils/attentionEngine.js
   const attentionFile = path.join(rootDir, 'functions', 'utils', 'attentionEngine.js');
   if (fs.existsSync(attentionFile)) {
     const text = fs.readFileSync(attentionFile, 'utf8');
     errors.push(...checkAttentionPricedAtTitle(text, 'functions/utils/attentionEngine.js'));
   }
 
-  // 6. JSX missing-space copy guard in src/**/*.jsx
+  // Rule 5: JSX missing-space copy guard in src/**/*.jsx
   const jsxFiles = walkFiles(path.join(rootDir, 'src'), ['.jsx']);
   for (const file of jsxFiles) {
     const text = fs.readFileSync(file, 'utf8');
@@ -437,7 +445,7 @@ export function runLint(rootDir = ROOT) {
     errors.push(...checkJsxMissingSpaceCopy(text, rel));
   }
 
-  // 6b. Marketplace Insights URL/scope guard outside functions/utils/ebayInsightsGuard.js
+  // Unnumbered guard: Marketplace Insights URL/scope guard outside functions/utils/ebayInsightsGuard.js
   const insightsTargets = [
     ...walkFiles(path.join(rootDir, 'functions'), ['.js', '.mjs']),
     ...walkFiles(path.join(rootDir, 'src'), ['.js', '.jsx', '.mjs']),
@@ -450,7 +458,7 @@ export function runLint(rootDir = ROOT) {
     errors.push(...checkMarketplaceInsightsRestriction(text, rel));
   }
 
-  // 6c. Legacy listing-surface label guard (ported from deleted listing-workspace-tranche1.test.js)
+  // Unnumbered guard: legacy listing-surface label guard (ported from deleted listing-workspace-tranche1.test.js)
   const legacyLabelFiles = [
     'src/components/edit/EditTabListing.jsx',
     'src/components/InventoryHubView.jsx',
@@ -476,7 +484,7 @@ export function runLint(rootDir = ROOT) {
     }
   }
 
-  // 6d. Listing/modal/condition-policy static wiring guards (ported from Tranche 3 consolidated tests)
+  // Unnumbered guard: listing/modal/condition-policy static wiring guards (ported from Tranche 3 consolidated tests)
   const readIfExists = (rel) => {
     const full = path.join(rootDir, rel);
     return fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : null;
@@ -611,7 +619,7 @@ export function runLint(rootDir = ROOT) {
     errors.push('[aspect-multiselect] src/components/listing/EbayAspectFields.jsx: multi-select aspects must render multiple={isMulti}');
   }
 
-  // 6e. Worker route/config static guards (ported from deleted ebay-phase2d-zero-trading.test.js
+  // Unnumbered guard (Rules 6 and 7 targets): worker route/config static guards (ported from deleted ebay-phase2d-zero-trading.test.js
   //     and sync-interval-guard.test.js in Tranche 4)
   const zeroTradingTargets = [
     ...walkFiles(path.join(rootDir, 'functions'), ['.js']),
@@ -692,7 +700,7 @@ export function runLint(rootDir = ROOT) {
     errors.push('[sync-interval] src/components/EbayConnectBanner.jsx: scheduledPullInterval must bind to syncSettings?.ebay_sync_interval_m with fallback 30');
   }
 
-  // 6f. Command palette, brand theme token, and client static wiring guards
+  // Rules 8, 9, 10, 11: command palette, brand theme token, brand CSS variable, and client static wiring guards
   //     (ported from deleted high-001-command-palette.test.js, high-002-tailwind-css-variables.test.js,
   //      and the grep-only cases of client-bundle-integrity.test.js)
   const wiringTargets = [
@@ -718,7 +726,7 @@ export function runLint(rootDir = ROOT) {
     errors.push(...checkCssBrandVariables(indexCssText, 'src/index.css'));
   }
 
-  // 7. Static D1 SQL interpolation guard on functions/
+  // Unnumbered guard: static D1 SQL interpolation guard on functions/
   // Allows static placeholder builders like `IN (${ids.map(() => '?').join(',')})`
   const prepareTemplateRe = /\.prepare\(\s*`([\s\S]*?)`\s*\)/g;
   for (const file of fnFiles) {
@@ -741,14 +749,21 @@ export function runLint(rootDir = ROOT) {
     }
   }
 
-  // 6g. Test-suite hygiene guard (Tranche 6): no tests/*.test.js file may be a pure
+  // Rule 12: test-suite hygiene guard (Tranche 6): no tests/*.test.js file may be a pure
   //     fs.readFileSync grep-only guard; assert module behavior or promote into a lint rule.
-  //     Tranche 7 extension: no tests/*.test.js file may carry an unused named import
+  // Rule 13: no tests/*.test.js file and no scripts/*.mjs file may carry an unused named import
   for (const file of walkFiles(path.join(rootDir, 'tests'), ['.js'])) {
     if (!file.endsWith('.test.js')) continue;
     const rel = path.relative(rootDir, file).replace(/\\/g, '/');
     const text = fs.readFileSync(file, 'utf8');
     errors.push(...checkGrepOnlyTestFile(text, rel));
+    errors.push(...checkUnusedNamedImports(text, rel));
+  }
+
+  // Rule 13 (continued): scripts/*.mjs entry points carry the same unused named import guard
+  for (const file of walkFiles(path.join(rootDir, 'scripts'), ['.mjs'])) {
+    const rel = path.relative(rootDir, file).replace(/\\/g, '/');
+    const text = fs.readFileSync(file, 'utf8');
     errors.push(...checkUnusedNamedImports(text, rel));
   }
 

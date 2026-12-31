@@ -1326,7 +1326,7 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Component & helper state (`src/components/listing/PhotoDropExtractor.jsx`, `src/components/edit/EditTabDetails.jsx`, `src/utils/completenessFixMap.js`, `src/utils/imageResize.js`)**:
   - Toggle label updated to `"Add Photo / Import via Link"`; dropzone heading/subtext updated to `"Add Item Photos"` / `"Drag & drop, choose files (JPG, PNG, WebP, HEIC), or Ctrl+V paste"`.
   - Added `convertingHeic` state hook (reset on item switch and inside `finally {}`) driven by `preparePhotoForVision`'s `onStatus` callback; `ingestFiles` adds converted JPEGs to local `photos` preview state without triggering AI interpretation.
-  - `isHeicFile` detects `image/heic`, `image/heif`, and case-insensitive `.heic`/`.heif` extensions including empty MIME types; `globalThis.File` satisfies the AST undeclared-identifier scan in `tests/client-bundle-integrity.test.js` (AST-only scope; its grep-only source cases live in `scripts/lint-outpost.mjs` rule 12).
+  - `isHeicFile` detects `image/heic`, `image/heif`, and case-insensitive `.heic`/`.heif` extensions including empty MIME types; `globalThis.File` satisfies the AST undeclared-identifier scan in `tests/client-bundle-integrity.test.js` (AST-only scope; its grep-only source cases live in `scripts/lint-outpost.mjs` rule 12: grep-only test guard).
 - **Local gates & deploy**:
   - `npm test` (from canonical `E:\TechTrekGT\outpost`): PASS (`1,390 / 1,390` passing across `279` suites, `0` failures, `0` cancelled, `0` skipped, `duration_ms 20849.7927`, including `6` new tests in `tests/heic-and-photo-upload-ui.test.js`).
   - `npm run lint`: PASS (`272 files syntax-checked, 289 files em-dash scanned, 0 errors`).

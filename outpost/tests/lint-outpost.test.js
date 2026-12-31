@@ -224,7 +224,7 @@ describe('scripts/lint-outpost.mjs promoted static checks', () => {
     assert.equal(checkGrepOnlyTestFile(lintScript, 'scripts/lint-outpost.mjs').length, 0);
   });
 
-  it('Rule 13: flags unused named imports in tests/*.test.js and allows used, aliased, dynamic, and non-test files', () => {
+  it('Rule 13: flags unused named imports in tests/*.test.js and scripts/*.mjs and allows used, aliased, dynamic, and out-of-scope files', () => {
     const unusedNamed = [
       "import { describe, it } from 'node:test';",
       "import { alpha, beta } from '../src/utils/foo.js';",
@@ -277,8 +277,24 @@ describe('scripts/lint-outpost.mjs promoted static checks', () => {
     const noImports = "import '../src/setup.js';\nconst x = 1;";
     assert.equal(checkUnusedNamedImports(noImports, 'tests/setup.test.js').length, 0);
 
-    const nonTestFile = "import { alpha, beta } from '../src/utils/foo.js';\nalpha();";
-    assert.equal(checkUnusedNamedImports(nonTestFile, 'scripts/lint-outpost.mjs').length, 0);
-    assert.equal(checkUnusedNamedImports(nonTestFile, 'src/utils/foo.js').length, 0);
+    const scriptUnused = [
+      "import { fileURLToPath } from 'node:url';",
+      "import { ROUTE_MANIFEST, UNUSED_CATALOG } from '../src/worker.js';",
+      'const here = fileURLToPath(import.meta.url); console.log(here, ROUTE_MANIFEST.length);'
+    ].join('\n');
+    const scriptErrs = checkUnusedNamedImports(scriptUnused, 'scripts/generate-v1-api-reference.mjs');
+    assert.equal(scriptErrs.length, 1);
+    assert.match(scriptErrs[0], /\[unused-import\].*UNUSED_CATALOG/);
+
+    const scriptAllUsed = [
+      "import fs from 'node:fs';",
+      "import { ROUTE_MANIFEST } from '../src/worker.js';",
+      "fs.writeFileSync('x', String(ROUTE_MANIFEST.length));"
+    ].join('\n');
+    assert.equal(checkUnusedNamedImports(scriptAllUsed, 'scripts/generate-v1-api-reference.mjs').length, 0);
+
+    const nonScopeFile = "import { alpha, beta } from '../src/utils/foo.js';\nalpha();";
+    assert.equal(checkUnusedNamedImports(nonScopeFile, 'scripts/manage-integrations.js').length, 0);
+    assert.equal(checkUnusedNamedImports(nonScopeFile, 'src/utils/foo.js').length, 0);
   });
 });

@@ -1507,6 +1507,8 @@ export function evaluateAttentionRules({
             image_url: getItemImageUrl(it),
             missing_fields: missing,
             managed_status: managedStatus,
+            adoption_mode: onlyOfferMissing ? 'bulk_migrate_in_place' : (partialDetached ? 'hydrate_detached_offer' : 'manual_link'),
+            no_action_migration_needed: Boolean(partialDetached),
             migrate_eligible: onlyOfferMissing,
             adopt_eligible: Boolean(lid && (onlyOfferMissing || partialDetached)),
             cta_label: 'Fix now',
@@ -1516,7 +1518,7 @@ export function evaluateAttentionRules({
             clears_when: onlyOfferMissing
               ? 'Use Fix now -> Adopt listing preview to link an eBay offer ID and inventory SKU in place.'
               : (partialDetached
-                ? 'Open Fix now -> Adopt listing preview to review preserved fields and hydrate the Sell Inventory offer.'
+                ? 'Open Fix now -> Adopt listing preview to inspect the already-linked offer and preserved fields, or dismiss this notice once reviewed.'
                 : 'Link eBay listing ID, offer ID, and SKU, or update item status.')
           }
         });

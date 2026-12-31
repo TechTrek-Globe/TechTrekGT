@@ -84,10 +84,17 @@ export const EBAY_DESCRIPTION_OMITTED_LABEL = 'Not returned by eBay API';
 
 export const BEST_OFFER_AUTO_ACCEPT_COPY = Object.freeze({
   label: 'Best Offer Auto Accept',
+  sectionTitle: 'Best Offer thresholds',
+  autoAcceptLabel: 'Auto-accept',
+  autoDeclineLabel: 'Auto-decline',
+  disabledLabel: 'Disabled on live listing',
+  notSetLabel: 'Not set',
+  unchangedLabel: 'unchanged',
   adjustmentTitle: 'Best Offer Auto Accept adjustment',
   adjustmentPrefix: 'Best Offer Auto Accept will be lowered from',
   belowBin: 'to stay below the new Buy It Now price.',
   requiresAdoption: 'Adopt this listing in place first so Outpost can lower the Best Offer Auto Accept price in the same update.',
+  unavailableDefault: 'Live Best Offer thresholds could not be verified from eBay for this preview.',
   nextStep25002: 'Best Offer Auto Accept is set at or above the new Buy It Now price. Lower the Best Offer Auto Accept price below the Buy It Now price in the same update, then retry with a fresh preview.'
 });
 
@@ -105,11 +112,117 @@ export function formatBestOfferAutoAcceptNotice(plan, formatMoney = (v) => `$${N
   return base;
 }
 
+/**
+ * Formats Best Offer auto-accept and auto-decline old/new preview rows plus any
+ * explicit block or unavailable reason for ReviewPriceChangeModal.
+ */
+export function formatBestOfferThresholdRows(plan, { isLinkedToEbay = false, formatMoney = (v) => `$${Number(v).toFixed(2)}` } = {}) {
+  const formatThreshold = (before, after, willChange) => {
+    if (before == null && after == null) {
+      return {
+        oldText: BEST_OFFER_AUTO_ACCEPT_COPY.notSetLabel,
+        newText: BEST_OFFER_AUTO_ACCEPT_COPY.notSetLabel,
+        changed: false,
+        hasValue: false
+      };
+    }
+    const oldVal = before != null ? formatMoney(before) : BEST_OFFER_AUTO_ACCEPT_COPY.notSetLabel;
+    const newVal = after != null ? formatMoney(after) : oldVal;
+    return {
+      oldText: oldVal,
+      newText: newVal,
+      changed: Boolean(willChange && before !== after),
+      hasValue: true
+    };
+  };
+
+  if (!plan || typeof plan !== 'object') {
+    if (!isLinkedToEbay) {
+      return { visible: false, status: 'not_applicable', autoAccept: null, autoDecline: null, blockedReason: null };
+    }
+    return {
+      visible: true,
+      status: 'unavailable',
+      autoAccept: null,
+      autoDecline: null,
+      blockedReason: BEST_OFFER_AUTO_ACCEPT_COPY.unavailableDefault
+    };
+  }
+
+  const explicitStatus = String(plan.status || '').toLowerCase();
+  if (explicitStatus === 'unavailable' || plan.best_offer_enabled === null) {
+    return {
+      visible: true,
+      status: 'unavailable',
+      autoAccept: null,
+      autoDecline: null,
+      blockedReason: plan.blocked_reason || plan.unavailable_reason || BEST_OFFER_AUTO_ACCEPT_COPY.unavailableDefault
+    };
+  }
+
+  if (plan.best_offer_enabled === false || explicitStatus === 'disabled') {
+    return {
+      visible: true,
+      status: 'disabled',
+      autoAccept: null,
+      autoDecline: null,
+      blockedReason: null
+    };
+  }
+
+  const autoAcceptChanged = Boolean(plan.will_adjust_auto_accept && plan.auto_accept_price != null && plan.proposed_auto_accept_price != null);
+  const autoDeclineChanged = Boolean(plan.will_adjust_auto_decline && plan.auto_decline_price != null && plan.proposed_auto_decline_price != null);
+  const blockedReason = plan.blocked_reason || (
+    autoAcceptChanged && plan.coordination_supported === false
+      ? `Automatic adjustment blocked: ${BEST_OFFER_AUTO_ACCEPT_COPY.requiresAdoption}`
+      : null
+  );
+
+  return {
+    visible: true,
+    status: 'enabled',
+    autoAccept: {
+      label: BEST_OFFER_AUTO_ACCEPT_COPY.autoAcceptLabel,
+      ...formatThreshold(plan.auto_accept_price, plan.proposed_auto_accept_price, autoAcceptChanged)
+    },
+    autoDecline: {
+      label: BEST_OFFER_AUTO_ACCEPT_COPY.autoDeclineLabel,
+      ...formatThreshold(plan.auto_decline_price, plan.proposed_auto_decline_price, autoDeclineChanged)
+    },
+    blockedReason
+  };
+}
+
+export const FLOOR_BASIS_COPY = Object.freeze({
+  title: 'Floor basis breakdown',
+  enforcedLabel: 'Enforced (no buyer shipping offset)',
+  netBuyerShipLabel: 'With buyer shipping offset'
+});
+
+export function formatFloorBasisSummary(floorBasis, formatMoney = (v) => `$${Number(v).toFixed(2)}`) {
+  if (!floorBasis || typeof floorBasis !== 'object' || !floorBasis.has_basis_shift) return null;
+  const enforced = floorBasis.enforced_floor != null ? formatMoney(floorBasis.enforced_floor) : null;
+  const netFloor = floorBasis.net_floor_with_buyer_shipping != null ? formatMoney(floorBasis.net_floor_with_buyer_shipping) : null;
+  const buyerShip = floorBasis.buyer_shipping_cost != null ? formatMoney(floorBasis.buyer_shipping_cost) : null;
+  const diff = floorBasis.difference != null ? formatMoney(Math.abs(floorBasis.difference)) : null;
+  return {
+    enforcedText: enforced,
+    netFloorText: netFloor,
+    buyerShipText: buyerShip,
+    diffText: diff,
+    explanation: floorBasis.explanation || `Server enforces ${enforced} (without buyer shipping offset). Including ${buyerShip} buyer-paid shipping lowers break-even to ${netFloor} (${diff} difference).`
+  };
+}
+
 export const ADOPT_LISTING_COPY = Object.freeze({
   ctaLabel: 'Fix now',
   modalTitle: 'Adopt listing preview',
   confirmLabel: 'Adopt listing in place',
-  relistAlternativeTitle: 'In-place adoption unavailable: relist alternative'
+  relistAlternativeTitle: 'In-place adoption unavailable: relist alternative',
+  alreadyLinkedTitle: 'Already linked: no migration needed',
+  alreadyLinkedBody: 'This listing is already linked to an active eBay Sell Inventory offer. eBay omitted listingDescription from the Sell Inventory API response, so Outpost leaves your live description unchanged and no migration write is required.',
+  dismissNoticeLabel: 'Dismiss notice',
+  defaultDismissReason: 'Already linked to eBay Sell Inventory offer; no migration required.'
 });
 
 /**

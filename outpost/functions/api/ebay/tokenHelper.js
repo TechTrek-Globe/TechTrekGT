@@ -2531,6 +2531,9 @@ export function computeBestOfferAutoAcceptPlan(offer, newPrice) {
     proposedAutoDecline = round2(Math.max(0.01, proposedAutoAccept - 0.01));
   }
   const descriptionPresent = typeof offer.listingDescription === 'string' && offer.listingDescription.trim().length > 0;
+  const blockedReason = (willAdjustAutoAccept && !descriptionPresent)
+    ? 'Automatic Best Offer adjustment is blocked because eBay Sell Inventory omitted listingDescription on this offer. Lower Auto Accept/Decline in eBay Seller Hub or confirm a description replacement first.'
+    : null;
   return {
     best_offer_enabled: true,
     auto_accept_price: autoAccept,
@@ -2540,21 +2543,47 @@ export function computeBestOfferAutoAcceptPlan(offer, newPrice) {
     will_adjust_auto_accept: willAdjustAutoAccept,
     will_adjust_auto_decline: proposedAutoDecline !== autoDecline,
     listing_description_present: descriptionPresent,
-    coordination_supported: descriptionPresent
+    coordination_supported: descriptionPresent,
+    blocked_reason: blockedReason
+  };
+}
+
+function buildUnavailableBestOfferPreview(reason, { offerId = null, sku = null } = {}) {
+  return {
+    offer_id: offerId,
+    sku,
+    live_price: null,
+    status: 'unavailable',
+    best_offer_enabled: null,
+    auto_accept_price: null,
+    proposed_auto_accept_price: null,
+    auto_decline_price: null,
+    proposed_auto_decline_price: null,
+    will_adjust_auto_accept: false,
+    will_adjust_auto_decline: false,
+    listing_description_present: false,
+    coordination_supported: false,
+    blocked_reason: reason,
+    unavailable_reason: reason
   };
 }
 
 /**
  * Read-only Best Offer preview for a listing. Resolves the offer by offer id or
- * listing/SKU, reads the full offer, and returns the auto accept plan for newPrice.
- * Never writes to eBay or D1 and never throws; returns null when unavailable.
+ * listing/SKU, reads the full offer, and returns the auto accept/decline plan for newPrice.
+ * Never writes to eBay or D1 and never throws; returns status='unavailable' with an explicit
+ * reason when live offer data cannot be verified.
  */
 export async function previewEbayPriceCoordination(
   env,
   accessToken,
   { listingId = null, skuHint = null, offerId = null, newPrice = null } = {}
 ) {
-  if (!accessToken) return null;
+  if (!accessToken) {
+    return buildUnavailableBestOfferPreview(
+      'eBay account token unavailable; live Best Offer thresholds could not be verified.'
+    );
+  }
   try {
     let targetOfferId = String(offerId || '').trim();
     let resolvedSku = String(skuHint || '').trim() || null;
@@ -2563,7 +2592,12 @@ export async function previewEbayPriceCoordination(
       targetOfferId = String(resolved?.offerId || '').trim();
       resolvedSku = resolvedSku || String(resolved?.sku || '').trim() || null;
     }
-    if (!targetOfferId) return null;
+    if (!targetOfferId) {
+      return buildUnavailableBestOfferPreview(
+        'No eBay Sell Inventory offer ID found for this listing; Best Offer thresholds could not be verified.',
+        { sku: resolvedSku }
+      );
+    }
     let liveOffer = await getEbayOfferById(env, accessToken, targetOfferId);
     if (!liveOffer && listingId) {
       const resolved = await resolveOfferForListing(env, accessToken, listingId, { skuHint: resolvedSku });
@@ -2574,12 +2608,18 @@ export async function previewEbayPriceCoordination(
         liveOffer = await getEbayOfferById(env, accessToken, targetOfferId);
       }
     }
-    if (!liveOffer || typeof liveOffer !== 'object') return null;
+    if (!liveOffer || typeof liveOffer !== 'object') {
+      return buildUnavailableBestOfferPreview(
+        `Could not read live eBay offer ${targetOfferId}; Best Offer thresholds could not be verified.`,
+        { offerId: targetOfferId, sku: resolvedSku }
+      );
+    }
     const plan = computeBestOfferAutoAcceptPlan(liveOffer, newPrice);
     return {
       offer_id: targetOfferId,
       sku: resolvedSku,
       live_price: extractEbayOfferPrice(liveOffer),
+      status: plan ? 'enabled' : 'disabled',
       best_offer_enabled: plan ? plan.best_offer_enabled : false,
       auto_accept_price: plan ? plan.auto_accept_price : null,
       proposed_auto_accept_price: plan ? plan.proposed_auto_accept_price : null,
@@ -2588,10 +2628,14 @@ export async function previewEbayPriceCoordination(
       will_adjust_auto_accept: plan ? plan.will_adjust_auto_accept : false,
       will_adjust_auto_decline: plan ? plan.will_adjust_auto_decline : false,
       listing_description_present: plan ? plan.listing_description_present : false,
-      coordination_supported: plan ? plan.coordination_supported : false
+      coordination_supported: plan ? plan.coordination_supported : false,
+      blocked_reason: plan ? plan.blocked_reason : null,
+      unavailable_reason: null
     };
   } catch (_) {
-    return null;
+    return buildUnavailableBestOfferPreview(
+      'Live eBay offer lookup failed; Best Offer thresholds could not be verified.'
+    );
   }
 }
 

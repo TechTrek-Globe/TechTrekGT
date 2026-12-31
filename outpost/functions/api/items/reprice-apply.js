@@ -168,8 +168,8 @@ export async function onRequestPost(context) {
 
       const item = await env.DB.prepare(`
         SELECT id, user_id, item_name, sku, ebay_offer_id, ebay_inventory_sku,
-               current_list_price, original_list_price, min_sell_price, true_total_cost,
-               est_shipping_cost, platform_flat_fee, platform_fee_pct, boost_pct,
+               current_list_price, original_list_price, min_sell_price, floor_price, true_total_cost,
+               est_shipping_cost, buyer_shipping_cost, platform_flat_fee, platform_fee_pct, boost_pct,
                ebay_promoted_rate, reprice_locked, ebay_listing_id, status, bundle_parent_id,
                COALESCE((SELECT SUM(bc.true_total_cost) FROM auction_items bc WHERE bc.bundle_parent_id = auction_items.id AND bc.user_id = auction_items.user_id), 0) AS bundle_children_cost
         FROM auction_items
@@ -197,16 +197,54 @@ export async function onRequestPost(context) {
         continue;
       }
 
+      const totalCost = Number(item.true_total_cost || 0) + Number(item.bundle_children_cost || 0);
+      const estShippingCost = Number(item.est_shipping_cost || 0);
+      const buyerShippingCost = Math.max(0, Number(item.buyer_shipping_cost || 0));
+      const platformFlatFee = Number(item.platform_flat_fee || 0);
+      const platformFeePct = Number(item.platform_fee_pct || 0);
+      const boostPct = Number(item.boost_pct ?? item.ebay_promoted_rate ?? 0);
+
       const floorCalc = computePricingFloors({
-        true_total_cost: Number(item.true_total_cost || 0) + Number(item.bundle_children_cost || 0),
-        est_shipping_cost: Number(item.est_shipping_cost || 0),
-        platform_flat_fee: Number(item.platform_flat_fee || 0),
-        platform_fee_pct: Number(item.platform_fee_pct || 0),
-        boost_pct: Number(item.boost_pct ?? item.ebay_promoted_rate ?? 0),
+        true_total_cost: totalCost,
+        est_shipping_cost: estShippingCost,
+        platform_flat_fee: platformFlatFee,
+        platform_fee_pct: platformFeePct,
+        boost_pct: boostPct,
+        target_margin_pct: 0
+      });
+      const floorWithBuyerShipCalc = computePricingFloors({
+        true_total_cost: totalCost,
+        est_shipping_cost: estShippingCost,
+        buyer_shipping_cost: buyerShippingCost,
+        platform_flat_fee: platformFlatFee,
+        platform_fee_pct: platformFeePct,
+        boost_pct: boostPct,
         target_margin_pct: 0
       });
       const storedMinFloor = Number(item.min_sell_price || 0);
-      const breakEvenFloor = round2(Math.max(floorCalc.min_sell_price ?? 0, storedMinFloor > 0 ? storedMinFloor : 0));
+      const grossFloor = round2(floorCalc.min_sell_price ?? 0);
+      const netOfBuyerShippingFloor = round2(floorWithBuyerShipCalc.min_sell_price ?? 0);
+      const breakEvenFloor = round2(Math.max(grossFloor, storedMinFloor > 0 ? storedMinFloor : 0));
+      const floorDelta = round2(breakEvenFloor - netOfBuyerShippingFloor);
+      const hasBasisShift = buyerShippingCost > 0 && Math.abs(floorDelta) >= 0.01;
+      const floorBasis = {
+        enforced_basis: storedMinFloor > grossFloor ? 'stored_min_sell_price' : 'gross_no_buyer_shipping_offset',
+        enforced_floor: breakEvenFloor,
+        gross_floor_no_shipping_offset: grossFloor,
+        stored_min_sell_price: storedMinFloor > 0 ? round2(storedMinFloor) : null,
+        net_floor_with_buyer_shipping: netOfBuyerShippingFloor,
+        buyer_shipping_cost: round2(buyerShippingCost),
+        est_shipping_cost: round2(estShippingCost),
+        true_total_cost: round2(totalCost),
+        platform_flat_fee: round2(platformFlatFee),
+        platform_fee_pct: platformFeePct,
+        boost_pct: boostPct,
+        difference: floorDelta,
+        has_basis_shift: hasBasisShift,
+        explanation: hasBasisShift
+          ? `Server enforces $${breakEvenFloor.toFixed(2)} (gross break-even without buyer shipping offset, matching stored min sell price). Including buyer-paid shipping ($${buyerShippingCost.toFixed(2)} net of ${(platformFeePct * 100).toFixed(2)}% fee) lowers the break-even estimate to $${netOfBuyerShippingFloor.toFixed(2)} (+$${Math.abs(floorDelta).toFixed(2)} difference).`
+          : `Server enforces $${breakEvenFloor.toFixed(2)} break-even floor (no buyer shipping offset difference).`
+      };
       const oldPrice = Number(item.current_list_price || 0);
 
       if (strictFloor && breakEvenFloor > 0 && targetPrice < breakEvenFloor - 0.005) {
@@ -232,20 +270,56 @@ export async function onRequestPost(context) {
       if (dryRun) {
         // Read-only Best Offer preview: never mutates eBay or D1 and never writes a baseline.
         let bestOfferPreview = null;
-        if (
-          entry.sync_ebay !== false &&
-          item.ebay_listing_id &&
-          bestOfferPreviewLookups < MAX_BEST_OFFER_PREVIEW_LOOKUPS
-        ) {
-          const previewTokenValue = await getEbayAccessToken();
-          if (previewTokenValue) {
-            bestOfferPreviewLookups++;
-            bestOfferPreview = await previewEbayPriceCoordination(env, previewTokenValue, {
-              listingId: item.ebay_listing_id,
-              skuHint: item.ebay_inventory_sku || item.sku || null,
-              offerId: item.ebay_offer_id || null,
-              newPrice: safePrice
-            });
+        if (entry.sync_ebay !== false && item.ebay_listing_id) {
+          if (bestOfferPreviewLookups >= MAX_BEST_OFFER_PREVIEW_LOOKUPS) {
+            const limitReason = `Best Offer lookup skipped (batch preview limit of ${MAX_BEST_OFFER_PREVIEW_LOOKUPS} reached). Review this item individually to verify thresholds.`;
+            bestOfferPreview = {
+              offer_id: item.ebay_offer_id || null,
+              sku: item.ebay_inventory_sku || item.sku || null,
+              live_price: null,
+              status: 'unavailable',
+              best_offer_enabled: null,
+              auto_accept_price: null,
+              proposed_auto_accept_price: null,
+              auto_decline_price: null,
+              proposed_auto_decline_price: null,
+              will_adjust_auto_accept: false,
+              will_adjust_auto_decline: false,
+              listing_description_present: false,
+              coordination_supported: false,
+              blocked_reason: limitReason,
+              unavailable_reason: limitReason
+            };
+          } else {
+            const previewTokenValue = await getEbayAccessToken();
+            if (previewTokenValue) {
+              bestOfferPreviewLookups++;
+              bestOfferPreview = await previewEbayPriceCoordination(env, previewTokenValue, {
+                listingId: item.ebay_listing_id,
+                skuHint: item.ebay_inventory_sku || item.sku || null,
+                offerId: item.ebay_offer_id || null,
+                newPrice: safePrice
+              });
+            } else {
+              const tokenReason = 'eBay account connection unavailable; live Best Offer thresholds could not be verified.';
+              bestOfferPreview = {
+                offer_id: item.ebay_offer_id || null,
+                sku: item.ebay_inventory_sku || item.sku || null,
+                live_price: null,
+                status: 'unavailable',
+                best_offer_enabled: null,
+                auto_accept_price: null,
+                proposed_auto_accept_price: null,
+                auto_decline_price: null,
+                proposed_auto_decline_price: null,
+                will_adjust_auto_accept: false,
+                will_adjust_auto_decline: false,
+                listing_description_present: false,
+                coordination_supported: false,
+                blocked_reason: tokenReason,
+                unavailable_reason: tokenReason
+              };
+            }
           }
         }
         const previewToken = await mintRepricePreviewToken(env, {
@@ -266,6 +340,7 @@ export async function onRequestPost(context) {
           requested_price: round2(targetPrice),
           floor_clamped: floorClamped,
           break_even_floor: breakEvenFloor,
+          floor_basis: floorBasis,
           tier: repriceTier,
           ebay_listing_id: item.ebay_listing_id || null,
           preview_token: previewToken,

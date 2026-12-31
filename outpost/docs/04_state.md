@@ -2056,3 +2056,17 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Shared push apply path (`functions/utils/syncPreview.js`)**: `executePushWrite` now derives `titleApplied`/`subtitleApplied`/`conditionApplied`/`priceApplied`/`qtyApplied`/`descriptionApplied`/`aspectsApplied`/`photosApplied` from `applied_fields` (excluding read-back `unpersisted` fields) and excludes unpersisted fields from baseline updates, so a failed read-back cannot write local price or pollute the baseline.
 - **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
 
+## Coldplay OP-261116-MGUP HOLD Regression Closure State (2026-12-31)
+
+- **Adoption preview state (`src/components/AttentionView.jsx`, `functions/utils/attentionEngine.js`, `src/utils/plainEnglishCopy.js`)**:
+  - `openMigrateModal` passes `hydrate_detached_offer: true` and `adopt_mode: 'hydrate_detached_offer'` for linked `partial_detached` offers, and preserves full error objects in `migrateError` (converting `ALREADY_MIGRATED` into an honest dismissible `adopt-no-action-info` state instead of `SYNC_ERROR`).
+  - `Dismiss notice` routes directly into the audited dismiss modal pre-filled with `ADOPT_LISTING_COPY.defaultDismissReason`.
+- **Best Offer preview state (`functions/api/ebay/tokenHelper.js`, `functions/api/items/reprice-apply.js`, `src/components/comps/ReviewPriceChangeModal.jsx`)**:
+  - `previewEbayPriceCoordination` and `reprice-apply.js` always emit explicit `status` (`enabled`, `disabled`, or `unavailable`) plus `blocked_reason` / `unavailable_reason` on eBay-linked dry runs.
+  - `ReviewPriceChangeModal.jsx` renders both `Auto-accept` and `Auto-decline` old/new rows (plus block/unavailable reasons) without altering apply or cancel behavior (cancel leaves `$68.95` unchanged).
+- **Floor basis state (`functions/api/items/reprice-apply.js`, `src/components/comps/ReviewPriceChangeModal.jsx`)**:
+  - Server-enforced break-even clamp remains unchanged (`$64.09` for Coldplay `OP-261116-MGUP`, matching `auction_items.min_sell_price`).
+  - Additive `floor_basis` explains the `$10.19` difference between gross enforced floor (`$64.09`, no buyer shipping offset) and net-of-buyer-shipping estimate (`$53.90`, `$9.95` buyer shipping at `14.95%` fee and `2%` boost).
+- **PASS locks verified on remote D1 (`outpost-db`)**: `critical = 0`, `actionable = 11` (`aging_listed_180d: 1`, `aging_listed_90d: 1`, `listed_photos_under_4: 4`, `listed_without_ebay_id: 1`, `listing_specifics_incomplete: 1`, `price_above_market: 2`, `price_below_market: 1`), `description = Not returned by eBay API`, zero em dashes, cancel leaves `$68.95` unchanged.
+- **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
+

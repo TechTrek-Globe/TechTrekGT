@@ -1,7 +1,14 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, ArrowRight, Loader2, ShieldAlert, CheckCircle2, AlertCircle } from 'lucide-react';
 import { applyRepricePreviewOrCommit } from '../../utils/auctionApi';
-import { formatStructuredModalError, formatBestOfferAutoAcceptNotice, BEST_OFFER_AUTO_ACCEPT_COPY } from '../../utils/plainEnglishCopy';
+import {
+  formatStructuredModalError,
+  formatBestOfferAutoAcceptNotice,
+  formatBestOfferThresholdRows,
+  formatFloorBasisSummary,
+  FLOOR_BASIS_COPY,
+  BEST_OFFER_AUTO_ACCEPT_COPY
+} from '../../utils/plainEnglishCopy';
 
 function fmtMoney(val) {
   if (val == null || Number.isNaN(Number(val))) return '-';
@@ -99,6 +106,13 @@ export function ReviewPriceChangeModal({
     preview && Number(preview.break_even_floor) > 0 && Number(preview.new_price) < Number(preview.break_even_floor)
   );
   const bestOfferNotice = preview ? formatBestOfferAutoAcceptNotice(preview.best_offer_auto_accept) : '';
+  const bestOfferRows = preview
+    ? formatBestOfferThresholdRows(preview.best_offer_auto_accept, {
+        isLinkedToEbay: Boolean(preview.ebay_listing_id),
+        formatMoney: fmtMoney
+      })
+    : { visible: false, status: 'not_applicable', autoAccept: null, autoDecline: null, blockedReason: null };
+  const floorBasisSummary = preview ? formatFloorBasisSummary(preview.floor_basis, fmtMoney) : null;
 
   const handleApply = async () => {
     if (!preview || applying || isBelowFloor) return;
@@ -218,6 +232,23 @@ export function ReviewPriceChangeModal({
                   <span className="text-slate-400">Break-even floor (server clamped)</span>
                   <span className="font-mono font-semibold text-slate-200">{fmtMoney(preview.break_even_floor)}</span>
                 </div>
+                {floorBasisSummary && (
+                  <div
+                    data-testid="reprice-floor-basis-explanation"
+                    className="mt-1 pt-2 border-t border-slate-800/80 space-y-1 text-[11px]"
+                  >
+                    <div className="font-semibold text-slate-300">{FLOOR_BASIS_COPY.title}</div>
+                    <div className="flex items-center justify-between text-slate-400">
+                      <span>{FLOOR_BASIS_COPY.enforcedLabel}</span>
+                      <span className="font-mono text-slate-200">{floorBasisSummary.enforcedText}</span>
+                    </div>
+                    <div className="flex items-center justify-between text-slate-400">
+                      <span>{FLOOR_BASIS_COPY.netBuyerShipLabel} ({floorBasisSummary.buyerShipText})</span>
+                      <span className="font-mono text-slate-200">{floorBasisSummary.netFloorText}</span>
+                    </div>
+                    <p className="text-[10px] leading-relaxed text-slate-400 pt-0.5">{floorBasisSummary.explanation}</p>
+                  </div>
+                )}
                 <div className="flex items-center justify-between">
                   <span className="text-slate-400">Direction</span>
                   <span className="font-mono text-slate-300">
@@ -225,6 +256,69 @@ export function ReviewPriceChangeModal({
                   </span>
                 </div>
               </div>
+
+              {bestOfferRows.visible && (
+                <div
+                  data-testid="reprice-best-offer-section"
+                  className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-1.5 text-[11px]"
+                >
+                  <div className="font-semibold text-slate-200">{BEST_OFFER_AUTO_ACCEPT_COPY.sectionTitle}</div>
+                  {bestOfferRows.status === 'enabled' && (
+                    <>
+                      <div
+                        data-testid="reprice-best-offer-auto-accept-row"
+                        className="flex items-center justify-between gap-2"
+                      >
+                        <span className="text-slate-400">{bestOfferRows.autoAccept.label}</span>
+                        <span className="font-mono text-slate-200">
+                          {bestOfferRows.autoAccept.hasValue
+                            ? (bestOfferRows.autoAccept.changed
+                                ? `${bestOfferRows.autoAccept.oldText} -> ${bestOfferRows.autoAccept.newText}`
+                                : `${bestOfferRows.autoAccept.oldText} -> ${bestOfferRows.autoAccept.newText} (${BEST_OFFER_AUTO_ACCEPT_COPY.unchangedLabel})`)
+                            : bestOfferRows.autoAccept.oldText}
+                        </span>
+                      </div>
+                      <div
+                        data-testid="reprice-best-offer-auto-decline-row"
+                        className="flex items-center justify-between gap-2"
+                      >
+                        <span className="text-slate-400">{bestOfferRows.autoDecline.label}</span>
+                        <span className="font-mono text-slate-200">
+                          {bestOfferRows.autoDecline.hasValue
+                            ? (bestOfferRows.autoDecline.changed
+                                ? `${bestOfferRows.autoDecline.oldText} -> ${bestOfferRows.autoDecline.newText}`
+                                : `${bestOfferRows.autoDecline.oldText} -> ${bestOfferRows.autoDecline.newText} (${BEST_OFFER_AUTO_ACCEPT_COPY.unchangedLabel})`)
+                            : bestOfferRows.autoDecline.oldText}
+                        </span>
+                      </div>
+                      {bestOfferRows.blockedReason && (
+                        <div
+                          data-testid="reprice-best-offer-block-reason"
+                          className="mt-1 pt-1.5 border-t border-slate-800 text-amber-200 flex items-start gap-1.5"
+                        >
+                          <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                          <span>{bestOfferRows.blockedReason}</span>
+                        </div>
+                      )}
+                    </>
+                  )}
+                  {bestOfferRows.status === 'disabled' && (
+                    <div className="flex items-center justify-between text-slate-400">
+                      <span>Best Offer</span>
+                      <span className="font-mono text-slate-300">{BEST_OFFER_AUTO_ACCEPT_COPY.disabledLabel}</span>
+                    </div>
+                  )}
+                  {bestOfferRows.status === 'unavailable' && (
+                    <div
+                      data-testid="reprice-best-offer-unavailable"
+                      className="flex items-start gap-1.5 text-amber-200"
+                    >
+                      <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                      <span>{bestOfferRows.blockedReason}</span>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {bestOfferNotice && (
                 <div

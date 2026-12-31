@@ -6,6 +6,7 @@ import {
   GitCompare, Layers, X, ShieldAlert, Package, Wrench
 } from 'lucide-react';
 import {
+  apiFetch,
   getAttention,
   runAttentionDetection,
   dismissAttentionItem,
@@ -173,7 +174,7 @@ export function AttentionView({ onNavigate }) {
   const [migratePreview, setMigratePreview] = useState(null);
   const [migrateLoading, setMigrateLoading] = useState(false);
   const [migrateExecuting, setMigrateExecuting] = useState(false);
-  const [migrateError, setMigrateError] = useState('');
+  const [migrateError, setMigrateError] = useState(null);
   const migrateTriggerRef = useRef(null);
   const migrateCancelBtnRef = useRef(null);
 
@@ -403,7 +404,7 @@ export function AttentionView({ onNavigate }) {
     if (migrateExecuting) return;
     setMigrateTarget(null);
     setMigratePreview(null);
-    setMigrateError('');
+    setMigrateError(null);
     setTimeout(() => migrateTriggerRef.current?.focus?.(), 10);
   };
 
@@ -411,13 +412,47 @@ export function AttentionView({ onNavigate }) {
     migrateTriggerRef.current = triggerEl || null;
     setMigrateTarget(attItem);
     setMigratePreview(null);
-    setMigrateError('');
+    setMigrateError(null);
     setMigrateLoading(true);
+    const ev = attItem?.evidence || {};
+    const isLinkedDetachedOffer = Boolean(
+      ev.ebay_offer_id &&
+      (ev.managed_status === 'partial_detached' || ev.adoption_mode === 'hydrate_detached_offer' || ev.missing_fields?.includes?.('listing_description'))
+    );
     try {
-      const preview = await previewMigrateEbayListing(attItem.item_id);
+      const preview = isLinkedDetachedOffer
+        ? await apiFetch(`/api/items/${encodeURIComponent(attItem.item_id)}/ebay/migrate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            timeoutMs: 30000,
+            body: JSON.stringify({
+              mode: 'preview',
+              dry_run: true,
+              hydrate_detached_offer: true,
+              adopt_mode: 'hydrate_detached_offer'
+            })
+          })
+        : await previewMigrateEbayListing(attItem.item_id);
       setMigratePreview(preview);
     } catch (e) {
-      setMigrateError(e?.message || 'Failed to preview listing migration.');
+      const errCode = e?.code || e?.data?.code || '';
+      if (errCode === 'ALREADY_MIGRATED') {
+        const d = e?.data || {};
+        setMigratePreview({
+          success: true,
+          mode: 'preview',
+          already_linked: true,
+          no_action_needed: true,
+          adoption_mode: 'hydrate_detached_offer',
+          ebay_listing_id: d.ebay_listing_id || ev.ebay_listing_id || null,
+          existing_offer_id: d.ebay_offer_id || ev.ebay_offer_id || null,
+          sku: d.ebay_inventory_sku || ev.ebay_inventory_sku || ev.sku || null,
+          unchanged_note: d.unchanged_note || `Outpost and live eBay listing #${d.ebay_listing_id || ev.ebay_listing_id || ''} were not changed.`,
+          warnings: [ADOPT_LISTING_COPY.alreadyLinkedBody]
+        });
+      } else {
+        setMigrateError(e);
+      }
     } finally {
       setMigrateLoading(false);
     }
@@ -426,7 +461,7 @@ export function AttentionView({ onNavigate }) {
   const handleConfirmMigrate = async () => {
     if (!migrateTarget?.item_id || !migratePreview?.preview_token) return;
     setMigrateExecuting(true);
-    setMigrateError('');
+    setMigrateError(null);
     try {
       const res = await executeMigrateEbayListing(migrateTarget.item_id, migratePreview.preview_token);
       setBanner({
@@ -438,15 +473,15 @@ export function AttentionView({ onNavigate }) {
       setTimeout(() => migrateTriggerRef.current?.focus?.(), 10);
       await loadQueue();
     } catch (e) {
-      setMigrateError(e?.message || 'Migration failed.');
+      setMigrateError(e);
     } finally {
       setMigrateExecuting(false);
     }
   };
 
-  const openDismissModal = (item, triggerEl) => {
+  const openDismissModal = (item, triggerEl, defaultReason = '') => {
     dismissTriggerRef.current = triggerEl || null;
-    setDismissReason('');
+    setDismissReason(defaultReason);
     setDismissError('');
     setDismissTarget(item);
   };
@@ -1581,7 +1616,7 @@ export function AttentionView({ onNavigate }) {
 
             {migrateError && (() => {
               const errInfo = formatStructuredModalError(
-                { message: migrateError },
+                migrateError,
                 { defaultUnchanged: 'Outpost and your live eBay listing were not changed. Zero listings were ended.' }
               );
               return (
@@ -1594,8 +1629,34 @@ export function AttentionView({ onNavigate }) {
               );
             })()}
 
-            {migratePreview && !migrateLoading && (
+            {migratePreview && !migrateLoading && (() => {
+              const isAlreadyLinkedInfo = Boolean(
+                migratePreview.already_linked ||
+                migratePreview.no_action_needed ||
+                migratePreview.adoption_mode === 'hydrate_detached_offer'
+              );
+              return (
               <div className="space-y-3">
+                {isAlreadyLinkedInfo && (
+                  <div
+                    data-testid="adopt-no-action-info"
+                    className="p-3 rounded-xl bg-cyan-500/10 border border-cyan-500/30 text-xs text-cyan-100 space-y-1"
+                  >
+                    <div className="font-bold text-cyan-200">{ADOPT_LISTING_COPY.alreadyLinkedTitle}</div>
+                    <div>{ADOPT_LISTING_COPY.alreadyLinkedBody}</div>
+                    {migratePreview.existing_offer_id && (
+                      <div className="font-mono text-[11px] text-cyan-200 pt-0.5">
+                        Linked Offer ID: {migratePreview.existing_offer_id}
+                      </div>
+                    )}
+                    {migratePreview.unchanged_note && (
+                      <div className="text-[11px] text-slate-200">
+                        <strong>Unchanged:</strong> {migratePreview.unchanged_note}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5 text-xs">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
                     <span className="font-mono text-amber-300">Listing #{migratePreview.ebay_listing_id} (preserved, never ended)</span>
@@ -1638,7 +1699,8 @@ export function AttentionView({ onNavigate }) {
                   </ul>
                 )}
               </div>
-            )}
+              );
+            })()}
 
             <div className="flex items-center justify-end gap-2 pt-1">
               <button
@@ -1648,9 +1710,24 @@ export function AttentionView({ onNavigate }) {
                 onClick={closeMigrateModal}
                 className="px-3 py-2 rounded-xl text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer disabled:opacity-50"
               >
-                Cancel
+                {migratePreview && (migratePreview.already_linked || migratePreview.no_action_needed || migratePreview.adoption_mode === 'hydrate_detached_offer') ? 'Close' : 'Cancel'}
               </button>
-              {migratePreview?.preview_token && (
+              {migratePreview && (migratePreview.already_linked || migratePreview.no_action_needed || migratePreview.adoption_mode === 'hydrate_detached_offer') && migrateTarget?.status === 'open' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetItem = migrateTarget;
+                    const triggerEl = migrateTriggerRef.current;
+                    closeMigrateModal();
+                    openDismissModal(targetItem, triggerEl, ADOPT_LISTING_COPY.defaultDismissReason);
+                  }}
+                  className="px-3.5 py-2 rounded-xl text-xs font-bold bg-cyan-500 hover:bg-cyan-400 text-slate-950 flex items-center gap-1.5 cursor-pointer"
+                >
+                  <EyeOff className="w-3.5 h-3.5" />
+                  <span>{ADOPT_LISTING_COPY.dismissNoticeLabel}</span>
+                </button>
+              )}
+              {migratePreview?.preview_token && !(migratePreview.already_linked || migratePreview.no_action_needed || migratePreview.adoption_mode === 'hydrate_detached_offer') && (
                 <button
                   type="button"
                   disabled={migrateExecuting || migrateLoading}

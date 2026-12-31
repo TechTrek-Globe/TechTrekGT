@@ -18,11 +18,15 @@ import { buildEstablishBaselineStatement } from '../functions/utils/syncSnapshot
 import { executeReconcileInventory } from '../functions/api/ebay/reconcile-inventory.js';
 import {
   computeBestOfferAutoAcceptPlan,
-  extractEbayOfferPrice
+  extractEbayOfferPrice,
+  previewEbayPriceCoordination
 } from '../functions/api/ebay/tokenHelper.js';
 import {
+  ADOPT_LISTING_COPY,
   BEST_OFFER_AUTO_ACCEPT_COPY,
   formatBestOfferAutoAcceptNotice,
+  formatBestOfferThresholdRows,
+  formatFloorBasisSummary,
   formatStructuredModalError
 } from '../src/utils/plainEnglishCopy.js';
 
@@ -185,6 +189,7 @@ describe('Outpost reprice baseline hygiene, Best Offer BIN coordination, and rec
       unit_price: 45.00,
       true_total_cost: 50.00,
       est_shipping_cost: 5.00,
+      buyer_shipping_cost: 0,
       platform_flat_fee: 0.40,
       platform_fee_pct: 13.6,
       boost_pct: 0,
@@ -202,14 +207,14 @@ describe('Outpost reprice baseline hygiene, Best Offer BIN coordination, and rec
         id, user_id, invoice_id, sku, item_name, status, listing_status,
         ebay_listing_id, ebay_offer_id, ebay_inventory_sku, item_condition,
         current_list_price, min_sell_price, unit_price, true_total_cost,
-        est_shipping_cost, platform_flat_fee, platform_fee_pct, boost_pct,
+        est_shipping_cost, buyer_shipping_cost, platform_flat_fee, platform_fee_pct, boost_pct,
         quantity, attributes, created_at, updated_at
-      ) VALUES (?, ?, 'inv-rb-1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
+      ) VALUES (?, ?, 'inv-rb-1', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))
     `).run(
       row.id, USER_ID, row.sku, row.item_name, row.status, row.listing_status,
       row.ebay_listing_id, row.ebay_offer_id, row.ebay_inventory_sku, row.item_condition,
       row.current_list_price, row.min_sell_price, row.unit_price, row.true_total_cost,
-      row.est_shipping_cost, row.platform_flat_fee, row.platform_fee_pct, row.boost_pct,
+      row.est_shipping_cost, row.buyer_shipping_cost, row.platform_flat_fee, row.platform_fee_pct, row.boost_pct,
       row.quantity, row.attributes
     );
     return row;
@@ -643,6 +648,116 @@ describe('Outpost reprice baseline hygiene, Best Offer BIN coordination, and rec
     const modalSrc = fs.readFileSync(path.join(__dirname, '../src/components/comps/ReviewPriceChangeModal.jsx'), 'utf8');
     assert.ok(modalSrc.includes('reprice-best-offer-auto-accept-notice'));
     assert.ok(modalSrc.includes('formatBestOfferAutoAcceptNotice'));
+    assert.ok(modalSrc.includes('reprice-best-offer-section'));
+    assert.ok(modalSrc.includes('reprice-best-offer-auto-accept-row'));
+    assert.ok(modalSrc.includes('reprice-best-offer-auto-decline-row'));
+    assert.ok(modalSrc.includes('reprice-best-offer-block-reason'));
+    assert.ok(modalSrc.includes('reprice-best-offer-unavailable'));
+    assert.ok(modalSrc.includes('reprice-floor-basis-explanation'));
+  });
+
+  it('dry_run preview exposes floor basis ($53.90 vs $64.09), Best Offer auto-accept/decline old/new rows, and block reason when description is omitted', async () => {
+    seedItem({
+      current_list_price: 68.95,
+      min_sell_price: 64.09,
+      true_total_cost: 34.83,
+      est_shipping_cost: 18.00,
+      buyer_shipping_cost: 9.95,
+      platform_flat_fee: 0.40,
+      platform_fee_pct: 0.1495,
+      boost_pct: 0.02
+    });
+    const state = {
+      price: '68.95',
+      autoAccept: 70.00,
+      autoDecline: 55.00,
+      listingDescription: null,
+      bulkBehavior: 'ok',
+      readBackOverride: null
+    };
+    installEbayStub(state);
+
+    const res = await repriceApplyPost({
+      request: makeReq({ dry_run: true, items: [{ id: ITEM_ID, suggested_price: 64.09, tier: 'comp_guidance' }] }, cookie),
+      env
+    });
+    const json = await res.json();
+    assert.equal(res.status, 200);
+    assert.equal(json.success, true);
+    const row = json.results[0];
+
+    // Floor basis explanation ($53.90 with buyer shipping offset vs $64.09 enforced)
+    assert.equal(row.break_even_floor, 64.09);
+    assert.equal(row.floor_basis.enforced_floor, 64.09);
+    assert.equal(row.floor_basis.gross_floor_no_shipping_offset, 64.09);
+    assert.equal(row.floor_basis.net_floor_with_buyer_shipping, 53.90);
+    assert.equal(row.floor_basis.buyer_shipping_cost, 9.95);
+    assert.equal(row.floor_basis.difference, 10.19);
+    assert.equal(row.floor_basis.has_basis_shift, true);
+    assert.match(row.floor_basis.explanation, /\$64\.09/);
+    assert.match(row.floor_basis.explanation, /\$53\.90/);
+    assert.match(row.floor_basis.explanation, /\$9\.95/);
+    const floorSummary = formatFloorBasisSummary(row.floor_basis);
+    assert.equal(floorSummary.enforcedText, '$64.09');
+    assert.equal(floorSummary.netFloorText, '$53.90');
+
+    // Best Offer auto-accept & auto-decline old/new rows plus block reason
+    assert.equal(row.best_offer_auto_accept.status, 'enabled');
+    assert.equal(row.best_offer_auto_accept.auto_accept_price, 70);
+    assert.equal(row.best_offer_auto_accept.proposed_auto_accept_price, 64.08);
+    assert.equal(row.best_offer_auto_accept.auto_decline_price, 55);
+    assert.equal(row.best_offer_auto_accept.proposed_auto_decline_price, 55);
+    assert.equal(row.best_offer_auto_accept.coordination_supported, false);
+    assert.match(row.best_offer_auto_accept.blocked_reason, /omitted listingDescription/i);
+
+    const boRows = formatBestOfferThresholdRows(row.best_offer_auto_accept, { isLinkedToEbay: true });
+    assert.equal(boRows.status, 'enabled');
+    assert.equal(boRows.autoAccept.oldText, '$70.00');
+    assert.equal(boRows.autoAccept.newText, '$64.08');
+    assert.equal(boRows.autoAccept.changed, true);
+    assert.equal(boRows.autoDecline.oldText, '$55.00');
+    assert.equal(boRows.autoDecline.newText, '$55.00');
+    assert.equal(boRows.autoDecline.changed, false);
+    assert.match(boRows.blockedReason, /omitted listingDescription/i);
+
+    // Unavailable helper returns explicit reason instead of silent null
+    const unavail = await previewEbayPriceCoordination(env, null, { listingId: LISTING_ID, newPrice: 64.09 });
+    assert.equal(unavail.status, 'unavailable');
+    assert.match(unavail.blocked_reason, /token unavailable/i);
+    const unavailRows = formatBestOfferThresholdRows(null, { isLinkedToEbay: true });
+    assert.equal(unavailRows.status, 'unavailable');
+    assert.ok(unavailRows.blockedReason.length > 0);
+  });
+
+  it('adoption preview for linked partial_detached listings emits dismissible no-action info instead of SYNC_ERROR', () => {
+    const item = seedItem();
+    const { findings } = evaluateAttentionRules({
+      items: [item],
+      syncSnapshots: [{
+        item_id: ITEM_ID,
+        ebay_snapshot_json: JSON.stringify({
+          description: '',
+          _meta: { managed_status: 'partial_detached', listing_description_present: false, policies_present: true }
+        })
+      }],
+      mode: 'd1_only'
+    });
+    const adoptCard = findings.find(f => f.rule === ATTENTION_RULES.LISTED_WITHOUT_EBAY_ID && f.item_id === ITEM_ID);
+    assert.ok(adoptCard);
+    assert.equal(adoptCard.evidence.adoption_mode, 'hydrate_detached_offer');
+    assert.equal(adoptCard.evidence.no_action_migration_needed, true);
+    assert.match(adoptCard.evidence.clears_when, /dismiss/i);
+
+    assert.ok(ADOPT_LISTING_COPY.alreadyLinkedTitle.length > 0);
+    assert.equal(ADOPT_LISTING_COPY.dismissNoticeLabel, 'Dismiss notice');
+
+    const attentionViewSrc = fs.readFileSync(path.join(__dirname, '../src/components/AttentionView.jsx'), 'utf8');
+    assert.ok(attentionViewSrc.includes('hydrate_detached_offer: true'));
+    assert.ok(attentionViewSrc.includes("errCode === 'ALREADY_MIGRATED'"));
+    assert.ok(attentionViewSrc.includes('adopt-no-action-info'));
+    assert.ok(attentionViewSrc.includes('ADOPT_LISTING_COPY.dismissNoticeLabel'));
+    assert.ok(attentionViewSrc.includes('setMigrateError(e);'));
+    assert.equal(attentionViewSrc.includes('{ message: migrateError }'), false);
   });
 });
 

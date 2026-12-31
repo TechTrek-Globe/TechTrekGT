@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 
 import {
   createEbayListing,
-  reviseEbayListing,
   resolveInventoryConditionEnum,
   EBAY_INVENTORY_LOCATION_KEY
 } from '../functions/api/ebay/tokenHelper.js';

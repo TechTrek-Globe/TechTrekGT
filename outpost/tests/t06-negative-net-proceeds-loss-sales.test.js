@@ -1,7 +1,7 @@
-import { describe, it, before, after } from 'node:test';
+import { describe, it, before } from 'node:test';
 import assert from 'node:assert/strict';
 import { validateNonNegativeMoney, validateSignedMoney, computeSaleMetrics } from '../functions/utils/auction.js';
-import { onRequestPost as onSalesPost, onRequestGet as onSalesGet } from '../functions/api/sales/index.js';
+import { onRequestPost as onSalesPost } from '../functions/api/sales/index.js';
 import { onRequestPut as onSalePut } from '../functions/api/sales/[id].js';
 import { onRequestPost as onEbayMatchPost } from '../functions/api/ebay/match-sold-vinescout.js';
 import { onRequestGet as onTaxReportGet } from '../functions/api/reports/tax.js';

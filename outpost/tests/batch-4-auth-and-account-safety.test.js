@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 
 import {
   hashPassword,
-  verifyPassword,
   createToken,
   getAllTokensFromRequest,
   maskEmail,

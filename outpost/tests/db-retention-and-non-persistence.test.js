@@ -18,7 +18,6 @@ import {
 import {
   evaluateConditionDescriptionNonPersistence,
   compareThreeWay,
-  buildSideSnapshot,
   buildEstablishBaselineStatement,
   buildAdvanceBaselineStatement
 } from '../functions/utils/syncSnapshot.js';

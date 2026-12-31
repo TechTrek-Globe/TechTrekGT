@@ -11,7 +11,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import worker from '../src/worker.js';
 import { encryptToken } from '../functions/utils/tokenCrypto.js';
 import {
-  classifySaleFeeDiscrepancy,
   loadSaleAuditDiscrepancyContext,
   sanitizeAutoCheckReason,
   formatAutoCheckExplanation

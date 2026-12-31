@@ -6,7 +6,6 @@ import {
   ROUTE_MANIFEST,
   matchRoute,
   compileRoute,
-  sortRoutes,
   assertNoShadowedRoutes,
   normalizeApiPath
 } from '../src/worker.js';

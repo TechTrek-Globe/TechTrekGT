@@ -6,7 +6,6 @@ import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 
 import {
-  onRequestOffersList,
   onRequestOffersSync,
   onRequestOffersPreview,
   onRequestOffersApply

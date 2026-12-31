@@ -14,14 +14,12 @@ import {
   hasSealedPackagingEvidence,
   containsUnsupportedSealedClaim,
   stripSealedClaims,
-  detectPlaceholderInCopyWhenCertExists,
   evaluateDescriptionDowngrade
 } from '../src/utils/aiGuardrails.js';
 import { formatAuthToken } from '../src/utils/platformListingRules.js';
 import { generateEbayListingHtml } from '../src/utils/ebayTemplate.js';
 import { computeFillBlankPlan } from '../src/utils/itemFormMapper.js';
 import {
-  generateScopedAiListing,
   extractItemDetailsFromPhotos,
   onRequestPost as aiPost
 } from '../functions/api/ai/generate-ebay-details.js';

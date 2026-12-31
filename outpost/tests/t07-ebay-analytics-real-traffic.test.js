@@ -3,17 +3,10 @@ import assert from 'node:assert/strict';
 import {
   parseEbayDailyTraffic,
   parseEbayRangeTotals,
-  extractTotalViews,
-  extractTotalImpressions,
-  extractOffEbayViews,
-  extractOnEbayViews,
   getPacificYMD,
-  formatIsoDate,
   getPacificDayStartIso,
   getNextPacificResetIso,
-  getEbayAnalyticsQuota,
-  onRequestGet as onAnalyticsGet,
-  onRequestPost as onIngestPost
+  onRequestGet as onAnalyticsGet
 } from '../functions/api/ebay/analytics.js';
 import { createToken } from '../functions/utils/auth.js';
 

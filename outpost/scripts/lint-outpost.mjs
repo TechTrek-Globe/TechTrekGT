@@ -15,6 +15,7 @@
  *  11. Brand theme token guard: no static hex in tailwind brand palette, rgb(var(--color-brand-*)) mapping, :root brand variables in src/index.css
  *  12. Client static wiring guard: AuthPage explicit useEffect import, TaxReportModal Blob URL CSV export (no data:text/csv)
  *  13. Test-suite hygiene guard: no tests/*.test.js file may be a pure fs.readFileSync grep-only guard
+ *      and no tests/*.test.js file may carry an unused named import
  */
 
 import fs from 'node:fs';
@@ -322,6 +323,51 @@ export function checkGrepOnlyTestFile(text, rel = '<fixture>') {
   ];
   if (behaviorSignals.some(re => re.test(text))) return errs;
   errs.push(`[grep-only-test] ${norm}: test only greps source text via fs.readFileSync; assert module behavior or move the guard into scripts/lint-outpost.mjs`);
+  return errs;
+}
+
+export function checkUnusedNamedImports(text, rel = '<fixture>') {
+  const errs = [];
+  const norm = String(rel).replace(/\\/g, '/');
+  if (!norm.endsWith('.test.js')) return errs;
+  // Named bindings only: default and namespace imports are out of scope for this guard
+  const importRe = /^[ \t]*import\s+([\s\S]*?)\s+from\s+['"]([^'"]+)['"]\s*;?[ \t]*$/gm;
+  const statements = [];
+  let m;
+  while ((m = importRe.exec(text)) !== null) {
+    statements.push({ clause: m[1], spec: m[2], full: m[0] });
+  }
+  if (statements.length === 0) return errs;
+  // Identifiers inside other import clauses are bindings, never references
+  let body = text;
+  for (const st of statements) body = body.split(st.full).join('');
+  for (const st of statements) {
+    const braceMatch = st.clause.match(/\{([\s\S]*?)\}/);
+    if (!braceMatch) continue;
+    for (const part of braceMatch[1].split(',')) {
+      const raw = part.trim();
+      if (!raw) continue;
+      const aliasMatch = raw.match(/^([\w$]+)\s+as\s+([\w$]+)$/);
+      const local = aliasMatch ? aliasMatch[2] : raw;
+      if (!/^[\w$]+$/.test(local)) continue;
+      // Conservative: any textual reference (code, comments, strings, dynamic lookups) counts as usage.
+      // Property access (obj.name, obj?.name) is not a reference, but spread (...name) is.
+      const usageRe = new RegExp(`(?<![\\w$])${local.replace(/\$/g, '\\$')}(?![\\w$])`, 'g');
+      let used = false;
+      let hit;
+      while ((hit = usageRe.exec(body)) !== null) {
+        const before = hit.index > 0 ? body[hit.index - 1] : '';
+        const beforeTwo = hit.index > 1 ? body[hit.index - 2] : '';
+        const isPropertyAccess = before === '.' && beforeTwo !== '.';
+        if (!isPropertyAccess) {
+          used = true;
+          break;
+        }
+      }
+      if (used) continue;
+      errs.push(`[unused-import] ${norm}: unused named import ${local} from '${st.spec}'; remove it so unused imports cannot regress`);
+    }
+  }
   return errs;
 }
 
@@ -696,11 +742,14 @@ export function runLint(rootDir = ROOT) {
   }
 
   // 6g. Test-suite hygiene guard (Tranche 6): no tests/*.test.js file may be a pure
-  //     fs.readFileSync grep-only guard; assert module behavior or promote into a lint rule
+  //     fs.readFileSync grep-only guard; assert module behavior or promote into a lint rule.
+  //     Tranche 7 extension: no tests/*.test.js file may carry an unused named import
   for (const file of walkFiles(path.join(rootDir, 'tests'), ['.js'])) {
     if (!file.endsWith('.test.js')) continue;
     const rel = path.relative(rootDir, file).replace(/\\/g, '/');
-    errors.push(...checkGrepOnlyTestFile(fs.readFileSync(file, 'utf8'), rel));
+    const text = fs.readFileSync(file, 'utf8');
+    errors.push(...checkGrepOnlyTestFile(text, rel));
+    errors.push(...checkUnusedNamedImports(text, rel));
   }
 
   return { errors, syntaxCount: syntaxTargets.length, emDashCount: emDashTargets.length };

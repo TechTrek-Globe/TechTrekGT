@@ -1,11 +1,8 @@
 import { test, describe } from 'node:test';
 import assert from 'node:assert';
-import { withAuth, err, ok } from '../functions/utils/guard.js';
+import { withAuth } from '../functions/utils/guard.js';
 import { onRequestGet as analyticsGet } from '../functions/api/ebay/analytics.js';
 import { onRequestPost as pushSkuPost } from '../functions/api/ebay/push-sku.js';
-import { onRequestPost as syncItemPost } from '../functions/api/ebay/sync-item.js';
-import { onRequestPost as syncAllPost } from '../functions/api/ebay/sync-all.js';
-import { onRequestPost as reconcilePost } from '../functions/api/ebay/reconcile.js';
 import { createToken } from '../functions/utils/auth.js';
 import { encryptToken } from '../functions/utils/tokenCrypto.js';
 

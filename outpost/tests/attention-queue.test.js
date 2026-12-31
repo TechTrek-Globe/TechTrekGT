@@ -16,8 +16,7 @@ import {
 import {
   onRequestGet as attentionGet,
   onRequestDismiss as attentionDismiss,
-  onRequestSnooze as attentionSnooze,
-  onRequestReopen as attentionReopen
+  onRequestSnooze as attentionSnooze
 } from '../functions/api/attention.js';
 import { onRequestPut as itemPut } from '../functions/api/items/[id].js';
 import { setMuseAuthPayload } from '../functions/utils/guard.js';

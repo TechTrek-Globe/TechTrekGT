@@ -7,7 +7,6 @@ import { fileURLToPath } from 'node:url';
 
 import {
   round2,
-  validateNonNegativeMoney,
   computeItemProration,
   computeSaleMetrics,
   computePricingFloors

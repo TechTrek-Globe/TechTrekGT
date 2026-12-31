@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { generateEbayListingHtml, stripInternalTrackingNotes, escapeHtml, sanitizeListingHtml } from '../src/utils/ebayTemplate.js';
 import { generateEbayCopy } from '../src/utils/listingCopyGenerator.js';
-import { COMPILED_ROUTES, matchRoute } from '../src/worker.js';
+import { matchRoute } from '../src/worker.js';
 import { onRequestPost as generateEbayDetailsHandler } from '../functions/api/ai/generate-ebay-details.js';
 import { createToken } from '../functions/utils/auth.js';
 

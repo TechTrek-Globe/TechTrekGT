@@ -12,7 +12,6 @@ import { computeFacebookLocalPricing } from '../src/utils/facebookPricing.js';
 import {
   generateEbayListingHtml,
   wrapEbayFullTemplate,
-  sanitizeListingHtml,
   scrubCustomJerseyClaims
 } from '../src/utils/ebayTemplate.js';
 import { generateFacebookCopy, generateEbayCopy } from '../src/utils/listingCopyGenerator.js';

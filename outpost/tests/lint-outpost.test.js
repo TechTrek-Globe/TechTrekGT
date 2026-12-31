@@ -12,7 +12,8 @@ import {
   checkStaticWiring,
   checkTailwindBrandPalette,
   checkCssBrandVariables,
-  checkGrepOnlyTestFile
+  checkGrepOnlyTestFile,
+  checkUnusedNamedImports
 } from '../scripts/lint-outpost.mjs';
 
 describe('scripts/lint-outpost.mjs promoted static checks', () => {
@@ -221,5 +222,63 @@ describe('scripts/lint-outpost.mjs promoted static checks', () => {
 
     const lintScript = "import fs from 'node:fs';\nfs.readFileSync('src/components/Foo.jsx', 'utf8');";
     assert.equal(checkGrepOnlyTestFile(lintScript, 'scripts/lint-outpost.mjs').length, 0);
+  });
+
+  it('Rule 13: flags unused named imports in tests/*.test.js and allows used, aliased, dynamic, and non-test files', () => {
+    const unusedNamed = [
+      "import { describe, it } from 'node:test';",
+      "import { alpha, beta } from '../src/utils/foo.js';",
+      "describe('suite', () => { it('uses alpha only', () => { alpha(); }); });"
+    ].join('\n');
+    const unusedErrs = checkUnusedNamedImports(unusedNamed, 'tests/foo.test.js');
+    assert.equal(unusedErrs.length, 1);
+    assert.match(unusedErrs[0], /\[unused-import\].*beta/);
+
+    const multilineUnused = [
+      'import {',
+      '  parseRows,',
+      '  formatIsoDate,',
+      '  onRequestGet as onAnalyticsGet',
+      "} from '../functions/api/ebay/analytics.js';",
+      'parseRows(); onAnalyticsGet();'
+    ].join('\n');
+    const multilineErrs = checkUnusedNamedImports(multilineUnused, 'tests/analytics.test.js');
+    assert.equal(multilineErrs.length, 1);
+    assert.match(multilineErrs[0], /\[unused-import\].*formatIsoDate/);
+
+    const inlineUnused = "import { matchRoute, COMPILED_ROUTES } from '../src/worker.js';\nmatchRoute();";
+    assert.match(
+      checkUnusedNamedImports(inlineUnused, 'tests/routes.test.js')[0],
+      /\[unused-import\].*COMPILED_ROUTES/
+    );
+
+    const allUsed = [
+      "import { describe, it } from 'node:test';",
+      "import { readFileSync } from 'node:fs';",
+      "import { onRequestPost as handler } from '../functions/api/thing.js';",
+      "describe('suite', () => { it('uses everything', () => { readFileSync('x'); handler(); }); });"
+    ].join('\n');
+    assert.equal(checkUnusedNamedImports(allUsed, 'tests/thing.test.js').length, 0);
+
+    const dynamicLookup = "import { target } from '../src/utils/foo.js';\nconst name = 'target';\nconst table = { [name]: 1 };";
+    assert.equal(checkUnusedNamedImports(dynamicLookup, 'tests/dynamic.test.js').length, 0);
+
+    const spreadUsage = "import { EMPTY_FORM } from '../src/utils/itemFormMapper.js';\nconst initial = { ...EMPTY_FORM, brand: null };";
+    assert.equal(checkUnusedNamedImports(spreadUsage, 'tests/form.test.js').length, 0);
+
+    const propertyAccessOnly = "import { ok } from '../functions/utils/guard.js';\nconst good = res.ok && body.ok;";
+    const propertyErrs = checkUnusedNamedImports(propertyAccessOnly, 'tests/guard.test.js');
+    assert.equal(propertyErrs.length, 1);
+    assert.match(propertyErrs[0], /\[unused-import\].*ok from/);
+
+    const defaultAndNamespace = "import fs from 'node:fs';\nimport * as ns from 'node:path';\nfs;";
+    assert.equal(checkUnusedNamedImports(defaultAndNamespace, 'tests/namespace.test.js').length, 0);
+
+    const noImports = "import '../src/setup.js';\nconst x = 1;";
+    assert.equal(checkUnusedNamedImports(noImports, 'tests/setup.test.js').length, 0);
+
+    const nonTestFile = "import { alpha, beta } from '../src/utils/foo.js';\nalpha();";
+    assert.equal(checkUnusedNamedImports(nonTestFile, 'scripts/lint-outpost.mjs').length, 0);
+    assert.equal(checkUnusedNamedImports(nonTestFile, 'src/utils/foo.js').length, 0);
   });
 });

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 import { encryptToken } from '../functions/utils/tokenCrypto.js';
 import { getEbayUserToken } from '../functions/api/ebay/tokenHelper.js';
-import { findEbayListings, getEbayOAuthStatus } from '../src/utils/auctionApi.js';
+import { findEbayListings } from '../src/utils/auctionApi.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

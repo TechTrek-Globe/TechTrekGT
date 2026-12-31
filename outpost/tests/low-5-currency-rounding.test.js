@@ -4,9 +4,7 @@ import { round2, computePricingFloors } from '../functions/utils/auction.js';
 import {
     round2 as formulaRound2,
     computeItemProration,
-    computePricingFloors as formulaPricingFloors,
-    computeSaleMetrics,
-    roundPrice
+    computeSaleMetrics
 } from '../src/utils/formulaPreview.js';
 import { round as feeRound } from '../src/utils/feeEngine.js';
 

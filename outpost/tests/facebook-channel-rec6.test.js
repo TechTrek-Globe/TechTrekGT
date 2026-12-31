@@ -15,8 +15,6 @@ import {
 import {
   computeFacebookChannelFloor,
   evaluateFacebookListingEconomics,
-  evaluateDoubleSellFlags,
-  isFacebookRenewalStale,
   validateListingUrl
 } from '../functions/utils/facebookChannel.js';
 import { computeFacebookChannelMatrix } from '../src/utils/facebookPricing.js';

@@ -12,7 +12,6 @@ import {
   validateAspectSemantics,
   validateSpecsAgainstCanonical,
   sanitizeSpecsWithCanonical,
-  evaluateExtractionConflicts,
   prioritizeGalleryPhotos,
   summarizePhotoCoverage,
   analyzeTitleTokenChanges,

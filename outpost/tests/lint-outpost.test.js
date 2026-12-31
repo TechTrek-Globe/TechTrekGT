@@ -7,7 +7,11 @@ import {
   checkAttentionPricedAtTitle,
   checkJsxMissingSpaceCopy,
   checkZeroTradingTokens,
-  checkSyncIntervalGuard
+  checkSyncIntervalGuard,
+  checkTokenList,
+  checkStaticWiring,
+  checkTailwindBrandPalette,
+  checkCssBrandVariables
 } from '../scripts/lint-outpost.mjs';
 
 describe('scripts/lint-outpost.mjs promoted static checks', () => {
@@ -75,5 +79,114 @@ describe('scripts/lint-outpost.mjs promoted static checks', () => {
       checkSyncIntervalGuard(clean, 'src/components/SettingsView.jsx', { forbiddenLiterals: ['value={55}', 'value={ 55 }'] }).length,
       0
     );
+  });
+
+  it('Rule 8: flags missing command palette wiring tokens and allows complete wiring', () => {
+    const cleanPalette = [
+      'export function CommandPalette({ isOpen }) {',
+      '  <div className="fixed inset-0 bg-slate-950/80 backdrop-blur-md">',
+      '    <div role="dialog" aria-modal="true">',
+      "  if (e.key === 'Escape') closePalette();",
+      "  if (e.key === 'ArrowDown') setSelectedIndex(next);",
+      "  if (e.key === 'ArrowUp') setSelectedIndex(prev);",
+      "  if (e.key === 'Enter') onSelect(item);",
+      '  inputRef.current?.focus();',
+      '  <span>Searching inventory SKUs...</span>',
+      '  <p>No results found</p>'
+    ].join('\n');
+    assert.equal(checkStaticWiring(cleanPalette, 'src/components/ui/CommandPalette.jsx').length, 0);
+    assert.match(
+      checkStaticWiring(cleanPalette.replace('aria-modal="true"', ''), 'src/components/ui/CommandPalette.jsx')[0],
+      /\[command-palette\].*aria-modal/
+    );
+
+    const cleanLayout = [
+      "    if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) e.preventDefault();",
+      "    window.addEventListener('keydown', handleKeyDown);",
+      '    <button id="sidebar-command-palette-btn" />',
+      '    <button id="mobile-command-palette-btn" />',
+      '    <CommandPalette isOpen={commandPaletteOpen} />'
+    ].join('\n');
+    assert.equal(checkStaticWiring(cleanLayout, 'src/components/AppLayout.jsx').length, 0);
+    assert.match(
+      checkStaticWiring(cleanLayout.replace("(e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')", "(e.key === 'k')"), 'src/components/AppLayout.jsx')[0],
+      /\[command-palette\].*metaKey/
+    );
+
+    assert.match(
+      checkStaticWiring('const offers = await fetch(url);', 'functions/api/items/enriched.js')[0],
+      /\[command-palette\].*checkRateLimit/
+    );
+    assert.equal(checkStaticWiring('anything', 'src/unlisted.js').length, 0);
+    assert.equal(checkTokenList('alpha', 'fixture', { tag: 't', required: ['alpha'], forbidden: ['beta'] }).length, 0);
+    assert.equal(checkTokenList('beta', 'fixture', { tag: 't', required: ['alpha'], forbidden: ['beta'] }).length, 2);
+  });
+
+  it('Rule 9: flags static hex or missing shade mapping in tailwind brand palette and allows rgb(var()) tokens', () => {
+    const shades = ['50', '100', '200', '300', '400', '500', '600', '700', '800', '900'];
+    const cleanConfig = ['brand: {', ...shades.map(s => `  ${s}: 'rgb(var(--color-brand-${s}) / <alpha-value>)',`), '}'].join('\n');
+    assert.equal(checkTailwindBrandPalette(cleanConfig, 'tailwind.config.js').length, 0);
+    assert.match(
+      checkTailwindBrandPalette(cleanConfig.replace("50: 'rgb(var(--color-brand-50) / <alpha-value>)',", "50: '#fffbeb',"), 'tailwind.config.js')[0],
+      /\[brand-tokens\].*static hex colors/
+    );
+    assert.match(
+      checkTailwindBrandPalette(cleanConfig.replace("  900: 'rgb(var(--color-brand-900) / <alpha-value>)',\n", ''), 'tailwind.config.js')[0],
+      /\[brand-tokens\].*brand shade 900/
+    );
+    assert.match(
+      checkTailwindBrandPalette('colors: { slate: {} },', 'tailwind.config.js')[0],
+      /\[brand-tokens\].*missing brand color palette/
+    );
+  });
+
+  it('Rule 10: flags missing brand CSS variables or hardcoded utility colors and allows variable-backed utilities', () => {
+    const cleanCss = [
+      ':root {',
+      '  --color-brand-50: 255 251 235;',
+      '  --color-brand-100: 254 243 199;',
+      '  --color-brand-200: 253 230 138;',
+      '  --color-brand-300: 252 211 77;',
+      '  --color-brand-400: 251 191 36;',
+      '  --color-brand-500: 245 158 11;',
+      '  --color-brand-600: 217 119 6;',
+      '  --color-brand-700: 180 83 9;',
+      '  --color-brand-800: 146 64 14;',
+      '  --color-brand-900: 120 53 15;',
+      '}',
+      '.glow-amber { box-shadow: 0 0 20px rgb(var(--color-brand-500) / 0.18); }',
+      '.text-gradient-amber { background: rgb(var(--color-brand-300)); }',
+      '::-webkit-scrollbar-thumb { background: rgb(var(--color-brand-500) / 0.4); }'
+    ].join('\n');
+    assert.equal(checkCssBrandVariables(cleanCss, 'src/index.css').length, 0);
+    assert.match(
+      checkCssBrandVariables(cleanCss.replace('  --color-brand-700: 180 83 9;\n', ''), 'src/index.css')[0],
+      /\[brand-tokens\].*--color-brand-700/
+    );
+    assert.match(
+      checkCssBrandVariables(cleanCss.replace('rgb(var(--color-brand-300))', '#fcd34d'), 'src/index.css')[0],
+      /\[brand-tokens\].*utility class must reference rgb\(var\(--color-brand-300\)\)/
+    );
+    assert.match(
+      checkCssBrandVariables(cleanCss.replace(':root {', 'html {'), 'src/index.css')[0],
+      /\[brand-tokens\].*:root block/
+    );
+  });
+
+  it('Rule 11: flags missing AuthPage useEffect import and TaxReportModal Blob CSV export', () => {
+    assert.equal(checkStaticWiring("import React, { useState, useEffect } from 'react';", 'src/components/AuthPage.jsx').length, 0);
+    assert.match(
+      checkStaticWiring("import React, { useState } from 'react';", 'src/components/AuthPage.jsx')[0],
+      /\[client-import\].*useEffect/
+    );
+
+    const cleanTax = "const blob = new Blob([csvContent], { type: 'text/csv' });\nconst url = URL.createObjectURL(blob);";
+    assert.equal(checkStaticWiring(cleanTax, 'src/components/TaxReportModal.jsx').length, 0);
+    const dataUriErrs = checkStaticWiring(
+      cleanTax + '\nconst href = "data:text/csv;charset=utf-8," + csvContent;',
+      'src/components/TaxReportModal.jsx'
+    );
+    assert.equal(dataUriErrs.length, 1);
+    assert.match(dataUriErrs[0], /\[csv-export\].*data:text\/csv/);
   });
 });

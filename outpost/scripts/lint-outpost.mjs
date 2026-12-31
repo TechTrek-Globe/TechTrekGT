@@ -11,6 +11,9 @@
  *   7. Static D1 SQL interpolation guard in functions/ (flags unallowlisted prepare(`...${...}`))
  *   8. Zero-Trading guard: retired Trading API XML tokens, wrangler var, migrate-listings route auth, sku-parameterized getOffers
  *   9. Sync interval binding guard: default 30 in sync settings, no hardcoded 55 in settings/banner/interval inputs
+ *  10. Command palette wiring guard: CommandPalette exports, aria modal attributes, key nav, Cmd/Ctrl+K shortcut, enriched search rate limit
+ *  11. Brand theme token guard: no static hex in tailwind brand palette, rgb(var(--color-brand-*)) mapping, :root brand variables in src/index.css
+ *  12. Client static wiring guard: AuthPage explicit useEffect import, TaxReportModal Blob URL CSV export (no data:text/csv)
  */
 
 import fs from 'node:fs';
@@ -153,6 +156,144 @@ export function checkSyncIntervalGuard(text, rel = '<fixture>', { forbiddenLiter
   for (const literal of forbiddenLiterals) {
     if (text.includes(literal)) {
       errs.push(`[sync-interval] ${rel}: must not contain hardcoded literal ${literal}`);
+    }
+  }
+  return errs;
+}
+
+export function checkTokenList(text, rel = '<fixture>', { tag = 'static', required = [], forbidden = [] } = {}) {
+  const errs = [];
+  for (const item of required) {
+    const present = item instanceof RegExp ? item.test(text) : text.includes(item);
+    if (!present) {
+      errs.push(`[${tag}] ${rel}: missing required token ${item instanceof RegExp ? String(item) : item}`);
+    }
+  }
+  for (const item of forbidden) {
+    const hit = item instanceof RegExp ? item.test(text) : text.includes(item);
+    if (hit) {
+      errs.push(`[${tag}] ${rel}: must not contain ${item instanceof RegExp ? String(item) : item}`);
+    }
+  }
+  return errs;
+}
+
+const STATIC_WIRING_RULES = [
+  {
+    rel: 'src/components/ui/CommandPalette.jsx',
+    tag: 'command-palette',
+    required: [
+      'export function CommandPalette(',
+      'role="dialog"',
+      'aria-modal="true"',
+      'Escape',
+      'backdrop-blur',
+      /inputRef\.current\??\.focus\(\)/,
+      'ArrowDown',
+      'ArrowUp',
+      'Enter',
+      'Searching inventory SKUs',
+      'No results found'
+    ]
+  },
+  {
+    rel: 'src/context/CommandPaletteContext.jsx',
+    tag: 'command-palette',
+    required: ['export function CommandPaletteProvider(', 'export function useCommandPalette(']
+  },
+  {
+    rel: 'src/App.jsx',
+    tag: 'command-palette',
+    required: ['CommandPaletteProvider', '<CommandPaletteProvider>']
+  },
+  {
+    rel: 'src/components/AppLayout.jsx',
+    tag: 'command-palette',
+    required: [
+      "addEventListener('keydown'",
+      /\(e\.metaKey \|\| e\.ctrlKey\)\s*&&\s*\(e\.key === ['"]k['"]/,
+      '<CommandPalette',
+      'sidebar-command-palette-btn',
+      'mobile-command-palette-btn'
+    ]
+  },
+  {
+    rel: 'functions/api/items/enriched.js',
+    tag: 'command-palette',
+    required: ['checkRateLimit', 'items-search:']
+  },
+  {
+    rel: 'src/components/AuthPage.jsx',
+    tag: 'client-import',
+    required: [/import\s+(?:React,\s*)?\{[^}]*\buseEffect\b[^}]*\}\s*from\s*['"]react['"]/]
+  },
+  {
+    rel: 'src/components/TaxReportModal.jsx',
+    tag: 'csv-export',
+    required: ['new Blob([', 'URL.createObjectURL(blob)'],
+    forbidden: ['data:text/csv']
+  }
+];
+
+export function checkStaticWiring(text, rel = '<fixture>') {
+  const norm = String(rel).replace(/\\/g, '/');
+  const rule = STATIC_WIRING_RULES.find(r => r.rel === norm);
+  if (!rule) return [];
+  return checkTokenList(text, norm, rule);
+}
+
+const BRAND_SHADES = ['50', '100', '200', '300', '400', '500', '600', '700', '800', '900'];
+const BRAND_RGB = {
+  50: '255 251 235',
+  100: '254 243 199',
+  200: '253 230 138',
+  300: '252 211 77',
+  400: '251 191 36',
+  500: '245 158 11',
+  600: '217 119 6',
+  700: '180 83 9',
+  800: '146 64 14',
+  900: '120 53 15'
+};
+const BRAND_VAR_UTILITY_TOKENS = [
+  'rgb(var(--color-brand-500) / 0.18)',
+  'rgb(var(--color-brand-300))',
+  'rgb(var(--color-brand-500) / 0.4)'
+];
+
+export function checkTailwindBrandPalette(text, rel = 'tailwind.config.js') {
+  const errs = [];
+  const brandMatch = text.match(/brand:\s*\{([^}]+)\}/s);
+  if (!brandMatch) {
+    errs.push(`[brand-tokens] ${rel}: missing brand color palette block`);
+    return errs;
+  }
+  if (brandMatch[1].includes('#')) {
+    errs.push(`[brand-tokens] ${rel}: brand palette must not hardcode static hex colors`);
+  }
+  for (const shade of BRAND_SHADES) {
+    const pattern = new RegExp(`${shade}:\\s*['"]rgb\\(var\\(--color-brand-${shade}\\)\\s*/\\s*<alpha-value>\\)['"]`);
+    if (!pattern.test(text)) {
+      errs.push(`[brand-tokens] ${rel}: brand shade ${shade} must map to rgb(var(--color-brand-${shade}) / <alpha-value>)`);
+    }
+  }
+  return errs;
+}
+
+export function checkCssBrandVariables(text, rel = 'src/index.css') {
+  const errs = [];
+  if (!text.includes(':root')) {
+    errs.push(`[brand-tokens] ${rel}: must declare a :root block`);
+  }
+  for (const shade of BRAND_SHADES) {
+    const decl = `--color-brand-${shade}: ${BRAND_RGB[shade]};`;
+    if (!text.includes(decl)) {
+      errs.push(`[brand-tokens] ${rel}: must define ${decl}`);
+    }
+  }
+  for (const token of BRAND_VAR_UTILITY_TOKENS) {
+    if (!text.includes(token)) {
+      errs.push(`[brand-tokens] ${rel}: utility class must reference ${token}`);
     }
   }
   return errs;
@@ -477,6 +618,32 @@ export function runLint(rootDir = ROOT) {
   const connectBannerText = readIfExists('src/components/EbayConnectBanner.jsx');
   if (connectBannerText && !connectBannerText.includes('scheduledPullInterval = syncSettings?.ebay_sync_interval_m ?? 30')) {
     errors.push('[sync-interval] src/components/EbayConnectBanner.jsx: scheduledPullInterval must bind to syncSettings?.ebay_sync_interval_m with fallback 30');
+  }
+
+  // 6f. Command palette, brand theme token, and client static wiring guards
+  //     (ported from deleted high-001-command-palette.test.js, high-002-tailwind-css-variables.test.js,
+  //      and the grep-only cases of client-bundle-integrity.test.js)
+  const wiringTargets = [
+    'src/components/ui/CommandPalette.jsx',
+    'src/context/CommandPaletteContext.jsx',
+    'src/App.jsx',
+    'src/components/AppLayout.jsx',
+    'functions/api/items/enriched.js',
+    'src/components/AuthPage.jsx',
+    'src/components/TaxReportModal.jsx'
+  ];
+  for (const rel of wiringTargets) {
+    const text = readIfExists(rel);
+    if (text) errors.push(...checkStaticWiring(text, rel));
+  }
+
+  const tailwindConfigText = readIfExists('tailwind.config.js');
+  if (tailwindConfigText) {
+    errors.push(...checkTailwindBrandPalette(tailwindConfigText, 'tailwind.config.js'));
+  }
+  const indexCssText = readIfExists('src/index.css');
+  if (indexCssText) {
+    errors.push(...checkCssBrandVariables(indexCssText, 'src/index.css'));
   }
 
   // 7. Static D1 SQL interpolation guard on functions/

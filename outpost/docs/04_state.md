@@ -2,7 +2,7 @@
 
 ## Current Snapshot (Quick Read: Stop Here for Routine Tasks)
 
-- **As of**: 2026-12-31 (docs compaction Tranche 2 of 4; docs-only, zero source/route/D1 changes)
+- **As of**: 2026-12-31 (docs compaction Tranche 4 of 4; docs-only, zero source/route/D1 changes)
 - **Active Worker Version ID**: `6cd6541f-36bd-44b0-90c4-681ceee3e72f`
 - **Deploy identity check**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`api_version: "1"`, `current_prefix: "/outpost/api/v1"`, `status: "ok"`); SPA shell byte length is informational only
 - **Base path**: `/outpost/` (never redirect subpath to root `/`)
@@ -23,8 +23,16 @@
 - **Redaction**: zero secrets, cookies, tokens, JWTs, or `.dev.vars` values in docs or commits
 
 ### Where to Read More
+- **Default `Read first:` policy**: Start with this `Current Snapshot` block plus only the single doc matching task scope (never read full `01_identity.md`-`04_state.md` by default):
+  - Identity/scope/domain: `docs/01_identity.md`
+  - Architecture/routes/D1 layout: `docs/02_arch.md`
+  - Features/API/eBay Sell reference: `docs/03_features.md`
+  - State/deploy/open issues: `docs/04_state.md` (this snapshot first; expand below only as needed)
+- **Doc-sync rule**: After changes, update only the affected doc(s) and keep this snapshot current; do not re-expand archived history into active docs.
 - **Current detail**: State Architecture below and `MUSE Review Findings` at bottom of this file
-- **Superseded 2026-12 deploy chain**: `docs/archive/state-2026-12.md` (Tranche 1 archive, 8 verbatim sections)
+- **Archived history (on demand only)**:
+  - `docs/archive/state-2026-12.md`: superseded 2026-12 deploy chain (Tranche 1 archive, 8 verbatim sections)
+  - `docs/archive/features-2026-12.md`: superseded 2026-12 feature/audit detail (archived from `docs/03_features.md`)
 - **Canonical 4-doc set**: `docs/01_identity.md`, `docs/02_arch.md`, `docs/03_features.md`, `docs/04_state.md` (plus root `docs/` counterparts)
 
 ## State Architecture

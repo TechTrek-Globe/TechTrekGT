@@ -207,6 +207,141 @@ export function runLint(rootDir = ROOT) {
     }
   }
 
+  // 6d. Listing/modal/condition-policy static wiring guards (ported from Tranche 3 consolidated tests)
+  const readIfExists = (rel) => {
+    const full = path.join(rootDir, rel);
+    return fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : null;
+  };
+  const noAlertFiles = [
+    'src/components/edit/EditTabListing.jsx',
+    'src/components/listing/CrossChannelSyncBar.jsx',
+    'src/components/listing/FacebookListingPanel.jsx',
+    'src/components/listing/EbayTitleBuilder.jsx',
+    'src/components/listing/ListingPreviewPane.jsx',
+    'src/components/listing/PlatformQuickCopyPanels.jsx'
+  ];
+  for (const rel of noAlertFiles) {
+    const text = readIfExists(rel);
+    if (text && /\bwindow\.alert\b|\balert\(/.test(text)) {
+      errors.push(`[no-alert] ${rel}: must not use window.alert or alert()`);
+    }
+  }
+
+  const editTabListingText = readIfExists('src/components/edit/EditTabListing.jsx');
+  if (editTabListingText) {
+    if (!/onRequestPushPreview\(\{[\s\S]*?\bdescription:\s*sanitizedHtml\b/.test(editTabListingText)) {
+      errors.push('[desc-push-key] src/components/edit/EditTabListing.jsx: onRequestPushPreview must emit canonical description: sanitizedHtml');
+    }
+    if (/onRequestPushPreview\(\{[\s\S]*?\bdescription_html:\s*sanitizedHtml\b/.test(editTabListingText)) {
+      errors.push('[desc-push-key] src/components/edit/EditTabListing.jsx: onRequestPushPreview must not emit legacy description_html key');
+    }
+    const requiredListingTokens = [
+      'conditionPolicyReqIdRef',
+      'fetchEbayCategoryConditions',
+      'buildConditionPolicyOptions',
+      'matchConditionOption',
+      'pickAllowedConditionLabel',
+      'condition_policy_allowed',
+      'condition_description:',
+      'condition_enum:',
+      'condition_id:',
+      'conditionDescriptorValues',
+      'conditionDescriptorInfo',
+      'descriptorTouchedRef',
+      'conditionDescriptorDefs',
+      'condition_descriptors:',
+      'condition_descriptor_required_ids:',
+      'eBay Condition Details',
+      'Use ${suggestedPolicyLabel}',
+      '<EbayCategoryPicker',
+      '<EbayAspectFields',
+      'fetchEbayTaxonomyAspects(',
+      'fetchEbayTaxonomySuggest(',
+      'aspectTouchedRef.current.add(cleanName)'
+    ];
+    for (const token of requiredListingTokens) {
+      if (!editTabListingText.includes(token)) {
+        errors.push(`[condition-policy-wiring] src/components/edit/EditTabListing.jsx: missing required token ${token}`);
+      }
+    }
+    // React #310 guard: hooks must run before early return
+    const modalLines = editTabListingText.split(/\r?\n/);
+    const earlyReturnIndex = modalLines.findIndex(line => /^ {2}if \(isSold\) \{/.test(line));
+    if (earlyReturnIndex !== -1) {
+      for (const marker of ['const policyOptions = useMemo(', 'const matchedPolicyOption = useMemo(', 'const conditionDescriptorDefs = useMemo(']) {
+        const idx = modalLines.findIndex(line => line.includes(marker));
+        if (idx === -1 || idx >= earlyReturnIndex) {
+          errors.push(`[react-310] src/components/edit/EditTabListing.jsx: ${marker} must appear before early return`);
+        }
+      }
+    }
+  }
+
+  const editItemModalText = readIfExists('src/components/EditItemModal.jsx');
+  const editModalHeaderText = readIfExists('src/components/edit/EditModalHeader.jsx');
+  if (editItemModalText) {
+    if (!/onClick=\{\(e\)\s*=>\s*\{\s*if\s*\(e\.target\s*===\s*e\.currentTarget\)\s*handleClose\(\);\s*\}\}/.test(editItemModalText)) {
+      errors.push('[modal-backdrop] src/components/EditItemModal.jsx: backdrop must check e.target === e.currentTarget');
+    }
+    const asStart = editItemModalText.indexOf('const autoSaveField = useCallback');
+    const asEnd = asStart !== -1 ? editItemModalText.indexOf('}, [item, onUpdated])', asStart) : -1;
+    if (asStart === -1 || asEnd === -1) {
+      errors.push('[autosave-visibility] src/components/EditItemModal.jsx: autoSaveField missing or unstable deps');
+    } else {
+      const fnBody = editItemModalText.slice(asStart, asEnd);
+      const catchIdx = fnBody.indexOf('catch (');
+      if (!/setAutoSaveError\(''\)/.test(fnBody) || catchIdx === -1 || !/setAutoSaveError\(/.test(fnBody.slice(catchIdx))) {
+        errors.push('[autosave-visibility] src/components/EditItemModal.jsx: autoSaveField must clear and set autoSaveError on catch');
+      }
+    }
+    if (!/autoSaveError=\{autoSaveError\}/.test(editItemModalText)) {
+      errors.push('[autosave-visibility] src/components/EditItemModal.jsx: must pass autoSaveError to header');
+    }
+  }
+  if (editModalHeaderText) {
+    if (!/autoSaveError/.test(editModalHeaderText)) {
+      errors.push('[autosave-visibility] src/components/edit/EditModalHeader.jsx: must accept autoSaveError');
+    }
+    if (/style=\{\{/.test(editModalHeaderText)) {
+      errors.push('[no-inline-style] src/components/edit/EditModalHeader.jsx: inline style={{ prohibited');
+    }
+  }
+
+  const syncDiffModalText = readIfExists('src/components/sync/SyncDiffModal.jsx');
+  if (syncDiffModalText) {
+    if (!/role="dialog"[\s\S]{0,200}onClick=\{\(e\)\s*=>\s*e\.stopPropagation\(\)\}/.test(syncDiffModalText)) {
+      errors.push('[sync-modal-propagation] src/components/sync/SyncDiffModal.jsx: dialog root must stopPropagation on click');
+    }
+  }
+
+  const auctionApiText = readIfExists('src/utils/auctionApi.js');
+  if (auctionApiText && (!auctionApiText.includes('export const fetchEbayCategoryConditions') || !auctionApiText.includes('/api/ebay/category-conditions?category_id='))) {
+    errors.push('[condition-policy-wiring] src/utils/auctionApi.js: must export fetchEbayCategoryConditions against /api/ebay/category-conditions');
+  }
+
+  const tokenHelperText = readIfExists('functions/api/ebay/tokenHelper.js');
+  if (tokenHelperText && (!tokenHelperText.includes("categoryId = '261328';") || tokenHelperText.includes("categoryId = '213';"))) {
+    errors.push('[ebay-leaf-category] functions/api/ebay/tokenHelper.js: trading-card fallback must use leaf category 261328, not 213');
+  }
+
+  const workerText = readIfExists('src/worker.js');
+  if (workerText && (!workerText.includes("pattern: '/api/ebay/category-conditions'") || !workerText.includes('handler: ebayCategoryConditionsHandler'))) {
+    errors.push('[condition-policy-wiring] src/worker.js: must register GET /api/ebay/category-conditions');
+  }
+
+  const editFinText = readIfExists('src/components/edit/EditTabFinancials.jsx');
+  if (editFinText && (editFinText.includes('conditionDescriptorDefs') || editFinText.includes('createEbayListingApi'))) {
+    errors.push('[listing-consolidation] src/components/edit/EditTabFinancials.jsx: must not duplicate descriptor UI or createEbayListingApi');
+  }
+  const editFooterText = readIfExists('src/components/edit/EditModalFooter.jsx');
+  if (editFooterText && (!editFooterText.includes('Save final to Outpost') || editFooterText.includes('Push to eBay') || editFooterText.includes('Open Listing Workspace'))) {
+    errors.push('[listing-consolidation] src/components/edit/EditModalFooter.jsx: footer must keep sole Save final to Outpost button');
+  }
+  const aspectFieldsText = readIfExists('src/components/listing/EbayAspectFields.jsx');
+  if (aspectFieldsText && (!aspectFieldsText.includes('isMultiSelectAspect(def)') || !aspectFieldsText.includes('multiple={isMulti}'))) {
+    errors.push('[aspect-multiselect] src/components/listing/EbayAspectFields.jsx: multi-select aspects must render multiple={isMulti}');
+  }
+
   // 7. Static D1 SQL interpolation guard on functions/
   // Allows static placeholder builders like `IN (${ids.map(() => '?').join(',')})`
   const prepareTemplateRe = /\.prepare\(\s*`([\s\S]*?)`\s*\)/g;

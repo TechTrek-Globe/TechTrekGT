@@ -1,4 +1,4 @@
-import { describe, it } from 'node:test';
+import { describe, it, test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -182,5 +182,142 @@ describe('EditItemModal and EditTabFinancials TDZ regression guard', () => {
     const syncSrc = fs.readFileSync(path.join(outpostRoot, 'src/components/sync/SyncDiffModal.jsx'), 'utf8');
     assert.ok(syncSrc.includes('z-[70]'), 'SyncDiffModal must remain at z-[70] above EditItemModal');
     assert.ok(syncSrc.includes('createPortal(modalNode, document.body)'), 'SyncDiffModal must render via body portal');
+  });
+});
+
+// --- Merged from pull-ebay-checkbox-and-inscription-diff.test.js (Bug 1) ---
+import React from 'react';
+import { renderToString } from 'react-dom/server';
+
+describe('SyncDiffModal checkbox event isolation and footer count', () => {
+  test('SyncDiffModal SSR renders field checkboxes and exact Pull N field(s) footer label', async () => {
+    const vite = await createServer({
+      root: outpostRoot,
+      configFile: false,
+      logLevel: 'error',
+      server: { middlewareMode: true, ws: false },
+      appType: 'custom'
+    });
+    try {
+      const { SyncDiffModal } = await vite.ssrLoadModule('/src/components/sync/SyncDiffModal.jsx');
+      const basePreview = {
+        direction: 'pull',
+        ebay_listing_id: '336900000001',
+        title: 'Signed Jersey',
+        preview_token: 'tok_test',
+        blocked_by_duplicate: false,
+        changed_fields: [
+          {
+            field: 'aspects',
+            label: 'Item Specifics (Aspects)',
+            ownership: 'shared',
+            outpost_value: { Inscription: ['SC 88, 90'] },
+            ebay_value: { Inscription: ['SC 88, 90'], Year: ['2025'] },
+            changed: true,
+            default_selected: false,
+            protected: false,
+            conflict: false,
+            risk_flags: []
+          },
+          {
+            field: 'image_urls',
+            label: 'Photos',
+            ownership: 'shared',
+            outpost_value: ['https://i.ebayimg.com/images/g/A/s-l1600.jpg'],
+            ebay_value: ['https://i.ebayimg.com/images/g/A/s-l1600.jpg', 'https://i.ebayimg.com/images/g/B/s-l1600.jpg'],
+            changed: true,
+            default_selected: false,
+            protected: false,
+            conflict: false,
+            risk_flags: []
+          }
+        ],
+        unchanged_fields: [],
+        protected_fields: [],
+        selected_fields_default: []
+      };
+
+      const html0 = renderToString(React.createElement(SyncDiffModal, {
+        isOpen: true,
+        item: { id: 'item-1', item_name: 'Signed Jersey', ebay_listing_id: '336900000001' },
+        direction: 'pull',
+        initialPreview: basePreview,
+        onClose: () => {}
+      }));
+      assert.match(html0, /aria-label="Select Item Specifics \(Aspects\)"/);
+      assert.match(html0, /aria-label="Select Photos"/);
+      assert.match(html0, /Pull 0 fields from eBay/);
+      // Matching Inscription is NOT flagged as diff; only Year differs in changed-only mode
+      assert.match(html0, /1(?:<!-- -->)? changed/);
+      assert.match(html0, /Show all (?:<!-- -->)?2(?:<!-- -->)? aspects/);
+      assert.doesNotMatch(html0, /Inscription/);
+
+      // When all aspects match, AspectsDiffView renders SC 88, 90 with 0 changed and no (empty)
+      const htmlMatched = renderToString(React.createElement(SyncDiffModal, {
+        isOpen: true,
+        item: { id: 'item-1', item_name: 'Signed Jersey', ebay_listing_id: '336900000001' },
+        direction: 'pull',
+        initialPreview: {
+          ...basePreview,
+          changed_fields: [
+            {
+              ...basePreview.changed_fields[0],
+              ebay_value: { Inscription: ['SC 88, 90'] }
+            }
+          ]
+        },
+        onClose: () => {}
+      }));
+      assert.match(htmlMatched, /SC 88, 90/);
+      assert.match(htmlMatched, /0(?:<!-- -->)? changed/);
+      assert.doesNotMatch(htmlMatched, />\(empty\)</);
+
+      const html1 = renderToString(React.createElement(SyncDiffModal, {
+        isOpen: true,
+        item: { id: 'item-1', item_name: 'Signed Jersey', ebay_listing_id: '336900000001' },
+        direction: 'pull',
+        initialPreview: { ...basePreview, selected_fields_default: ['aspects'] },
+        onClose: () => {}
+      }));
+      assert.match(html1, /Pull 1 field from eBay/);
+
+      const html2 = renderToString(React.createElement(SyncDiffModal, {
+        isOpen: true,
+        item: { id: 'item-1', item_name: 'Signed Jersey', ebay_listing_id: '336900000001' },
+        direction: 'pull',
+        initialPreview: { ...basePreview, selected_fields_default: ['aspects', 'image_urls'] },
+        onClose: () => {}
+      }));
+      assert.match(html2, /Pull 2 fields from eBay/);
+    } finally {
+      await vite.close();
+    }
+  });
+
+  test('synthetic event bubbling contract: stopPropagation prevents parent backdrop close', () => {
+    let parentClosed = false;
+    const fakeEvent = {
+      stopped: false,
+      stopPropagation() { this.stopped = true; }
+    };
+    const modalRootOnClick = (e) => e.stopPropagation();
+    const parentBackdropOnClick = (e) => {
+      if (!e.stopped) parentClosed = true;
+    };
+    modalRootOnClick(fakeEvent);
+    parentBackdropOnClick(fakeEvent);
+    assert.equal(fakeEvent.stopped, true);
+    assert.equal(parentClosed, false);
+
+    // EditItemModal backdrop guard: click originating inside a portal child has target !== currentTarget
+    let editClosed = false;
+    const editBackdropOnClick = (e) => {
+      if (e.target === e.currentTarget) editClosed = true;
+    };
+    editBackdropOnClick({ target: { tagName: 'INPUT' }, currentTarget: { tagName: 'DIV' } });
+    assert.equal(editClosed, false);
+    const sameNode = { tagName: 'DIV' };
+    editBackdropOnClick({ target: sameNode, currentTarget: sameNode });
+    assert.equal(editClosed, true);
   });
 });

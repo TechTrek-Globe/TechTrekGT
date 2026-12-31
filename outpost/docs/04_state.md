@@ -1,5 +1,32 @@
 # Outpost State Management Documentation
 
+## Current Snapshot (Quick Read: Stop Here for Routine Tasks)
+
+- **As of**: 2026-12-31 (docs compaction Tranche 2 of 4; docs-only, zero source/route/D1 changes)
+- **Active Worker Version ID**: `6cd6541f-36bd-44b0-90c4-681ceee3e72f`
+- **Deploy identity check**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`api_version: "1"`, `current_prefix: "/outpost/api/v1"`, `status: "ok"`); SPA shell byte length is informational only
+- **Base path**: `/outpost/` (never redirect subpath to root `/`)
+- **Database**: `outpost-db` D1 binding (`env.DB`); multi-step writes use `env.DB.batch()` or compensating rollbacks
+- **Sync timestamp rule**: `last_ebay_sync_at` stamps only on 100 percent successful sync completion (`status = 'success'`)
+
+### Live Attention & Open Issues
+- **MUSE Review Correlation ID**: `7d345988-d71a-4b08-a300-ae7f38e6c40e` (against `6cd6541f-36bd-44b0-90c4-681ceee3e72f`)
+- **Live counts**: `critical = 1`, `actionable = 11`, `open = 12` (`warning = 0`; `info` rules `missing_package_weight_dims` and `missing_storage_location` stay outside `open_total`)
+- **Open critical note**: consistent with single open critical `condition` disagreement on `OP-261116-PG6L` (Simpsons, local `Excellent` vs eBay blank)
+- **Rison return**: eBay Post-Order return `11-15547-57816` (`$63.20`) status `ITEM_DELIVERED`, due `2027-01-06T07:59:59Z`
+
+### Auth, Security & Redaction Notes
+- **MUSE auth**: `X-Muse-Api-Key` / Bearer plus SSO cookie; single-credential rule returns HTTP `400` on dual credentials
+- **Admin routes**: `session_admin` routes are cookie-only
+- **Hardening**: timing-safe key comparison, rate limiting with no exemption, `token_version` checked on every authed request
+- **Edge vs Worker**: unauthenticated protected API routes may hit Cloudflare edge/WAF `403` ahead of Worker `requireAuth` `401`; independent read-only check saw `GET /outpost/api/v1/items` -> `401` and `GET /outpost/api/version` -> `200`; edge-`403` on write routes remains unverified live
+- **Redaction**: zero secrets, cookies, tokens, JWTs, or `.dev.vars` values in docs or commits
+
+### Where to Read More
+- **Current detail**: State Architecture below and `MUSE Review Findings` at bottom of this file
+- **Superseded 2026-12 deploy chain**: `docs/archive/state-2026-12.md` (Tranche 1 archive, 8 verbatim sections)
+- **Canonical 4-doc set**: `docs/01_identity.md`, `docs/02_arch.md`, `docs/03_features.md`, `docs/04_state.md` (plus root `docs/` counterparts)
+
 ## State Architecture
 
 Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `useMemo`, `useCallback`, `useRef`) for client-side state management, persisted across views via root-level providers in `src/App.jsx`.

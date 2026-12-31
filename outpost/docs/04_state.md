@@ -1998,3 +1998,20 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
 - **Not deployed**: stopped before live deploy per task scope. Current live Worker Version ID remains `8573d377-f232-4327-b564-1b74b458c8b3` (rollback target `a087dbc1-b985-43f9-be8d-e3e4efa8b912`, `npx wrangler rollback a087dbc1-b985-43f9-be8d-e3e4efa8b912`).
 - **Test-runner note**: the SSR test uses an isolated Vite server (`configFile: false`, `@vitejs/plugin-react`, no Cloudflare plugin). Creating the SSR server with the default config (which loads `@cloudflare/vite-plugin`) left a lingering process handle and hung the aggregate `npm test` run; the isolated config keeps `npm test` exiting cleanly in ~32s. `npm test` verified at 1737 tests / 346 suites / 0 fail.
+
+## Outpost Live Deploy State: Commit 4c06db94 (2026-12-31)
+
+- **Gate pre-checks**: `git rev-parse HEAD` -> `4c06db947d568dcf1fe1f4269e90e516dd771c41` (matches `4c06db94`), `git status --short` -> clean (zero modified, zero untracked).
+- **Deploy gate**: `npm run deploy` (`npm run build` + `wrangler deploy`) PASS on `techtrek-outpost`: client build `6.01s`, `3` attached modules (`3532.20 KiB`), `31` asset files read from `dist/client`, `No updated asset files to upload`, `Total Upload: 3532.92 KiB / gzip: 752.06 KiB`, `Worker Startup Time: 5 ms`, `Uploaded techtrek-outpost (14.37 sec)`, `Deployed techtrek-outpost triggers (1.86 sec)` across all `6` route patterns and crons `0 10 * * *`, `0 11 * * *`, `*/30 * * * *`.
+- **New live Worker Version ID**: **`9e4e22b2-56f9-4455-bade-a81a1a7f6b29`** (commit `4c06db94`, superseding `8573d377-f232-4327-b564-1b74b458c8b3`, URL `https://techtrekgt.com/outpost/`).
+- **Previous Version ID**: `8573d377-f232-4327-b564-1b74b458c8b3`.
+- **Rollback command**: `npx wrangler rollback 8573d377-f232-4327-b564-1b74b458c8b3` (run from `e:/TechTrekGT/outpost`; zero D1 schema changes to revert).
+- **Live read-only smoke checks (unauthenticated)**:
+  - `GET https://techtrekgt.com/outpost/api/version` -> `200` (`api_version: "1"`, `current_prefix: "/outpost/api/v1"`, `legacy_prefix: "/outpost/api"`, `supported_versions: ["v1"]`, `status: "ok"`).
+  - `GET https://techtrekgt.com/outpost/` -> `200` (`LEN=2834`).
+  - `POST https://techtrekgt.com/outpost/api/v1/ebay/sync-preview` with no auth cookie -> `401`.
+- **Scope delta since `43014ef9`**: `src/components/inventory/AgingMarkdownModal.jsx`, `tests/aging-markdown-preview-tokens.test.js`, `docs/03_features.md`, `docs/04_state.md` only (`git diff --name-only 43014ef9 4c06db94 -- migrations` -> empty).
+- **Supersedes the "Not deployed" line in the Aging Markdown Preview Token section above**: the `4c06db94` aging-markdown preview token work is now live.
+- **CI note**: `Test-Path e:/TechTrekGT/.github` -> `False`, so no CI workflow result exists for this deploy.
+- **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
+

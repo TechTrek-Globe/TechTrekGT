@@ -2025,6 +2025,20 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Live adoption card**: `ebay_sync_snapshots.ebay_snapshot_json._meta` for the Coldplay item now carries `managed_status: partial_detached`, `listing_description_present: false`, `policies_present: true`, so `LISTED_WITHOUT_EBAY_ID` fires the actionable card (`Fix now` -> `Adopt listing preview`, in-app modal, zero new tabs).
 - **Zero em dashes**: `tests/phase4-photo-extractor.test.js` fixture strings converted from em dashes to hyphens; tracked tests emit zero em dashes.
 - **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
-- **Deployed live Worker Version ID**: recorded in the Outpost Live Deploy State section below after `npm run deploy`.
-- **Rollback command**: `npx wrangler rollback 8573d377-f232-4327-b564-1b74b458c8b3` (pre-deploy target).
+- **Deployed live Worker Version ID**: `5fe3414b-85ee-484a-9aac-4af9761de51f` (commit `0e1be932`, superseding `9e4e22b2-56f9-4455-bade-a81a1a7f6b29`).
+- **Rollback command**: `npx wrangler rollback 5fe3414b-85ee-484a-9aac-4af9761de51f` (or restore `9e4e22b2-56f9-4455-bade-a81a1a7f6b29`).
+
+## Outpost Live Deploy State: Commit 0e1be932 (2026-12-31)
+
+- **Gate pre-checks**: `git rev-parse HEAD` -> `0e1be932d0d2969a32daab6bd89ec5e5a0a1f505d` (matches `0e1be932`), `git status --short` -> clean before deploy (zero modified, zero untracked).
+- **Gates run**: lint PASS (`326 files syntax-checked, 324 files em-dash scanned, 0 errors`), `npm test` PASS (`1739 tests / 346 suites / 0 fail`, exit 0, ~27s), `npm run build` PASS (`✓ built in 6.05s`), `npx wrangler deploy --dry-run` PASS (`--dry-run: exiting now.`).
+- **Deploy gate**: `npm run deploy` (`npm run build` + `wrangler deploy`) PASS on `techtrek-outpost`: Uploaded techtrek-outpost (12.42 sec), Deployed triggers (2.02 sec) across all `6` route patterns and crons `0 10 * * *`, `0 11 * * *`, `*/30 * * * *`.
+- **New live Worker Version ID**: `5fe3414b-85ee-484a-9aac-4af9761de51f` (commit `0e1be932`, superseding `9e4e22b2-56f9-4455-bade-a81a1a7f6b29`).
+- **Rollback command**: `npx wrangler rollback 5fe3414b-85ee-484a-9aac-4af9761de51f` (run from `e:/TechTrekGT/outpost`; zero D1 schema changes to revert).
+- **Live read-only smoke checks (unauthenticated)**:
+  - `GET https://techtrekgt.com/outpost/api/version` -> `200` (`api_version: "1"`, `status: "ok"`).
+  - `GET https://techtrekgt.com/outpost/` -> `200` (`LEN=2834`).
+- **SSR test suite isolation fix**: tests creating Vite middleware-mode servers now pass `configFile: false` plus `server.ws: false` so no test forces a 24678 HMR websocket bind, eliminating the lingering-handle hang and the `Port 24678 is already in use` console noise that broke the `dashboard-auth-render-regression` zero-console assertion under parallel workers.
+- **CI note**: `Test-Path e:/TechTrekGT/.github` -> `False`, so no CI workflow result exists for this deploy; the 1739-test suite pass is the verification.
+- **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
 

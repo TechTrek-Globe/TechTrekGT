@@ -715,6 +715,174 @@ export async function updateOffer(env, accessToken, offerId, payload = {}, timeo
   return ebayRestSendJson(accessToken, 'PUT', url, payload || {}, timeoutMs);
 }
 
+/** Extracts the offending field/parameter name from an eBay REST error object. */
+export function extractEbayErrorField(errObj) {
+  if (!errObj || typeof errObj !== 'object') return null;
+  const params = Array.isArray(errObj.parameters) ? errObj.parameters : [];
+  for (const p of params) {
+    if (!p || typeof p !== 'object') continue;
+    if (p.value && String(p.value).trim()) return String(p.value).trim();
+    if (p.name && String(p.name).trim() && !/^\d+$/.test(String(p.name).trim())) {
+      return String(p.name).trim();
+    }
+  }
+  return null;
+}
+
+/**
+ * POST /sell/inventory/v1/bulk_update_price_quantity:
+ * Minimally updates offer price and/or availableQuantity without sending or requiring
+ * listingDescription, includeCatalogProductDetails, or full offer resource fields.
+ */
+export async function bulkUpdateEbayPriceQuantity(
+  env,
+  accessToken,
+  { sku, offerId, price = null, availableQuantity = null, correlationId = null } = {},
+  timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS
+) {
+  const cleanSku = String(sku || '').trim();
+  const cleanOfferId = String(offerId || '').trim();
+  if (!cleanSku) throw new Error('SKU is required for bulk_update_price_quantity');
+  if (!cleanOfferId) throw new Error('offerId is required for bulk_update_price_quantity');
+
+  const offerPatch = { offerId: cleanOfferId };
+  if (price !== null && price !== undefined && price !== '') {
+    const numeric = Number(price);
+    if (!Number.isFinite(numeric) || numeric <= 0) {
+      throw new Error(`Invalid price: ${price}. Must be a positive number.`);
+    }
+    offerPatch.price = { currency: 'USD', value: numeric.toFixed(2) };
+  }
+  if (availableQuantity !== null && availableQuantity !== undefined && availableQuantity !== '') {
+    const qtyNum = Number(availableQuantity);
+    if (!Number.isFinite(qtyNum) || qtyNum < 0) {
+      throw new Error(`Invalid quantity: ${availableQuantity}. Must be a non-negative integer.`);
+    }
+    offerPatch.availableQuantity = Math.max(0, Math.trunc(qtyNum));
+  }
+  if (!offerPatch.price && offerPatch.availableQuantity === undefined) {
+    throw new Error('At least one of price or availableQuantity is required for bulk_update_price_quantity');
+  }
+
+  const url = `${getEbayApiBase(env)}/sell/inventory/v1/bulk_update_price_quantity`;
+  const payload = {
+    requests: [{
+      sku: cleanSku,
+      offers: [offerPatch]
+    }]
+  };
+
+  const res = await fetchWithTimeout(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'Content-Language': 'en-US'
+    },
+    body: JSON.stringify(payload)
+  }, timeoutMs);
+
+  const rawText = await res.text();
+  let data = null;
+  try { data = rawText ? JSON.parse(rawText) : null; } catch (_) { data = null; }
+
+  const entry = Array.isArray(data?.responses) ? data.responses[0] : null;
+  const entryStatus = entry?.statusCode != null ? Number(entry.statusCode) : null;
+  const entryErrors = Array.isArray(entry?.errors) ? entry.errors : [];
+  const topErrors = Array.isArray(data?.errors) ? data.errors : [];
+  const hasEntryFailure = Boolean(entry && ((entryStatus !== null && entryStatus >= 400) || entryErrors.length > 0));
+
+  if (!res.ok || hasEntryFailure) {
+    const primary = entryErrors[0] || topErrors[0] || null;
+    const field = extractEbayErrorField(primary);
+    const httpStatus = (hasEntryFailure && entryStatus) ? entryStatus : (res.status || 400);
+    const msg = primary?.message || `eBay bulk_update_price_quantity failed (HTTP ${httpStatus})`;
+    const err = new Error(field ? `${msg} (field: ${field})` : msg);
+    err.statusCode = httpStatus;
+    err.httpStatus = httpStatus;
+    err.errorId = primary?.errorId ?? null;
+    err.domain = primary?.domain || null;
+    err.category = primary?.category || null;
+    err.parameters = Array.isArray(primary?.parameters) ? primary.parameters : [];
+    err.field = field;
+    err.ebayErrors = entryErrors.length > 0 ? entryErrors : topErrors;
+    err.ebayPayload = entry || data || rawText;
+    err.correlationId = correlationId || null;
+    throw err;
+  }
+
+  return {
+    success: true,
+    sku: cleanSku,
+    offerId: cleanOfferId,
+    price: offerPatch.price?.value || null,
+    availableQuantity: offerPatch.availableQuantity ?? null,
+    response: entry || data
+  };
+}
+
+/**
+ * Fetches the full buyer-facing eBay item description via Browse API
+ * (`GET /buy/browse/v1/item/get_item_by_legacy_id` without COMPACT fieldgroup).
+ * Never throws; returns `{ found, description, ... }` for honest read-only comparison.
+ */
+export async function fetchBrowseLiveDescription(env, listingId, { correlationId = null, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS } = {}) {
+  const cleanId = String(listingId || '').replace(/[^0-9]/g, '');
+  if (!/^\d{8,15}$/.test(cleanId)) {
+    return { found: false, description: null, rawStatus: null, title: null, price: null, quantity: null };
+  }
+  try {
+    const token = await getEbayApplicationToken(env);
+    if (!token) {
+      return { found: false, description: null, rawStatus: null, title: null, price: null, quantity: null };
+    }
+    const url = `${getEbayApiBase(env)}/buy/browse/v1/item/get_item_by_legacy_id?legacy_item_id=${encodeURIComponent(cleanId)}`;
+    const res = await fetchWithTimeout(url, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        'X-EBAY-C-MARKETPLACE-ID': 'EBAY_US',
+        Accept: 'application/json'
+      }
+    }, timeoutMs);
+    if (!res.ok) {
+      try { await res.body?.cancel?.(); } catch (_) {}
+      return { found: false, description: null, rawStatus: res.status, title: null, price: null, quantity: null };
+    }
+    const data = await res.json().catch(() => null);
+    if (!data || typeof data !== 'object') {
+      return { found: false, description: null, rawStatus: 200, title: null, price: null, quantity: null };
+    }
+    const avail = Array.isArray(data.estimatedAvailabilities) ? data.estimatedAvailabilities[0] : null;
+    const qtyVal = avail?.estimatedAvailableQuantity != null ? Number(avail.estimatedAvailableQuantity) : null;
+    const priceVal = data?.price?.value != null ? Number(data.price.value) : null;
+    return {
+      found: true,
+      rawStatus: 200,
+      description: typeof data.description === 'string' && data.description.trim() ? data.description : null,
+      shortDescription: typeof data.shortDescription === 'string' ? data.shortDescription : null,
+      title: data.title || null,
+      price: Number.isFinite(priceVal) ? priceVal : null,
+      quantity: Number.isFinite(qtyVal) ? qtyVal : null,
+      buyingOptions: Array.isArray(data.buyingOptions) ? data.buyingOptions : [],
+      imageUrls: [
+        ...(data.image?.imageUrl ? [normalizeHttps(data.image.imageUrl)] : []),
+        ...(Array.isArray(data.additionalImages) ? data.additionalImages.map(i => normalizeHttps(i?.imageUrl)).filter(Boolean) : [])
+      ],
+      localizedAspects: Array.isArray(data.localizedAspects) ? data.localizedAspects : []
+    };
+  } catch (e) {
+    console.warn(JSON.stringify({
+      event: 'browse_live_description_failed',
+      correlation_id: correlationId || null,
+      listing_id: cleanId,
+      error: String(e?.message || e)
+    }));
+    return { found: false, description: null, rawStatus: null, title: null, price: null, quantity: null };
+  }
+}
+
 /** POST /sell/inventory/v1/offer/{offerId}/publish: publishes an offer and returns { listingId }. */
 export async function publishOffer(env, accessToken, offerId, timeoutMs = DEFAULT_EXTERNAL_TIMEOUT_MS) {
   const cleanOfferId = String(offerId || '').trim();
@@ -2303,7 +2471,7 @@ export async function updateEbayListingSku(env, accessToken, listingId, sku, cur
  *
  * @returns {Promise<{ success: boolean, message?: string, ack?: string, price: string, offer_id?: string }>}
  */
-export async function updateEbayListingPrice(env, accessToken, listingId, newPrice, skuHint = null) {
+export async function updateEbayListingPrice(env, accessToken, listingId, newPrice, skuHint = null, options = {}) {
   const cleanId = String(listingId).replace(/[^0-9]/g, '');
   if (!cleanId) throw new Error('Invalid eBay Listing ID');
   const numPrice = Number(newPrice);
@@ -2326,16 +2494,28 @@ export async function updateEbayListingPrice(env, accessToken, listingId, newPri
     }
   }
 
-  await updateOffer(env, accessToken, offer.offerId, {
-    pricingSummary: { price: { currency: 'USD', value: formattedPrice } }
-  });
+  const resolvedSku = String(offer.sku || skuHint || '').trim();
+  if (resolvedSku) {
+    await bulkUpdateEbayPriceQuantity(env, accessToken, {
+      sku: resolvedSku,
+      offerId: offer.offerId,
+      price: formattedPrice,
+      correlationId: options?.correlationId || null
+    });
+  } else {
+    await updateOffer(env, accessToken, offer.offerId, {
+      pricingSummary: { price: { currency: 'USD', value: formattedPrice } }
+    });
+  }
 
   return {
     success: true,
     message: `Price successfully updated to $${formattedPrice} on eBay listing #${cleanId}`,
     ack: 'Success',
     price: formattedPrice,
-    offer_id: offer.offerId
+    offer_id: offer.offerId,
+    sku: resolvedSku || null,
+    method: resolvedSku ? 'bulk_update_price_quantity' : 'update_offer'
   };
 }
 

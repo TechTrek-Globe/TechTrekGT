@@ -130,6 +130,11 @@ export const SECTION_STATUS_META = Object.freeze({
     key: 'draft',
     label: 'Outpost draft',
     badgeClass: 'bg-slate-800 text-slate-300 border-slate-700'
+  }),
+  omitted_by_ebay_api: Object.freeze({
+    key: 'omitted_by_ebay_api',
+    label: 'Not returned by eBay API',
+    badgeClass: 'bg-amber-500/15 text-amber-200 border-amber-500/35'
   })
 });
 
@@ -326,18 +331,29 @@ export function buildSectionComparisonModel({
   const hasLiveComparison = Boolean(preview || Object.keys(statusMap).length > 0);
   return LISTING_SECTIONS.map(section => {
     const entries = section.fields.map(f => fieldByName.get(f)).filter(Boolean);
-    const status = resolveSectionSyncStatus(section, {
+    let status = resolveSectionSyncStatus(section, {
       isLinked,
       hasLiveComparison,
       fieldSyncStatus: statusMap,
       changedFieldSet: changedSet
     });
+    let hasDiff = entries.some(e => e.changed) || ['differs', 'ebay_newer', 'outpost_newer'].includes(status);
+    if (section.key === 'description') {
+      const descEntry = entries.find(e => e.field === 'description');
+      if (descEntry?.suppressed) {
+        status = 'not_compared';
+        hasDiff = false;
+      } else if (descEntry?.omitted_by_ebay_api) {
+        status = 'omitted_by_ebay_api';
+        hasDiff = false;
+      }
+    }
     return {
       section,
       status,
       statusMeta: SECTION_STATUS_META[status] || SECTION_STATUS_META.not_compared,
       entries,
-      hasDiff: entries.some(e => e.changed) || ['differs', 'ebay_newer', 'outpost_newer'].includes(status)
+      hasDiff
     };
   });
 }

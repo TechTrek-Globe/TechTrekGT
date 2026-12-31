@@ -48,9 +48,19 @@ export function extractEbayError(err) {
     ? err.ebayErrors
     : (Array.isArray(err.ebay_errors) ? err.ebay_errors : []);
   const first = rawErrors[0] || {};
+  const params = Array.isArray(first.parameters)
+    ? first.parameters
+    : (Array.isArray(err.parameters) ? err.parameters : []);
+  const paramField = params.find(p => p && (p.value || (p.name && !/^\d+$/.test(String(p.name)))))?.value
+    || params.find(p => p && p.name && !/^\d+$/.test(String(p.name)))?.name
+    || null;
   return {
     http_status: statusCode,
-    error_id: first.errorId ?? first.code ?? err.ebayErrorCode ?? err.code ?? null,
+    error_id: first.errorId ?? first.code ?? err.errorId ?? err.ebayErrorCode ?? err.code ?? null,
+    domain: first.domain ?? err.domain ?? null,
+    category: first.category ?? err.category ?? null,
+    field: err.field || paramField || null,
+    parameters: params,
     message: String(err.message || first.message || 'Unknown eBay error'),
     long_message: first.longMessage ? String(first.longMessage) : null,
     errors: rawErrors.slice(0, 10).map(e => ({

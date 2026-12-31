@@ -4,7 +4,8 @@ import {
   resolveEbayPublicReadToken,
   getInventoryOffersBySku,
   bulkMigrateListings,
-  fetchBrowseLegacyActiveListing
+  fetchBrowseLegacyActiveListing,
+  fetchBrowseLiveDescription
 } from './tokenHelper.js';
 import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
 import {
@@ -160,14 +161,19 @@ export async function onRequestPost(context) {
       return err('Item must have a valid numeric ebay_listing_id before migrating.', 400);
     }
 
-    if (String(item.ebay_offer_id || '').trim()) {
+    const hasExistingOffer = Boolean(String(item.ebay_offer_id || '').trim());
+    const body = await request.json().catch(() => ({}));
+    const allowHydrateExisting = Boolean(hasExistingOffer && (body.hydrate_detached_offer === true || body.adopt_mode === 'hydrate_detached_offer'));
+    if (hasExistingOffer && !allowHydrateExisting) {
       return ok({
         success: false,
         code: 'ALREADY_MIGRATED',
         error: 'Item is already linked to an eBay Inventory API offer.',
         ebay_listing_id: listingId,
         ebay_offer_id: item.ebay_offer_id,
-        ebay_inventory_sku: item.ebay_inventory_sku || null
+        ebay_inventory_sku: item.ebay_inventory_sku || null,
+        unchanged_note: `Outpost and live eBay listing #${listingId} were not changed.`,
+        next_step: 'Pass hydrate_detached_offer: true to inspect or hydrate an omitted Sell Inventory description.'
       }, 409);
     }
 
@@ -175,7 +181,9 @@ export async function onRequestPost(context) {
       return ok({
         success: false,
         code: 'EBAY_WRITE_SCOPE_REQUIRED',
-        error: 'eBay write permission required. Please reconnect eBay in Settings > Integrations.'
+        error: 'eBay write permission required. Please reconnect eBay in Settings > Integrations.',
+        unchanged_note: `Outpost and live eBay listing #${listingId} were not changed.`,
+        next_step: 'Reconnect eBay with Sell Inventory write scope in Settings > Integrations.'
       }, 403);
     }
 
@@ -186,14 +194,14 @@ export async function onRequestPost(context) {
       return err(tokenErr?.message || 'eBay account is not connected.', tokenErr?.statusCode || 400);
     }
 
-    const body = await request.json().catch(() => ({}));
+    const correlation_id = crypto.randomUUID();
     const isExecute = body.mode === 'execute' ||
       (body.dry_run !== true && body.mode !== 'preview' && Boolean(body.preview_token));
 
     const statePayload = {
       item_id: item.id,
       ebay_listing_id: listingId,
-      ebay_offer_id: null,
+      ebay_offer_id: hasExistingOffer ? String(item.ebay_offer_id).trim() : null,
       sku: String(item.sku || '').trim()
     };
     const stateHash = await sha256Hex(statePayload);
@@ -203,7 +211,8 @@ export async function onRequestPost(context) {
       const candidateSkus = await collectCandidateSkus(env, userId, item, listingId);
       const existingOffer = await findExistingOfferForListing(env, accessToken, listingId, candidateSkus);
 
-      let liveListing = { live: false, status: null, title: null, price: null, item_url: `https://www.ebay.com/itm/${listingId}` };
+      let liveListing = { live: false, status: null, title: null, price: null, quantity: null, item_url: `https://www.ebay.com/itm/${listingId}` };
+      let browseDetails = { found: false, description: null, buyingOptions: [], imageUrls: [], localizedAspects: [] };
       try {
         let browseToken = accessToken;
         try {
@@ -217,11 +226,15 @@ export async function onRequestPost(context) {
             status: browseRes.listing.status,
             title: browseRes.listing.title,
             price: browseRes.listing.price,
+            quantity: browseRes.listing.quantity ?? null,
             item_url: browseRes.listing.item_url
           };
         } else {
           liveListing.status = browseRes.status;
         }
+      } catch (_) {}
+      try {
+        browseDetails = await fetchBrowseLiveDescription(env, listingId, { correlationId: correlation_id });
       } catch (_) {}
 
       let cachedEbaySku = null;
@@ -232,14 +245,34 @@ export async function onRequestPost(context) {
         cachedEbaySku = activeRow ? String(activeRow.sku || '').trim() : null;
       } catch (_) {}
 
+      const buyingOptions = Array.isArray(browseDetails?.buyingOptions) ? browseDetails.buyingOptions : [];
+      const isAuctionOnly = buyingOptions.length > 0 && buyingOptions.includes('AUCTION') && !buyingOptions.includes('FIXED_PRICE');
+      const inPlaceSupported = !isAuctionOnly && cachedEbaySku !== '';
+      const relistAlternative = !inPlaceSupported
+        ? (isAuctionOnly
+          ? 'Auction listings cannot be migrated in place to the Sell Inventory API. Keep this auction as-is until it ends, or explicitly create a new Fixed Price listing (never done automatically).'
+          : 'eBay requires a Custom Label (SKU) for in-place migration (error 25002). Add a Custom Label SKU in eBay Seller Hub and retry Adopt listing preview, or use an explicit relist preview if preferred.')
+        : null;
+
+      let parsedAttrs = {};
+      try { parsedAttrs = item.attributes ? JSON.parse(item.attributes) : {}; } catch (_) { parsedAttrs = {}; }
+      const outpostDescLen = String(parsedAttrs?.ebay_description || '').length;
+      const browseDescLen = browseDetails?.description ? browseDetails.description.length : 0;
+      const adoptionMode = hasExistingOffer
+        ? 'hydrate_detached_offer'
+        : (existingOffer ? 'relink_existing_offer' : 'bulk_migrate_in_place');
+
       const warnings = [
-        'Migrating a Seller Hub listing to the eBay Sell Inventory API cannot be reversed on eBay.'
+        'In-place adoption preserves your eBay listing ID, price, quantity, photos, specifics, and policies. Zero listings are ended.'
       ];
       if (!liveListing.live) {
         warnings.push('Live Browse check did not confirm an active listing; verify the listing is active Fixed Price in Seller Hub.');
       }
       if (cachedEbaySku === '') {
         warnings.push('eBay active cache shows no Custom Label SKU. Set a Custom Label SKU in Seller Hub first or eBay will reject migration (error 25002).');
+      }
+      if (isAuctionOnly) {
+        warnings.push('Listing appears to be Auction-only. eBay Sell Inventory API only supports Fixed Price in-place adoption.');
       }
 
       const previewToken = await createPreviewToken(env, {
@@ -257,13 +290,36 @@ export async function onRequestPost(context) {
       return ok({
         success: true,
         mode: 'preview',
+        correlation_id,
         item_id: item.id,
         sku: item.sku || null,
         item_name: item.item_name || null,
         ebay_listing_id: listingId,
-        action: existingOffer ? 'adopt_existing_offer' : 'migrate',
-        existing_offer_id: existingOffer?.offerId || null,
-        existing_sku: existingOffer?.sku || null,
+        action: existingOffer ? 'adopt_existing_offer' : (hasExistingOffer ? 'hydrate_detached_offer' : 'migrate'),
+        adoption_mode: adoptionMode,
+        in_place_supported: inPlaceSupported,
+        relist_alternative: relistAlternative,
+        existing_offer_id: existingOffer?.offerId || (hasExistingOffer ? String(item.ebay_offer_id).trim() : null),
+        existing_sku: existingOffer?.sku || item.ebay_inventory_sku || null,
+        preserved_fields: {
+          ebay_listing_id: listingId,
+          price: liveListing.price ?? (item.current_list_price != null ? Number(item.current_list_price) : null),
+          quantity: liveListing.quantity ?? (item.quantity != null ? Number(item.quantity) : 1),
+          description_length: browseDescLen > 0 ? browseDescLen : outpostDescLen,
+          description_source: browseDescLen > 0 ? 'browse_live' : 'omitted_by_ebay_api',
+          photo_count: Array.isArray(browseDetails?.imageUrls) && browseDetails.imageUrls.length > 0
+            ? browseDetails.imageUrls.length
+            : (Array.isArray(parsedAttrs?.image_urls) ? parsedAttrs.image_urls.length : 0),
+          specifics_count: Array.isArray(browseDetails?.localizedAspects) && browseDetails.localizedAspects.length > 0
+            ? browseDetails.localizedAspects.length
+            : (parsedAttrs?.ebay_aspects && typeof parsedAttrs.ebay_aspects === 'object' ? Object.keys(parsedAttrs.ebay_aspects).length : 0),
+          policies: {
+            present: Boolean(existingOffer?.offerId || hasExistingOffer),
+            fulfillmentPolicyId: null,
+            paymentPolicyId: null,
+            returnPolicyId: null
+          }
+        },
         live_listing: liveListing,
         warnings,
         preview_token: previewToken,
@@ -399,7 +455,12 @@ export async function onRequestPost(context) {
         code: missingSku ? 'EBAY_MISSING_CUSTOM_LABEL_SKU' : 'EBAY_MIGRATION_FAILED',
         error: failureMessage,
         operation_id: operationId,
-        ebay_errors: Array.isArray(lastEntry?.errors) ? lastEntry.errors : []
+        ebay_errors: Array.isArray(lastEntry?.errors) ? lastEntry.errors : [],
+        unchanged_note: `Outpost and live eBay listing #${listingId} were not changed. No listing was ended.`,
+        next_step: missingSku
+          ? 'Add a Custom Label (SKU) in eBay Seller Hub, then reopen Adopt listing preview.'
+          : 'Verify the listing is active Fixed Price in Seller Hub and retry Adopt listing preview.',
+        relist_alternative: 'If eBay cannot migrate this listing in place, keep it live as-is or explicitly open a relist preview (never performed automatically).'
       }, httpStatus);
     }
 

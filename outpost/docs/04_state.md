@@ -1964,3 +1964,18 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Rollback command**: `npx wrangler rollback 5e25428a-4efe-496f-ad70-ca38af346645`.
 - **Live smoke checks**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`status: ok`), `GET https://techtrekgt.com/outpost/` -> `200` (`len=2834`).
 - **CI note**: `.github` does not exist in `e:/TechTrekGT` and GitHub Actions API reports `total_count=0` (no CI workflows configured on `TechTrek-Globe/TechTrekGT`).
+
+## Description Diff Honesty, Adoption Visibility & Price Update Reliability State (2026-12-31)
+
+- **30-item live D1 audit summary (`outpost-db`, `status = 'Listed'`)**:
+  - `28` fully managed Sell Inventory listings (`has_inventory: true`, `has_offer: true`, `listingDescription` present `1,188`-`26,693` chars).
+  - `1` partially detached / omitted-description Sell Inventory offer: Coldplay `OP-261116-MGUP` (`item-dcc4526e-a5d7-46a8-b776-a8c70ddff6eb`, eBay `336925296206`, Offer `426254966011`, Outpost `$68.95`, floor `$64.09`, live cache `$64.09`, Outpost HTML `5,476` chars vs omitted Sell `listingDescription`).
+  - `1` tied bundle child intentionally unlinked: `OP-261107-S3G9` (`bundle_parent_id = item-a7b04f1c-f395-4a0e-a032-eb0463614ab1` / `OP-260727-ALVJ`, eBay `336793949852`).
+- **Root causes fixed**:
+  - Coldplay price failures (`reprice_e9ca8ee7-dad4-456b-871a-ab9b7a19c70a`, `reprice_69f56663-3678-46aa-bc50-cccb7fc48b8c`, `reprice_88f2c05a-2826-42ad-be87-6b47a49bdc52`): HTTP 400 `errorId: 25016` (`DESCRIPTION` required) caused by `PUT /sell/inventory/v1/offer/{offerId}` partial/omitted-description writes. Fixed via `POST /sell/inventory/v1/bulk_update_price_quantity` for price/quantity updates.
+  - Opaque `"Request failed"` UI message: `reprice-apply.js` lacked top-level error fields on `failedCount > 0`. Fixed in both `reprice-apply.js` and `apiFetch` (`hydrateErrorFromResults`) plus `formatStructuredModalError`.
+  - False `"eBay blank"` / `BLANK_OVERWRITE`: `buildEbayComparableState` now tracks `_description_source`, `_description_omitted`, `_managed_status`, and `_policies_present`.
+  - Unmanaged / detached listing visibility: `LISTED_WITHOUT_EBAY_ID` promoted into `ACTIONABLE_RULES` (`55` rules total preserved) with `Fix now` -> `Adopt listing preview`.
+- **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
+- **Rollback target**: `a087dbc1-b985-43f9-be8d-e3e4efa8b912` (`npx wrangler rollback a087dbc1-b985-43f9-be8d-e3e4efa8b912`).
+- **Deployed live Worker Version ID**: pending deploy in this turn.

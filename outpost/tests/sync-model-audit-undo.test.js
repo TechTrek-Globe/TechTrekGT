@@ -218,6 +218,19 @@ describe('Unified Sync Model, Audit Log, Guards & Undo', () => {
         }
         return jsonRes(state.offer);
       }
+      if (u.includes('/sell/inventory/v1/bulk_update_price_quantity') && method === 'POST') {
+        putCalls.push({ url: u, body });
+        if (failPut) return failPut();
+        const req = body?.requests?.[0];
+        const offerPatch = req?.offers?.[0];
+        if (offerPatch?.price) {
+          state.offer = { ...state.offer, pricingSummary: { ...(state.offer.pricingSummary || {}), price: offerPatch.price } };
+        }
+        if (offerPatch?.availableQuantity !== undefined) {
+          state.offer = { ...state.offer, availableQuantity: offerPatch.availableQuantity };
+        }
+        return jsonRes({ responses: [{ statusCode: 200, sku: req?.sku, offerId: offerPatch?.offerId }] });
+      }
       if (u.includes('/sell/account/v1/')) {
         return jsonRes({
           fulfillmentPolicies: [{ fulfillmentPolicyId: 'fp-1', name: 'Flat', categoryTypes: [{ default: true }], shippingOptions: [{ optionType: 'DOMESTIC', costType: 'FLAT_RATE', shippingServices: [{ freeShipping: false, shippingCost: { value: '5.00' } }] }] }],

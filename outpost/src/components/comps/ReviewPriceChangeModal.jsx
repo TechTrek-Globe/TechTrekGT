@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, ArrowRight, Loader2, ShieldAlert, CheckCircle2, AlertCircle } from 'lucide-react';
 import { applyRepricePreviewOrCommit } from '../../utils/auctionApi';
+import { formatStructuredModalError } from '../../utils/plainEnglishCopy';
 
 function fmtMoney(val) {
   if (val == null || Number.isNaN(Number(val))) return '-';
@@ -9,8 +10,10 @@ function fmtMoney(val) {
 
 /**
  * Preview-first reprice modal backed by existing POST /api/items/reprice-apply.
- * Step 1: dry_run: true loads server-computed floor clamp and unified diff.
- * Step 2: Explicit "Apply price change" commits dry_run: false (eBay-first push + D1 + sync_audit).
+ * Step 1: dry_run: true loads server-computed floor clamp, signed preview_token, and unified diff.
+ * Step 2: Explicit "Apply price change" commits dry_run: false with preview_token + idempotency_key
+ * (eBay-first minimal bulk_update_price_quantity + D1 + sync_audit).
+ * On failure: refreshes retry_preview_token and displays Code, Reason, Unchanged, Next step.
  */
 export function ReviewPriceChangeModal({
   isOpen,
@@ -22,42 +25,60 @@ export function ReviewPriceChangeModal({
   onApplied
 }) {
   const [preview, setPreview] = useState(null);
+  const [previewToken, setPreviewToken] = useState(null);
   const [loading, setLoading] = useState(false);
   const [applying, setApplying] = useState(false);
-  const [error, setError] = useState('');
+  const [errorObj, setErrorObj] = useState(null);
   const [resultBanner, setResultBanner] = useState(null);
   const reqIdRef = useRef(0);
 
-  useEffect(() => {
-    if (!isOpen || !itemId || !(Number(suggestedPrice) > 0)) return;
+  const loadPreview = (targetPrice) => {
     const reqId = ++reqIdRef.current;
     setLoading(true);
-    setError('');
+    setErrorObj(null);
     setResultBanner(null);
     setPreview(null);
+    setPreviewToken(null);
 
-    applyRepricePreviewOrCommit({
+    return applyRepricePreviewOrCommit({
       dry_run: true,
-      items: [{ id: itemId, suggested_price: Number(suggestedPrice), tier: 'comp_guidance' }]
+      items: [{ id: itemId, suggested_price: Number(targetPrice), tier: 'comp_guidance' }]
     })
       .then((res) => {
-        if (reqId !== reqIdRef.current) return;
+        if (reqId !== reqIdRef.current) return null;
         const row = Array.isArray(res?.results) ? res.results[0] : null;
         if (!row) {
-          setError('No preview returned from server.');
-        } else if (row.success === false) {
-          setError(row.error || 'Item is not eligible for repricing.');
-        } else {
-          setPreview(row);
+          setErrorObj(formatStructuredModalError(new Error('No preview returned from server.'), {
+            defaultUnchanged: 'Outpost price and live eBay listing were not changed.'
+          }));
+          return null;
         }
+        if (row.success === false) {
+          setErrorObj(formatStructuredModalError({ data: row, message: row.error }, {
+            defaultUnchanged: 'Outpost price and live eBay listing were not changed.'
+          }));
+          return null;
+        }
+        const tok = row.preview_token || res?.preview_token || null;
+        setPreview(row);
+        setPreviewToken(tok);
+        return { row, token: tok };
       })
       .catch((e) => {
-        if (reqId !== reqIdRef.current) return;
-        setError(e?.message || 'Failed to load reprice preview.');
+        if (reqId !== reqIdRef.current) return null;
+        setErrorObj(formatStructuredModalError(e, {
+          defaultUnchanged: 'Outpost price and live eBay listing were not changed.'
+        }));
+        return null;
       })
       .finally(() => {
         if (reqId === reqIdRef.current) setLoading(false);
       });
+  };
+
+  useEffect(() => {
+    if (!isOpen || !itemId || !(Number(suggestedPrice) > 0)) return;
+    loadPreview(suggestedPrice);
   }, [isOpen, itemId, suggestedPrice]);
 
   useEffect(() => {
@@ -81,25 +102,45 @@ export function ReviewPriceChangeModal({
   const handleApply = async () => {
     if (!preview || applying || isBelowFloor) return;
     setApplying(true);
-    setError('');
+    setErrorObj(null);
     setResultBanner(null);
     try {
+      let activeToken = previewToken;
+      if (!activeToken) {
+        const fresh = await loadPreview(preview.new_price);
+        activeToken = fresh?.token || null;
+      }
+      const idempotencyKey = `reprice_${itemId}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
       const res = await applyRepricePreviewOrCommit({
         dry_run: false,
-        items: [{ id: itemId, suggested_price: Number(preview.new_price), tier: 'comp_guidance' }]
+        idempotency_key: idempotencyKey,
+        preview_token: activeToken,
+        items: [{
+          id: itemId,
+          suggested_price: Number(preview.new_price),
+          tier: 'comp_guidance',
+          preview_token: activeToken
+        }]
       });
       const row = Array.isArray(res?.results) ? res.results[0] : null;
       if (!row || row.success === false) {
-        setError(row?.error || 'Reprice apply failed. Local price was not changed.');
+        setPreviewToken(row?.retry_preview_token || res?.retry_preview_token || null);
+        setErrorObj(formatStructuredModalError({ data: row || res, message: row?.error || res?.error }, {
+          defaultUnchanged: `Outpost price (${fmtMoney(preview.old_price)}) and live eBay listing were not changed.`
+        }));
         return;
       }
+      setPreviewToken(null);
       setResultBanner({
         type: 'success',
         message: `Price updated from ${fmtMoney(row.old_price)} to ${fmtMoney(row.new_price)}${row.ebay_listing_id ? ' (pushed to eBay and audited).' : ' (saved locally and audited).'}`
       });
       onApplied?.(row);
     } catch (e) {
-      setError(e?.message || 'Reprice apply failed.');
+      setPreviewToken(e?.retryPreviewToken || e?.data?.retry_preview_token || null);
+      setErrorObj(formatStructuredModalError(e, {
+        defaultUnchanged: `Outpost price (${fmtMoney(preview.old_price)}) and live eBay listing were not changed.`
+      }));
     } finally {
       setApplying(false);
     }
@@ -133,10 +174,15 @@ export function ReviewPriceChangeModal({
             </div>
           )}
 
-          {error && (
-            <div className="flex items-start gap-2 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-300">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span>{error}</span>
+          {errorObj && (
+            <div className="flex items-start gap-2 p-3 rounded-xl bg-red-500/10 border border-red-500/30 text-red-200">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-300" />
+              <div className="space-y-1 min-w-0">
+                <div className="font-bold text-red-200">{errorObj.code}</div>
+                <div className="text-red-100 break-words">{errorObj.reason}</div>
+                <div className="text-[11px] text-slate-200"><strong>Unchanged:</strong> {errorObj.unchanged}</div>
+                <div className="text-[11px] text-amber-200"><strong>Next step:</strong> {errorObj.nextStep}</div>
+              </div>
             </div>
           )}
 

@@ -1,5 +1,5 @@
 import { requireAuth, withAuth, ok, err, isValidPrefixedId } from '../../utils/guard.js';
-import { getEbayUserToken } from './tokenHelper.js';
+import { getEbayUserToken, fetchBrowseLiveDescription } from './tokenHelper.js';
 import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
 import { canonicalizeSelectedFields } from '../../utils/syncModel.js';
 import { resolveActor } from '../../utils/syncAudit.js';
@@ -119,6 +119,14 @@ export async function onRequestPost(context) {
     if (!parsedPatch.ok) return err(parsedPatch.error, 400);
     const patch = parsedPatch.patch;
 
+    const sellOfferDescMissing = !(typeof liveState.liveOffer?.listingDescription === 'string' && liveState.liveOffer.listingDescription.trim());
+    const sellInvDescMissing = !(typeof liveState.liveInventory?.product?.description === 'string' && liveState.liveInventory.product.description.trim());
+    let browseLiveDesc = null;
+    if (direction === 'push' && sellOfferDescMissing && sellInvDescMissing && item.ebay_listing_id) {
+      const browseRes = await fetchBrowseLiveDescription(env, item.ebay_listing_id, { correlationId: correlation_id });
+      browseLiveDesc = browseRes?.description || null;
+    }
+
     const preview = await buildPushPreview({
       env,
       userId: payload.userId,
@@ -128,7 +136,9 @@ export async function onRequestPost(context) {
       liveOffer: liveState.liveOffer,
       patch,
       selectedFields,
-      includeStoredAspectsWhenOmitted: true
+      includeStoredAspectsWhenOmitted: true,
+      browseLiveDescription: browseLiveDesc,
+      confirmDescriptionReplacement: Boolean(body.confirm_description_replacement || patch.confirm_description_replacement)
     });
     logPreview('ok', { selected_fields: selectedFields || preview.selected_fields_default || [] });
     return ok({ ...preview, correlation_id });

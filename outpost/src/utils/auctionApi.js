@@ -55,6 +55,7 @@ function getTimeoutSignal(optionsSignal, timeoutMs = 15000) {
 function attachApiError(error, data, status) {
   if (!error) return error;
   if (data && typeof data === 'object') {
+    error.data = data;
     if (data.code) error.code = data.code;
     if (data.mismatch_component) error.mismatch_component = data.mismatch_component;
     if (Array.isArray(data.applied_fields)) error.applied_fields = data.applied_fields;
@@ -64,10 +65,16 @@ function attachApiError(error, data, status) {
     if (data.details) error.details = data.details;
     if (data.operation_id) error.operation_id = data.operation_id;
     if (data.preview_token) error.preview_token = data.preview_token;
+    if (data.retry_preview_token) error.retryPreviewToken = data.retry_preview_token;
     if (data.fresh_preview) error.fresh_preview = data.fresh_preview;
     if (data.diff) error.diff = data.diff;
     if (Array.isArray(data.conflicts)) error.conflicts = data.conflicts;
     if (Array.isArray(data.ebay_errors)) error.ebay_errors = data.ebay_errors;
+    if (data.ebay_error) error.ebayError = data.ebay_error;
+    if (data.field) error.field = data.field;
+    if (data.unchanged_note) error.unchangedNote = data.unchanged_note;
+    if (data.next_step) error.nextStep = data.next_step;
+    if (data.relist_alternative) error.relistAlternative = data.relist_alternative;
     if (data.ebay_http_status) error.ebay_http_status = data.ebay_http_status;
     if (Array.isArray(data.missing)) error.missing = data.missing;
     if (Array.isArray(data.missing_descriptor_ids)) error.missing_descriptor_ids = data.missing_descriptor_ids;
@@ -76,10 +83,36 @@ function attachApiError(error, data, status) {
   return error;
 }
 
+function hydrateErrorFromResults(data) {
+  if (!data || typeof data !== 'object') return data;
+  if (data.error || !Array.isArray(data.results)) return data;
+  const failedItem = data.results.find(r => r && r.success === false);
+  if (!failedItem) return data;
+  const ebayErr = failedItem.ebay_error || null;
+  const errorId = ebayErr?.error_id || ebayErr?.errorId || null;
+  const field = failedItem.field || ebayErr?.field || (Array.isArray(ebayErr?.parameters) ? ebayErr.parameters[0]?.value : null) || null;
+  const baseMessage = failedItem.error || ebayErr?.message || (errorId ? `eBay Error ${errorId}` : 'Operation failed');
+  const enrichedMsg = errorId && !String(baseMessage).includes(String(errorId))
+    ? `eBay Error ${errorId}: ${baseMessage}${field ? ` (field: ${field})` : ''}`
+    : `${baseMessage}${field && !String(baseMessage).toLowerCase().includes(String(field).toLowerCase()) ? ` (field: ${field})` : ''}`;
+  return {
+    ...data,
+    error: enrichedMsg,
+    code: data.code || failedItem.code || (errorId ? `EBAY_${errorId}` : 'OPERATION_FAILED'),
+    ebay_error: data.ebay_error || ebayErr || null,
+    field: data.field || field || null,
+    unchanged_note: data.unchanged_note || failedItem.unchanged_note || null,
+    next_step: data.next_step || failedItem.next_step || null,
+    retry_preview_token: data.retry_preview_token || failedItem.retry_preview_token || null,
+    relist_alternative: data.relist_alternative || failedItem.relist_alternative || null
+  };
+}
+
 export async function apiFetch(path, options = {}) {
   const signal = getTimeoutSignal(options.signal, options.timeoutMs || 15000);
   const res = await fetch(getApiUrl(path), { ...OPTS, cache: 'no-store', signal, ...options });
-  const data = await res.json().catch(() => ({}));
+  const rawData = await res.json().catch(() => ({}));
+  const data = hydrateErrorFromResults(rawData);
   if (!res.ok) {
     const isEbay = (typeof path === 'string' && path.includes('/ebay/')) || (typeof data.error === 'string' && /ebay/i.test(data.error));
     if ((res.status === 401 || res.status === 403) && !isEbay && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {

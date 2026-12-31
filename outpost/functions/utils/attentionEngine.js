@@ -193,6 +193,7 @@ const GROUPED_MEMBER_RULES = new Set([
 ]);
 
 export const ACTIONABLE_RULES = new Set([
+  ATTENTION_RULES.LISTED_WITHOUT_EBAY_ID,
   ATTENTION_RULES.AGING_LISTED_180D,
   ATTENTION_RULES.AGING_LISTED_90D,
   ATTENTION_RULES.PRICE_ABOVE_MARKET,
@@ -1376,33 +1377,63 @@ export function evaluateAttentionRules({
   if (mode === 'full' || mode === 'd1_only' || mode === 'post_pull') {
     evaluatedRules.add(ATTENTION_RULES.LISTED_WITHOUT_EBAY_ID);
 
+    const snapshotMetaByItem = new Map();
+    for (const ss of (Array.isArray(syncSnapshots) ? syncSnapshots : [])) {
+      if (!ss?.item_id || !ss?.ebay_snapshot_json) continue;
+      try {
+        const parsed = typeof ss.ebay_snapshot_json === 'string'
+          ? JSON.parse(ss.ebay_snapshot_json)
+          : ss.ebay_snapshot_json;
+        if (parsed && typeof parsed === 'object' && parsed._meta && typeof parsed._meta === 'object') {
+          snapshotMetaByItem.set(ss.item_id, parsed._meta);
+        }
+      } catch (_) {}
+    }
+
     for (const it of listedItems) {
       if (it.bundle_parent_id) continue;
       const lid = String(it.ebay_listing_id || '').trim();
       const offerId = String(it.ebay_offer_id || '').trim();
       const invSku = String(it.ebay_inventory_sku || '').trim();
       const sku = String(it.sku || '').trim();
-      if (!lid || !offerId || (!invSku && !sku)) {
+      const snapMeta = snapshotMetaByItem.get(it.id) || null;
+      const partialDetached = Boolean(
+        lid &&
+        offerId &&
+        (invSku || sku) &&
+        snapMeta &&
+        (snapMeta.managed_status === 'partial_detached' || snapMeta.listing_description_present === false || snapMeta.policies_present === false)
+      );
+      if (!lid || !offerId || (!invSku && !sku) || partialDetached) {
         const missing = [];
         if (!lid) missing.push('ebay_listing_id');
         if (!offerId) missing.push('ebay_offer_id');
         if (!invSku && !sku) missing.push('sku');
+        if (partialDetached) {
+          if (snapMeta.listing_description_present === false) missing.push('listing_description');
+          if (snapMeta.policies_present === false) missing.push('listing_policies');
+        }
         const onlyOfferMissing = Boolean(lid) && /^\d{8,15}$/.test(lid) && !offerId && Boolean(invSku || sku);
         const rawRec = lid ? (lookup?.byListingId?.get(lid) || null) : null;
         const browseVerified = Boolean(rawRec && (rawRec.fetchSource === 'browse_legacy_fallback' || rawRec.source === 'browse_legacy_fallback'));
         const missingLabels = missing.map(f => (
           f === 'ebay_listing_id' ? 'eBay Listing ID'
             : f === 'ebay_offer_id' ? 'eBay Offer ID'
-              : f === 'sku' ? 'SKU' : f
+              : f === 'sku' ? 'SKU'
+                : f === 'listing_description' ? 'Sell API description'
+                  : f === 'listing_policies' ? 'listing policies' : f
         ));
+        const managedStatus = !lid ? 'unlinked' : (!offerId ? 'unmanaged' : 'partial_detached');
         pushFinding({
           rule: ATTENTION_RULES.LISTED_WITHOUT_EBAY_ID,
-          severity: onlyOfferMissing ? 'info' : 'warning',
+          severity: (onlyOfferMissing || partialDetached) ? 'info' : 'warning',
           fingerprint: `item:${ATTENTION_RULES.LISTED_WITHOUT_EBAY_ID}:${it.id}`,
           item_id: it.id,
           title: onlyOfferMissing
             ? `${it.sku || it.id}: Seller Hub listing #${lid} not yet migrated to Inventory API`
-            : `${it.sku || it.id}: Listed without ${missingLabels.join(', ')}`,
+            : (partialDetached
+              ? `${it.sku || it.id}: Active on eBay (#${lid}) - Sell Inventory offer needs adoption review (${missingLabels.join(', ')} omitted)`
+              : `${it.sku || it.id}: Listed without ${missingLabels.join(', ')}`),
           evidence: {
             sku: it.sku || null,
             item_name: it.item_name || null,
@@ -1410,14 +1441,22 @@ export function evaluateAttentionRules({
             listing_status: it.listing_status || null,
             current_list_price: it.current_list_price != null ? Number(it.current_list_price) : 0,
             ebay_listing_id: lid || null,
+            ebay_offer_id: offerId || null,
+            ebay_inventory_sku: invSku || sku || null,
             image_url: getItemImageUrl(it),
             missing_fields: missing,
+            managed_status: managedStatus,
             migrate_eligible: onlyOfferMissing,
+            adopt_eligible: Boolean(lid && (onlyOfferMissing || partialDetached)),
+            cta_label: 'Fix now',
+            cta_modal: 'adopt_listing_preview',
             browse_verified: browseVerified,
-            source: browseVerified ? 'browse_legacy_fallback' : null,
+            source: browseVerified ? 'browse_legacy_fallback' : (partialDetached ? 'snapshot_meta' : null),
             clears_when: onlyOfferMissing
-              ? 'Use Migrate to Inventory API to link an eBay offer ID and inventory SKU.'
-              : 'Link eBay listing ID, offer ID, and SKU, or update item status.'
+              ? 'Use Fix now -> Adopt listing preview to link an eBay offer ID and inventory SKU in place.'
+              : (partialDetached
+                ? 'Open Fix now -> Adopt listing preview to review preserved fields and hydrate the Sell Inventory offer.'
+                : 'Link eBay listing ID, offer ID, and SKU, or update item status.')
           }
         });
       }

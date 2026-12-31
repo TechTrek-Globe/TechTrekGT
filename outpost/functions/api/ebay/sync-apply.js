@@ -1,5 +1,5 @@
 import { requireAuth, withAuth, ok, err, isValidPrefixedId } from '../../utils/guard.js';
-import { getEbayUserToken } from './tokenHelper.js';
+import { getEbayUserToken, fetchBrowseLiveDescription } from './tokenHelper.js';
 import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
 import {
   SYNC_OPERATIONS,
@@ -503,7 +503,19 @@ export async function onRequestPost(context) {
       }, 409);
     }
 
-    const ebayState = buildEbayComparableState(liveState.liveInventory, liveState.liveOffer);
+    const sellOfferDescMissing = !(typeof liveState.liveOffer?.listingDescription === 'string' && liveState.liveOffer.listingDescription.trim());
+    const sellInvDescMissing = !(typeof liveState.liveInventory?.product?.description === 'string' && liveState.liveInventory.product.description.trim());
+    let browseLiveDesc = null;
+    if (sellOfferDescMissing && sellInvDescMissing && item.ebay_listing_id) {
+      const browseRes = await fetchBrowseLiveDescription(env, item.ebay_listing_id, { correlationId: correlation_id });
+      browseLiveDesc = browseRes?.description || null;
+    }
+    const confirmDescReplace = Boolean(body.confirm_description_replacement || explicitPatch?.confirm_description_replacement);
+
+    const ebayState = buildEbayComparableState(liveState.liveInventory, liveState.liveOffer, null, {
+      browseLiveDescription: browseLiveDesc,
+      listingId: item?.ebay_listing_id
+    });
     const { outpostHash, ebayHash } = await computeSideHashes(outpostState, ebayState);
 
     const verified = await verifyPreviewToken(env, previewToken, {
@@ -527,7 +539,9 @@ export async function onRequestPost(context) {
         liveInventory: liveState.liveInventory,
         liveOffer: liveState.liveOffer,
         patch: explicitPatch,
-        selectedFields
+        selectedFields,
+        browseLiveDescription: browseLiveDesc,
+        confirmDescriptionReplacement: confirmDescReplace
       });
       return ok({
         success: false,
@@ -542,7 +556,29 @@ export async function onRequestPost(context) {
 
     // AI-008 Issue 6: server-side push guardrails (re-evaluated independently of client preview)
     if (selectedFields.includes('description')) {
-      const liveDescApply = String(liveState.liveOffer?.listingDescription || liveState.liveInventory?.product?.description || '');
+      if (ebayState._managed_status === 'unmanaged') {
+        return ok({
+          success: false,
+          code: 'UNMANAGED_LISTING_ADOPT_REQUIRED',
+          field: 'description',
+          error: 'Description push is suppressed on unmanaged listings until adopted into Sell Inventory.',
+          unchanged_note: `Outpost and live eBay listing #${item.ebay_listing_id || 'unknown'} were not changed.`,
+          next_step: 'Open Adopt listing preview (Fix now) to adopt this listing in place before pushing description changes.'
+        }, 409);
+      }
+      if (ebayState._description_omitted && !confirmDescReplace) {
+        return ok({
+          success: false,
+          code: 'DESCRIPTION_REPLACEMENT_CONFIRM_REQUIRED',
+          field: 'description',
+          error: ebayState._description_source === 'browse_live'
+            ? 'Sell Inventory API omitted listingDescription. Confirm the side-by-side replacement preview before pushing description.'
+            : 'Not returned by eBay API. Confirm the side-by-side replacement preview before replacing the live listing description.',
+          unchanged_note: `Outpost and live eBay listing #${item.ebay_listing_id || 'unknown'} were not changed.`,
+          next_step: 'Review the side-by-side description comparison, check the replacement confirmation box, and retry with a fresh preview.'
+        }, 409);
+      }
+      const liveDescApply = String(ebayState.description || '');
       const outboundDescApply = String(
         effectivePatch?.description !== undefined
           ? effectivePatch.description
@@ -652,6 +688,7 @@ export async function onRequestPost(context) {
       ebayListingId: String(ebayState.ebay_listing_id || item.ebay_listing_id || '').trim(),
       ebayOfferId: String(ebayState.ebay_offer_id || item.ebay_offer_id || '').trim(),
       ebayInventorySku: String(ebayState.ebay_inventory_sku || item.ebay_inventory_sku || '').trim(),
+      browseLiveDescription: browseLiveDesc,
       selectedFields,
       patch: effectivePatch,
       previewToken,

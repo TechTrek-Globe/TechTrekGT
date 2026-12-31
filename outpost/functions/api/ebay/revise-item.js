@@ -2,7 +2,8 @@ import { requireAuth, withAuth, ok, err, isValidPrefixedId } from '../../utils/g
 import {
   getEbayUserToken,
   getInventoryItemBySku,
-  getInventoryOffersBySku
+  getInventoryOffersBySku,
+  fetchBrowseLiveDescription
 } from './tokenHelper.js';
 import { hasStoredEbayWriteScope } from '../../utils/ebayScopes.js';
 import {
@@ -335,6 +336,15 @@ export async function onRequestPost(context) {
     }
 
     // --- Unified preview diff ---
+    const sellOfferDescMissing = !(typeof liveOffer?.listingDescription === 'string' && liveOffer.listingDescription.trim());
+    const sellInvDescMissing = !(typeof liveInventory?.product?.description === 'string' && liveInventory.product.description.trim());
+    let browseLiveDesc = null;
+    if ((hasDescription || hasDescriptionReplace) && sellOfferDescMissing && sellInvDescMissing && ebayListingId) {
+      const browseRes = await fetchBrowseLiveDescription(env, ebayListingId, { correlationId: correlation_id });
+      browseLiveDesc = browseRes?.description || null;
+    }
+    const confirmDescReplace = Boolean(body.confirm_description_replacement);
+
     const preview = await buildPushPreview({
       env,
       userId: payload.userId,
@@ -342,7 +352,9 @@ export async function onRequestPost(context) {
       item,
       liveInventory,
       liveOffer,
-      patch
+      patch,
+      browseLiveDescription: browseLiveDesc,
+      confirmDescriptionReplacement: confirmDescReplace
     });
 
     if (preview.revise_diff.description.changed && preview.revise_diff.description.to_length === 0) {
@@ -430,6 +442,19 @@ export async function onRequestPost(context) {
       }
     }
 
+    if (changed.includes('description') && sellOfferDescMissing && sellInvDescMissing && !confirmDescReplace) {
+      return ok({
+        success: false,
+        code: 'DESCRIPTION_REPLACEMENT_CONFIRM_REQUIRED',
+        field: 'description',
+        error: browseLiveDesc
+          ? 'Sell Inventory API omitted listingDescription. Confirm the side-by-side replacement preview before pushing description.'
+          : 'Not returned by eBay API. Confirm the side-by-side replacement preview before replacing the live listing description.',
+        unchanged_note: `Outpost and live eBay listing #${ebayListingId} were not changed.`,
+        next_step: 'Review the side-by-side description comparison and pass confirm_description_replacement: true with a fresh preview_token.'
+      }, 409);
+    }
+
     // --- Live write via shared executePushWrite (verifies preview_token against live hashes!) ---
     const pushResult = await executePushWrite({
       env,
@@ -450,7 +475,8 @@ export async function onRequestPost(context) {
       route: '/api/ebay/revise-item',
       operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
       descriptionMatches: preview.description_matches,
-      warnings: preview.warnings
+      warnings: preview.warnings,
+      browseLiveDescription: browseLiveDesc
     });
 
     if (!pushResult.ok) {

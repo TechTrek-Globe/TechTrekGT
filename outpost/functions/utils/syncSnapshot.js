@@ -490,10 +490,28 @@ export function computeDescriptionSyncStatus(item = {}, ebaySnapshot = null, bas
     typeof ebaySnapshot === 'object' &&
     Object.prototype.hasOwnProperty.call(ebaySnapshot, 'description')
   );
+  const snapMeta = ebaySnapshot?._meta && typeof ebaySnapshot._meta === 'object' ? ebaySnapshot._meta : null;
   const ebayRaw = hasSnapshot && ebaySnapshot.description != null ? String(ebaySnapshot.description) : '';
   const outpostLen = outpostRaw.length;
   const ebayLen = ebayRaw.length;
   const baselineAt = baselineMeta?.last_advanced_at || baselineMeta?.baseline_established_at || null;
+
+  if (
+    hasEbayLink &&
+    hasSnapshot &&
+    (snapMeta?.listing_description_present === false || (ebayLen === 0 && snapMeta?.listing_description_source === 'omitted_by_ebay_api'))
+  ) {
+    return {
+      status: 'omitted_by_ebay_api',
+      omitted_by_ebay_api: true,
+      managed_status: snapMeta?.managed_status || 'partial_detached',
+      outpost_length: outpostLen,
+      ebay_length: null,
+      ebay_display_label: 'Not returned by eBay API',
+      baseline_at: baselineAt,
+      placeholder_brand_drift: placeholderBrandRemoved
+    };
+  }
 
   if (!hasEbayLink || !hasSnapshot) {
     return {
@@ -819,6 +837,35 @@ export async function compareThreeWay(snapshotRow, item, outpostState, ebayState
   for (const field of SNAPSHOT_FIELDS) {
     const oHash = curOutpost.fieldHashes[field];
     const eHash = curEbay.fieldHashes[field];
+
+    // Omitted description from Sell Inventory API is NOT an empty/blank eBay description.
+    if (
+      field === 'description' &&
+      ebayState?._description_omitted === true &&
+      ebayState?._description_source === 'omitted_by_ebay_api'
+    ) {
+      unchangedFields.push(field);
+      fields.push({
+        field,
+        outcome: 'no_changes',
+        outpost_moved: false,
+        ebay_moved: false,
+        converged: false,
+        pushable: false,
+        omitted_by_ebay_api: true,
+        ebay_source: 'omitted_by_ebay_api',
+        ebay_display_label: 'Not returned by eBay API',
+        outpost_hash: oHash,
+        outpost_baseline_hash: obHashes[field] || null,
+        ebay_hash: eHash,
+        ebay_baseline_hash: ebHashes[field] || null,
+        outpost_baseline: obSnap[field] ?? null,
+        ebay_baseline: ebSnap[field] ?? null,
+        outpost_value: outpostState?.[field] ?? null,
+        ebay_value: null
+      });
+      continue;
+    }
 
     // Known non-persistence for condition_description: never conflict, never push, never pull,
     // persists across runs and baseline re-establishments until Outpost value changes.

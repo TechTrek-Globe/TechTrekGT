@@ -42,7 +42,7 @@ export function ExpandableText({ text, limit = 140, className = '' }) {
 }
 
 /** Rendered HTML preview inside a sandboxed iframe + plain summary + raw HTML toggle. */
-function DescriptionDiffView({ outpostValue, ebayValue }) {
+function DescriptionDiffView({ outpostValue, ebayValue, omittedByEbayApi = false, ebayDisplayLabel = null }) {
   const [showRaw, setShowRaw] = useState(false);
   const summary = useMemo(() => summarizeDescriptionDiff(outpostValue, ebayValue), [outpostValue, ebayValue]);
   const outpostDoc = useMemo(() => buildSandboxedDescriptionSrcDoc(outpostValue), [outpostValue]);
@@ -53,9 +53,15 @@ function DescriptionDiffView({ outpostValue, ebayValue }) {
       <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-slate-900 border border-slate-700 text-[11px] text-slate-200">
         <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
           <span>Outpost: <strong className="font-mono text-white">{summary.outpostChars}</strong> chars</span>
-          <span>eBay: <strong className="font-mono text-cyan-200">{summary.ebayChars}</strong> chars</span>
-          <span>Delta: <strong className="font-mono text-amber-300">{summary.charDelta >= 0 ? `+${summary.charDelta}` : summary.charDelta}</strong></span>
-          <span>Text sections changed: <strong className="font-mono text-white">{summary.changedLineCount}</strong></span>
+          {omittedByEbayApi ? (
+            <span className="text-amber-300 font-semibold">{ebayDisplayLabel || 'Not returned by eBay API'}</span>
+          ) : (
+            <>
+              <span>eBay: <strong className="font-mono text-cyan-200">{summary.ebayChars}</strong> chars</span>
+              <span>Delta: <strong className="font-mono text-amber-300">{summary.charDelta >= 0 ? `+${summary.charDelta}` : summary.charDelta}</strong></span>
+              <span>Text sections changed: <strong className="font-mono text-white">{summary.changedLineCount}</strong></span>
+            </>
+          )}
         </div>
         <button
           type="button"
@@ -67,7 +73,7 @@ function DescriptionDiffView({ outpostValue, ebayValue }) {
         </button>
       </div>
 
-      {(summary.onlyOutpostLines.length > 0 || summary.onlyEbayLines.length > 0) && !showRaw && (
+      {!omittedByEbayApi && (summary.onlyOutpostLines.length > 0 || summary.onlyEbayLines.length > 0) && !showRaw && (
         <div className="p-2 rounded-lg bg-slate-950/90 border border-slate-800 text-[11px] space-y-1">
           <div className="text-[10px] uppercase tracking-wider font-bold text-slate-300">Changed text lines summary</div>
           {summary.onlyOutpostLines.slice(0, 4).map((line, idx) => (
@@ -90,7 +96,11 @@ function DescriptionDiffView({ outpostValue, ebayValue }) {
           <div className="p-2 rounded-lg bg-slate-950 border border-slate-800 min-w-0">
             <div className="text-[10px] font-semibold text-slate-300 uppercase mb-1">eBay (Raw HTML)</div>
             <div className="max-h-56 overflow-y-auto font-mono text-[11px] text-cyan-200">
-              <ExpandableText text={ebayValue} limit={400} />
+              {omittedByEbayApi ? (
+                <span className="text-amber-300">{ebayDisplayLabel || 'Not returned by eBay API'}</span>
+              ) : (
+                <ExpandableText text={ebayValue} limit={400} />
+              )}
             </div>
           </div>
         </div>
@@ -109,14 +119,20 @@ function DescriptionDiffView({ outpostValue, ebayValue }) {
           </div>
           <div className="rounded-lg bg-slate-950 border border-slate-800 overflow-hidden min-w-0">
             <div className="px-2 py-1 text-[10px] font-semibold text-cyan-200 uppercase bg-slate-900/90 border-b border-slate-800">
-              eBay Live (Sandboxed Preview)
+              {ebayDisplayLabel ? `eBay (${ebayDisplayLabel})` : 'eBay Live (Sandboxed Preview)'}
             </div>
-            <iframe
-              sandbox=""
-              title="eBay description preview"
-              srcDoc={ebayDoc}
-              className="w-full h-56 border-0 bg-slate-950"
-            />
+            {omittedByEbayApi ? (
+              <div className="w-full h-56 flex items-center justify-center p-4 text-center text-xs text-amber-200 bg-slate-950">
+                {ebayDisplayLabel || 'Not returned by eBay API'}. Outpost keeps your saved description untouched until you confirm a replacement preview.
+              </div>
+            ) : (
+              <iframe
+                sandbox=""
+                title="eBay description preview"
+                srcDoc={ebayDoc}
+                className="w-full h-56 border-0 bg-slate-950"
+              />
+            )}
           </div>
         </div>
       )}
@@ -388,9 +404,16 @@ function AspectsDiffView({ outpostValue, ebayValue }) {
 }
 
 /** Dispatches to the appropriate human-readable diff view for each field type. */
-export function DiffFieldView({ field, outpostValue, ebayValue }) {
+export function DiffFieldView({ field, outpostValue, ebayValue, omittedByEbayApi = false, ebayDisplayLabel = null }) {
   if (field === 'description') {
-    return <DescriptionDiffView outpostValue={outpostValue} ebayValue={ebayValue} />;
+    return (
+      <DescriptionDiffView
+        outpostValue={outpostValue}
+        ebayValue={ebayValue}
+        omittedByEbayApi={omittedByEbayApi}
+        ebayDisplayLabel={ebayDisplayLabel}
+      />
+    );
   }
   if (field === 'image_urls') {
     return <PhotosDiffView outpostValue={outpostValue} ebayValue={ebayValue} />;

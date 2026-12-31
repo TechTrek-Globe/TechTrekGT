@@ -30,7 +30,7 @@ import { ReviewPriceChangeModal } from './comps/ReviewPriceChangeModal';
 import { FixUnmatchedOrderModal } from './attention/FixUnmatchedOrderModal';
 import { FeeDiscrepancyFixPanel } from './attention/FeeDiscrepancyFixPanel';
 import { ListedCountsBadge } from './ui/ListedCountsBadge';
-import { getAttentionSeverityCopy } from '../utils/plainEnglishCopy';
+import { getAttentionSeverityCopy, formatStructuredModalError, ADOPT_LISTING_COPY } from '../utils/plainEnglishCopy';
 import { buildConflictGuidance } from '../utils/listingSections';
 
 const STATUS_OPTIONS = [
@@ -934,13 +934,13 @@ export function AttentionView({ onNavigate }) {
                         Check Photo Health (Max 10)
                       </button>
                     )}
-                    {item.rule === 'listed_without_ebay_id' && ev.migrate_eligible && item.item_id && (
+                    {item.rule === 'listed_without_ebay_id' && (ev.adopt_eligible || ev.migrate_eligible) && item.item_id && (
                       <button
                         type="button"
                         onClick={(e) => openMigrateModal(item, e.currentTarget)}
                         className="px-2 py-1 rounded-md text-[11px] leading-tight font-semibold bg-amber-500/15 hover:bg-amber-500/25 text-amber-200 border border-amber-500/35 flex items-center gap-1 cursor-pointer"
                       >
-                        <ExternalLink className="w-3 h-3" /> Migrate to Inventory API
+                        <ExternalLink className="w-3 h-3" /> {ADOPT_LISTING_COPY.ctaLabel}
                       </button>
                     )}
                     {item.rule === 'comp_snapshot_stale' && (
@@ -1557,7 +1557,7 @@ export function AttentionView({ onNavigate }) {
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <h2 id="migrate-attention-title" className="text-base font-bold text-white">
-                  Migrate to eBay Inventory API
+                  {ADOPT_LISTING_COPY.modalTitle}
                 </h2>
                 <p className="text-xs text-slate-300 mt-0.5 break-words">{migrateTarget.title}</p>
               </div>
@@ -1566,7 +1566,7 @@ export function AttentionView({ onNavigate }) {
                 disabled={migrateExecuting}
                 onClick={closeMigrateModal}
                 className="text-slate-400 hover:text-white cursor-pointer flex-shrink-0"
-                aria-label="Close migration modal"
+                aria-label="Close adopt listing modal"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1579,17 +1579,26 @@ export function AttentionView({ onNavigate }) {
               </div>
             )}
 
-            {migrateError && (
-              <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 break-words">
-                {migrateError}
-              </div>
-            )}
+            {migrateError && (() => {
+              const errInfo = formatStructuredModalError(
+                { message: migrateError },
+                { defaultUnchanged: 'Outpost and your live eBay listing were not changed. Zero listings were ended.' }
+              );
+              return (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-xs text-rose-200 break-words space-y-1">
+                  <div className="font-bold">{errInfo.code}</div>
+                  <div>{errInfo.reason}</div>
+                  <div className="text-[11px] text-slate-200"><strong>Unchanged:</strong> {errInfo.unchanged}</div>
+                  <div className="text-[11px] text-amber-200"><strong>Next step:</strong> {errInfo.nextStep}</div>
+                </div>
+              );
+            })()}
 
             {migratePreview && !migrateLoading && (
               <div className="space-y-3">
-                <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1 text-xs">
+                <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-800 space-y-1.5 text-xs">
                   <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <span className="font-mono text-amber-300">Listing #{migratePreview.ebay_listing_id}</span>
+                    <span className="font-mono text-amber-300">Listing #{migratePreview.ebay_listing_id} (preserved, never ended)</span>
                     {migratePreview.sku && (
                       <span className="font-mono text-slate-300">SKU: {migratePreview.sku}</span>
                     )}
@@ -1603,7 +1612,23 @@ export function AttentionView({ onNavigate }) {
                       </div>
                     </div>
                   )}
+                  {migratePreview.preserved_fields && (
+                    <div className="grid grid-cols-2 gap-1.5 pt-2 border-t border-slate-800 text-[11px] text-slate-300">
+                      <div>Price: <strong className="text-white">{migratePreview.preserved_fields.price != null ? `$${Number(migratePreview.preserved_fields.price).toFixed(2)}` : 'Preserved'}</strong></div>
+                      <div>Qty: <strong className="text-white">{migratePreview.preserved_fields.quantity ?? 1}</strong></div>
+                      <div>Description: <strong className="text-white">{migratePreview.preserved_fields.description_source === 'omitted_by_ebay_api' ? 'Not returned by eBay API' : `${migratePreview.preserved_fields.description_length || 0} chars`}</strong></div>
+                      <div>Photos: <strong className="text-white">{migratePreview.preserved_fields.photo_count ?? 0}</strong> | Specifics: <strong className="text-white">{migratePreview.preserved_fields.specifics_count ?? 0}</strong></div>
+                      <div className="col-span-2">Policies: <strong className="text-white">{migratePreview.preserved_fields.policies?.present ? 'Present (preserved)' : 'Adopted from Seller Hub listing'}</strong></div>
+                    </div>
+                  )}
                 </div>
+
+                {migratePreview.relist_alternative && (
+                  <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-700 text-[11px] text-slate-200 space-y-1">
+                    <div className="font-bold text-amber-200">{ADOPT_LISTING_COPY.relistAlternativeTitle}</div>
+                    <div>{migratePreview.relist_alternative}</div>
+                  </div>
+                )}
 
                 {Array.isArray(migratePreview.warnings) && migratePreview.warnings.length > 0 && (
                   <ul className="space-y-1 text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/25 rounded-xl p-3 list-disc pl-7">

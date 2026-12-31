@@ -148,6 +148,9 @@ function stubFetchEbayInventorySuccess() {
     if (method === 'PUT' && u.includes('/sell/inventory/v1/offer/')) {
       return json({});
     }
+    if (method === 'POST' && u.includes('/sell/inventory/v1/bulk_update_price_quantity')) {
+      return json({ responses: [{ statusCode: 200, sku: 'OP-P2B-0001', offerId: 'OFFER-P2B-1' }] });
+    }
     return json({});
   };
   return () => { globalThis.fetch = originalFetch; };

@@ -579,6 +579,7 @@ export async function executeReconcileInventory(env, userId, options = {}) {
             const outpostState = buildOutpostComparableState(item, attrsParsed.value);
             const ebayState = buildEbayComparableState(liveInv, liveOffer, activeMatch);
             const fetchMeta = {
+              ...(ebayState._fetch_meta || {}),
               fetch_source: rawRecord?.fetchSource || ebayState._fetch_meta?.fetch_source || 'sell_inventory_item_and_offer',
               fetched_at: rawRecord?.fetchedAt || ebayState._fetch_meta?.fetched_at || canonical?.fetchedAt || new Date().toISOString().replace(/\.000Z$/, 'Z'),
               has_inventory: Boolean(liveInv),

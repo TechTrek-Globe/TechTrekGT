@@ -492,7 +492,7 @@ describe('AI-008 Tranche 2: High Guardrails (Issues 7-13)', () => {
       if (u.includes('/inventory_item/') && method === 'PUT') {
         return new Response(null, { status: 204 });
       }
-      if (u.includes('/offer/off-f12') && method === 'PUT') {
+      if ((u.includes('/offer/off-f12') && method === 'PUT') || (u.includes('/bulk_update_price_quantity') && method === 'POST')) {
         return new Response(JSON.stringify({ errors: [{ message: 'Too Many Requests' }] }), { status: 429 });
       }
       if (u.includes('/inventory_item/') && method === 'GET') {

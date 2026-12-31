@@ -76,8 +76,136 @@ export const LISTING_SYNC_STATUS_LABELS = Object.freeze({
   outpost_newer: 'Outpost newer',
   ebay_newer: 'eBay newer',
   draft: 'Outpost draft',
+  omitted_by_ebay_api: 'Not returned by eBay API',
   previewCostNote: '$0.00 to check - nothing changes on eBay until you confirm.'
 });
+
+export const EBAY_DESCRIPTION_OMITTED_LABEL = 'Not returned by eBay API';
+
+export const ADOPT_LISTING_COPY = Object.freeze({
+  ctaLabel: 'Fix now',
+  modalTitle: 'Adopt listing preview',
+  confirmLabel: 'Adopt listing in place',
+  relistAlternativeTitle: 'In-place adoption unavailable: relist alternative'
+});
+
+/**
+ * Returns honest source copy for an eBay listing description.
+ * Never claims "eBay blank" when the Sell Inventory API omits listingDescription.
+ */
+export function getDescriptionSourceCopy({ omittedByEbayApi = false, descriptionSource = null, managedStatus = null } = {}) {
+  const src = String(descriptionSource || '').trim().toLowerCase();
+  const managed = String(managedStatus || '').trim().toLowerCase();
+  if (src === 'browse_live') {
+    return {
+      label: 'Live buyer description (eBay Browse)',
+      badge: 'Live buyer description (omitted by Sell Inventory API)',
+      helperText: 'eBay Sell Inventory API did not return listingDescription. Showing the live buyer-facing description from eBay Browse.'
+    };
+  }
+  if (omittedByEbayApi || src === 'omitted_by_ebay_api') {
+    return {
+      label: EBAY_DESCRIPTION_OMITTED_LABEL,
+      badge: EBAY_DESCRIPTION_OMITTED_LABEL,
+      helperText: 'eBay Sell Inventory API did not return listingDescription. Outpost keeps your saved description untouched unless you confirm a replacement preview.'
+    };
+  }
+  if (managed === 'unmanaged') {
+    return {
+      label: 'Unmanaged Seller Hub listing',
+      badge: 'Unmanaged listing',
+      helperText: 'Adopt this listing into Sell Inventory before pushing description updates.'
+    };
+  }
+  return {
+    label: 'Managed in eBay Sell Inventory',
+    badge: 'Sell Inventory',
+    helperText: 'Synced directly from the live eBay Sell Inventory offer.'
+  };
+}
+
+/**
+ * Maps an actionable Attention rule key to its primary CTA label.
+ */
+export function getActionableRuleCtaCopy(rule) {
+  if (String(rule || '') === 'listed_without_ebay_id') {
+    return 'Fix now';
+  }
+  return 'Open item';
+}
+
+/**
+ * Formats any modal/API error into a consistent 4-part structure:
+ * code, reason, unchanged note, and next step (never generic "Request failed").
+ */
+export function formatStructuredModalError(err, context = {}) {
+  const data = err?.data && typeof err.data === 'object' ? err.data : null;
+  const failedResult = Array.isArray(data?.results)
+    ? data.results.find(r => r && r.success === false)
+    : null;
+  const ebayErr =
+    data?.ebay_error ||
+    err?.ebayError ||
+    failedResult?.ebay_error ||
+    (Array.isArray(err?.ebay_errors) ? err.ebay_errors[0] : null) ||
+    (Array.isArray(data?.ebay_errors) ? data.ebay_errors[0] : null) ||
+    null;
+
+  const errorId = ebayErr?.error_id || ebayErr?.errorId || null;
+  const paramField = Array.isArray(ebayErr?.parameters)
+    ? (ebayErr.parameters.find(p => p && (p.value || p.name))?.value || ebayErr.parameters.find(p => p && p.name)?.name || null)
+    : null;
+  const field = data?.field || err?.field || failedResult?.field || ebayErr?.field || paramField || null;
+
+  const code = errorId
+    ? `eBay Error ${errorId}`
+    : (data?.code || err?.code || failedResult?.code || (err?.status ? `HTTP_${err.status}` : 'SYNC_ERROR'));
+
+  const rawMsg = String(
+    ebayErr?.message ||
+    failedResult?.error ||
+    data?.error ||
+    err?.message ||
+    ''
+  ).trim();
+  const baseReason = (!rawMsg || /^request failed$/i.test(rawMsg))
+    ? 'eBay or Outpost rejected the request without an additional message.'
+    : rawMsg;
+  const reason = field && !baseReason.toLowerCase().includes(String(field).toLowerCase())
+    ? `${baseReason} (field: ${field})`
+    : baseReason;
+
+  const unchanged =
+    data?.unchanged_note ||
+    err?.unchangedNote ||
+    failedResult?.unchanged_note ||
+    context.defaultUnchanged ||
+    'Outpost and your live eBay listing were not changed.';
+
+  const defaultByCode = Number(errorId) === 25016
+    ? 'Retry with the minimal offer price update (bulk_update_price_quantity), or open Adopt listing preview to review description sync.'
+    : Number(errorId) === 25019
+      ? 'This listing restricts catalog product detail changes on eBay. Use the minimal price update path instead of a full offer replacement.'
+      : Number(errorId) === 25002
+        ? 'Add a Custom Label (SKU) to the listing in eBay Seller Hub, then reopen Adopt listing preview.'
+        : 'Review the reported field and retry with a fresh preview.';
+
+  const nextStep =
+    data?.next_step ||
+    err?.nextStep ||
+    failedResult?.next_step ||
+    context.defaultNextStep ||
+    defaultByCode;
+
+  return {
+    code,
+    reason,
+    field,
+    unchanged,
+    nextStep,
+    relistAlternative: data?.relist_alternative || err?.relistAlternative || failedResult?.relist_alternative || null
+  };
+}
 
 export const SALES_LOG_COPY = Object.freeze({
   feesLabel: 'eBay fee',

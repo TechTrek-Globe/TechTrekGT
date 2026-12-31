@@ -20,7 +20,8 @@ const STATUS_ICONS = {
   differs: AlertTriangle,
   outpost_newer: ArrowUp,
   ebay_newer: ArrowDown,
-  draft: FileText
+  draft: FileText,
+  omitted_by_ebay_api: HelpCircle
 };
 
 /**

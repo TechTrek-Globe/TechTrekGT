@@ -665,15 +665,17 @@ export function SyncDiffModal({
                   {(partialResult.failed_fields || []).some(f => f.retryable) && (
                     <button
                       type="button"
-                      onClick={() => {
+                      onClick={async () => {
                         const retryOnly = (partialResult.failed_fields || []).filter(f => f.retryable).map(f => f.field);
+                        setIdemKey(makeClientIdempotencyKey(`retry_${activeDirection}`));
                         setSelectedFields(retryOnly);
                         setPartialResult(null);
                         setError('');
+                        await refreshPreviewForSelection(retryOnly, null);
                       }}
                       className="px-2.5 py-1 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
                     >
-                      Retry Failed Fields
+                      Retry Failed Fields (Fresh Preview)
                     </button>
                   )}
                 </div>
@@ -916,6 +918,8 @@ export function SyncDiffModal({
                                       field={f.field}
                                       outpostValue={f.outpost_value}
                                       ebayValue={f.ebay_value}
+                                      omittedByEbayApi={Boolean(f.omitted_by_ebay_api)}
+                                      ebayDisplayLabel={f.ebay_display_label || null}
                                     />
                                   )}
                                   {Array.isArray(f.risk_flags) && f.risk_flags.length > 0 && (
@@ -1018,6 +1022,8 @@ export function SyncDiffModal({
                                   field={f.field}
                                   outpostValue={f.outpost_value}
                                   ebayValue={f.ebay_value}
+                                  omittedByEbayApi={Boolean(f.omitted_by_ebay_api)}
+                                  ebayDisplayLabel={f.ebay_display_label || null}
                                 />
                               </div>
                             )}

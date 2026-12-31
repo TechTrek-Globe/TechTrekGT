@@ -55,6 +55,7 @@ import {
   getInventoryOffersBySku,
   createOrReplaceInventoryItem,
   updateOffer,
+  bulkUpdateEbayPriceQuantity,
   fetchEbayItemSnapshot,
   normalizeHttps
 } from '../api/ebay/tokenHelper.js';
@@ -139,7 +140,10 @@ async function loadCondDescNonPersistenceContext(db, userId, itemId, providedSna
   return { nonPersistentMeta, dismissedMeta, verifiedAudit };
 }
 
-function extractOfferMetadata(liveOffer) {
+function extractOfferMetadata(liveOffer, liveInventory = null) {
+  const sellOfferDescPresent = typeof liveOffer?.listingDescription === 'string' && liveOffer.listingDescription.trim().length > 0;
+  const sellInvDescPresent = typeof liveInventory?.product?.description === 'string' && liveInventory.product.description.trim().length > 0;
+  const descPresent = sellOfferDescPresent || sellInvDescPresent;
   if (!liveOffer || typeof liveOffer !== 'object') {
     return {
       best_offer_enabled: null,
@@ -147,11 +151,17 @@ function extractOfferMetadata(liveOffer) {
       auto_decline_price: null,
       fulfillment_policy_id: null,
       return_policy_id: null,
-      payment_policy_id: null
+      payment_policy_id: null,
+      policies_present: false,
+      listing_description_present: sellInvDescPresent,
+      managed_status: 'unmanaged'
     };
   }
   const bo = liveOffer?.listingPolicies?.bestOfferTerms || {};
   const policies = liveOffer?.listingPolicies || {};
+  const fp = policies.fulfillmentPolicyId ? String(policies.fulfillmentPolicyId) : null;
+  const rp = policies.returnPolicyId ? String(policies.returnPolicyId) : null;
+  const pp = policies.paymentPolicyId ? String(policies.paymentPolicyId) : null;
   const parseOptNum = (v) => {
     if (v === null || v === undefined || v === '') return null;
     const n = Number(typeof v === 'object' ? v.value : v);
@@ -161,14 +171,17 @@ function extractOfferMetadata(liveOffer) {
     best_offer_enabled: typeof bo.bestOfferEnabled === 'boolean' ? bo.bestOfferEnabled : null,
     auto_accept_price: parseOptNum(bo.autoAcceptPrice),
     auto_decline_price: parseOptNum(bo.autoDeclinePrice),
-    fulfillment_policy_id: policies.fulfillmentPolicyId ? String(policies.fulfillmentPolicyId) : null,
-    return_policy_id: policies.returnPolicyId ? String(policies.returnPolicyId) : null,
-    payment_policy_id: policies.paymentPolicyId ? String(policies.paymentPolicyId) : null
+    fulfillment_policy_id: fp,
+    return_policy_id: rp,
+    payment_policy_id: pp,
+    policies_present: Boolean(fp && rp && pp),
+    listing_description_present: descPresent,
+    managed_status: liveOffer.offerId ? (descPresent ? 'managed' : 'partial_detached') : 'unmanaged'
   };
 }
 
-async function computePreviewSyncMetadata({ db, userId, item, outpostState, ebayState, liveOffer, snapshotRow = null }) {
-  const ebay_offer_metadata = extractOfferMetadata(liveOffer);
+async function computePreviewSyncMetadata({ db, userId, item, outpostState, ebayState, liveOffer, liveInventory = null, snapshotRow = null }) {
+  const ebay_offer_metadata = extractOfferMetadata(liveOffer, liveInventory);
   let row = snapshotRow;
   if (!row && db && userId && item?.id) {
     try {
@@ -735,7 +748,7 @@ function pickAspect(aspects, keys = []) {
 /**
  * Normalizes live Sell Inventory Item + Offer into the canonical comparable snapshot.
  */
-export function buildEbayComparableState(liveInventory, liveOffer, fallbackListing = null) {
+export function buildEbayComparableState(liveInventory, liveOffer, fallbackListing = null, options = {}) {
   const product = liveInventory?.product && typeof liveInventory.product === 'object' ? liveInventory.product : {};
   const aspects = product.aspects && typeof product.aspects === 'object' && !Array.isArray(product.aspects)
     ? product.aspects
@@ -780,6 +793,40 @@ export function buildEbayComparableState(liveInventory, liveOffer, fallbackListi
     ? Number(fallbackListing.promoted_rate)
     : null;
 
+  const sellOfferDesc = typeof liveOffer?.listingDescription === 'string' && liveOffer.listingDescription.trim()
+    ? liveOffer.listingDescription
+    : null;
+  const sellInvDesc = typeof product?.description === 'string' && product.description.trim()
+    ? product.description
+    : null;
+  const browseDesc = typeof options?.browseLiveDescription === 'string' && options.browseLiveDescription.trim()
+    ? options.browseLiveDescription
+    : null;
+  const hasAnyListing = Boolean(liveOffer || liveInventory || fallbackListing?.listing_id || options?.listingId);
+  let description = '';
+  let descriptionSource = 'none';
+  let descriptionOmitted = false;
+  if (sellOfferDesc) {
+    description = sellOfferDesc;
+    descriptionSource = 'sell_offer';
+  } else if (sellInvDesc) {
+    description = sellInvDesc;
+    descriptionSource = 'sell_inventory';
+  } else if (browseDesc) {
+    description = browseDesc;
+    descriptionSource = 'browse_live';
+    descriptionOmitted = true;
+  } else if (hasAnyListing) {
+    description = '';
+    descriptionSource = 'omitted_by_ebay_api';
+    descriptionOmitted = true;
+  }
+  const policies = liveOffer?.listingPolicies && typeof liveOffer.listingPolicies === 'object' ? liveOffer.listingPolicies : {};
+  const policiesPresent = Boolean(policies.fulfillmentPolicyId && policies.paymentPolicyId && policies.returnPolicyId);
+  const managedStatus = !liveOffer?.offerId
+    ? 'unmanaged'
+    : ((sellOfferDesc || sellInvDesc) ? 'managed' : 'partial_detached');
+
   const fetchSource = liveInventory && liveOffer
     ? 'sell_inventory_item_and_offer'
     : (liveOffer
@@ -790,7 +837,7 @@ export function buildEbayComparableState(liveInventory, liveOffer, fallbackListi
   return {
     title: String(product.title || fallbackListing?.title || '').trim(),
     subtitle: String(product.subtitle || fallbackListing?.subtitle || '').trim(),
-    description: String(liveOffer?.listingDescription || product.description || ''),
+    description,
     condition_description: String(liveInventory?.conditionDescription || '').trim(),
     aspects,
     category_id: String(liveOffer?.categoryId || fallbackListing?.category_id || '').trim() || null,
@@ -816,11 +863,19 @@ export function buildEbayComparableState(liveInventory, liveOffer, fallbackListi
       : (liveOffer?.sku ? String(liveOffer.sku) : (fallbackListing?.sku ? String(fallbackListing.sku) : null)),
     ebay_promoted_rate: Number.isFinite(promotedRate) ? promotedRate : null,
     boost_pct: Number.isFinite(promotedRate) ? Number((promotedRate / 100).toFixed(4)) : null,
+    _description_source: descriptionSource,
+    _description_omitted: descriptionOmitted,
+    _managed_status: managedStatus,
+    _policies_present: policiesPresent,
     _fetch_meta: {
       fetch_source: fetchSource,
       fetched_at: fetchedAt,
       has_inventory: Boolean(liveInventory),
-      has_offer: Boolean(liveOffer)
+      has_offer: Boolean(liveOffer),
+      listing_description_present: Boolean(sellOfferDesc || sellInvDesc),
+      listing_description_source: descriptionSource,
+      policies_present: policiesPresent,
+      managed_status: managedStatus
     }
   };
 }
@@ -995,6 +1050,28 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
   for (const field of candidateFields) {
     const outpostVal = outpostState[field];
     const ebayVal = ebayState[field];
+    const isDescOmittedByApi = field === 'description' && ebayState._description_omitted && ebayState._description_source === 'omitted_by_ebay_api';
+    if (isDescOmittedByApi) {
+      fields.push({
+        ...makeDiffField({
+          field: 'description',
+          outpost_value: outpostVal,
+          ebay_value: null,
+          proposed_value: null,
+          winning_side: 'none',
+          direction: 'pull',
+          risk_flags: [],
+          conflict: false,
+          default_selected: false,
+          isChanged: false
+        }),
+        omitted_by_ebay_api: true,
+        ebay_source: 'omitted_by_ebay_api',
+        ebay_display_label: 'Not returned by eBay API',
+        reason: 'Not returned by eBay API; Outpost description preserved.'
+      });
+      continue;
+    }
     const isBlankOverwrite = BLANK_OVERWRITE_GUARDED_FIELDS.includes(field) &&
       isBlankSyncFieldValue(field, ebayVal) &&
       !isBlankSyncFieldValue(field, outpostVal);
@@ -1281,11 +1358,17 @@ export async function buildPushPreview({
   selectedFields = null,
   includeStoredAspectsWhenOmitted = false,
   snapshotRow = null,
-  verifiedNonPersistentAudit = null
+  verifiedNonPersistentAudit = null,
+  browseLiveDescription = null,
+  confirmDescriptionReplacement = false
 }) {
   const attrsParsed = parseAttributesObject(item.attributes);
   const outpostState = buildOutpostComparableState(item, attrsParsed.value);
-  const ebayState = buildEbayComparableState(liveInventory, liveOffer);
+  const ebayState = buildEbayComparableState(liveInventory, liveOffer, null, {
+    browseLiveDescription,
+    listingId: item?.ebay_listing_id
+  });
+  const confirmDescReplace = Boolean(confirmDescriptionReplacement || patch?.confirm_description_replacement === true);
   const dupCheck = await checkDuplicateItemConflicts(env.DB, userId, item);
   const effectiveFloor = resolveItemEffectiveFloor(item);
 
@@ -1324,7 +1407,7 @@ export async function buildPushPreview({
   const liveTitle = String(liveInventory?.product?.title || '').trim();
   const requestedTitle = hasTitle ? String(patch.title !== undefined ? patch.title : implicitTitle).trim() : liveTitle;
 
-  const liveDescription = String(liveOffer?.listingDescription || liveInventory?.product?.description || '');
+  const liveDescription = String(ebayState.description || '');
   let nextDescription = liveDescription;
   let descriptionMatches = [];
   const warnings = [];
@@ -1705,8 +1788,37 @@ export async function buildPushPreview({
 
   // Description
   const descRawDiffers = snapshotValuesDiffer('description', outpostState.description, liveDescription);
-  if (hasDescription || hasDescriptionReplace || descRawDiffers) {
+  const descUnmanaged = ebayState._managed_status === 'unmanaged';
+  const descOmittedBySellApi = Boolean(ebayState._description_omitted);
+  const descOmittedWithoutBrowse = descOmittedBySellApi && ebayState._description_source === 'omitted_by_ebay_api';
+  const descDisplayLabel = ebayState._description_source === 'browse_live'
+    ? (descUnmanaged ? 'Live buyer description (unmanaged listing)' : 'Live buyer description (omitted by Sell Inventory API)')
+    : (descOmittedWithoutBrowse ? 'Not returned by eBay API' : 'Sell Inventory');
+  if (hasDescription || hasDescriptionReplace || descRawDiffers || descOmittedBySellApi) {
     const descRiskFlags = [];
+    if (descUnmanaged) {
+      const uw = {
+        code: 'DESCRIPTION_SUPPRESSED_UNMANAGED',
+        severity: 'info',
+        field: 'description',
+        message: 'Description diff and push are suppressed on unmanaged listings until adopted into Sell Inventory.'
+      };
+      descRiskFlags.push(uw);
+      warnings.push(uw);
+    } else if (descOmittedBySellApi && !confirmDescReplace && descriptionChanged) {
+      const rw = {
+        code: 'DESCRIPTION_REPLACEMENT_CONFIRM_REQUIRED',
+        severity: 'warning',
+        field: 'description',
+        message: ebayState._description_source === 'browse_live'
+          ? 'Sell Inventory API omitted listingDescription. Review the side-by-side live buyer description and confirm replacement before pushing.'
+          : 'Not returned by eBay API. Outpost keeps your description untouched until you explicitly confirm a side-by-side replacement preview.'
+      };
+      descRiskFlags.push(rw);
+      if (explicitSelectedSet && explicitSelectedSet.has('description')) {
+        warnings.push(rw);
+      }
+    }
     if (descPlaceholderCheck.blocked) {
       descRiskFlags.push({
         code: descPlaceholderCheck.code,
@@ -1731,30 +1843,50 @@ export async function buildPushPreview({
         message: 'Unsupported "sealed" claim in description without New condition and unbroken packaging evidence.'
       });
     }
-    const suppressDescSelect = descPlaceholderCheck.blocked || descDowngradeCheck.downgrade_detected || descSealedUnsupported;
-    const descField = makeDiffField({
-      field: 'description',
-      outpost_value: hasDescription || hasDescriptionReplace ? nextDescription : outpostState.description,
-      ebay_value: liveDescription,
-      proposed_value: descriptionChanged ? nextDescription : liveDescription,
-      winning_side: descriptionChanged ? 'outpost' : 'none',
-      direction: 'push',
-      risk_flags: descRiskFlags,
-      default_selected: descriptionChanged && !suppressDescSelect && (!explicitSelectedSet || explicitSelectedSet.has('description')),
-      meta: {
-        from_length: liveDescription.length,
-        to_length: nextDescription.length,
-        live_plain_len: descDowngradeCheck.live_plain_len,
-        next_plain_len: descDowngradeCheck.next_plain_len,
-        char_loss_pct: descDowngradeCheck.char_loss_pct,
-        dropped_live_tokens: descDowngradeCheck.dropped_live_tokens,
-        downgrade_detected: descDowngradeCheck.downgrade_detected,
-        placeholder_blocked: descPlaceholderCheck.blocked,
-        description_matches: descriptionMatches,
-        inventory_description_skipped: inventoryDescriptionSkipped
-      }
-    });
-    if (isImplicitCompare && !descriptionChanged) descField.changed = false;
+    const suppressDescSelect =
+      descUnmanaged ||
+      (descOmittedBySellApi && !confirmDescReplace) ||
+      descPlaceholderCheck.blocked ||
+      descDowngradeCheck.downgrade_detected ||
+      descSealedUnsupported;
+    const descField = {
+      ...makeDiffField({
+        field: 'description',
+        outpost_value: hasDescription || hasDescriptionReplace ? nextDescription : outpostState.description,
+        ebay_value: descOmittedWithoutBrowse ? null : liveDescription,
+        proposed_value: descriptionChanged ? nextDescription : (descOmittedWithoutBrowse ? null : liveDescription),
+        winning_side: descUnmanaged || (descOmittedWithoutBrowse && !confirmDescReplace)
+          ? 'none'
+          : (descriptionChanged ? 'outpost' : 'none'),
+        direction: 'push',
+        risk_flags: descRiskFlags,
+        default_selected: descriptionChanged && !suppressDescSelect && (!explicitSelectedSet || explicitSelectedSet.has('description')),
+        meta: {
+          from_length: descOmittedWithoutBrowse ? null : liveDescription.length,
+          to_length: nextDescription.length,
+          live_plain_len: descDowngradeCheck.live_plain_len,
+          next_plain_len: descDowngradeCheck.next_plain_len,
+          char_loss_pct: descDowngradeCheck.char_loss_pct,
+          dropped_live_tokens: descDowngradeCheck.dropped_live_tokens,
+          downgrade_detected: descDowngradeCheck.downgrade_detected,
+          placeholder_blocked: descPlaceholderCheck.blocked,
+          description_matches: descriptionMatches,
+          inventory_description_skipped: inventoryDescriptionSkipped
+        }
+      }),
+      omitted_by_ebay_api: descOmittedWithoutBrowse,
+      ebay_source: ebayState._description_source,
+      ebay_display_label: descDisplayLabel,
+      suppressed: descUnmanaged,
+      suppression_reason: descUnmanaged ? 'unmanaged_listing' : null,
+      requires_replacement_confirm: !descUnmanaged && descOmittedBySellApi,
+      replacement_confirmed: confirmDescReplace
+    };
+    if (descUnmanaged) {
+      descField.changed = false;
+    } else if (isImplicitCompare && !descriptionChanged) {
+      descField.changed = false;
+    }
     fields.push(descField);
   }
 
@@ -2156,6 +2288,7 @@ export async function buildPushPreview({
     outpostState,
     ebayState,
     liveOffer,
+    liveInventory,
     snapshotRow
   });
   for (const f of fields) {
@@ -2273,13 +2406,17 @@ export async function executePushWrite({
   descriptionMatches = [],
   warnings = [],
   aiSourcedFields = [],
-  forceSkipTokenVerify = false
+  forceSkipTokenVerify = false,
+  browseLiveDescription = null
 }) {
   const operationId = createOperationId(operation === SYNC_OPERATIONS.UNDO ? 'undo' : 'push');
   const canonSelectedFields = canonicalizeSelectedFields(selectedFields) || [];
   const attrsParsed = parseAttributesObject(item.attributes);
   const outpostState = buildOutpostComparableState(item, attrsParsed.value);
-  const ebayState = buildEbayComparableState(liveInventory, liveOffer);
+  const ebayState = buildEbayComparableState(liveInventory, liveOffer, null, {
+    browseLiveDescription,
+    listingId: ebayListingId || item?.ebay_listing_id
+  });
 
   // Re-verify live token unless caller is an internal already-verified flow (never HTTP bypass)
   if (!forceSkipTokenVerify) {
@@ -2308,7 +2445,7 @@ export async function executePushWrite({
 
   // Compute exact before/after per changed selected field
   const liveTitle = String(liveInventory?.product?.title || '').trim();
-  const liveDescription = String(liveOffer?.listingDescription || liveInventory?.product?.description || '');
+  const liveDescription = String(ebayState.description || '');
   const liveAspects = liveInventory?.product?.aspects &&
     typeof liveInventory.product.aspects === 'object' &&
     !Array.isArray(liveInventory.product.aspects)
@@ -2554,6 +2691,7 @@ export async function executePushWrite({
     delete inventoryPayload.packageWeightAndSize.weight;
   }
 
+  const useBulkPriceQuantity = Boolean(needOfferWrite && !descriptionChanged && ebayInventorySku);
   let offerPayload = null;
   if (needOfferWrite) {
     if (!liveOffer || !ebayOfferId) {
@@ -2597,7 +2735,16 @@ export async function executePushWrite({
   }
   if (offerPayload && inventoryWriteOk) {
     try {
-      await updateOffer(env, accessToken, ebayOfferId, offerPayload);
+      if (useBulkPriceQuantity) {
+        await bulkUpdateEbayPriceQuantity(env, accessToken, {
+          sku: ebayInventorySku,
+          offerId: ebayOfferId,
+          price: priceChanged ? Number(patch.current_list_price).toFixed(2) : null,
+          availableQuantity: qtyChanged ? Number(patch.quantity) : null
+        });
+      } else {
+        await updateOffer(env, accessToken, ebayOfferId, offerPayload);
+      }
       offerWriteOk = true;
     } catch (e) {
       offerWriteOk = false;

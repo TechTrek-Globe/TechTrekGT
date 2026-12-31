@@ -150,6 +150,11 @@ function stubEbayRest(options = {}) {
     if (u.includes('/sell/inventory/v1/offer/') && method === 'PUT') {
       return jsonResponse({});
     }
+    if (u.includes('/sell/inventory/v1/bulk_update_price_quantity') && method === 'POST') {
+      const reqs = Array.isArray(body?.requests) ? body.requests : [];
+      const responses = reqs.flatMap(r => (r.offers || []).map(o => ({ statusCode: 200, sku: r.sku, offerId: o.offerId })));
+      return jsonResponse({ responses });
+    }
     if (u.includes('/sell/inventory/v1/inventory_item/')) {
       const sku = decodeURIComponent(u.split('/inventory_item/')[1].split('?')[0]);
       if (method === 'GET') {
@@ -306,9 +311,12 @@ describe('Phase 2C revise, price, and SKU Inventory flows', () => {
       assert.equal(result.offer_id, 'OFFER-PRICE');
       assert.match(result.message, /41\.50/);
 
-      const offerPut = stub.calls.find(c => c.method === 'PUT' && c.url.includes('/sell/inventory/v1/offer/OFFER-PRICE'));
-      assert.ok(offerPut, 'Must PUT the offer price');
-      assert.deepEqual(offerPut.body.pricingSummary.price, { currency: 'USD', value: '41.50' });
+      const bulkCall = stub.calls.find(c => c.method === 'POST' && c.url.includes('/sell/inventory/v1/bulk_update_price_quantity'));
+      assert.ok(bulkCall, 'Must POST bulk_update_price_quantity for minimal price update');
+      assert.deepEqual(bulkCall.body.requests, [{
+        sku: 'OP-P2C-PRICE',
+        offers: [{ offerId: 'OFFER-PRICE', price: { currency: 'USD', value: '41.50' } }]
+      }]);
       assert.equal(stub.calls.filter(c => c.url.includes('ws/api.dll')).length, 0, 'Migrated listing must not use Trading');
     } finally {
       stub.restore();

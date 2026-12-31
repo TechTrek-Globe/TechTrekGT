@@ -219,6 +219,18 @@ describe('sync-preview / sync-apply / revise-item preview_token parity', () => {
         }
         return jsonRes(state.offer);
       }
+      if (u.includes('/sell/inventory/v1/bulk_update_price_quantity') && method === 'POST') {
+        const req = body?.requests?.[0];
+        const offerPatch = req?.offers?.[0];
+        putCalls.push({ kind: 'bulk_price_qty', url: u, body });
+        if (offerPatch?.price) {
+          state.offer = { ...state.offer, pricingSummary: { ...(state.offer.pricingSummary || {}), price: offerPatch.price } };
+        }
+        if (offerPatch?.availableQuantity !== undefined) {
+          state.offer = { ...state.offer, availableQuantity: offerPatch.availableQuantity };
+        }
+        return jsonRes({ responses: [{ statusCode: 200, sku: req?.sku, offerId: offerPatch?.offerId }] });
+      }
       if (u.includes('/buy/browse/v1/')) {
         return jsonRes({
           legacyItemId: LISTING_ID,

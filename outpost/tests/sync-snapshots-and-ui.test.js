@@ -480,6 +480,23 @@ describe('Baseline establish, dismiss, reconcile, and subset isolation APIs', ()
 
     globalThis.fetch = async (url) => {
       const u = String(url);
+      if (u.includes('/sell/inventory/v1/bulk_update_price_quantity') && method === 'POST') {
+        const body = typeof init.body === 'string' && init.body.startsWith('{') ? JSON.parse(init.body) : {};
+        const req = body?.requests?.[0];
+        const offerPatch = req?.offers?.[0];
+        const target = ebayState[req?.sku];
+        if (target?.offer) {
+          const nextOffer = { ...target.offer };
+          if (offerPatch?.price) {
+            nextOffer.pricingSummary = { ...(nextOffer.pricingSummary || {}), price: offerPatch.price };
+          }
+          if (offerPatch?.availableQuantity !== undefined) {
+            nextOffer.availableQuantity = offerPatch.availableQuantity;
+          }
+          target.offer = nextOffer;
+        }
+        return jsonRes({ responses: [{ statusCode: 200, sku: req?.sku, offerId: offerPatch?.offerId }] });
+      }
       if (u.includes('/sell/inventory/v1/inventory_item?')) {
         return jsonRes({ inventoryItems: Object.values(ebayState).map(s => s.inv) });
       }
@@ -616,6 +633,23 @@ describe('Baseline establish, dismiss, reconcile, and subset isolation APIs', ()
     let perItemFetchCount = 0;
     globalThis.fetch = async (url) => {
       const u = String(url);
+      if (u.includes('/sell/inventory/v1/bulk_update_price_quantity') && method === 'POST') {
+        const body = typeof init.body === 'string' && init.body.startsWith('{') ? JSON.parse(init.body) : {};
+        const req = body?.requests?.[0];
+        const offerPatch = req?.offers?.[0];
+        const target = ebayState[req?.sku];
+        if (target?.offer) {
+          const nextOffer = { ...target.offer };
+          if (offerPatch?.price) {
+            nextOffer.pricingSummary = { ...(nextOffer.pricingSummary || {}), price: offerPatch.price };
+          }
+          if (offerPatch?.availableQuantity !== undefined) {
+            nextOffer.availableQuantity = offerPatch.availableQuantity;
+          }
+          target.offer = nextOffer;
+        }
+        return jsonRes({ responses: [{ statusCode: 200, sku: req?.sku, offerId: offerPatch?.offerId }] });
+      }
       if (u.includes('/sell/inventory/v1/inventory_item?')) {
         return jsonRes({ inventoryItems: Object.values(ebayState).map(s => s.inv) });
       }
@@ -748,6 +782,23 @@ describe('Baseline establish, dismiss, reconcile, and subset isolation APIs', ()
           ebayState['OP-PG6L'].offer = { ...ebayState['OP-PG6L'].offer, ...JSON.parse(init.body), offerId: '426199999999', listing: ebayState['OP-PG6L'].offer.listing };
         }
         return jsonRes(null, 204);
+      }
+      if (u.includes('/sell/inventory/v1/bulk_update_price_quantity') && method === 'POST') {
+        const body = typeof init.body === 'string' && init.body.startsWith('{') ? JSON.parse(init.body) : {};
+        const req = body?.requests?.[0];
+        const offerPatch = req?.offers?.[0];
+        const target = ebayState[req?.sku];
+        if (target?.offer) {
+          const nextOffer = { ...target.offer };
+          if (offerPatch?.price) {
+            nextOffer.pricingSummary = { ...(nextOffer.pricingSummary || {}), price: offerPatch.price };
+          }
+          if (offerPatch?.availableQuantity !== undefined) {
+            nextOffer.availableQuantity = offerPatch.availableQuantity;
+          }
+          target.offer = nextOffer;
+        }
+        return jsonRes({ responses: [{ statusCode: 200, sku: req?.sku, offerId: offerPatch?.offerId }] });
       }
       if (u.includes('/sell/inventory/v1/inventory_item?')) {
         return jsonRes({ inventoryItems: [ebayState['OP-PG6L'].inv] });
@@ -933,6 +984,23 @@ describe('Baseline establish, dismiss, reconcile, and subset isolation APIs', ()
           ebayState['OP-CONV-1'].offer = nextOffer;
         }
         return jsonRes(null, 204);
+      }
+      if (u.includes('/sell/inventory/v1/bulk_update_price_quantity') && method === 'POST') {
+        const body = typeof init.body === 'string' && init.body.startsWith('{') ? JSON.parse(init.body) : {};
+        const req = body?.requests?.[0];
+        const offerPatch = req?.offers?.[0];
+        const target = ebayState[req?.sku];
+        if (target?.offer) {
+          const nextOffer = { ...target.offer };
+          if (offerPatch?.price) {
+            nextOffer.pricingSummary = { ...(nextOffer.pricingSummary || {}), price: offerPatch.price };
+          }
+          if (offerPatch?.availableQuantity !== undefined) {
+            nextOffer.availableQuantity = offerPatch.availableQuantity;
+          }
+          target.offer = nextOffer;
+        }
+        return jsonRes({ responses: [{ statusCode: 200, sku: req?.sku, offerId: offerPatch?.offerId }] });
       }
       if (u.includes('/sell/inventory/v1/inventory_item?')) {
         return jsonRes({ inventoryItems: [ebayState['OP-CONV-1'].inv] });

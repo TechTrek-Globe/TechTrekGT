@@ -691,15 +691,24 @@ describe('Outpost reprice baseline hygiene, Best Offer BIN coordination, and rec
     assert.equal(row.floor_basis.enforced_floor, 64.09);
     assert.equal(row.floor_basis.gross_floor_no_shipping_offset, 64.09);
     assert.equal(row.floor_basis.net_floor_with_buyer_shipping, 53.90);
+    assert.equal(row.floor_basis.enforced_label, 'Enforced gross/target-margin floor (no buyer shipping offset)');
+    assert.equal(row.floor_basis.net_estimate_label, 'Net-of-buyer-shipping estimate');
     assert.equal(row.floor_basis.buyer_shipping_cost, 9.95);
     assert.equal(row.floor_basis.difference, 10.19);
     assert.equal(row.floor_basis.has_basis_shift, true);
     assert.match(row.floor_basis.explanation, /\$64\.09/);
+    assert.match(row.floor_basis.explanation, /gross\/target-margin floor/i);
     assert.match(row.floor_basis.explanation, /\$53\.90/);
+    assert.match(row.floor_basis.explanation, /net-of-buyer-shipping estimate/i);
     assert.match(row.floor_basis.explanation, /\$9\.95/);
     const floorSummary = formatFloorBasisSummary(row.floor_basis);
     assert.equal(floorSummary.enforcedText, '$64.09');
     assert.equal(floorSummary.netFloorText, '$53.90');
+    assert.match(floorSummary.enforcedLabel, /gross\/target-margin floor/i);
+    assert.match(floorSummary.netBuyerShipLabel, /net-of-buyer-shipping estimate/i);
+
+    const modalSrc = fs.readFileSync(path.join(__dirname, '../src/components/comps/ReviewPriceChangeModal.jsx'), 'utf8');
+    assert.ok(modalSrc.includes('Enforced gross/target-margin floor (server clamped)'));
 
     // Best Offer auto-accept & auto-decline old/new rows plus block reason
     assert.equal(row.best_offer_auto_accept.status, 'enabled');

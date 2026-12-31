@@ -229,6 +229,8 @@ export async function onRequestPost(context) {
       const hasBasisShift = buyerShippingCost > 0 && Math.abs(floorDelta) >= 0.01;
       const floorBasis = {
         enforced_basis: storedMinFloor > grossFloor ? 'stored_min_sell_price' : 'gross_no_buyer_shipping_offset',
+        enforced_label: 'Enforced gross/target-margin floor (no buyer shipping offset)',
+        net_estimate_label: 'Net-of-buyer-shipping estimate',
         enforced_floor: breakEvenFloor,
         gross_floor_no_shipping_offset: grossFloor,
         stored_min_sell_price: storedMinFloor > 0 ? round2(storedMinFloor) : null,
@@ -242,8 +244,8 @@ export async function onRequestPost(context) {
         difference: floorDelta,
         has_basis_shift: hasBasisShift,
         explanation: hasBasisShift
-          ? `Server enforces $${breakEvenFloor.toFixed(2)} (gross break-even without buyer shipping offset, matching stored min sell price). Including buyer-paid shipping ($${buyerShippingCost.toFixed(2)} net of ${(platformFeePct * 100).toFixed(2)}% fee) lowers the break-even estimate to $${netOfBuyerShippingFloor.toFixed(2)} (+$${Math.abs(floorDelta).toFixed(2)} difference).`
-          : `Server enforces $${breakEvenFloor.toFixed(2)} break-even floor (no buyer shipping offset difference).`
+          ? `Server enforces $${breakEvenFloor.toFixed(2)} as the gross/target-margin floor (no buyer shipping offset, matching stored min sell price). Separately, the net-of-buyer-shipping estimate ($${buyerShippingCost.toFixed(2)} buyer-paid shipping net of ${(platformFeePct * 100).toFixed(2)}% fee) is $${netOfBuyerShippingFloor.toFixed(2)} (+$${Math.abs(floorDelta).toFixed(2)} difference).`
+          : `Server enforces $${breakEvenFloor.toFixed(2)} gross/target-margin floor (no buyer shipping offset difference).`
       };
       const oldPrice = Number(item.current_list_price || 0);
 

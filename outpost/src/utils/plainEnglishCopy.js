@@ -195,8 +195,8 @@ export function formatBestOfferThresholdRows(plan, { isLinkedToEbay = false, for
 
 export const FLOOR_BASIS_COPY = Object.freeze({
   title: 'Floor basis breakdown',
-  enforcedLabel: 'Enforced (no buyer shipping offset)',
-  netBuyerShipLabel: 'With buyer shipping offset'
+  enforcedLabel: 'Enforced gross/target-margin floor (no buyer shipping offset)',
+  netBuyerShipLabel: 'Net-of-buyer-shipping estimate'
 });
 
 export function formatFloorBasisSummary(floorBasis, formatMoney = (v) => `$${Number(v).toFixed(2)}`) {
@@ -206,11 +206,13 @@ export function formatFloorBasisSummary(floorBasis, formatMoney = (v) => `$${Num
   const buyerShip = floorBasis.buyer_shipping_cost != null ? formatMoney(floorBasis.buyer_shipping_cost) : null;
   const diff = floorBasis.difference != null ? formatMoney(Math.abs(floorBasis.difference)) : null;
   return {
+    enforcedLabel: floorBasis.enforced_label || FLOOR_BASIS_COPY.enforcedLabel,
+    netBuyerShipLabel: floorBasis.net_estimate_label || FLOOR_BASIS_COPY.netBuyerShipLabel,
     enforcedText: enforced,
     netFloorText: netFloor,
     buyerShipText: buyerShip,
     diffText: diff,
-    explanation: floorBasis.explanation || `Server enforces ${enforced} (without buyer shipping offset). Including ${buyerShip} buyer-paid shipping lowers break-even to ${netFloor} (${diff} difference).`
+    explanation: floorBasis.explanation || `Server enforces ${enforced} as the gross/target-margin floor (no buyer shipping offset). Separately, the net-of-buyer-shipping estimate (${buyerShip} buyer-paid shipping) is ${netFloor} (${diff} difference).`
   };
 }
 

@@ -229,7 +229,7 @@ export function ReviewPriceChangeModal({
 
               <div className="p-3 rounded-xl bg-slate-950/60 border border-slate-800 space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-400">Break-even floor (server clamped)</span>
+                  <span className="text-slate-400">Enforced gross/target-margin floor (server clamped)</span>
                   <span className="font-mono font-semibold text-slate-200">{fmtMoney(preview.break_even_floor)}</span>
                 </div>
                 {floorBasisSummary && (
@@ -239,11 +239,11 @@ export function ReviewPriceChangeModal({
                   >
                     <div className="font-semibold text-slate-300">{FLOOR_BASIS_COPY.title}</div>
                     <div className="flex items-center justify-between text-slate-400">
-                      <span>{FLOOR_BASIS_COPY.enforcedLabel}</span>
+                      <span>{floorBasisSummary.enforcedLabel}</span>
                       <span className="font-mono text-slate-200">{floorBasisSummary.enforcedText}</span>
                     </div>
                     <div className="flex items-center justify-between text-slate-400">
-                      <span>{FLOOR_BASIS_COPY.netBuyerShipLabel} ({floorBasisSummary.buyerShipText})</span>
+                      <span>{floorBasisSummary.netBuyerShipLabel} ({floorBasisSummary.buyerShipText})</span>
                       <span className="font-mono text-slate-200">{floorBasisSummary.netFloorText}</span>
                     </div>
                     <p className="text-[10px] leading-relaxed text-slate-400 pt-0.5">{floorBasisSummary.explanation}</p>

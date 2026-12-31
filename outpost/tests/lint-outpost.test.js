@@ -11,7 +11,8 @@ import {
   checkTokenList,
   checkStaticWiring,
   checkTailwindBrandPalette,
-  checkCssBrandVariables
+  checkCssBrandVariables,
+  checkGrepOnlyTestFile
 } from '../scripts/lint-outpost.mjs';
 
 describe('scripts/lint-outpost.mjs promoted static checks', () => {
@@ -188,5 +189,37 @@ describe('scripts/lint-outpost.mjs promoted static checks', () => {
     );
     assert.equal(dataUriErrs.length, 1);
     assert.match(dataUriErrs[0], /\[csv-export\].*data:text\/csv/);
+  });
+
+  it('Rule 12: flags pure fs.readFileSync grep-only test files and allows behavioral, AST, SSR, and doc-reader tests', () => {
+    const grepOnly = [
+      "import { it } from 'node:test';",
+      "import fs from 'node:fs';",
+      "it('has token', () => {",
+      "  const src = fs.readFileSync('src/components/Foo.jsx', 'utf8');",
+      "  if (!src.includes('bar')) throw new Error('missing');",
+      '});'
+    ].join('\n');
+    const grepErrs = checkGrepOnlyTestFile(grepOnly, 'tests/foo.test.js');
+    assert.equal(grepErrs.length, 1);
+    assert.match(grepErrs[0], /\[grep-only-test\].*fs\.readFileSync/);
+
+    const behavioral = "import { foo } from '../src/utils/foo.js';\nimport fs from 'node:fs';\nfs.readFileSync('src/index.css', 'utf8');\nfoo();";
+    assert.equal(checkGrepOnlyTestFile(behavioral, 'tests/foo.test.js').length, 0);
+
+    const astBased = "import { parse } from '@babel/parser';\nimport fs from 'node:fs';\nfs.readFileSync('src/App.jsx', 'utf8');";
+    assert.equal(checkGrepOnlyTestFile(astBased, 'tests/foo.test.js').length, 0);
+
+    const ssrBased = "import { createServer } from 'vite';\nimport fs from 'node:fs';\nfs.readFileSync('src/App.jsx', 'utf8');\ncreateServer();";
+    assert.equal(checkGrepOnlyTestFile(ssrBased, 'tests/foo.test.js').length, 0);
+
+    const distReader = "import fs from 'node:fs';\nfs.readFileSync('dist/client/index.html', 'utf8');";
+    assert.equal(checkGrepOnlyTestFile(distReader, 'tests/foo.test.js').length, 0);
+
+    const docOnly = "import fs from 'node:fs';\nfs.readFileSync('docs/v1-api-reference.md', 'utf8');";
+    assert.equal(checkGrepOnlyTestFile(docOnly, 'tests/foo.test.js').length, 0);
+
+    const lintScript = "import fs from 'node:fs';\nfs.readFileSync('src/components/Foo.jsx', 'utf8');";
+    assert.equal(checkGrepOnlyTestFile(lintScript, 'scripts/lint-outpost.mjs').length, 0);
   });
 });

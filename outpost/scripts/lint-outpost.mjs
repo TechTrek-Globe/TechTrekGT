@@ -14,6 +14,7 @@
  *  10. Command palette wiring guard: CommandPalette exports, aria modal attributes, key nav, Cmd/Ctrl+K shortcut, enriched search rate limit
  *  11. Brand theme token guard: no static hex in tailwind brand palette, rgb(var(--color-brand-*)) mapping, :root brand variables in src/index.css
  *  12. Client static wiring guard: AuthPage explicit useEffect import, TaxReportModal Blob URL CSV export (no data:text/csv)
+ *  13. Test-suite hygiene guard: no tests/*.test.js file may be a pure fs.readFileSync grep-only guard
  */
 
 import fs from 'node:fs';
@@ -296,6 +297,31 @@ export function checkCssBrandVariables(text, rel = 'src/index.css') {
       errs.push(`[brand-tokens] ${rel}: utility class must reference ${token}`);
     }
   }
+  return errs;
+}
+
+export function checkGrepOnlyTestFile(text, rel = '<fixture>') {
+  const errs = [];
+  const norm = String(rel).replace(/\\/g, '/');
+  if (!norm.endsWith('.test.js')) return errs;
+  if (!/readFileSync\s*\(/.test(text)) return errs;
+  // Only source-text greps are in scope: doc/config-only readers are legitimate static guards
+  if (!/['"`][^'"`]*\b(?:src|functions)\//.test(text)) return errs;
+  // Behavioral signals: module import, dynamic import, AST walk, Vite SSR, Worker handler, D1, VM, dist read
+  const behaviorSignals = [
+    /from\s+['"]\.\.\/(?:src|functions)\/|from\s+['"][^'"]*worker\.js['"]/,
+    /import\(\s*['"]\.\.\/(?:src|functions)\/|import\(\s*['"][^'"]*worker\.js['"]/,
+    /@babel\//,
+    /createServer\s*\(/,
+    /ssrLoadModule\s*\(/,
+    /new Request\s*\(/,
+    /DatabaseSync/,
+    /node:vm/,
+    /runInNewContext/,
+    /['"`][^'"`]*\bdist\//
+  ];
+  if (behaviorSignals.some(re => re.test(text))) return errs;
+  errs.push(`[grep-only-test] ${norm}: test only greps source text via fs.readFileSync; assert module behavior or move the guard into scripts/lint-outpost.mjs`);
   return errs;
 }
 
@@ -667,6 +693,14 @@ export function runLint(rootDir = ROOT) {
         }
       }
     }
+  }
+
+  // 6g. Test-suite hygiene guard (Tranche 6): no tests/*.test.js file may be a pure
+  //     fs.readFileSync grep-only guard; assert module behavior or promote into a lint rule
+  for (const file of walkFiles(path.join(rootDir, 'tests'), ['.js'])) {
+    if (!file.endsWith('.test.js')) continue;
+    const rel = path.relative(rootDir, file).replace(/\\/g, '/');
+    errors.push(...checkGrepOnlyTestFile(fs.readFileSync(file, 'utf8'), rel));
   }
 
   return { errors, syntaxCount: syntaxTargets.length, emDashCount: emDashTargets.length };

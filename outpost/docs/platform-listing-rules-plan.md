@@ -13,7 +13,7 @@ Upgrade the TechTrek Outpost Listing Creation feature (`ListingCopyModal.jsx`, `
   - Strict 15-second `AbortSignal.timeout(15000)` (via `fetchWithTimeout` / `getTimeoutSignal`) on all outbound AI and external API calls.
   - Client `apiFetch` (`src/utils/auctionApi.js`) throws on `{ success: false }`, resets loading flags in `finally {}` blocks, and renders non-blocking inline UI alert banners instead of `alert()`.
 - **Strict Punctuation Invariant**: Zero em dashes or en dashes anywhere in code comments, UI copy, or AI prompt templates. Use standard hyphens (`-`), colons (`:`), or parentheses (`()`) exclusively.
-- **Client Bundle Integrity (`tests/client-bundle-integrity.test.js`)**: Every file under `src/` must reference only declared bindings or standard globals in the test allowlist (use `globalThis.Intl` or pure JS math rather than bare `Intl`).
+- **Client Bundle Integrity (`tests/client-bundle-integrity.test.js`)**: AST-only scope. A single retained case parses every file under `src/` with `@babel/parser` plus `@babel/traverse` and fails on any referenced identifier that is neither declared in scope nor listed in the test allowlist (use `globalThis.Intl` or pure JS math rather than bare `Intl`). Grep-only source cases were promoted into `scripts/lint-outpost.mjs`.
 - **Route Table Invariant (`tests/t05-route-table-shadowing.test.js`)**: Preserve the 85-route manifest in `src/worker.js` by extending `POST /api/ai/generate-ebay-details` to support multi-platform structured JSON generation alongside legacy eBay HTML middle-card generation, and exporting the platform rules registry from `src/worker.js`.
 
 ---

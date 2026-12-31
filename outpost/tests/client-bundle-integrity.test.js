@@ -8,7 +8,7 @@ import traverse from '@babel/traverse';
 describe('Client Bundle & Import Integrity: AST undeclared identifier scan [task T-13]', () => {
   // Kept as a test file (not promoted to scripts/lint-outpost.mjs): the scan needs the @babel/parser
   // and @babel/traverse AST walk, while the lint gate stays zero-dependency. Grep-only cases
-  // (AuthPage useEffect import, TaxReportModal Blob CSV export) live in scripts/lint-outpost.mjs rule 12.
+  // (AuthPage useEffect import, TaxReportModal Blob CSV export) live in scripts/lint-outpost.mjs rule 11.
   const standardGlobals = new Set([
     'window', 'document', 'console', 'fetch', 'setTimeout', 'clearTimeout',
     'setInterval', 'clearInterval', 'sessionStorage', 'localStorage', 'URL',

@@ -2068,5 +2068,10 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - Server-enforced break-even clamp remains unchanged (`$64.09` for Coldplay `OP-261116-MGUP`, matching `auction_items.min_sell_price`).
   - Additive `floor_basis` explains the `$10.19` difference between gross enforced floor (`$64.09`, no buyer shipping offset) and net-of-buyer-shipping estimate (`$53.90`, `$9.95` buyer shipping at `14.95%` fee and `2%` boost).
 - **PASS locks verified on remote D1 (`outpost-db`)**: `critical = 0`, `actionable = 11` (`aging_listed_180d: 1`, `aging_listed_90d: 1`, `listed_photos_under_4: 4`, `listed_without_ebay_id: 1`, `listing_specifics_incomplete: 1`, `price_above_market: 2`, `price_below_market: 1`), `description = Not returned by eBay API`, zero em dashes, cancel leaves `$68.95` unchanged.
+- **Deployed live Worker Version ID**: **`b8064f08-e041-4e2d-bd4b-5bb847485dc9`** (commit `df2c16bf`, superseding `5fe3414b-85ee-484a-9aac-4af9761de51f`, URL `https://techtrekgt.com/outpost/`, Total Upload `3557.84 KiB / gzip: 757.24 KiB`, startup `6 ms`, `17` assets uploaded).
+- **Live smoke checks**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`status: ok`), `GET https://techtrekgt.com/outpost/` -> `200` (`LEN=2834`), `POST https://techtrekgt.com/outpost/api/items/reprice-apply` (no auth) -> `401`.
+- **Gates**: lint PASS (`327` syntax / `324` em-dash / `0` errors), `npm test` PASS (`1748` tests / `347` suites / `0` fail), `npm run build` PASS (`6.11s`), `wrangler deploy --dry-run` PASS.
+- **CI note**: `.github` does not exist in `e:/TechTrekGT` (no CI workflows configured).
+- **Rollback command**: `npx wrangler rollback 5fe3414b-85ee-484a-9aac-4af9761de51f` (run from `e:/TechTrekGT/outpost`).
 - **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
 

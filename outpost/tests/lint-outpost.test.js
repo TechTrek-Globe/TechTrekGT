@@ -5,7 +5,9 @@ import {
   checkOutpostSyncSettingsUpsert,
   checkSecretLiterals,
   checkAttentionPricedAtTitle,
-  checkJsxMissingSpaceCopy
+  checkJsxMissingSpaceCopy,
+  checkZeroTradingTokens,
+  checkSyncIntervalGuard
 } from '../scripts/lint-outpost.mjs';
 
 describe('scripts/lint-outpost.mjs promoted static checks', () => {
@@ -49,5 +51,29 @@ describe('scripts/lint-outpost.mjs promoted static checks', () => {
     assert.equal(checkJsxMissingSpaceCopy(failingPlural, 'src/View.jsx').length, 1);
     assert.equal(checkJsxMissingSpaceCopy(failingSingular, 'src/View.jsx').length, 1);
     assert.equal(checkJsxMissingSpaceCopy(clean, 'src/View.jsx').length, 0);
+  });
+
+  it('Rule 6: flags retired Trading API XML tokens and allows REST-only inventory calls', () => {
+    const failing = 'const url = `${base}/sell/inventory/v1/offer?sku=${sku}`; const t = "ReviseFixedPriceItem";';
+    const clean = 'const url = `${base}/sell/inventory/v1/offer?sku=${encodeURIComponent(cleanSku)}&limit=10`;';
+    assert.equal(checkZeroTradingTokens(failing, 'functions/api/ebay/tokenHelper.js').length, 1);
+    assert.match(checkZeroTradingTokens(failing, 'functions/api/ebay/tokenHelper.js')[0], /\[zero-trading\]/);
+    assert.equal(checkZeroTradingTokens(clean, 'functions/api/ebay/tokenHelper.js').length, 0);
+  });
+
+  it('Rule 7: flags hardcoded 55 sync interval and forbidden interval literals, allows bound interval', () => {
+    const failing = 'const interval = 55;';
+    const failingLiteral = '<input value={55} />';
+    const clean = 'value={syncSettings?.ebay_sync_interval_m ?? 30}';
+    assert.equal(checkSyncIntervalGuard(failing, 'src/components/SettingsView.jsx').length, 1);
+    assert.match(checkSyncIntervalGuard(failing, 'src/components/SettingsView.jsx')[0], /\[sync-interval\]/);
+    assert.equal(
+      checkSyncIntervalGuard(failingLiteral, 'src/components/SettingsView.jsx', { forbiddenLiterals: ['value={55}'] }).length,
+      1
+    );
+    assert.equal(
+      checkSyncIntervalGuard(clean, 'src/components/SettingsView.jsx', { forbiddenLiterals: ['value={55}', 'value={ 55 }'] }).length,
+      0
+    );
   });
 });

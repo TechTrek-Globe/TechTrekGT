@@ -9,6 +9,8 @@
  *   5. Attention title guard in functions/utils/attentionEngine.js (forbid "Priced at" interpolating item_landed)
  *   6. JSX missing-space copy guard in src/ .jsx files (forbid }items / }item without intervening space)
  *   7. Static D1 SQL interpolation guard in functions/ (flags unallowlisted prepare(`...${...}`))
+ *   8. Zero-Trading guard: retired Trading API XML tokens, wrangler var, migrate-listings route auth, sku-parameterized getOffers
+ *   9. Sync interval binding guard: default 30 in sync settings, no hardcoded 55 in settings/banner/interval inputs
  */
 
 import fs from 'node:fs';
@@ -97,6 +99,60 @@ export function checkMarketplaceInsightsRestriction(text, rel = '<fixture>') {
     const forbiddenRe = /(?:https?:\/\/|\/buy\/|oauth\/api_scope\/|scope=)[^\s'"`]*?(?:marketplace_insights|buy\.marketplace\.insights|sell\.marketplace\.insights)|(?:buy|sell)\.marketplace\.insights/i;
     if (forbiddenRe.test(codeOnly)) {
       errs.push(`[insights-guard] ${norm}: references Marketplace Insights URL or scope outside functions/utils/ebayInsightsGuard.js`);
+    }
+  }
+  return errs;
+}
+
+const ZERO_TRADING_FORBIDDEN_TOKENS = [
+  'ws/api.dll',
+  'X-EBAY-API',
+  'RequesterCredentials',
+  'eBayAuthToken',
+  'GetMyeBaySelling',
+  'GetItemRequest',
+  'ReviseFixedPriceItem',
+  'ReviseItem',
+  'AddFixedPriceItem',
+  'GeteBayDetails',
+  'GetSuggestedCategories',
+  'extractXmlTag',
+  'xmlEscape',
+  'normalizeTradingTitle',
+  'buildEbayItemSpecificsXml',
+  'extractTradingApiError',
+  'discoverTradingFlatShippingService',
+  'updateEbayListingSkuViaTrading',
+  'updateEbayListingPriceViaTrading',
+  'reviseEbayListingViaTrading',
+  'createEbayListingViaTrading',
+  'mergeLegacyTradingActiveListings',
+  'isEbayTradingReadFallbackEnabled',
+  'EBAY_TRADING_READ_FALLBACK',
+  'trading_xml',
+  'stampLegacyEbayListingSku',
+  'backfillLegacyListingSku'
+];
+
+export function checkZeroTradingTokens(text, rel = '<fixture>') {
+  const errs = [];
+  for (const token of ZERO_TRADING_FORBIDDEN_TOKENS) {
+    if (text.includes(token)) {
+      errs.push(`[zero-trading] ${rel}: contains retired Trading API token ${token}`);
+    }
+  }
+  return errs;
+}
+
+export function checkSyncIntervalGuard(text, rel = '<fixture>', { forbiddenLiterals = [] } = {}) {
+  const errs = [];
+  const hardcoded = text.match(/(?:value|interval|default|:=|=)\s*=?\s*55\b/);
+  if (hardcoded) {
+    errs.push(`[sync-interval] ${rel}: hardcoded interval 55 ("${hardcoded[0].trim()}"); bind to ebay_sync_interval_m with fallback 30`);
+  }
+  for (const literal of forbiddenLiterals) {
+    if (text.includes(literal)) {
+      errs.push(`[sync-interval] ${rel}: must not contain hardcoded literal ${literal}`);
     }
   }
   return errs;
@@ -340,6 +396,87 @@ export function runLint(rootDir = ROOT) {
   const aspectFieldsText = readIfExists('src/components/listing/EbayAspectFields.jsx');
   if (aspectFieldsText && (!aspectFieldsText.includes('isMultiSelectAspect(def)') || !aspectFieldsText.includes('multiple={isMulti}'))) {
     errors.push('[aspect-multiselect] src/components/listing/EbayAspectFields.jsx: multi-select aspects must render multiple={isMulti}');
+  }
+
+  // 6e. Worker route/config static guards (ported from deleted ebay-phase2d-zero-trading.test.js
+  //     and sync-interval-guard.test.js in Tranche 4)
+  const zeroTradingTargets = [
+    ...walkFiles(path.join(rootDir, 'functions'), ['.js']),
+    ...walkFiles(path.join(rootDir, 'src'), ['.js', '.jsx'])
+  ];
+  for (const file of zeroTradingTargets) {
+    const rel = path.relative(rootDir, file).replace(/\\/g, '/');
+    errors.push(...checkZeroTradingTokens(fs.readFileSync(file, 'utf8'), rel));
+  }
+
+  const wranglerRaw = readIfExists('wrangler.jsonc');
+  if (wranglerRaw) {
+    try {
+      const wrangler = JSON.parse(wranglerRaw);
+      const vars = wrangler.vars || {};
+      if (Object.prototype.hasOwnProperty.call(vars, 'EBAY_TRADING_READ_FALLBACK')) {
+        errors.push('[zero-trading] wrangler.jsonc: EBAY_TRADING_READ_FALLBACK var must stay removed');
+      }
+      if (!vars.ADMIN_EMAIL) {
+        errors.push('[zero-trading] wrangler.jsonc: ADMIN_EMAIL var must stay intact');
+      }
+    } catch (e) {
+      errors.push(`[zero-trading] wrangler.jsonc: cannot parse JSON (${e.message})`);
+    }
+  }
+
+  if (workerText && !/\{\s*method:\s*'POST',\s*pattern:\s*'\/api\/ebay\/migrate-listings',\s*handler:\s*\w+,\s*auth:\s*'session'\s*\}/.test(workerText)) {
+    errors.push('[zero-trading] src/worker.js: POST /api/ebay/migrate-listings must stay registered with session auth');
+  }
+
+  if (tokenHelperText) {
+    if (!tokenHelperText.includes('export async function getInventoryOffersBySku')) {
+      errors.push('[zero-trading] functions/api/ebay/tokenHelper.js: getInventoryOffersBySku must remain exported');
+    }
+    if (!tokenHelperText.includes('/sell/inventory/v1/offer?sku=${encodeURIComponent(cleanSku)}')) {
+      errors.push('[zero-trading] functions/api/ebay/tokenHelper.js: getOffers must always be called with the sku query parameter');
+    }
+    if (/\/sell\/inventory\/v1\/offer\?listing_id/.test(tokenHelperText)) {
+      errors.push('[zero-trading] functions/api/ebay/tokenHelper.js: getOffers must never pass listing_id');
+    }
+    if (/\/sell\/inventory\/v1\/offer\?(?!sku=)/.test(tokenHelperText)) {
+      errors.push('[zero-trading] functions/api/ebay/tokenHelper.js: getOffers must never use an unparameterized query');
+    }
+  }
+
+  const migrateListingsText = readIfExists('functions/api/ebay/migrate-listings.js');
+  if (migrateListingsText) {
+    for (const token of ['Custom Label SKU in eBay Seller Hub', 'Migrated (verified via post-timeout offer lookup)', 'missing_ebay_sku']) {
+      if (!migrateListingsText.includes(token)) {
+        errors.push(`[zero-trading] functions/api/ebay/migrate-listings.js: missing required token ${token}`);
+      }
+    }
+    if (migrateListingsText.includes('updateEbayListingSkuViaTrading')) {
+      errors.push('[zero-trading] functions/api/ebay/migrate-listings.js: must never call the retired Trading SKU backfill');
+    }
+  }
+
+  const syncIntervalTargets = [
+    { rel: 'functions/api/sync/settings.js', forbiddenLiterals: [] },
+    { rel: 'src/components/SettingsView.jsx', forbiddenLiterals: ['value={55}', 'value={ 55 }'] },
+    { rel: 'src/components/EbayConnectBanner.jsx', forbiddenLiterals: ['55 min', '55min'] }
+  ];
+  for (const { rel, forbiddenLiterals } of syncIntervalTargets) {
+    const text = readIfExists(rel);
+    if (text) errors.push(...checkSyncIntervalGuard(text, rel, { forbiddenLiterals }));
+  }
+
+  const syncSettingsText = readIfExists('functions/api/sync/settings.js');
+  if (syncSettingsText && !syncSettingsText.includes('ebay_sync_interval_m: 30,')) {
+    errors.push('[sync-interval] functions/api/sync/settings.js: DEFAULTS must set ebay_sync_interval_m to 30');
+  }
+  const settingsViewText = readIfExists('src/components/SettingsView.jsx');
+  if (settingsViewText && !settingsViewText.includes('value={syncSettings?.ebay_sync_interval_m ?? 30}')) {
+    errors.push('[sync-interval] src/components/SettingsView.jsx: interval input must bind to syncSettings?.ebay_sync_interval_m with fallback 30');
+  }
+  const connectBannerText = readIfExists('src/components/EbayConnectBanner.jsx');
+  if (connectBannerText && !connectBannerText.includes('scheduledPullInterval = syncSettings?.ebay_sync_interval_m ?? 30')) {
+    errors.push('[sync-interval] src/components/EbayConnectBanner.jsx: scheduledPullInterval must bind to syncSettings?.ebay_sync_interval_m with fallback 30');
   }
 
   // 7. Static D1 SQL interpolation guard on functions/

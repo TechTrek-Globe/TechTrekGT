@@ -1947,135 +1947,23 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
 - **Live Raven re-import**: `POST /outpost/api/import/amazon` returned HTTP 409 `duplicate_blocked` (matched_by `order_id`, existing Sold `OP-260820-3Z88`, attempted SKU `OP-261230-GNEF`), item count unchanged at 65, audit `aud_10daa122-eebe-4af6-847d-fd0bb62930f0` (`local_only`, `conflict`).
 - **Simpsons critical state**: full reconcile run `rec_faaf9050-e44a-4264-aa6a-81da8875c6b7` still reports `OP-261116-PG6L` with `conflict_fields: ["condition"]` (local `Excellent` vs eBay `(blank)`); `condition_description` is excluded as `known_non_persistence`, so the remaining conflict is a genuine `condition` disagreement that needs an owner pull/push decision. Attention open critical count remains 1.
 
-## Actionable Attention Tiers, Honest Sync Badges & Pull/Push Toggle State (2026-12-30)
+## Archived State Sections (2026-12 Deploy Chain)
 
-- **Zero D1 schema changes / zero new routes / zero new dependencies**: `outpost-db` stays at `43` tables; `severity` CHECK constraint stays `'critical' | 'warning' | 'info'`.
-- **Single source of truth**:
-  - `resolveAttentionTier` (`functions/utils/attentionEngine.js`): maps open rows into `critical`, `warning`, `actionable` (`ACTIONABLE_RULES`), and `info` (`STORE_REPORT_RULES`: `missing_package_weight_dims`, `missing_storage_location`).
-  - Badge, `open_total`, and `actionable_total` equal `critical + warning + actionable` across API, `selectAttentionCounts`, `AppLayout`, `DashboardView`, and `AttentionView`.
-  - `isListedPhotoUnder4` (`functions/utils/listingCompleteness.js`): single rule shared by Attention (`listed_photos_under_4`), completeness API (`listed_photos_under_4_count`), and `selectPhotoHealth`.
-- **Sync modal & badge honesty**:
-  - `SyncDiffModal.jsx` toggles Pull <-> Push in place both directions (`handleSwitchDirection`, `isPull` removed from init `useEffect` deps).
-  - `resolveSectionSyncStatus` returns `'not_compared'` before live diff fetch (never `'in_sync'`).
-  - `isBlankSyncFieldValue('description', ...)` catches empty/HTML-blank eBay descriptions so Pull defaults unchecked with warning and accurate apply-button count.
-- **Dashboard bug fix**: `functions/api/dashboard.js` line 521 fixed `payload.userId` -> `userId` for `getStoreReports`.
-- **Settings cron copy**: Confirmed Cloudflare Worker cron wording in `SettingsView.jsx` with zero Vercel references.
-- **Deployed live Worker Version ID**: **`a087dbc1-b985-43f9-be8d-e3e4efa8b912`** (superseding `5e25428a-4efe-496f-ad70-ca38af346645`, URL `https://techtrekgt.com/outpost/`, Total Upload `3498.61 KiB / gzip: 744.24 KiB`, startup `4 ms`, `17` assets uploaded).
-- **Rollback command**: `npx wrangler rollback 5e25428a-4efe-496f-ad70-ca38af346645`.
-- **Live smoke checks**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`status: ok`), `GET https://techtrekgt.com/outpost/` -> `200` (`len=2834`).
-- **CI note**: `.github` does not exist in `e:/TechTrekGT` and GitHub Actions API reports `total_count=0` (no CI workflows configured on `TechTrek-Globe/TechTrekGT`).
-
-## Description Diff Honesty, Adoption Visibility & Price Update Reliability State (2026-12-31)
-
-- **30-item live D1 audit summary (`outpost-db`, `status = 'Listed'`)**:
-  - `28` fully managed Sell Inventory listings (`has_inventory: true`, `has_offer: true`, `listingDescription` present `1,188`-`26,693` chars).
-  - `1` partially detached / omitted-description Sell Inventory offer: Coldplay `OP-261116-MGUP` (`item-dcc4526e-a5d7-46a8-b776-a8c70ddff6eb`, eBay `336925296206`, Offer `426254966011`, Outpost `$68.95`, floor `$64.09`, live cache `$64.09`, Outpost HTML `5,476` chars vs omitted Sell `listingDescription`).
-  - `1` tied bundle child intentionally unlinked: `OP-261107-S3G9` (`bundle_parent_id = item-a7b04f1c-f395-4a0e-a032-eb0463614ab1` / `OP-260727-ALVJ`, eBay `336793949852`).
-- **Root causes fixed**:
-  - Coldplay price failures (`reprice_e9ca8ee7-dad4-456b-871a-ab9b7a19c70a`, `reprice_69f56663-3678-46aa-bc50-cccb7fc48b8c`, `reprice_88f2c05a-2826-42ad-be87-6b47a49bdc52`): HTTP 400 `errorId: 25016` (`DESCRIPTION` required) caused by `PUT /sell/inventory/v1/offer/{offerId}` partial/omitted-description writes. Fixed via `POST /sell/inventory/v1/bulk_update_price_quantity` for price/quantity updates.
-  - Opaque `"Request failed"` UI message: `reprice-apply.js` lacked top-level error fields on `failedCount > 0`. Fixed in both `reprice-apply.js` and `apiFetch` (`hydrateErrorFromResults`) plus `formatStructuredModalError`.
-  - False `"eBay blank"` / `BLANK_OVERWRITE`: `buildEbayComparableState` now tracks `_description_source`, `_description_omitted`, `_managed_status`, and `_policies_present`.
-  - Unmanaged / detached listing visibility: `LISTED_WITHOUT_EBAY_ID` promoted into `ACTIONABLE_RULES` (`55` rules total preserved) with `Fix now` -> `Adopt listing preview`.
-- **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
-- **Rollback target**: `a087dbc1-b985-43f9-be8d-e3e4efa8b912` (`npx wrangler rollback a087dbc1-b985-43f9-be8d-e3e4efa8b912`).
-- **Deployed live Worker Version ID**: **`8573d377-f232-4327-b564-1b74b458c8b3`** (commit `43014ef9`, superseding `a087dbc1-b985-43f9-be8d-e3e4efa8b912`, URL `https://techtrekgt.com/outpost/`, Total Upload `3532.92 KiB / gzip: 752.06 KiB`, startup `8 ms`, `17` assets uploaded).
-- **Live smoke checks**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`status: ok`), `GET https://techtrekgt.com/outpost/` -> `200` (`LEN=2834`).
-
-## Aging Markdown Preview Token & Structured Failure State (2026-12-31)
-
-- **Modal state (`src/components/inventory/AgingMarkdownModal.jsx`)**:
-  - `previewByItem`: `{ [item_id]: { preview_token, old_price, new_price, requested_price, floor_clamped, break_even_floor, ebay_listing_id } }` populated only from `dry_run: true` batch responses.
-  - `previewLoading`, `structuredErrors` (`{ key, itemId, label, card }`), and `failedIds` drive the preview indicator, the 4-part failure cards, and retry scope.
-  - `previewReqIdRef`, `lastPreviewKeyRef`, and `lastAttemptIdsRef` provide monotonic request latching, duplicate dry-run suppression, and retry scoping.
-  - Candidate reloads (`fetchCandidates`) always clear `previewByItem` and the preview key because a reloaded price invalidates every minted token; `preserveOutcome: true` keeps the failure cards and result banner across the post-rejection resync.
-  - Apply button is disabled while `applying || previewLoading || selectedCount === 0`, so no apply can race an in-flight token mint.
-- **Backend invariants relied on (no backend changes, `functions/api/items/reprice-apply.js`)**:
-  - `dry_run: true` returns per-row `preview_token`, `requested_price`, `floor_clamped`, `break_even_floor`, plus a top-level `preview_tokens` map, and performs zero eBay or D1 writes.
-  - Tokens are stateless HMAC and bound to `outpost_hash`/`payload_hash`, so reuse after a committed price change fails closed with `409 STALE_PREVIEW` and a fresh `retry_preview_token`; batch-level aborts return no `results` array, which is why the modal renders one batch card and resyncs the table.
-  - Idempotency keys are read from `entry.idempotency_key` (per item) and persisted to `sync_audit.idempotency_key`, preserving backward compatibility with the existing route contract.
-  - eBay rejections return row-level `success: false` with `code: EBAY_<id>`, `field`, `unchanged_note`, `next_step`, and `retry_preview_token` while the D1 price stays unchanged.
-- **Observed test contract (`tests/aging-markdown-preview-tokens.test.js`, 7 tests)**: dry-run metadata, `floor_clamped` at `$52.22` break-even, 2 minimal `bulk_update_price_quantity` calls, `sync_audit` idempotency key persistence, `409 STALE_PREVIEW` consumption guard, `EBAY_25016` row failure with `unchanged_note` matching `$100.00`, and green retry after a refreshed preview.
-- **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
-- **Not deployed**: stopped before live deploy per task scope. Current live Worker Version ID remains `8573d377-f232-4327-b564-1b74b458c8b3` (rollback target `a087dbc1-b985-43f9-be8d-e3e4efa8b912`, `npx wrangler rollback a087dbc1-b985-43f9-be8d-e3e4efa8b912`).
-- **Test-runner note**: the SSR test uses an isolated Vite server (`configFile: false`, `@vitejs/plugin-react`, no Cloudflare plugin). Creating the SSR server with the default config (which loads `@cloudflare/vite-plugin`) left a lingering process handle and hung the aggregate `npm test` run; the isolated config keeps `npm test` exiting cleanly in ~32s. `npm test` verified at 1737 tests / 346 suites / 0 fail.
-
-## Outpost Live Deploy State: Commit 4c06db94 (2026-12-31)
-
-- **Gate pre-checks**: `git rev-parse HEAD` -> `4c06db947d568dcf1fe1f4269e90e516dd771c41` (matches `4c06db94`), `git status --short` -> clean (zero modified, zero untracked).
-- **Deploy gate**: `npm run deploy` (`npm run build` + `wrangler deploy`) PASS on `techtrek-outpost`: client build `6.01s`, `3` attached modules (`3532.20 KiB`), `31` asset files read from `dist/client`, `No updated asset files to upload`, `Total Upload: 3532.92 KiB / gzip: 752.06 KiB`, `Worker Startup Time: 5 ms`, `Uploaded techtrek-outpost (14.37 sec)`, `Deployed techtrek-outpost triggers (1.86 sec)` across all `6` route patterns and crons `0 10 * * *`, `0 11 * * *`, `*/30 * * * *`.
-- **New live Worker Version ID**: **`9e4e22b2-56f9-4455-bade-a81a1a7f6b29`** (commit `4c06db94`, superseding `8573d377-f232-4327-b564-1b74b458c8b3`, URL `https://techtrekgt.com/outpost/`).
-- **Previous Version ID**: `8573d377-f232-4327-b564-1b74b458c8b3`.
-- **Rollback command**: `npx wrangler rollback 8573d377-f232-4327-b564-1b74b458c8b3` (run from `e:/TechTrekGT/outpost`; zero D1 schema changes to revert).
-- **Live read-only smoke checks (unauthenticated)**:
-  - `GET https://techtrekgt.com/outpost/api/version` -> `200` (`api_version: "1"`, `current_prefix: "/outpost/api/v1"`, `legacy_prefix: "/outpost/api"`, `supported_versions: ["v1"]`, `status: "ok"`).
-  - `GET https://techtrekgt.com/outpost/` -> `200` (`LEN=2834`).
-  - `POST https://techtrekgt.com/outpost/api/v1/ebay/sync-preview` with no auth cookie -> `401`.
-- **Scope delta since `43014ef9`**: `src/components/inventory/AgingMarkdownModal.jsx`, `tests/aging-markdown-preview-tokens.test.js`, `docs/03_features.md`, `docs/04_state.md` only (`git diff --name-only 43014ef9 4c06db94 -- migrations` -> empty).
-- **Supersedes the "Not deployed" line in the Aging Markdown Preview Token section above**: the `4c06db94` aging-markdown preview token work is now live.
-- **CI note**: `Test-Path e:/TechTrekGT/.github` -> `False`, so no CI workflow result exists for this deploy.
-- **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
-
-## Best Offer Auto Accept (25002) Coordination, Coldplay Restore & Live Adoption Card State (2026-12-31)
-
-- **Root cause**: eBay Sell Inventory rejects a BIN price push with `errorId 25002` (`The Best Offer Auto Accept Price must be less than the Buy It Now price`) when the listing's Best Offer auto accept price sits at or above the new BIN. Live evidence: `reprice_e05a5b98-5310-493c-93ca-2f9eb8384a64` outcome row shows `before 69.61 -> after 64.09` rejected with 25002 parameters `fixedPrice=64.09`, `ItemID=336925296206`, `SKU=OP-261116-MGUP`, unchanged D1 price, and a fresh retry token.
-- **Code fixes (`tokenHelper.js`, `reprice-apply.js`, `plainEnglishCopy.js`)**:
-  - `updateEbayListingPrice` retries a 25002 by replaying the full live offer (read-only fields stripped) with only `pricingSummary.price` and `listingPolicies.bestOfferTerms.autoAcceptPrice` (lowered 1 cent below the new BIN) changed, returning `coordinated_best_offer`; the retry refuses when the offer omits `listingDescription` so the public description can never be blanked.
-  - `resolvePriceFailureNextStep` and `formatStructuredModalError` now emit Best Offer Auto Accept vs Buy It Now guidance for 25002 with zero Custom Label text.
-- **Live data restore**: Coldplay `OP-261116-MGUP` (`item-dcc4526e-a5d7-46a8-b776-a8c70ddff6eb`, eBay `336925296206`) Outpost asking price restored from `$69.61` to `$68.95` (`UPDATE auction_items`, `updated_at` 2026-12-31 14:27:55). `sync_audit` rows `restore_coldplay_25002` (operation `reprice_apply`, result `applied`, changes `current_list_price 69.61 -> 68.95`) and `backfill_coldplay_snap_meta` (operation `attention_snapshot_backfill`) document the change and the snapshot enrichment. eBay live BIN was last cached at `$64.09`; an authorized price push to eBay remains a follow-up (auto accept coordination is automatic after deploy).
-- **Live adoption card**: `ebay_sync_snapshots.ebay_snapshot_json._meta` for the Coldplay item now carries `managed_status: partial_detached`, `listing_description_present: false`, `policies_present: true`, so `LISTED_WITHOUT_EBAY_ID` fires the actionable card (`Fix now` -> `Adopt listing preview`, in-app modal, zero new tabs).
-- **Zero em dashes**: `tests/phase4-photo-extractor.test.js` fixture strings converted from em dashes to hyphens; tracked tests emit zero em dashes.
-- **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
-- **Deployed live Worker Version ID**: `5fe3414b-85ee-484a-9aac-4af9761de51f` (commit `0e1be932`, superseding `9e4e22b2-56f9-4455-bade-a81a1a7f6b29`).
-- **Rollback command**: `npx wrangler rollback 5fe3414b-85ee-484a-9aac-4af9761de51f` (or restore `9e4e22b2-56f9-4455-bade-a81a1a7f6b29`).
-
-## Outpost Live Deploy State: Commit 0e1be932 (2026-12-31)
-
-- **Gate pre-checks**: `git rev-parse HEAD` -> `0e1be932d0d2969a32daab6bd89ec5e5a0a1f505d` (matches `0e1be932`), `git status --short` -> clean before deploy (zero modified, zero untracked).
-- **Gates run**: lint PASS (`326 files syntax-checked, 324 files em-dash scanned, 0 errors`), `npm test` PASS (`1739 tests / 346 suites / 0 fail`, exit 0, ~27s), `npm run build` PASS (`✓ built in 6.05s`), `npx wrangler deploy --dry-run` PASS (`--dry-run: exiting now.`).
-- **Deploy gate**: `npm run deploy` (`npm run build` + `wrangler deploy`) PASS on `techtrek-outpost`: Uploaded techtrek-outpost (12.42 sec), Deployed triggers (2.02 sec) across all `6` route patterns and crons `0 10 * * *`, `0 11 * * *`, `*/30 * * * *`.
-- **New live Worker Version ID**: `5fe3414b-85ee-484a-9aac-4af9761de51f` (commit `0e1be932`, superseding `9e4e22b2-56f9-4455-bade-a81a1a7f6b29`).
-- **Rollback command**: `npx wrangler rollback 5fe3414b-85ee-484a-9aac-4af9761de51f` (run from `e:/TechTrekGT/outpost`; zero D1 schema changes to revert).
-- **Live read-only smoke checks (unauthenticated)**:
-  - `GET https://techtrekgt.com/outpost/api/version` -> `200` (`api_version: "1"`, `status: "ok"`).
-  - `GET https://techtrekgt.com/outpost/` -> `200` (`LEN=2834`).
-- **SSR test suite isolation fix**: tests creating Vite middleware-mode servers now pass `configFile: false` plus `server.ws: false` so no test forces a 24678 HMR websocket bind, eliminating the lingering-handle hang and the `Port 24678 is already in use` console noise that broke the `dashboard-auth-render-regression` zero-console assertion under parallel workers.
-- **CI note**: `Test-Path e:/TechTrekGT/.github` -> `False`, so no CI workflow result exists for this deploy; the 1739-test suite pass is the verification.
-- **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
-
-
-## Reprice Baseline Hygiene, Transactional Commit & Reconcile Auto-Clear State (2026-12-31)
-
-- **Root cause (baseline write path)**: `reprice-apply.js` advanced the snapshot baseline via a separate `advanceBaselineSafe()` call after the item update batch, using the requested `safePrice` for both sides without verifying eBay's live price. A successful write response followed by a read-back mismatch could therefore move Outpost price and baseline past each other. The item price update and the baseline advance also lived in two separate D1 writes.
-- **New write path (`functions/api/items/reprice-apply.js`, `functions/api/ebay/tokenHelper.js`)**:
-  - `updateEbayListingPrice` verifies the live Sell Inventory offer price after every price write (`readBackEbayListingPrice`), returning `verified: true` and `read_back_price` only on a cent-exact match; otherwise it throws `EBAY_PRICE_NOT_PERSISTED` and no D1 price, audit outcome, or baseline advance is written.
-  - `reprice-apply` builds the baseline statement with `buildAdvanceBaselineStatement` and includes it in the same `env.DB.batch([updateItem, auditOutcome, advanceBaseline])` transaction as the item price update. On commit failure the response is `code: 'D1_COMMIT_FAILED'` with `baseline_advanced: false`; SQLite rolls item price and baseline back together.
-  - Dry-run previews never write `ebay_sync_snapshots`, `auction_items`, or `sync_audit`. Suggested-price clicks and rejected applies leave `field_sync_status`, price, and baseline unchanged.
-- **Best Offer preview state**: dry-run responses include `best_offer_auto_accept` from `previewEbayPriceCoordination` (`will_adjust_auto_accept`, `auto_accept_price`, `proposed_auto_accept_price`, `auto_decline_price`, `proposed_auto_decline_price`, `coordination_supported`). The modal renders the adjustment notice from `formatBestOfferAutoAcceptNotice` (`plainEnglishCopy.js`). Coordinated applies succeed only after read-back verification and return `best_offer_auto_accept` metadata plus `baseline_advanced: true` (when a baseline row existed).
-- **Reconcile auto-clear state (`functions/utils/attentionEngine.js`)**: stored `sync_reconcile_items` conflict rows are re-checked against current `auction_items` comparable state and `ebay_sync_snapshots.ebay_snapshot_json` (price in cents). If all conflicted fields now match, the conflict is dropped and existing `reconcile_conflict_or_error` Attention rows auto-resolve via the normal detection lifecycle. If no snapshot exists, stored three-way values are compared instead.
-- **Live Coldplay state**: `OP-261116-MGUP` (`item-dcc4526e-a5d7-46a8-b776-a8c70ddff6eb`, eBay `336925296206`) has Outpost `current_list_price = 68.95`, baseline outpost/ebay snapshot `current_list_price = 6895` (`$68.95`), and live eBay Browse price `$68.95`. The open critical `reconcile_conflict_or_error` row `att_43b0e615-3180-4645-992c-05738c6ce81a` carried stale run evidence `69.61` vs `64.09` from run `rec_84461677-4f3b-4898-b82f-5c19adad79c7`; the auto-clear path removes it once detection runs against the current equal values.
-- **Shared push apply path (`functions/utils/syncPreview.js`)**: `executePushWrite` now derives `titleApplied`/`subtitleApplied`/`conditionApplied`/`priceApplied`/`qtyApplied`/`descriptionApplied`/`aspectsApplied`/`photosApplied` from `applied_fields` (excluding read-back `unpersisted` fields) and excludes unpersisted fields from baseline updates, so a failed read-back cannot write local price or pollute the baseline.
-- **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
-
-## Coldplay OP-261116-MGUP HOLD Regression Closure State (2026-12-31)
-
-- **Adoption preview state (`src/components/AttentionView.jsx`, `functions/utils/attentionEngine.js`, `src/utils/plainEnglishCopy.js`)**:
-  - `openMigrateModal` passes `hydrate_detached_offer: true` and `adopt_mode: 'hydrate_detached_offer'` for linked `partial_detached` offers, and preserves full error objects in `migrateError` (converting `ALREADY_MIGRATED` into an honest dismissible `adopt-no-action-info` state instead of `SYNC_ERROR`).
-  - `Dismiss notice` routes directly into the audited dismiss modal pre-filled with `ADOPT_LISTING_COPY.defaultDismissReason`.
-- **Best Offer preview state (`functions/api/ebay/tokenHelper.js`, `functions/api/items/reprice-apply.js`, `src/components/comps/ReviewPriceChangeModal.jsx`)**:
-  - `previewEbayPriceCoordination` and `reprice-apply.js` always emit explicit `status` (`enabled`, `disabled`, or `unavailable`) plus `blocked_reason` / `unavailable_reason` on eBay-linked dry runs.
-  - `ReviewPriceChangeModal.jsx` renders both `Auto-accept` and `Auto-decline` old/new rows (plus block/unavailable reasons) without altering apply or cancel behavior (cancel leaves `$68.95` unchanged).
-- **Floor basis state (`functions/api/items/reprice-apply.js`, `src/utils/plainEnglishCopy.js`, `src/components/comps/ReviewPriceChangeModal.jsx`)**:
-  - Server-enforced gross/target-margin floor clamp remains unchanged (`$64.09` for Coldplay `OP-261116-MGUP`, matching `auction_items.min_sell_price`).
-  - `floor_basis` now exposes distinct `enforced_label` (`Enforced gross/target-margin floor (no buyer shipping offset)`) and `net_estimate_label` (`Net-of-buyer-shipping estimate`), explaining the `$10.19` difference between the enforced `$64.09` floor and the `$53.90` net-of-buyer-shipping estimate (`$9.95` buyer shipping at `14.95%` fee and `2%` boost).
-- **Unauthenticated edge `403` vs Worker `401` contract**:
-  - Live unauthenticated requests to protected Outpost API routes may return HTTP `403` at the Cloudflare edge/WAF layer before reaching the Worker; direct Worker `requireAuth` checks return HTTP `401`. Smoke checks document and assert both cleanly without weakening auth guards.
-- **PASS locks verified on remote D1 (`outpost-db`)**: `critical = 0`, `actionable = 11` (`aging_listed_180d: 1`, `aging_listed_90d: 1`, `listed_photos_under_4: 4`, `listed_without_ebay_id: 1`, `listing_specifics_incomplete: 1`, `price_above_market: 2`, `price_below_market: 1`), `description = Not returned by eBay API`, zero em dashes, cancel leaves `$68.95` unchanged.
-- **Deployed live Worker Version ID**: **`b8064f08-e041-4e2d-bd4b-5bb847485dc9`** (commit `df2c16bf`, superseding `5fe3414b-85ee-484a-9aac-4af9761de51f`, URL `https://techtrekgt.com/outpost/`, Total Upload `3557.84 KiB / gzip: 757.24 KiB`, startup `6 ms`, `17` assets uploaded).
-- **Live smoke checks**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`status: ok`), `GET https://techtrekgt.com/outpost/` -> `200` (`LEN=2834`), `POST https://techtrekgt.com/outpost/api/items/reprice-apply` (no auth) -> `401`.
-- **Gates**: lint PASS (`327` syntax / `324` em-dash / `0` errors), `npm test` PASS (`1748` tests / `347` suites / `0` fail), `npm run build` PASS (`6.11s`), `wrangler deploy --dry-run` PASS.
-- **CI note**: `.github` does not exist in `e:/TechTrekGT` (no CI workflows configured).
-- **Rollback command**: `npx wrangler rollback 5fe3414b-85ee-484a-9aac-4af9761de51f` (run from `e:/TechTrekGT/outpost`).
-- **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
+- **Archive location**: `docs/archive/state-2026-12.md` (created 2026-12-31, docs compaction Tranche 1 of 4).
+- **Why archived**: the sections listed below recorded completed or superseded 2026-12 state and deploy entries whose live Worker Version IDs were superseded by the active deploy `6cd6541f-36bd-44b0-90c4-681ceee3e72f`. Every archived entry was moved verbatim, in original order, with zero content edits.
+- **Archived sections**:
+  1. Actionable Attention Tiers, Honest Sync Badges & Pull/Push Toggle State (2026-12-30) - live Version ID `a087dbc1-b985-43f9-be8d-e3e4efa8b912`.
+  2. Description Diff Honesty, Adoption Visibility & Price Update Reliability State (2026-12-31) - live Version ID `8573d377-f232-4327-b564-1b74b458c8b3`.
+  3. Aging Markdown Preview Token & Structured Failure State (2026-12-31) - recorded as not deployed, superseded by `9e4e22b2-56f9-4455-bade-a81a1a7f6b29`.
+  4. Outpost Live Deploy State: Commit 4c06db94 (2026-12-31) - live Version ID `9e4e22b2-56f9-4455-bade-a81a1a7f6b29`.
+  5. Best Offer Auto Accept (25002) Coordination, Coldplay Restore & Live Adoption Card State (2026-12-31) - live Version ID `5fe3414b-85ee-484a-9aac-4af9761de51f`.
+  6. Outpost Live Deploy State: Commit 0e1be932 (2026-12-31) - live Version ID `5fe3414b-85ee-484a-9aac-4af9761de51f`.
+  7. Reprice Baseline Hygiene, Transactional Commit & Reconcile Auto-Clear State (2026-12-31) - code commit `10e6918f`, superseded.
+  8. Coldplay OP-261116-MGUP HOLD Regression Closure State (2026-12-31) - live Version ID `b8064f08-e041-4e2d-bd4b-5bb847485dc9`.
+- **Cross-references**: the MUSE Review Findings section below cites the actionable tiers section, the Coldplay HOLD closure section, and the Duplicate Guard section. The first two are now in `docs/archive/state-2026-12.md`; the Duplicate Guard section stays in this file unchanged.
+- **Active deploy state kept here**: live Worker Version ID stays `6cd6541f-36bd-44b0-90c4-681ceee3e72f`. Rison return due timestamp `2027-01-06T07:59:59Z`, review correlation ID `7d345988-d71a-4b08-a300-ae7f38e6c40e`, and the MUSE auth and redaction notes are unchanged.
+- **4-Doc Sync rule preserved**: `docs/01_identity.md`, `docs/02_arch.md`, `docs/03_features.md`, and `docs/04_state.md` (plus the root `docs/` counterparts) stay the canonical four docs. Archiving moves superseded entries only and creates no new canonical doc.
+- **Zero D1 schema changes / zero new routes / zero new dependencies / zero secrets, cookies, or tokens / zero em dashes**.
 
 ## MUSE Review Findings: Live Attention Counts, Rison Return & Edge 403 Live Note (2026-12-31)
 

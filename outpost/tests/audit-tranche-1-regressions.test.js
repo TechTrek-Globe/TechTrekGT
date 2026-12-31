@@ -9,7 +9,7 @@
  *      and MARKETPLACE_ACCOUNT_DELETION webhook flood detection & structured logging
  */
 
-import { describe, it, beforeEach, afterEach } from 'node:test';
+import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
@@ -17,7 +17,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createToken } from '../functions/utils/auth.js';
-import { encryptToken } from '../functions/utils/tokenCrypto.js';
 import { resolveInventoryConditionEnum, resolveEbayConditionId } from '../functions/utils/ebayConditionPolicy.js';
 import {
   normalizeConditionForSnapshot,

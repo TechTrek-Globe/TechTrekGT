@@ -6,8 +6,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createToken } from '../functions/utils/auth.js';
-import { onRequestPost as createInvoicePost, onRequestGet as listInvoicesGet } from '../functions/api/invoices/index.js';
-import { onRequestPut as updateInvoicePut, onRequestGet as getInvoiceGet } from '../functions/api/invoices/[id].js';
+import { onRequestPost as createInvoicePost } from '../functions/api/invoices/index.js';
+import { onRequestPut as updateInvoicePut } from '../functions/api/invoices/[id].js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);

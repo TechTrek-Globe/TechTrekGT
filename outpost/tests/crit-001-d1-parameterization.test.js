@@ -9,7 +9,7 @@ import { onRequestGet as getItems } from '../functions/api/items/index.js';
 import { onRequestPut as putMarketComp } from '../functions/api/comps/market.js';
 import { onRequestGet as getAdminStats } from '../functions/api/admin/stats.js';
 import { onRequestGet as getSales } from '../functions/api/sales/index.js';
-import { onRequestGet as getVineScoutCatalog, onRequestPost as postVineScoutCatalog } from '../functions/api/sync/vinescout-catalog.js';
+import { onRequestPost as postVineScoutCatalog } from '../functions/api/sync/vinescout-catalog.js';
 import { onRequestPost as postAmazonImport } from '../functions/api/import/amazon.js';
 import { onRequestPost as postMatchSoldVineScout } from '../functions/api/ebay/match-sold-vinescout.js';
 import { onRequestPost as postInvoice } from '../functions/api/invoices/index.js';

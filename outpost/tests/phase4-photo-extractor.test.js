@@ -1,7 +1,7 @@
 import { describe, it, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { onRequestPost as generateDetailsPost, extractItemDetailsFromPhotos } from '../functions/api/ai/generate-ebay-details.js';
+import { onRequestPost as generateDetailsPost } from '../functions/api/ai/generate-ebay-details.js';
 import { CLIENT_SETTABLE_ATTR_KEYS } from '../functions/api/items/[id].js';
 import { createToken } from '../functions/utils/auth.js';
 import { ITEM_TYPES } from '../functions/utils/itemTypeSchema.js';

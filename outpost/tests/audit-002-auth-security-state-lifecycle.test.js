@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { createToken, buildAuthCookie } from '../functions/utils/auth.js';
+import { createToken } from '../functions/utils/auth.js';
 import { requireAuth } from '../functions/utils/guard.js';
 import { resolveIntegrationUserId, hashSecret, generateIntegrationSecret } from '../functions/utils/apiIntegrations.js';
 import { getEbayUserToken } from '../functions/utils/ebayAuth.js';

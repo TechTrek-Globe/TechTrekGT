@@ -15,10 +15,8 @@ import { onRequestPost as syncApplyPost } from '../functions/api/ebay/sync-apply
 import { onRequestPost as syncUndoPost } from '../functions/api/ebay/sync-undo.js';
 import { onRequestPost as reviseItemPost } from '../functions/api/ebay/revise-item.js';
 import { onRequestPost as repriceApplyPost } from '../functions/api/items/reprice-apply.js';
-import { onRequestPost as createListingPost } from '../functions/api/ebay/create-listing.js';
 import { onRequestGet as imagePreviewGet } from '../functions/api/items/image-preview.js';
 import { onRequestPost as reconcileInventoryPost, onRequestGetLatest } from '../functions/api/ebay/reconcile-inventory.js';
-import { onRequestPost as vinescoutCatalogPost } from '../functions/api/sync/vinescout-catalog.js';
 import { onRequestPost as syncItemPost } from '../functions/api/ebay/sync-item.js';
 
 const __filename = fileURLToPath(import.meta.url);

@@ -1,12 +1,12 @@
-import { test, describe, beforeEach, mock } from 'node:test';
+import { test, describe, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { fetchWithTimeout, DEFAULT_EXTERNAL_TIMEOUT_MS } from '../functions/api/ebay/tokenHelper.js';
-import { recordSyncRun, ensureSyncHistoryTable } from '../functions/utils/syncLogger.js';
+import { fetchWithTimeout } from '../functions/api/ebay/tokenHelper.js';
+import { recordSyncRun } from '../functions/utils/syncLogger.js';
 import { onRequestPost as webhookHandler, computeWebhookSignature, bufferToHex } from '../functions/api/ebay/webhook.js';
 import { onRequestGet as getSyncSettingsHandler } from '../functions/api/sync/settings.js';
 import { createToken, buildAuthCookie } from '../functions/utils/auth.js';

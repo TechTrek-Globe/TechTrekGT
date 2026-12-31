@@ -6,7 +6,7 @@
  * be read as the checklist itself.
  */
 
-import { test, describe, beforeEach } from 'node:test';
+import { test, describe } from 'node:test';
 import assert from 'node:assert';
 import { DatabaseSync } from 'node:sqlite';
 import fs from 'node:fs';
@@ -16,8 +16,7 @@ import { fileURLToPath } from 'node:url';
 import {
   computePricingFloors,
   validatePercentage,
-  validateNonNegativeMoney,
-  round2
+  validateNonNegativeMoney
 } from '../functions/utils/auction.js';
 import {
   DEFAULT_PLATFORM_FEE_PCT,

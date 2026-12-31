@@ -80,6 +80,11 @@ import {
   isPullPendingReviewRequired,
   isPlaceholderGenreValue
 } from '../../src/utils/aiGuardrails.js';
+import {
+  CONDITION_DESCRIPTION_TREATMENT,
+  buildCanonicalComparison,
+  describeSynthesizedAspects
+} from '../../src/utils/canonicalFieldModel.js';
 
 export const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'format', 'status', 'listing'];
 export const INVENTORY_DESCRIPTION_MAX_CHARS = EBAY_FIELD_LIMITS.inventoryDescription;
@@ -1072,7 +1077,10 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
       });
       continue;
     }
-    const isBlankOverwrite = BLANK_OVERWRITE_GUARDED_FIELDS.includes(field) &&
+    // condition_description uses one treatment (known non-persistence plain note), so it never
+    // raises a BLANK_OVERWRITE warning on pull; see CONDITION_DESCRIPTION_TREATMENT.
+    const isBlankOverwrite = CONDITION_DESCRIPTION_TREATMENT.field !== field &&
+      BLANK_OVERWRITE_GUARDED_FIELDS.includes(field) &&
       isBlankSyncFieldValue(field, ebayVal) &&
       !isBlankSyncFieldValue(field, outpostVal);
     const isNullOnEbay = ebayVal === null || ebayVal === undefined || (Array.isArray(ebayVal) && ebayVal.length === 0) || (field === 'aspects' && Object.keys(ebayVal || {}).length === 0);
@@ -1163,6 +1171,7 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
       entry.known_non_persistence = true;
       entry.non_persistence_reason = condDescNpResult?.reason || null;
       entry.non_persistence_source = condDescNpResult?.source || null;
+      entry.condition_description_note = CONDITION_DESCRIPTION_TREATMENT.note;
     }
 
     if (field === 'current_list_price' && entry.risk_flags.length > 0) {
@@ -1270,6 +1279,23 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     }
   }
 
+  // Canonical field model: one source of truth for the pull diff, the push preview, and badges.
+  const synthesizedAspects = describeSynthesizedAspects({
+    ebayAspects: ebayState.aspects || {},
+    outpostAspects: attrsParsed.value?.ebay_aspects && typeof attrsParsed.value.ebay_aspects === 'object'
+      ? attrsParsed.value.ebay_aspects
+      : (outpostState.aspects || {}),
+    direction: 'pull'
+  });
+  const canonical = buildCanonicalComparison({
+    fields,
+    direction: 'pull',
+    fieldSyncStatus: syncMeta.field_sync_status
+  });
+  for (const nf of canonical.not_compared) {
+    syncMeta.field_sync_status[nf.field] = 'not_compared';
+  }
+
   return {
     success: true,
     operation: SYNC_OPERATIONS.PULL_FROM_EBAY,
@@ -1309,7 +1335,10 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     no_changes: changedFields.length === 0,
     field_sync_status: syncMeta.field_sync_status,
     baseline_present: syncMeta.baseline_present,
-    ebay_offer_metadata: syncMeta.ebay_offer_metadata
+    ebay_offer_metadata: syncMeta.ebay_offer_metadata,
+    canonical,
+    synthesized_aspects: synthesizedAspects,
+    condition_description_note: CONDITION_DESCRIPTION_TREATMENT.note
   };
 }
 
@@ -1960,8 +1989,16 @@ export async function buildPushPreview({
   if (isBlankSyncFieldValue('description', (hasDescription || hasDescriptionReplace) ? nextDescription : outpostState.description) && !isBlankSyncFieldValue('description', liveDescription)) {
     addBlankOverwrite('description', 'Description');
   }
-  if (isBlankSyncFieldValue('condition_description', hasConditionDescription ? nextConditionDescription : outpostState.condition_description) && !isBlankSyncFieldValue('condition_description', liveConditionDescription)) {
-    addBlankOverwrite('condition_description', 'Condition Description');
+  // condition_description has one treatment (known non-persistence plain note): it never raises a
+  // BLANK_OVERWRITE warning. A blank Outpost value is still never default-selected.
+  const condDescBlankOutpost = isBlankSyncFieldValue('condition_description', hasConditionDescription ? nextConditionDescription : outpostState.condition_description) && !isBlankSyncFieldValue('condition_description', liveConditionDescription);
+  if (condDescBlankOutpost) {
+    warnings.push({
+      code: 'CONDITION_DESCRIPTION_KNOWN_NON_PERSISTENCE',
+      severity: 'info',
+      field: 'condition_description',
+      message: CONDITION_DESCRIPTION_TREATMENT.note
+    });
   }
   if (isBlankSyncFieldValue('aspects', (hasAspects || placeholderBrandRemovals.length > 0 || semRemovalRes.semantic_removals.length > 0) ? mergedAspects : outpostState.aspects) && !isBlankSyncFieldValue('aspects', liveAspects)) {
     addBlankOverwrite('aspects', 'Item Specifics');
@@ -2014,7 +2051,14 @@ export async function buildPushPreview({
     });
   }
   if (hasConditionDescription || condDescRawDiffers) {
-    const condDescRisk = blankOverwriteWarningsByField.condition_description ? [blankOverwriteWarningsByField.condition_description] : [];
+    const condDescRisk = condDescBlankOutpost
+      ? [{
+        code: 'CONDITION_DESCRIPTION_KNOWN_NON_PERSISTENCE',
+        severity: 'info',
+        field: 'condition_description',
+        message: CONDITION_DESCRIPTION_TREATMENT.note
+      }]
+      : [];
     if (condSealedUnsupported) {
       condDescRisk.push({
         code: 'SEALED_CLAIM_UNSUPPORTED',
@@ -2023,7 +2067,7 @@ export async function buildPushPreview({
         message: 'Unsupported "sealed" claim in condition description without New condition and unbroken packaging evidence.'
       });
     }
-    const suppressCondDescSelect = Boolean(blankOverwriteWarningsByField.condition_description) || condDescNonPersistent.isNonPersistent || condSealedUnsupported;
+    const suppressCondDescSelect = condDescBlankOutpost || condDescNonPersistent.isNonPersistent || condSealedUnsupported;
     const condDescField = makeDiffField({
       field: 'condition_description',
       outpost_value: hasConditionDescription ? nextConditionDescription : outpostState.condition_description,
@@ -2046,6 +2090,13 @@ export async function buildPushPreview({
         requires_owner_decision: condDescNonPersistent.isNonPersistent ? 'O5' : null
       }
     });
+    condDescField.condition_description_note = CONDITION_DESCRIPTION_TREATMENT.note;
+    if (condDescNonPersistent.isNonPersistent) {
+      condDescField.known_non_persistence = true;
+      condDescField.condition_description_excluded = true;
+      condDescField.changed = false;
+      condDescField.default_selected = false;
+    }
     if ((isImplicitCompare || condDescNonPersistent.isNonPersistent) && !conditionDescriptionChanged) {
       condDescField.changed = false;
     }
@@ -2298,6 +2349,23 @@ export async function buildPushPreview({
     }
   }
 
+  // Canonical field model: one source of truth for the push preview, the pull diff, and badges.
+  const synthesizedAspects = describeSynthesizedAspects({
+    ebayAspects: ebayState.aspects || {},
+    outpostAspects: attrsParsed.value?.ebay_aspects && typeof attrsParsed.value.ebay_aspects === 'object'
+      ? attrsParsed.value.ebay_aspects
+      : (outpostState.aspects || {}),
+    direction: 'push'
+  });
+  const canonical = buildCanonicalComparison({
+    fields,
+    direction: 'push',
+    fieldSyncStatus: syncMeta.field_sync_status
+  });
+  for (const nf of canonical.not_compared) {
+    syncMeta.field_sync_status[nf.field] = 'not_compared';
+  }
+
   return {
     success: true,
     operation: SYNC_OPERATIONS.PUSH_TO_EBAY,
@@ -2342,7 +2410,10 @@ export async function buildPushPreview({
     no_changes: changedFields.length === 0,
     field_sync_status: syncMeta.field_sync_status,
     baseline_present: syncMeta.baseline_present,
-    ebay_offer_metadata: syncMeta.ebay_offer_metadata
+    ebay_offer_metadata: syncMeta.ebay_offer_metadata,
+    canonical,
+    synthesized_aspects: synthesizedAspects,
+    condition_description_note: CONDITION_DESCRIPTION_TREATMENT.note
   };
 }
 

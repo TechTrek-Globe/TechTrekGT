@@ -7,6 +7,10 @@ import {
 import { previewEbaySync, applyEbaySync, dismissReconcileFields, updateReconcileItemStatus } from '../../utils/auctionApi';
 import { buildDynamicSyncHeaderSummary, canonicalizeSelectedFields } from '../../../functions/utils/syncModel.js';
 import {
+  buildCanonicalComparison,
+  buildCanonicalInSyncSummary
+} from '../../utils/canonicalFieldModel';
+import {
   buildPatchForSelection,
   doesPushPatchDifferFromSelection,
   executeApplyWithAutoRecovery
@@ -193,6 +197,22 @@ export function SyncDiffModal({
   const changedFields = useMemo(() => (Array.isArray(preview?.changed_fields) ? preview.changed_fields : []), [preview]);
   const unchangedFields = useMemo(() => (Array.isArray(preview?.unchanged_fields) ? preview.unchanged_fields : []), [preview]);
   const protectedFields = useMemo(() => (Array.isArray(preview?.protected_fields) ? preview.protected_fields : []), [preview]);
+  const canonicalComparison = useMemo(() => {
+    if (preview?.canonical && preview.canonical.counts) return preview.canonical;
+    return buildCanonicalComparison({
+      fields: preview?.fields || [],
+      direction: activeDirection,
+      fieldSyncStatus: preview?.field_sync_status || null
+    });
+  }, [preview, activeDirection]);
+  const canonicalInSyncCopy = useMemo(
+    () => buildCanonicalInSyncSummary(canonicalComparison),
+    [canonicalComparison]
+  );
+  const notComparedFields = useMemo(
+    () => (Array.isArray(canonicalComparison?.not_compared) ? canonicalComparison.not_compared : []),
+    [canonicalComparison]
+  );
 
   if (!isOpen) return null;
 
@@ -768,15 +788,23 @@ export function SyncDiffModal({
                 <div className="text-[11px] font-bold uppercase tracking-wider text-slate-200">
                   Changed Sections ({changedFields.length} field{changedFields.length === 1 ? '' : 's'})
                 </div>
-                {changedFields.length === 0 ? (
-                  <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 flex items-start gap-2">
+                {changedFields.length === 0 && (canonicalComparison.counts?.differs || 0) === 0 ? (
+                  <div
+                    className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-200 flex items-start gap-2"
+                    data-testid="sync-diff-already-in-sync"
+                  >
                     <CheckCircle2 className="w-4 h-4 text-emerald-400 flex-shrink-0 mt-0.5" />
                     <div className="space-y-1">
-                      <div className="font-semibold text-emerald-100">Already in sync with live eBay.</div>
+                      <div className="font-semibold text-emerald-100">{canonicalInSyncCopy.headline}</div>
                       <div className="text-[11px] text-emerald-200/90">
-                        No field differences detected after normalization.
+                        {canonicalInSyncCopy.detail}
                         {reconcileRunId ? ' Use "Already in sync - Mark synced" below to clear this stale reconcile row.' : ''}
                       </div>
+                      {(canonicalComparison.in_sync_fields || []).length > 0 && (
+                        <div className="text-[11px] text-emerald-200/80 font-mono break-words">
+                          Compared and matching: {(canonicalComparison.in_sync_fields || []).join(', ')}
+                        </div>
+                      )}
                     </div>
                   </div>
                 ) : (() => {
@@ -804,7 +832,7 @@ export function SyncDiffModal({
                         const hasConflict = secFields.some(f => f.conflict);
                         const secStatus = hasConflict
                           ? 'differs'
-                          : (firstField?.sync_status || (isPull ? 'ebay_newer' : 'outpost_newer'));
+                          : (canonicalComparison.field_status?.[firstField?.field] || firstField?.sync_status || (isPull ? 'ebay_newer' : 'outpost_newer'));
                         const formatVal = (f, raw) => isCond && f.field === 'condition'
                           ? formatConditionDisplay(raw)
                           : formatSummaryValue(raw);
@@ -979,6 +1007,32 @@ export function SyncDiffModal({
                 </div>
               )}
 
+              {/* Not compared fields (canonical model): never counted as In sync */}
+              {notComparedFields.length > 0 && (
+                <div
+                  className="border border-slate-800 rounded-xl overflow-hidden"
+                  data-testid="sync-diff-not-compared"
+                >
+                  <div className="px-3 py-2 bg-slate-950/60 text-slate-200 text-[11px] font-semibold flex items-center justify-between gap-2">
+                    <span>Not compared ({notComparedFields.length})</span>
+                    <span className="text-[10px] font-normal text-slate-400">Not counted in Already in sync</span>
+                  </div>
+                  <div className="p-3 space-y-1.5 bg-slate-950/30">
+                    {notComparedFields.map(nf => (
+                      <div key={`nc-${nf.field}`} className="text-[11px] text-slate-300">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="font-medium text-white">{nf.label}</span>
+                          <span className="text-[10px] font-mono text-slate-400">
+                            {nf.excluded_from_diff ? 'excluded from diff' : 'no live value'}
+                          </span>
+                        </div>
+                        <div className="text-[10.5px] text-slate-400 break-words">{nf.reason}</div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
               {/* Unchanged fields (collapsed by default) */}
               {unchangedFields.length > 0 && (
                 <div className="border border-slate-800 rounded-xl overflow-hidden">
@@ -1089,7 +1143,7 @@ export function SyncDiffModal({
             ) : (
               <span className="w-full sm:w-auto px-4 py-2 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 bg-emerald-500/15 text-emerald-200 border border-emerald-500/35">
                 <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400" />
-                <span>Already in sync (0 changes)</span>
+                <span>{`Already in sync on ${canonicalComparison.counts?.in_sync || 0} compared field(s)`}</span>
               </span>
             )
           ) : (

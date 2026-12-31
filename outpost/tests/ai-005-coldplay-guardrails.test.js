@@ -298,7 +298,7 @@ describe('AI-005: Coldplay pilot guardrail gaps (OP-261116-MGUP)', () => {
     assert.deepEqual(sportsRes.cleanedAspects, { Sport: ['Basketball'], Team: ['Phoenix Suns'] });
   });
 
-  it('AT3: Blank-overwrite guard prevents default-selecting blank condition_description/description/title/aspects on push and pull', async () => {
+  it('AT3: Blank-overwrite guard prevents default-selecting blank description/title/aspects, and condition_description uses the known non-persistence plain note only', async () => {
     assert.equal(isBlankSyncFieldValue('condition_description', ''), true);
     assert.equal(isBlankSyncFieldValue('aspects', {}), true);
     assert.equal(isBlankSyncFieldValue('title', 'Coldplay'), false);
@@ -320,8 +320,9 @@ describe('AI-005: Coldplay pilot guardrail gaps (OP-261116-MGUP)', () => {
     const cdBlankField = blankPush.fields.find(f => f.field === 'condition_description');
     assert.ok(cdBlankField);
     assert.equal(cdBlankField.default_selected, false);
-    assert.ok(blankPush.warnings.some(w => w.code === 'BLANK_OVERWRITE' && w.field === 'condition_description'));
-    assert.ok(blankPush.classification.warnings.some(w => w.code === 'BLANK_OVERWRITE' && w.field === 'condition_description'));
+    assert.equal(blankPush.warnings.some(w => w.code === 'BLANK_OVERWRITE' && w.field === 'condition_description'), false);
+    assert.equal(blankPush.classification.warnings.some(w => w.code === 'BLANK_OVERWRITE' && w.field === 'condition_description'), false);
+    assert.ok(blankPush.warnings.some(w => w.code === 'CONDITION_DESCRIPTION_KNOWN_NON_PERSISTENCE'));
 
     // 2. Push preview with non-blank Outpost condition_description still default-selects
     const filledItem = makeColdplayItem({ condition_notes: 'Excellent framed condition.' });
@@ -350,7 +351,8 @@ describe('AI-005: Coldplay pilot guardrail gaps (OP-261116-MGUP)', () => {
     const cdPullField = pullPreview.fields.find(f => f.field === 'condition_description');
     assert.ok(cdPullField);
     assert.equal(cdPullField.default_selected, false);
-    assert.ok(pullPreview.warnings.some(w => w.code === 'BLANK_OVERWRITE' && w.field === 'condition_description'));
+    assert.equal(pullPreview.warnings.some(w => w.code === 'BLANK_OVERWRITE' && w.field === 'condition_description'), false);
+    assert.ok(pullPreview.condition_description_note);
   });
 
   it('AT4: Extraction conflict flags Brand Parlophone->Coldplay as SEMANTIC_BRAND_IS_ARTIST and Music->Alternative Rock as SEMANTIC_GENRE_CHANGE', () => {

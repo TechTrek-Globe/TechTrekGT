@@ -654,7 +654,7 @@ export function EditTabDetails({
             onDismiss={onDismissFixGuide}
             onBackToReadiness={onBackToReadiness}
           />
-          <PhotoVerificationPanel item={item} form={form} onStatusChange={handlePhotoStatusUpdate} />
+          <PhotoVerificationPanel item={item} form={form} onStatusChange={handlePhotoStatusUpdate} onMakeCover={handlePromotePrimaryImage} />
         </div>
         </div>
       </CollapsibleSection>

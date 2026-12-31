@@ -1,0 +1,79 @@
+{
+  "fixture_id": "simpsons-op-261116-pg6l",
+  "purpose": "Regression fixture for canonical sync/diff parity across pull preview, push preview, and badges. Read-only: zero applies.",
+  "identity_facts": {
+    "local_cert_number": "CU30123",
+    "live_cert_number": "CU30128",
+    "listing_id": "336944967567",
+    "offer_id": "426197367011",
+    "note": "CU30128 is live on eBay; Outpost still stores CU30123. Both facts are preserved as-is and the discrepancy is flagged separately, never auto-mutated."
+  },
+  "item": {
+    "id": "item-443d07ef-8ac3-49d4-b077-b4a49cc291f5",
+    "user_id": "usr-simpsons",
+    "sku": "OP-261116-PG6L",
+    "item_name": "Matt Groening Signed The Simpsons Framed Print JSA COA",
+    "status": "Listed",
+    "listing_status": "Active",
+    "item_condition": "Excellent",
+    "item_type": "autographed_memorabilia",
+    "cert_number": "CU30123",
+    "cert_verified": 1,
+    "authenticator": "JSA",
+    "athlete_person": "Matt Groening",
+    "sport_genre": "Television",
+    "condition_notes": "Framed with UV acrylic; JSA witness COA included.",
+    "current_list_price": 69.99,
+    "quantity": 1,
+    "ebay_listing_id": "336944967567",
+    "ebay_offer_id": "426197367011",
+    "ebay_inventory_sku": "OP-261116-PG6L",
+    "ebay_promoted_rate": 0,
+    "attributes": "{\"ebay_title\":\"Matt Groening Signed The Simpsons Framed Print JSA COA\",\"ebay_description\":\"<p>Hand-signed The Simpsons framed print, JSA witness certification CU30128.</p>\",\"ebay_aspects\":{\"Brand\":[\"The Simpsons\"],\"Certification Number\":[\"CU30128\"],\"Autograph Authentication\":[\"JSA\"],\"Player/Athlete\":[\"Matt Groening\"],\"Object Type\":[\"Poster\"]},\"category_id\":\"27269\",\"size\":null,\"image_urls\":[\"https://i.ebayimg.com/images/g/SimpA/s-l1600.jpg\",\"https://i.ebayimg.com/images/g/SimpB/s-l1600.jpg\"]}"
+  },
+  "live_inventory": {
+    "sku": "OP-261116-PG6L",
+    "product": {
+      "title": "Matt Groening Signed The Simpsons Framed Print JSA COA",
+      "description": "<p>Hand-signed The Simpsons framed print, JSA witness certification CU30128.</p>",
+      "aspects": {
+        "Brand": ["The Simpsons"],
+        "Certification Number": ["CU30128"],
+        "Autograph Authentication": ["JSA"],
+        "Professional Grader": ["JSA"],
+        "Player/Athlete": ["Matt Groening"],
+        "MPN": ["OP-261116-PG6L"],
+        "Type": ["Poster"],
+        "Autograph Format": ["In Person"],
+        "Object Type": ["Poster"]
+      },
+      "imageUrls": [
+        "https://i.ebayimg.com/images/g/SimpA/s-l1600.jpg",
+        "https://i.ebayimg.com/images/g/SimpB/s-l1600.jpg"
+      ]
+    },
+    "availability": { "shipToLocationAvailability": { "quantity": 1 } }
+  },
+  "live_offer": {
+    "offerId": "426197367011",
+    "sku": "OP-261116-PG6L",
+    "marketplaceId": "EBAY_US",
+    "format": "FIXED_PRICE",
+    "status": "PUBLISHED",
+    "categoryId": "27269",
+    "availableQuantity": 1,
+    "listingDescription": "<p>Hand-signed The Simpsons framed print, JSA witness certification CU30128.</p>",
+    "pricingSummary": { "price": { "value": "69.99", "currency": "USD" } },
+    "listing": { "listingId": "336944967567", "listingStatus": "ACTIVE", "soldQuantity": 0 },
+    "listingPolicies": {
+      "fulfillmentPolicyId": "fp-simpsons",
+      "returnPolicyId": "rp-simpsons",
+      "paymentPolicyId": "pp-simpsons",
+      "bestOfferTerms": {
+        "bestOfferEnabled": true,
+        "autoAcceptPrice": { "value": "59.00", "currency": "USD" },
+        "autoDeclinePrice": { "value": "45.00", "currency": "USD" }
+      }
+    }
+  }
+}

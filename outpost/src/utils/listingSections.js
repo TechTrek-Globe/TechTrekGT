@@ -215,6 +215,7 @@ const STATUS_PRIORITY = Object.freeze({
   ebay_newer: 3,
   outpost_newer: 2,
   in_sync: 1,
+  not_compared: 0,
   draft: 0
 });
 
@@ -239,17 +240,19 @@ export function resolveSectionSyncStatus(sectionOrKey, {
     ? changedFieldSet
     : new Set(Array.isArray(changedFieldSet) ? changedFieldSet : []);
 
-  let winner = 'in_sync';
+  // Canonical model statuses (including 'not_compared') win over the legacy fallback so a section
+  // is never labelled In sync when nothing was actually compared.
+  let winner = null;
   for (const field of section.fields) {
     let fStatus = statusMap[field];
     if (!fStatus) {
       fStatus = changed.has(field) ? 'differs' : 'in_sync';
     }
-    if ((STATUS_PRIORITY[fStatus] ?? 0) > (STATUS_PRIORITY[winner] ?? 0)) {
+    if (winner === null || (STATUS_PRIORITY[fStatus] ?? 0) > (STATUS_PRIORITY[winner] ?? 0)) {
       winner = fStatus;
     }
   }
-  return winner;
+  return winner || 'in_sync';
 }
 
 /**

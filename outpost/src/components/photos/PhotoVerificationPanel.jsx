@@ -106,7 +106,7 @@ function ThumbTile({ url, label, badge }) {
   );
 }
 
-export function PhotoVerificationPanel({ item, form, onStatusChange }) {
+export function PhotoVerificationPanel({ item, form, onStatusChange, onMakeCover }) {
   const itemId = item?.id;
   const [detail, setDetail] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -277,6 +277,44 @@ export function PhotoVerificationPanel({ item, form, onStatusChange }) {
           <span>Subrequests: <strong className="font-mono text-slate-200">{verif.health_subrequest_count}</strong></span>
         </div>
       )}
+
+      {/* Cover Mismatch explanation + one-click fix (photo diff with cover identity and order) */}
+      {parityStatus === 'cover_mismatch' && (() => {
+        const parityDetail = verif?.parity_detail || detail?.live_parity?.detail || {};
+        const outpostOrder = Array.isArray(parityDetail.outpost_identities) ? parityDetail.outpost_identities : [];
+        const ebayOrder = Array.isArray(parityDetail.ebay_identities) ? parityDetail.ebay_identities : [];
+        const outpostCover = outpostOrder[0] || null;
+        const ebayCover = ebayOrder[0] || null;
+        const matchingLocal = outpostPhotos.find(p => p.identity && ebayCover && p.identity === ebayCover) || null;
+        return (
+          <div
+            className="rounded-lg bg-amber-500/10 border border-amber-500/35 p-2.5 space-y-1.5 text-[11px] text-amber-100"
+            data-testid="photo-cover-mismatch"
+          >
+            <div className="font-bold text-amber-200 flex items-center gap-1.5">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-300" /> Cover Mismatch: photo order differs from eBay
+            </div>
+            <div className="space-y-0.5 font-mono text-[10.5px] text-amber-100/90 break-all">
+              <div>{`Outpost cover: ${outpostCover || '(none)'}`}</div>
+              <div>{`eBay cover: ${ebayCover || '(none)'}`}</div>
+              <div>{`Order: Outpost ${outpostOrder.length} photo(s) vs eBay ${ebayOrder.length} photo(s)`}</div>
+            </div>
+            {matchingLocal ? (
+              <button
+                type="button"
+                onClick={() => onMakeCover?.(matchingLocal.url)}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+              >
+                <CheckCircle2 className="w-3.5 h-3.5" /> Fix: make the eBay cover photo the Outpost cover
+              </button>
+            ) : (
+              <div className="text-[10.5px] text-amber-200/90">
+                No local photo matches the eBay cover yet. Pull the eBay photos first, then reorder.
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Side-by-side Outpost vs eBay photo strip */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

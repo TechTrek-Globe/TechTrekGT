@@ -1783,6 +1783,16 @@ export function EditTabListing({
   const parityKey = photoSyncStatus?.parity_status || '';
   const parityLabel = parityKey ? (parityMap[parityKey] || 'No eBay Baseline') : '';
 
+  // Honest live-value copy: once a live preview exists, an absent eBay value reads as
+  // Not returned by eBay API instead of a stale "Click Refresh" placeholder.
+  const hasLivePreviewData = Boolean(livePreviewState.data);
+  const liveValueMissingLabel = hasLivePreviewData
+    ? 'Not returned by eBay API'
+    : (isEbaySynced ? 'Click Refresh live eBay ($0.00) to compare.' : 'Not linked to eBay.');
+  const livePoliciesMissingLabel = hasLivePreviewData
+    ? 'Not returned by eBay API; policies are Not compared'
+    : (isEbaySynced ? 'Click Refresh live eBay ($0.00) to load policies.' : 'Managed in eBay Seller Hub.');
+
   const renderEbaySectionsBoard = () => {
     const getEbayFieldVal = (fieldName) => liveFieldMap.get(fieldName)?.ebay_value;
     const isSectionExpanded = (key) => openSections.has(key);
@@ -1805,7 +1815,7 @@ export function EditTabListing({
                 <div className="text-[10px] font-mono text-cyan-300/70">{computeUtf16Length(getEbayFieldVal('title') || '')}/80 chars</div>
               </>
             ) : (
-              <span className="text-slate-400">{isEbaySynced ? 'Click Refresh live eBay ($0.00) to compare.' : 'Not linked to eBay.'}</span>
+              <span className="text-slate-400">{liveValueMissingLabel}</span>
             )}
           </div>
         ),
@@ -1850,7 +1860,7 @@ export function EditTabListing({
             <div className="text-[11px] text-cyan-100 break-words">
               {getEbayFieldVal('subtitle') !== undefined
                 ? (getEbayFieldVal('subtitle') || <span className="text-slate-500">(empty)</span>)
-                : <span className="text-slate-400">{isEbaySynced ? 'Click Refresh live eBay ($0.00).' : 'Not linked.'}</span>}
+                : <span className="text-slate-400">{liveValueMissingLabel}</span>}
             </div>
           ),
           finalContent: (
@@ -1916,7 +1926,7 @@ export function EditTabListing({
                   </>
                 );
               }
-              return <span className="text-slate-400">{isEbaySynced ? 'Click Refresh live eBay ($0.00).' : 'Not linked.'}</span>;
+              return <span className="text-slate-400">{liveValueMissingLabel}</span>;
             })()}
           </div>
         ),
@@ -2007,7 +2017,7 @@ export function EditTabListing({
                 <div key={k} className="truncate"><strong className="text-cyan-300">{k}:</strong> {Array.isArray(v) ? v.join(', ') : String(v)}</div>
               ))
             ) : (
-              <span className="text-slate-400">{isEbaySynced ? 'Click Refresh live eBay ($0.00).' : 'Not linked.'}</span>
+              <span className="text-slate-400">{liveValueMissingLabel}</span>
             )}
           </div>
         ),
@@ -2114,7 +2124,7 @@ export function EditTabListing({
                 <div className="text-[10px] text-cyan-300/70 truncate">{getEbayFieldVal('condition_description') || 'No live condition description.'}</div>
               </>
             ) : (
-              <span className="text-slate-400">{isEbaySynced ? 'Click Refresh live eBay ($0.00).' : 'Not linked.'}</span>
+              <span className="text-slate-400">{liveValueMissingLabel}</span>
             )}
           </div>
         ),
@@ -2258,7 +2268,7 @@ export function EditTabListing({
                 <span className="text-[10px] text-cyan-200 font-mono">{ebayLivePhotos.length} live</span>
               </div>
             ) : (
-              <span className="text-slate-400">{isEbaySynced ? 'Click Refresh live eBay ($0.00).' : 'Not linked.'}</span>
+              <span className="text-slate-400">{liveValueMissingLabel}</span>
             )}
           </div>
         ),
@@ -2477,13 +2487,29 @@ export function EditTabListing({
         ),
         ebayContent: (
           <div className="space-y-0.5 text-[11px]">
+            {(() => {
+              const liveBuyerShipping = getEbayFieldVal('buyer_shipping_cost');
+              if (liveBuyerShipping === undefined || liveBuyerShipping === null) {
+                return (
+                  <div className="text-slate-400">
+                    {hasLivePreviewData ? 'Buyer shipping: Not returned by eBay API' : 'Buyer shipping: not compared yet.'}
+                  </div>
+                );
+              }
+              const shipNum = Number(liveBuyerShipping);
+              return (
+                <div>
+                  Buyer shipping: <strong className="font-mono text-cyan-100">{Number.isFinite(shipNum) && shipNum > 0 ? fmtCurrency(shipNum) : 'Free'}</strong>
+                </div>
+              );
+            })()}
             {matchedFulfillmentPolicy || matchedReturnPolicy ? (
               <>
                 {matchedFulfillmentPolicy && <div className="truncate text-cyan-100">Ship: {matchedFulfillmentPolicy.summary}</div>}
                 {matchedReturnPolicy && <div className="truncate text-cyan-200/80">Return: {matchedReturnPolicy.summary}</div>}
               </>
             ) : (
-              <span className="text-slate-400">{isEbaySynced ? 'Click Refresh live eBay ($0.00) to load policies.' : 'Managed in eBay Seller Hub.'}</span>
+              <span className="text-slate-400">{livePoliciesMissingLabel}</span>
             )}
           </div>
         ),

@@ -12,8 +12,7 @@
 ### Live Attention & Open Issues
 - **MUSE Review Correlation ID**: `7d345988-d71a-4b08-a300-ae7f38e6c40e` (against `6cd6541f-36bd-44b0-90c4-681ceee3e72f`)
 - **Live counts**: `critical = 1`, `actionable = 11`, `open = 12` (`warning = 0`; `info` rules `missing_package_weight_dims` and `missing_storage_location` stay outside `open_total`)
-- **Open critical note**: consistent with single open critical `condition` disagreement on `OP-261116-PG6L` (Simpsons, local `Excellent` vs eBay blank)
-- **Rison return**: eBay Post-Order return `11-15547-57816` (`$63.20`) status `ITEM_DELIVERED`, due `2027-01-06T07:59:59Z`
+- **Open critical note**: sole open critical is Rison return (eBay Post-Order return `11-15547-57816`, `$63.20`, status `ITEM_DELIVERED`, due `2027-01-06T07:59:59Z`)
 
 ### Auth, Security & Redaction Notes
 - **MUSE auth**: `X-Muse-Api-Key` / Bearer plus SSO cookie; single-credential rule returns HTTP `400` on dual credentials

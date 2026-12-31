@@ -181,6 +181,32 @@ export function runLint(rootDir = ROOT) {
     errors.push(...checkMarketplaceInsightsRestriction(text, rel));
   }
 
+  // 6c. Legacy listing-surface label guard (ported from deleted listing-workspace-tranche1.test.js)
+  const legacyLabelFiles = [
+    'src/components/edit/EditTabListing.jsx',
+    'src/components/InventoryHubView.jsx',
+    'src/components/edit/EditModalFooter.jsx',
+    'src/components/inventory/InventoryGridRow.jsx',
+    'src/components/edit/EditTabDetails.jsx',
+    'src/utils/completenessFixMap.js'
+  ];
+  const forbiddenLegacyLabels = [
+    'Generate listing copy',
+    'Open Listing Builder',
+    'Edit in Listing Builder',
+    'Multi-Channel Listing Creator'
+  ];
+  for (const rel of legacyLabelFiles) {
+    const full = path.join(rootDir, rel);
+    if (!fs.existsSync(full)) continue;
+    const text = fs.readFileSync(full, 'utf8');
+    for (const label of forbiddenLegacyLabels) {
+      if (text.includes(label)) {
+        errors.push(`[legacy-label] ${rel}: contains removed label "${label}"`);
+      }
+    }
+  }
+
   // 7. Static D1 SQL interpolation guard on functions/
   // Allows static placeholder builders like `IN (${ids.map(() => '?').join(',')})`
   const prepareTemplateRe = /\.prepare\(\s*`([\s\S]*?)`\s*\)/g;

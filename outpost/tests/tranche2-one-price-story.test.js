@@ -21,7 +21,7 @@ const outpostRoot = path.resolve(__dirname, '..');
 describe('Tranche 2: One Price Story', () => {
   it('deletes ListingCopySections.jsx and drops its stale test imports', () => {
     assert.equal(fs.existsSync(path.join(outpostRoot, 'src/components/edit/ListingCopySections.jsx')), false);
-    for (const rel of ['tests/item-modal-tab-consolidation.test.js', 'tests/listing-workspace-tranche1.test.js']) {
+    for (const rel of ['tests/item-modal-tab-consolidation.test.js']) {
       const text = fs.readFileSync(path.join(outpostRoot, rel), 'utf8');
       assert.equal(text.includes('ListingCopySections'), false, `${rel} must not reference ListingCopySections`);
     }

@@ -148,8 +148,39 @@ describe('EditItemModal and EditTabFinancials TDZ regression guard', () => {
           assert.ok(!tabHtml.includes('Relist on eBay'), 'Sold item must not show Relist on eBay button');
         }
       }
+
+      // Merged from listing-creator-save-and-push.test.js: single Push to eBay action on Listed vs Sold
+      const listedHtml = renderToString(
+        React.createElement(EditItemModal, {
+          isOpen: true,
+          item: sampleItems[1],
+          initialTab: 'listing',
+          onClose: () => {},
+          onUpdated: () => {}
+        })
+      ).replace(/<!--\s*-->/g, '');
+      assert.equal((listedHtml.match(/data-testid="single-push-to-ebay-btn"/g) || []).length, 1);
+      assert.ok(listedHtml.includes('Push final to eBay'));
+      assert.ok(listedHtml.includes('Nothing changes on eBay until you confirm'));
+
+      const soldHtml = renderToString(
+        React.createElement(EditItemModal, {
+          isOpen: true,
+          item: sampleItems[3],
+          initialTab: 'listing',
+          onClose: () => {},
+          onUpdated: () => {}
+        })
+      );
+      assert.equal(soldHtml.includes('data-testid="single-push-to-ebay-btn"'), false);
     } finally {
       await vite.close();
     }
+  });
+
+  it('maintains SyncDiffModal stacking order and portal rendering', () => {
+    const syncSrc = fs.readFileSync(path.join(outpostRoot, 'src/components/sync/SyncDiffModal.jsx'), 'utf8');
+    assert.ok(syncSrc.includes('z-[70]'), 'SyncDiffModal must remain at z-[70] above EditItemModal');
+    assert.ok(syncSrc.includes('createPortal(modalNode, document.body)'), 'SyncDiffModal must render via body portal');
   });
 });

@@ -3,7 +3,7 @@
 ## Current Snapshot (Quick Read: Stop Here for Routine Tasks)
 
 - **As of**: 2026-12-31 (docs compaction Tranche 4 of 4; docs-only, zero source/route/D1 changes)
-- **Active Worker Version ID**: `6cd6541f-36bd-44b0-90c4-681ceee3e72f`
+- **Active Worker Version ID**: `f56e33ea-ca0d-4e6b-8fb1-dce706f6b482` (commit `49d7a161`, rollback target `6cd6541f-36bd-44b0-90c4-681ceee3e72f`)
 - **Deploy identity check**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`api_version: "1"`, `current_prefix: "/outpost/api/v1"`, `status: "ok"`); SPA shell byte length is informational only
 - **Base path**: `/outpost/` (never redirect subpath to root `/`)
 - **Database**: `outpost-db` D1 binding (`env.DB`); multi-step writes use `env.DB.batch()` or compensating rollbacks
@@ -36,7 +36,10 @@
 
 ## Canonical Sync Diff State [ACTION ID: SYNC-020 / DIFF-001]
 
-- **As of**: 2026-12-31 (source + docs, zero D1 schema change, zero migrations, zero new routes, zero deploy in this turn, so the live Worker Version ID stays `6cd6541f-36bd-44b0-90c4-681ceee3e72f`).
+- **As of**: 2026-12-31 (commit `49d7a161`, zero D1 schema change, zero migrations, zero new routes, zero new dependencies, zero secrets).
+- **Deploy state**: `npm run build` green (`5.94s`), `npm test` `1716` tests / `1716` pass / `0` fail, `npm run deploy` succeeded: Worker `techtrek-outpost` Version ID **`f56e33ea-ca0d-4e6b-8fb1-dce706f6b482`** (Total Upload `3571.59 KiB / gzip: 760.42 KiB`, `17` assets uploaded, `3.11 sec`). Rollback target: `npx wrangler rollback 6cd6541f-36bd-44b0-90c4-681ceee3e72f`.
+- **Live verification (2026-12-31, real requests)**: `GET /outpost/` -> `200`, SPA asset hash changed from `assets/index-CHHnyxFm.js` (pre-deploy) to `assets/index-Bo4mRoJK.js` (post-deploy); `GET /outpost/assets/index-Bo4mRoJK.js` -> `200`, `397732` bytes, contains `sync-diff-not-compared`, `Already in sync on`, `Not returned by eBay API`, `Not compared`; `GET /outpost/assets/SoldEbayVineMatcherModal-C4hnuXHg.js` -> `200`, `731382` bytes, contains `photo-cover-mismatch`, `Fix: make the eBay cover photo the Outpost cover`, `Buyer shipping`; `GET /outpost/api/version` -> `200` (`status: "ok"`); unauthenticated `POST /outpost/api/ebay/sync-preview` -> `401` (`Unauthorized: missing token`).
+- **Not verified live**: authenticated pull/push preview response bodies (`canonical`, `synthesized_aspects`, `condition_description_note`, `field_sync_status.not_compared`) require a session cookie, so the server-side payload change is covered by tests (`canonical-sync-diff-parity.test.js`, `ai-005-coldplay-guardrails.test.js`) and the deploy dry-run only.
 - **New module**: `src/utils/canonicalFieldModel.js` (pure ESM, no React/DOM/Node imports) exports `CANONICAL_FIELDS`, `SOURCE_LABELS` (`stored`/`generated`/`live`), `CONDITION_DESCRIPTION_TREATMENT`, `SYNTHESIZED_ASPECTS`, `describeSynthesizedAspects`, `resolveCanonicalFieldDirection`, `buildCanonicalComparison`, `buildCanonicalInSyncSummary`, and `fieldSourceLabels`.
 - **Preview payloads**: `buildPullPreview` and `buildPushPreview` (`functions/utils/syncPreview.js`) now return `canonical` (compared/in_sync/differs/not_compared, `field_status`, `counts`), `synthesized_aspects`, and `condition_description_note`. Every canonical `not_compared` field is written to `field_sync_status` as `not_compared`.
 - **Badge contract**: `resolveSectionSyncStatus` (`src/utils/listingSections.js`) added `not_compared: 0` to its priority ladder and no longer seeds `winner` with `in_sync`, so an all-not-compared section resolves to `Not compared` instead of `In sync`. `outpost-ui-redesign-t3.test.js` expectations (`title` in sync with no status map) are unchanged.
@@ -2007,7 +2010,7 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   7. Reprice Baseline Hygiene, Transactional Commit & Reconcile Auto-Clear State (2026-12-31) - code commit `10e6918f`, superseded.
   8. Coldplay OP-261116-MGUP HOLD Regression Closure State (2026-12-31) - live Version ID `b8064f08-e041-4e2d-bd4b-5bb847485dc9`.
 - **Cross-references**: the MUSE Review Findings section below cites the actionable tiers section, the Coldplay HOLD closure section, and the Duplicate Guard section. The first two are now in `docs/archive/state-2026-12.md`; the Duplicate Guard section stays in this file unchanged.
-- **Active deploy state kept here**: live Worker Version ID stays `6cd6541f-36bd-44b0-90c4-681ceee3e72f`. Rison return due timestamp `2027-01-06T07:59:59Z`, review correlation ID `7d345988-d71a-4b08-a300-ae7f38e6c40e`, and the MUSE auth and redaction notes are unchanged.
+- **Active deploy state kept here**: live Worker Version ID is `f56e33ea-ca0d-4e6b-8fb1-dce706f6b482` (commit `49d7a161`; supersedes `6cd6541f-36bd-44b0-90c4-681ceee3e72f`, which remains the rollback target). Rison return due timestamp `2027-01-06T07:59:59Z`, review correlation ID `7d345988-d71a-4b08-a300-ae7f38e6c40e`, and the MUSE auth and redaction notes are unchanged.
 - **4-Doc Sync rule preserved**: `docs/01_identity.md`, `docs/02_arch.md`, `docs/03_features.md`, and `docs/04_state.md` (plus the root `docs/` counterparts) stay the canonical four docs. Archiving moves superseded entries only and creates no new canonical doc.
 - **Zero D1 schema changes / zero new routes / zero new dependencies / zero secrets, cookies, or tokens / zero em dashes**.
 

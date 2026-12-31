@@ -217,6 +217,7 @@ describe('AgingMarkdownModal batch contract: reprice-apply preview tokens and re
       price: 50.00, cost: 40.00, shipping: 5.00
     });
 
+    const livePrices = new Map([[OFFER_A, '100.00'], [OFFER_B, '50.00']]);
     globalThis.fetch = async (url, init = {}) => {
       const u = String(url);
       const method = String(init.method || 'GET').toUpperCase();
@@ -229,6 +230,16 @@ describe('AgingMarkdownModal batch contract: reprice-apply preview tokens and re
             { offerId: OFFER_B, sku: SKU_B, status: 'PUBLISHED', listing: { listingId: LISTING_B, listingStatus: 'ACTIVE' } }
           ],
           total: 2
+        });
+      }
+      if (u.includes('/sell/inventory/v1/offer/') && method === 'GET') {
+        const offerId = u.split('/sell/inventory/v1/offer/')[1]?.split('?')[0] || '';
+        const sku = offerId === OFFER_A ? SKU_A : (offerId === OFFER_B ? SKU_B : '');
+        return jsonRes({
+          offerId,
+          sku,
+          status: 'PUBLISHED',
+          pricingSummary: { price: { currency: 'USD', value: livePrices.get(offerId) || '0.00' } }
         });
       }
       if (u.includes('/sell/inventory/v1/bulk_update_price_quantity') && method === 'POST') {
@@ -249,6 +260,11 @@ describe('AgingMarkdownModal batch contract: reprice-apply preview tokens and re
           }, 207);
         }
         const reqs = body?.requests || [];
+        for (const r of reqs) {
+          const offerId = r?.offers?.[0]?.offerId;
+          const price = r?.offers?.[0]?.price?.value;
+          if (offerId && price) livePrices.set(offerId, price);
+        }
         return jsonRes({
           responses: reqs.map(r => ({ statusCode: 200, sku: r.sku, offerId: r.offers?.[0]?.offerId }))
         });

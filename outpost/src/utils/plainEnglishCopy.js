@@ -82,6 +82,29 @@ export const LISTING_SYNC_STATUS_LABELS = Object.freeze({
 
 export const EBAY_DESCRIPTION_OMITTED_LABEL = 'Not returned by eBay API';
 
+export const BEST_OFFER_AUTO_ACCEPT_COPY = Object.freeze({
+  label: 'Best Offer Auto Accept',
+  adjustmentTitle: 'Best Offer Auto Accept adjustment',
+  adjustmentPrefix: 'Best Offer Auto Accept will be lowered from',
+  belowBin: 'to stay below the new Buy It Now price.',
+  requiresAdoption: 'Adopt this listing in place first so Outpost can lower the Best Offer Auto Accept price in the same update.',
+  nextStep25002: 'Best Offer Auto Accept is set at or above the new Buy It Now price. Lower the Best Offer Auto Accept price below the Buy It Now price in the same update, then retry with a fresh preview.'
+});
+
+/**
+ * Builds the human-readable Best Offer Auto Accept adjustment notice for a
+ * read-only reprice preview. Returns an empty string when no adjustment is planned.
+ */
+export function formatBestOfferAutoAcceptNotice(plan, formatMoney = (v) => `$${Number(v).toFixed(2)}`) {
+  if (!plan || plan.will_adjust_auto_accept !== true) return '';
+  if (plan.auto_accept_price == null || plan.proposed_auto_accept_price == null) return '';
+  const base = `${BEST_OFFER_AUTO_ACCEPT_COPY.adjustmentPrefix} ${formatMoney(plan.auto_accept_price)} to ${formatMoney(plan.proposed_auto_accept_price)} ${BEST_OFFER_AUTO_ACCEPT_COPY.belowBin}`;
+  if (plan.coordination_supported === false) {
+    return `${base} ${BEST_OFFER_AUTO_ACCEPT_COPY.requiresAdoption}`;
+  }
+  return base;
+}
+
 export const ADOPT_LISTING_COPY = Object.freeze({
   ctaLabel: 'Fix now',
   modalTitle: 'Adopt listing preview',
@@ -187,7 +210,7 @@ export function formatStructuredModalError(err, context = {}) {
     : Number(errorId) === 25019
       ? 'This listing restricts catalog product detail changes on eBay. Use the minimal price update path instead of a full offer replacement.'
       : Number(errorId) === 25002
-        ? 'Best Offer Auto Accept is set at or above the new Buy It Now price. Lower the Best Offer Auto Accept price below the Buy It Now price in the same update, then retry with a fresh preview.'
+        ? BEST_OFFER_AUTO_ACCEPT_COPY.nextStep25002
         : 'Review the reported field and retry with a fresh preview.';
 
   const nextStep =

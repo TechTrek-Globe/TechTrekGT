@@ -11,11 +11,16 @@
 
 import { fetchCanonicalInventorySnapshots } from '../api/ebay/tokenHelper.js';
 import { getEbayAnalyticsQuota } from '../api/ebay/analytics.js';
-import { SYNC_OPERATIONS, resolveItemEffectiveFloor } from './syncModel.js';
+import { SYNC_OPERATIONS, resolveItemEffectiveFloor, canonicalizeJson } from './syncModel.js';
 import { buildAuditStatement, createOperationId } from './syncAudit.js';
 import { stampPipelineFreshness } from './syncLogger.js';
-import { normalizeAuthenticatorForSnapshot, normalizeListingStatusForSnapshot } from './syncSnapshot.js';
-import { parseAttributesObject, buildEbayComparableState } from './syncPreview.js';
+import {
+  normalizeAuthenticatorForSnapshot,
+  normalizeListingStatusForSnapshot,
+  normalizeSnapshotFieldValue,
+  getHashPayloadForField
+} from './syncSnapshot.js';
+import { parseAttributesObject, buildEbayComparableState, buildOutpostComparableState } from './syncPreview.js';
 import { toIsoUtc, parseUtcDate } from '../../src/utils/dateFormat.js';
 import {
   computeListingCompleteness,
@@ -485,6 +490,37 @@ function isBundlePair(a, b) {
 }
 
 /**
+ * Compares a current Outpost comparable field value against a stored eBay snapshot value.
+ * Snapshot values are already normalized (price in integer cents), so only the local
+ * value is normalized before comparison.
+ */
+function isCurrentOutpostValueEqualToSnapshot(field, localValue, snapshotValue) {
+  if (localValue === null || localValue === undefined) return false;
+  if (snapshotValue === null || snapshotValue === undefined) return false;
+  try {
+    const localNorm = normalizeSnapshotFieldValue(field, localValue);
+    if (field === 'image_urls') {
+      return canonicalizeJson(getHashPayloadForField(field, localNorm))
+        === canonicalizeJson(getHashPayloadForField(field, snapshotValue));
+    }
+    return canonicalizeJson(localNorm) === canonicalizeJson(snapshotValue);
+  } catch (_) {
+    return false;
+  }
+}
+
+/** Compares two stored raw three-way values using snapshot normalization. */
+function storedConflictValuesEqual(field, a, b) {
+  if (a === null || a === undefined || b === null || b === undefined) return false;
+  try {
+    return canonicalizeJson(normalizeSnapshotFieldValue(field, a))
+      === canonicalizeJson(normalizeSnapshotFieldValue(field, b));
+  } catch (_) {
+    return false;
+  }
+}
+
+/**
  * Pure rule evaluator: converts loaded D1 + optional canonical eBay state into
  * candidate attention findings plus the set of evaluated rule IDs.
  */
@@ -675,7 +711,6 @@ export function evaluateAttentionRules({
             const hasRealConflict = cFields.length === 0 ? true : realFields.length > 0;
             if (!hasRealConflict) continue;
 
-            effectiveConflicts += 1;
             const liveItem = ri.item_id ? itemsById.get(ri.item_id) : null;
             const sku = ri.sku_snapshot || liveItem?.sku || ri.item_id || 'Unknown SKU';
             const itemName = ri.title_snapshot || liveItem?.item_name || null;
@@ -684,8 +719,34 @@ export function evaluateAttentionRules({
             const threeWayMap = new Map(threeWayList.map(tw => [tw?.field, tw]));
             const snapObj = ri.item_id ? safeJsonParse(itemSnapRawById.get(ri.item_id), {}) : {};
 
+            // Reconcile auto-clear: when the current Outpost value now equals the known eBay snapshot
+            // value (normalized), the stored conflict on that field is stale and must not keep firing.
+            let localComparable = null;
+            if (liveItem) {
+              try {
+                localComparable = buildOutpostComparableState(
+                  liveItem,
+                  parseAttributesObject(liveItem.attributes).value
+                );
+              } catch (_) {
+                localComparable = null;
+              }
+            }
+            const unresolvedFields = realFields.filter((field) => {
+              if (localComparable && Object.prototype.hasOwnProperty.call(snapObj, field)) {
+                return !isCurrentOutpostValueEqualToSnapshot(field, localComparable[field], snapObj[field]);
+              }
+              const tw = threeWayMap.get(field) || {};
+              return !storedConflictValuesEqual(field, tw.outpost_value, tw.ebay_value);
+            });
+            if (realFields.length > 0 && unresolvedFields.length === 0) {
+              continue;
+            }
+
+            effectiveConflicts += 1;
+
             if (realFields.length > 0) {
-              for (const field of realFields) {
+              for (const field of unresolvedFields) {
                 const tw = threeWayMap.get(field) || {};
                 const hasStoredLocal = Object.prototype.hasOwnProperty.call(tw, 'outpost_value') && tw.outpost_value !== undefined;
                 const hasStoredEbay = Object.prototype.hasOwnProperty.call(tw, 'ebay_value') && tw.ebay_value !== undefined;

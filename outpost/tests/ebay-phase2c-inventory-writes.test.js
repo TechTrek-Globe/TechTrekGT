@@ -94,6 +94,7 @@ function stubEbayRest(options = {}) {
     ...options
   };
   const calls = [];
+  const offerPrices = new Map();
   const originalFetch = globalThis.fetch;
 
   globalThis.fetch = async (url, init = {}) => {
@@ -147,11 +148,26 @@ function stubEbayRest(options = {}) {
     if (u.endsWith('/sell/inventory/v1/offer') && method === 'POST') {
       return jsonResponse({ offerId: opts.createOfferId });
     }
+    if (u.includes('/sell/inventory/v1/offer/') && method === 'GET') {
+      const offerId = decodeURIComponent(u.split('/sell/inventory/v1/offer/')[1].split('?')[0]);
+      const allOffers = Object.values(opts.offersBySku).flat();
+      const match = allOffers.find(o => String(o?.offerId) === offerId) || { offerId };
+      const price = offerPrices.get(offerId);
+      return jsonResponse({
+        ...match,
+        ...(price ? { pricingSummary: { price: { currency: 'USD', value: price } } } : {})
+      });
+    }
     if (u.includes('/sell/inventory/v1/offer/') && method === 'PUT') {
       return jsonResponse({});
     }
     if (u.includes('/sell/inventory/v1/bulk_update_price_quantity') && method === 'POST') {
       const reqs = Array.isArray(body?.requests) ? body.requests : [];
+      for (const r of reqs) {
+        for (const o of (r.offers || [])) {
+          if (o?.price?.value) offerPrices.set(String(o.offerId), String(o.price.value));
+        }
+      }
       const responses = reqs.flatMap(r => (r.offers || []).map(o => ({ statusCode: 200, sku: r.sku, offerId: o.offerId })));
       return jsonResponse({ responses });
     }

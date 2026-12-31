@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { X, ArrowRight, Loader2, ShieldAlert, CheckCircle2, AlertCircle } from 'lucide-react';
 import { applyRepricePreviewOrCommit } from '../../utils/auctionApi';
-import { formatStructuredModalError } from '../../utils/plainEnglishCopy';
+import { formatStructuredModalError, formatBestOfferAutoAcceptNotice, BEST_OFFER_AUTO_ACCEPT_COPY } from '../../utils/plainEnglishCopy';
 
 function fmtMoney(val) {
   if (val == null || Number.isNaN(Number(val))) return '-';
@@ -98,6 +98,7 @@ export function ReviewPriceChangeModal({
   const isBelowFloor = Boolean(
     preview && Number(preview.break_even_floor) > 0 && Number(preview.new_price) < Number(preview.break_even_floor)
   );
+  const bestOfferNotice = preview ? formatBestOfferAutoAcceptNotice(preview.best_offer_auto_accept) : '';
 
   const handleApply = async () => {
     if (!preview || applying || isBelowFloor) return;
@@ -224,6 +225,19 @@ export function ReviewPriceChangeModal({
                   </span>
                 </div>
               </div>
+
+              {bestOfferNotice && (
+                <div
+                  data-testid="reprice-best-offer-auto-accept-notice"
+                  className="flex items-start gap-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-500/25 text-amber-200 text-[11px]"
+                >
+                  <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-bold text-amber-200">{BEST_OFFER_AUTO_ACCEPT_COPY.adjustmentTitle}</div>
+                    <div>{bestOfferNotice}</div>
+                  </div>
+                </div>
+              )}
 
               {isBelowFloor && (
                 <div className="flex items-start gap-2 p-2.5 rounded-xl bg-rose-950/50 border border-rose-500/40 text-rose-200 text-[11px]" role="alert">

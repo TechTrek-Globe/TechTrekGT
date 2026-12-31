@@ -2979,15 +2979,15 @@ export async function executePushWrite({
     }
   }
   const appliedFieldSet = new Set(appliedFields);
-  const titleApplied = titleChanged && !failedFieldSet.has('title');
-  const subtitleApplied = subtitleChanged && !failedFieldSet.has('subtitle');
-  const conditionApplied = conditionChanged && !failedFieldSet.has('condition');
-  const priceApplied = priceChanged && !failedFieldSet.has('current_list_price');
-  const qtyApplied = qtyChanged && !failedFieldSet.has('quantity');
-  const descApplied = descriptionChanged && !failedFieldSet.has('description');
+  const titleApplied = appliedFieldSet.has('title');
+  const subtitleApplied = appliedFieldSet.has('subtitle');
+  const conditionApplied = appliedFieldSet.has('condition');
+  const priceApplied = appliedFieldSet.has('current_list_price');
+  const qtyApplied = appliedFieldSet.has('quantity');
+  const descApplied = appliedFieldSet.has('description');
   const condDescApplied = conditionDescriptionChanged && !failedFieldSet.has('condition_description');
-  const aspectsApplied = aspectsChanged && !failedFieldSet.has('aspects');
-  const photosApplied = photosChanged && !failedFieldSet.has('image_urls');
+  const aspectsApplied = appliedFieldSet.has('aspects');
+  const photosApplied = appliedFieldSet.has('image_urls');
   const outcomeResult = (failedFields.length > 0 || unpersistedFields.length > 0) ? 'partial' : 'applied';
 
   let snapshot = null;
@@ -3150,7 +3150,7 @@ export async function executePushWrite({
     };
     const postOutpostState = buildOutpostComparableState(postItem, postAttrs);
     const baselineUpdates = changes
-      .filter(ch => !failedFieldSet.has(ch.field))
+      .filter(ch => appliedFieldSet.has(ch.field) || (ch.field === 'condition_description' && condDescApplied))
       .map(ch => {
       const fallbackVal = ch.field === 'aspects' ? mergedAspects : ch.after;
       let ebayVal = fallbackVal;

@@ -134,6 +134,15 @@ function stubFetchEbayInventorySuccess() {
         total: 1
       });
     }
+    if (method === 'GET' && u.includes('/sell/inventory/v1/offer/')) {
+      return json({
+        offerId: 'OFFER-P2B-1',
+        sku: 'OP-P2B-0001',
+        status: 'PUBLISHED',
+        listing: { listingId: LISTING_ID, listingStatus: 'ACTIVE' },
+        pricingSummary: { price: { currency: 'USD', value: '55.00' } }
+      });
+    }
     if (u.includes('/sell/inventory/v1/inventory_item/OP-P2B-0001')) {
       if (method === 'GET') {
         return json({

@@ -308,6 +308,7 @@ describe('Coldplay OP-261116-MGUP: Description honesty, adoption visibility & pr
     seedColdplay();
     const calls = [];
     let simulate25016 = false;
+    let liveOfferPrice = '68.95';
     globalThis.fetch = async (url, init = {}) => {
       const u = String(url);
       const method = String(init.method || 'GET').toUpperCase();
@@ -322,6 +323,15 @@ describe('Coldplay OP-261116-MGUP: Description honesty, adoption visibility & pr
             listing: { listingId: COLDPLAY_LISTING_ID, listingStatus: 'ACTIVE' }
           }],
           total: 1
+        });
+      }
+      if (u.includes('/sell/inventory/v1/offer/') && method === 'GET') {
+        return jsonRes({
+          offerId: COLDPLAY_OFFER_ID,
+          sku: COLDPLAY_SKU,
+          status: 'PUBLISHED',
+          listing: { listingId: COLDPLAY_LISTING_ID, listingStatus: 'ACTIVE' },
+          pricingSummary: { price: { currency: 'USD', value: liveOfferPrice } }
         });
       }
       if (u.includes('/sell/inventory/v1/bulk_update_price_quantity') && method === 'POST') {
@@ -341,6 +351,7 @@ describe('Coldplay OP-261116-MGUP: Description honesty, adoption visibility & pr
             }]
           }, 207);
         }
+        liveOfferPrice = body?.requests?.[0]?.offers?.[0]?.price?.value || liveOfferPrice;
         return jsonRes({ responses: [{ statusCode: 200, sku: COLDPLAY_SKU, offerId: COLDPLAY_OFFER_ID }] });
       }
       return jsonRes({}, 200);
@@ -433,6 +444,9 @@ describe('Coldplay OP-261116-MGUP: Description honesty, adoption visibility & pr
   it('reprice-apply coordinates Best Offer Auto Accept below the new BIN on error 25002 with a single offer PUT', async () => {
     seedColdplay();
     const calls = [];
+    let liveOfferPrice = '69.61';
+    let liveAutoAcceptPrice = 70.00;
+    let liveAutoDeclinePrice = 55.00;
     globalThis.fetch = async (url, init = {}) => {
       const u = String(url);
       const method = String(init.method || 'GET').toUpperCase();
@@ -460,16 +474,23 @@ describe('Coldplay OP-261116-MGUP: Description honesty, adoption visibility & pr
           categoryId: '261328',
           availableQuantity: 1,
           listingDescription: `<div class="outpost">${'Coldplay signed memorabilia detail. '.repeat(30)}</div>`,
-          pricingSummary: { price: { currency: 'USD', value: '69.61' } },
+          pricingSummary: { price: { currency: 'USD', value: liveOfferPrice } },
           listingPolicies: {
             fulfillmentPolicyId: 'fp',
             paymentPolicyId: 'pp',
             returnPolicyId: 'rp',
-            bestOfferTerms: { bestOfferEnabled: true, autoAcceptPrice: 70.00, autoDeclinePrice: 55.00 }
+            bestOfferTerms: {
+              bestOfferEnabled: true,
+              autoAcceptPrice: liveAutoAcceptPrice,
+              autoDeclinePrice: liveAutoDeclinePrice
+            }
           }
         });
       }
       if (u.includes('/sell/inventory/v1/offer/') && method === 'PUT') {
+        liveOfferPrice = body?.pricingSummary?.price?.value || liveOfferPrice;
+        liveAutoAcceptPrice = body?.listingPolicies?.bestOfferTerms?.autoAcceptPrice ?? liveAutoAcceptPrice;
+        liveAutoDeclinePrice = body?.listingPolicies?.bestOfferTerms?.autoDeclinePrice ?? liveAutoDeclinePrice;
         return jsonRes({});
       }
       if (u.includes('/sell/inventory/v1/bulk_update_price_quantity') && method === 'POST') {

@@ -1,6 +1,6 @@
 import { requireAuth, withAuth, ok, err } from '../../utils/guard.js';
 import { computePricingFloors, round2 } from '../../utils/auction.js';
-import { getEbayUserToken, updateEbayListingPrice } from '../ebay/tokenHelper.js';
+import { getEbayUserToken, updateEbayListingPrice, previewEbayPriceCoordination } from '../ebay/tokenHelper.js';
 import { getStoredEbayScopes, hasSellInventoryWriteScope } from '../../utils/ebayScopes.js';
 import {
   SYNC_OPERATIONS,
@@ -18,9 +18,14 @@ import {
   extractIdempotencyKey
 } from '../../utils/syncAudit.js';
 import { buildLocalDiff } from '../../utils/syncPreview.js';
-import { advanceBaselineSafe } from '../../utils/syncSnapshot.js';
+import { buildAdvanceBaselineStatement } from '../../utils/syncSnapshot.js';
 
-function resolvePriceFailureNextStep(verbatimErr) {
+const MAX_BEST_OFFER_PREVIEW_LOOKUPS = 20;
+
+function resolvePriceFailureNextStep(verbatimErr, failureCode = null) {
+  if (failureCode === 'EBAY_PRICE_NOT_PERSISTED') {
+    return 'eBay accepted the request but the live listing did not show the new price. Outpost was not changed. Refresh the preview and retry, or review the listing on eBay before trying again.';
+  }
   const errId = Number(verbatimErr?.error_id || 0);
   if (errId === 25016) {
     return 'Retry with the minimal offer price update (bulk_update_price_quantity), or open Adopt listing preview to review description sync.';
@@ -32,6 +37,38 @@ function resolvePriceFailureNextStep(verbatimErr) {
     return 'eBay rejected the new BIN price because the listing has Best Offer Auto Accept set at or above the new Buy It Now price. Adopt the listing in place so Outpost can lower the Best Offer Auto Accept price below the Buy It Now price in the same update, then retry with a fresh preview.';
   }
   return 'Review the reported eBay error/field and retry with a fresh preview.';
+}
+
+/**
+ * Reads the stored eBay baseline snapshot for a price field status without writing anything.
+ * Snapshot values are stored normalized (price in integer cents).
+ */
+async function readBaselinePriceStatus(env, userId, itemId, localPrice) {
+  try {
+    const row = await env.DB.prepare(
+      'SELECT ebay_snapshot_json FROM ebay_sync_snapshots WHERE user_id = ? AND item_id = ?'
+    ).bind(userId, itemId).first();
+    if (!row?.ebay_snapshot_json) {
+      return { status: 'not_compared', baseline_present: false };
+    }
+    let snap = null;
+    try {
+      snap = JSON.parse(row.ebay_snapshot_json);
+    } catch (_) {
+      snap = null;
+    }
+    const ebayCents = Number(snap?.current_list_price);
+    const localCents = Math.round(Number(localPrice ?? 0) * 100);
+    if (snap == null || !Number.isFinite(ebayCents)) {
+      return { status: 'not_compared', baseline_present: true };
+    }
+    return {
+      status: ebayCents === localCents ? 'in_sync' : 'differs',
+      baseline_present: true
+    };
+  } catch (_) {
+    return { status: 'not_compared', baseline_present: false };
+  }
 }
 
 async function mintRepricePreviewToken(env, { userId, itemId, actor, oldPrice, newPrice, listingId }) {
@@ -96,12 +133,19 @@ export async function onRequestPost(context) {
     }));
 
     let ebayAccessToken = null;
-    if (!dryRun) {
+    let ebayTokenAttempted = false;
+    const getEbayAccessToken = async () => {
+      if (ebayTokenAttempted) return ebayAccessToken;
+      ebayTokenAttempted = true;
       try {
         ebayAccessToken = await getEbayUserToken(env, payload.userId);
       } catch (_) {
         ebayAccessToken = null;
       }
+      return ebayAccessToken;
+    };
+    if (!dryRun) {
+      await getEbayAccessToken();
     }
 
     const results = [];
@@ -109,6 +153,7 @@ export async function onRequestPost(context) {
     let updatedCount = 0;
     let failedCount = 0;
     let ebayWriteScopeOk = null;
+    let bestOfferPreviewLookups = 0;
 
     for (const entry of candidateList) {
       const itemId = String(entry.id || '').trim();
@@ -185,6 +230,24 @@ export async function onRequestPost(context) {
         : [];
 
       if (dryRun) {
+        // Read-only Best Offer preview: never mutates eBay or D1 and never writes a baseline.
+        let bestOfferPreview = null;
+        if (
+          entry.sync_ebay !== false &&
+          item.ebay_listing_id &&
+          bestOfferPreviewLookups < MAX_BEST_OFFER_PREVIEW_LOOKUPS
+        ) {
+          const previewTokenValue = await getEbayAccessToken();
+          if (previewTokenValue) {
+            bestOfferPreviewLookups++;
+            bestOfferPreview = await previewEbayPriceCoordination(env, previewTokenValue, {
+              listingId: item.ebay_listing_id,
+              skuHint: item.ebay_inventory_sku || item.sku || null,
+              offerId: item.ebay_offer_id || null,
+              newPrice: safePrice
+            });
+          }
+        }
         const previewToken = await mintRepricePreviewToken(env, {
           userId: payload.userId,
           itemId,
@@ -206,6 +269,7 @@ export async function onRequestPost(context) {
           tier: repriceTier,
           ebay_listing_id: item.ebay_listing_id || null,
           preview_token: previewToken,
+          best_offer_auto_accept: bestOfferPreview,
           diff: buildLocalDiff(
             { current_list_price: oldPrice, reprice_tier: item.reprice_tier || null },
             { current_list_price: safePrice, reprice_tier: repriceTier },
@@ -286,6 +350,8 @@ export async function onRequestPost(context) {
       const shouldSyncEbay = Boolean(entry.sync_ebay !== false && item.ebay_listing_id && ebayAccessToken);
       let ebaySyncStatus = 'skipped';
       let ebayMessage = null;
+      let readBackPrice = null;
+      let coordinatedBestOffer = null;
 
       if (shouldSyncEbay) {
         if (ebayWriteScopeOk === null) {
@@ -330,9 +396,15 @@ export async function onRequestPost(context) {
           );
           ebaySyncStatus = 'success';
           ebayMessage = ebayResult.message;
+          readBackPrice = ebayResult.read_back_price != null ? Number(ebayResult.read_back_price) : safePrice;
+          coordinatedBestOffer = ebayResult.coordinated_best_offer || null;
         } catch (ebayErr) {
-          // Do NOT commit the D1 price when eBay push fails!
-          const verbatimErr = extractEbayError(ebayErr);
+          // Do NOT commit the D1 price or advance the baseline when eBay push or read-back fails.
+          const isReadBackFailure = String(ebayErr?.code || '') === 'EBAY_PRICE_NOT_PERSISTED';
+          const rawExtracted = extractEbayError(ebayErr);
+          const verbatimErr = isReadBackFailure
+            ? { ...rawExtracted, error_id: null, code: 'EBAY_PRICE_NOT_PERSISTED' }
+            : rawExtracted;
           const errId = verbatimErr?.error_id || null;
           const field = verbatimErr?.field || null;
           const retryToken = await mintRepricePreviewToken(env, {
@@ -360,17 +432,22 @@ export async function onRequestPost(context) {
             reversible: false,
             irreversible_reason: 'eBay price push failed; Outpost price was not changed.'
           }).catch(() => {});
-          const unchangedNote = `Outpost price ($${oldPrice.toFixed(2)}) and live eBay listing #${item.ebay_listing_id} were not changed.`;
-          const nextStep = resolvePriceFailureNextStep(verbatimErr);
-          const formattedError = errId
-            ? `eBay Error ${errId}: ${verbatimErr?.message || ebayErr.message || 'Price update rejected'}${field && !String(verbatimErr?.message || '').toLowerCase().includes(String(field).toLowerCase()) ? ` (field: ${field})` : ''}`
-            : (ebayErr.message || 'eBay price push failed; local price was not modified.');
+          const unchangedNote = isReadBackFailure
+            ? `Outpost price ($${oldPrice.toFixed(2)}) was not changed. eBay listing #${item.ebay_listing_id} read back ${ebayErr?.ebay_read_back_price != null ? `$${Number(ebayErr.ebay_read_back_price).toFixed(2)}` : 'no price'} instead of $${safePrice.toFixed(2)}.`
+            : `Outpost price ($${oldPrice.toFixed(2)}) and live eBay listing #${item.ebay_listing_id} were not changed.`;
+          const nextStep = resolvePriceFailureNextStep(verbatimErr, isReadBackFailure ? 'EBAY_PRICE_NOT_PERSISTED' : null);
+          const formattedError = isReadBackFailure
+            ? (ebayErr.message || 'eBay price read-back did not match the requested price.')
+            : (errId
+              ? `eBay Error ${errId}: ${verbatimErr?.message || ebayErr.message || 'Price update rejected'}${field && !String(verbatimErr?.message || '').toLowerCase().includes(String(field).toLowerCase()) ? ` (field: ${field})` : ''}`
+              : (ebayErr.message || 'eBay price push failed; local price was not modified.'));
+          const failureBaseline = await readBaselinePriceStatus(env, payload.userId, itemId, oldPrice);
           failedCount++;
           results.push({
             id: itemId,
             operation_id: operationId,
             success: false,
-            code: errId ? `EBAY_${errId}` : 'EBAY_PRICE_UPDATE_FAILED',
+            code: isReadBackFailure ? 'EBAY_PRICE_NOT_PERSISTED' : (errId ? `EBAY_${errId}` : 'EBAY_PRICE_UPDATE_FAILED'),
             field,
             old_price: oldPrice,
             new_price: oldPrice,
@@ -383,7 +460,10 @@ export async function onRequestPost(context) {
             error: formattedError,
             unchanged_note: unchangedNote,
             next_step: nextStep,
-            retry_preview_token: retryToken
+            retry_preview_token: retryToken,
+            baseline_present: failureBaseline.baseline_present,
+            baseline_advanced: false,
+            field_sync_status: { current_list_price: failureBaseline.status }
           });
           continue;
         }
@@ -416,21 +496,91 @@ export async function onRequestPost(context) {
         reversible: changes.length > 0
       });
 
-      if (typeof env.DB.batch === 'function') {
-        await env.DB.batch([updateStmt, auditStmt]);
-      } else {
-        await updateStmt.run();
-        await auditStmt.run();
-      }
+      let baselineStmt = null;
       if (shouldSyncEbay && ebaySyncStatus === 'success') {
-        await advanceBaselineSafe(
-          env.DB,
-          payload.userId,
-          item,
-          [{ field: 'current_list_price', outpostValue: safePrice, ebayValue: safePrice }],
-          operationId
-        );
+        try {
+          baselineStmt = await buildAdvanceBaselineStatement(
+            env.DB,
+            payload.userId,
+            item,
+            [{ field: 'current_list_price', outpostValue: safePrice, ebayValue: readBackPrice ?? safePrice }],
+            operationId
+          );
+        } catch (baselineErr) {
+          console.warn(JSON.stringify({
+            scope: 'reprice_apply',
+            correlation_id,
+            item_id: itemId,
+            outcome: 'baseline_advance_skipped',
+            reason: String(baselineErr?.message || baselineErr)
+          }));
+          baselineStmt = null;
+        }
       }
+
+      // Item price, audit outcome, and baseline advance commit atomically in ONE transaction.
+      const commitStatements = [updateStmt, auditStmt];
+      if (baselineStmt) commitStatements.push(baselineStmt);
+      try {
+        if (typeof env.DB.batch === 'function') {
+          await env.DB.batch(commitStatements);
+        } else {
+          for (const stmt of commitStatements) {
+            await stmt.run();
+          }
+        }
+      } catch (commitErr) {
+        console.error(JSON.stringify({
+          scope: 'reprice_apply',
+          correlation_id,
+          item_id: itemId,
+          outcome: 'd1_commit_failed',
+          reason: String(commitErr?.message || commitErr)
+        }));
+        const rollbackBaseline = await readBaselinePriceStatus(env, payload.userId, itemId, oldPrice);
+        failedCount++;
+        results.push({
+          id: itemId,
+          operation_id: operationId,
+          success: false,
+          code: 'D1_COMMIT_FAILED',
+          field: 'current_list_price',
+          old_price: oldPrice,
+          new_price: oldPrice,
+          attempted_price: safePrice,
+          break_even_floor: breakEvenFloor,
+          tier: repriceTier,
+          ebay_listing_id: item.ebay_listing_id || null,
+          ebay_sync_status: ebaySyncStatus,
+          error: `Outpost could not commit the price change: ${commitErr?.message || 'D1 transaction failed'}`,
+          unchanged_note: `Outpost price ($${oldPrice.toFixed(2)}) and sync baseline were rolled back; no partial update was committed.`,
+          next_step: 'Review the live eBay price and retry with a fresh preview. Outpost did not keep the attempted price.',
+          baseline_present: rollbackBaseline.baseline_present,
+          baseline_advanced: false,
+          field_sync_status: { current_list_price: rollbackBaseline.status }
+        });
+        continue;
+      }
+
+      const successBaseline = (shouldSyncEbay && ebaySyncStatus === 'success')
+        ? {
+            status: 'in_sync',
+            baseline_present: Boolean(baselineStmt),
+            baseline_advanced: Boolean(baselineStmt)
+          }
+        : {
+            ...(await readBaselinePriceStatus(env, payload.userId, itemId, safePrice)),
+            baseline_advanced: false
+          };
+
+      console.log(JSON.stringify({
+        scope: 'reprice_apply',
+        correlation_id,
+        item_id: itemId,
+        outcome: 'applied',
+        ebay_sync_status: ebaySyncStatus,
+        baseline_advanced: successBaseline.baseline_advanced
+      }));
 
       results.push({
         id: itemId,
@@ -443,12 +593,26 @@ export async function onRequestPost(context) {
         tier: repriceTier,
         ebay_listing_id: item.ebay_listing_id || null,
         ebay_sync_status: ebaySyncStatus,
-        ebay_message: ebayMessage
+        ebay_message: ebayMessage,
+        best_offer_auto_accept: coordinatedBestOffer
+          ? {
+              coordinated: true,
+              auto_accept_price: coordinatedBestOffer.auto_accept_before,
+              proposed_auto_accept_price: coordinatedBestOffer.auto_accept_after,
+              auto_decline_price: coordinatedBestOffer.auto_decline_before ?? null,
+              proposed_auto_decline_price: coordinatedBestOffer.auto_decline_after ?? null,
+              will_adjust_auto_accept: true
+            }
+          : null,
+        baseline_present: successBaseline.baseline_present,
+        baseline_advanced: successBaseline.baseline_advanced,
+        field_sync_status: { current_list_price: successBaseline.status }
       });
       updatedCount++;
     }
 
     const firstFailure = results.find(r => r && r.success === false) || null;
+    const firstResult = results[0] || null;
     return ok({
       success: dryRun ? true : (failedCount === 0),
       dry_run: dryRun,
@@ -457,6 +621,7 @@ export async function onRequestPost(context) {
       failed_count: failedCount,
       ...(dryRun && results.length === 1 && results[0]?.preview_token ? { preview_token: results[0].preview_token } : {}),
       ...(dryRun && Object.keys(previewTokens).length > 0 ? { preview_tokens: previewTokens } : {}),
+      ...(firstResult?.field_sync_status ? { field_sync_status: firstResult.field_sync_status } : {}),
       ...(firstFailure ? {
         code: firstFailure.code || 'EBAY_PRICE_UPDATE_FAILED',
         error: firstFailure.error || 'Price update failed',

@@ -2467,6 +2467,31 @@ export async function updateEbayListingSku(env, accessToken, listingId, sku, cur
 /** Offer fields eBay does not accept back on a PUT offer (mirrors the revise-item replay strip). */
 const OFFER_READ_ONLY_FIELDS = ['offerId', 'sku', 'marketplaceId', 'format', 'status', 'listing'];
 
+/** Parses an eBay money field that may be a number, numeric string, or { value } object. */
+function parseEbayMoneyValue(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = Number(typeof raw === 'object' ? (raw.value ?? raw.amount) : raw);
+  if (!Number.isFinite(n)) return null;
+  return round2(n);
+}
+
+/** Extracts the live Buy It Now price from a Sell Inventory offer object. */
+export function extractEbayOfferPrice(offer) {
+  if (!offer || typeof offer !== 'object') return null;
+  const candidates = [
+    offer?.pricingSummary?.price?.value,
+    offer?.pricingSummary?.price?.amount,
+    offer?.pricingSummary?.price,
+    offer?.price?.value,
+    offer?.price
+  ];
+  for (const candidate of candidates) {
+    const value = parseEbayMoneyValue(candidate);
+    if (value !== null && value > 0) return value;
+  }
+  return null;
+}
+
 /**
  * GET /sell/inventory/v1/offer/{offerId}: full offer including listingPolicies.bestOfferTerms.
  * Best effort: returns null on any non-OK or unparseable response.
@@ -2480,6 +2505,148 @@ async function getEbayOfferById(env, accessToken, offerId) {
 }
 
 /**
+ * Computes the Best Offer Auto Accept coordination plan for a new BIN price.
+ * eBay rejects with error 25002 when Best Offer Auto Accept is at or above the new
+ * Buy It Now price, so auto accept is lowered to one cent below the new BIN.
+ * Auto decline is lowered below auto accept only when it would otherwise collide.
+ * Pure function: never mutates the offer and never throws.
+ */
+export function computeBestOfferAutoAcceptPlan(offer, newPrice) {
+  const numNew = Number(newPrice);
+  if (!offer || typeof offer !== 'object' || !Number.isFinite(numNew) || numNew <= 0) return null;
+  const bo = offer?.listingPolicies?.bestOfferTerms || null;
+  if (!bo || typeof bo !== 'object') return null;
+  const autoAccept = parseEbayMoneyValue(bo.autoAcceptPrice);
+  const autoDecline = parseEbayMoneyValue(bo.autoDeclinePrice);
+  const enabled = bo.bestOfferEnabled === true || autoAccept !== null || autoDecline !== null;
+  if (!enabled) return null;
+
+  const targetPrice = round2(numNew);
+  const willAdjustAutoAccept = autoAccept !== null && autoAccept >= targetPrice;
+  const proposedAutoAccept = willAdjustAutoAccept
+    ? round2(Math.max(0.01, targetPrice - 0.01))
+    : autoAccept;
+  let proposedAutoDecline = autoDecline;
+  if (willAdjustAutoAccept && autoDecline !== null && autoDecline >= proposedAutoAccept) {
+    proposedAutoDecline = round2(Math.max(0.01, proposedAutoAccept - 0.01));
+  }
+  const descriptionPresent = typeof offer.listingDescription === 'string' && offer.listingDescription.trim().length > 0;
+  return {
+    best_offer_enabled: true,
+    auto_accept_price: autoAccept,
+    proposed_auto_accept_price: proposedAutoAccept,
+    auto_decline_price: autoDecline,
+    proposed_auto_decline_price: proposedAutoDecline,
+    will_adjust_auto_accept: willAdjustAutoAccept,
+    will_adjust_auto_decline: proposedAutoDecline !== autoDecline,
+    listing_description_present: descriptionPresent,
+    coordination_supported: descriptionPresent
+  };
+}
+
+/**
+ * Read-only Best Offer preview for a listing. Resolves the offer by offer id or
+ * listing/SKU, reads the full offer, and returns the auto accept plan for newPrice.
+ * Never writes to eBay or D1 and never throws; returns null when unavailable.
+ */
+export async function previewEbayPriceCoordination(
+  env,
+  accessToken,
+  { listingId = null, skuHint = null, offerId = null, newPrice = null } = {}
+) {
+  if (!accessToken) return null;
+  try {
+    let targetOfferId = String(offerId || '').trim();
+    let resolvedSku = String(skuHint || '').trim() || null;
+    if (!targetOfferId) {
+      const resolved = await resolveOfferForListing(env, accessToken, listingId, { skuHint: resolvedSku });
+      targetOfferId = String(resolved?.offerId || '').trim();
+      resolvedSku = resolvedSku || String(resolved?.sku || '').trim() || null;
+    }
+    if (!targetOfferId) return null;
+    let liveOffer = await getEbayOfferById(env, accessToken, targetOfferId);
+    if (!liveOffer && listingId) {
+      const resolved = await resolveOfferForListing(env, accessToken, listingId, { skuHint: resolvedSku });
+      const fallbackOfferId = String(resolved?.offerId || '').trim();
+      if (fallbackOfferId) {
+        targetOfferId = fallbackOfferId;
+        resolvedSku = resolvedSku || String(resolved?.sku || '').trim() || null;
+        liveOffer = await getEbayOfferById(env, accessToken, targetOfferId);
+      }
+    }
+    if (!liveOffer || typeof liveOffer !== 'object') return null;
+    const plan = computeBestOfferAutoAcceptPlan(liveOffer, newPrice);
+    return {
+      offer_id: targetOfferId,
+      sku: resolvedSku,
+      live_price: extractEbayOfferPrice(liveOffer),
+      best_offer_enabled: plan ? plan.best_offer_enabled : false,
+      auto_accept_price: plan ? plan.auto_accept_price : null,
+      proposed_auto_accept_price: plan ? plan.proposed_auto_accept_price : null,
+      auto_decline_price: plan ? plan.auto_decline_price : null,
+      proposed_auto_decline_price: plan ? plan.proposed_auto_decline_price : null,
+      will_adjust_auto_accept: plan ? plan.will_adjust_auto_accept : false,
+      will_adjust_auto_decline: plan ? plan.will_adjust_auto_decline : false,
+      listing_description_present: plan ? plan.listing_description_present : false,
+      coordination_supported: plan ? plan.coordination_supported : false
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
+ * Reads the live Buy It Now price back from eBay after a write.
+ * Tries GET /offer/{offerId} first, then falls back to GET /offer?sku=...
+ * Never throws; returns { ok: false, price: null } when no price can be read.
+ */
+export async function readBackEbayListingPrice(
+  env,
+  accessToken,
+  { offerId = null, listingId = null, skuHint = null } = {}
+) {
+  if (!accessToken) return { ok: false, price: null, offer_id: null };
+  const cleanOfferId = String(offerId || '').trim();
+  const cleanListingId = String(listingId || '').trim();
+  let resolvedSku = String(skuHint || '').trim() || null;
+  let resolvedOfferId = cleanOfferId || null;
+  let offer = null;
+  try {
+    if (cleanOfferId) {
+      offer = await getEbayOfferById(env, accessToken, cleanOfferId);
+    }
+    let price = extractEbayOfferPrice(offer);
+    if (price === null) {
+      if (!resolvedSku && cleanListingId) {
+        const resolved = await resolveOfferForListing(env, accessToken, cleanListingId, { skuHint: resolvedSku });
+        resolvedSku = String(resolved?.sku || '').trim() || null;
+        resolvedOfferId = resolvedOfferId || String(resolved?.offerId || '').trim() || null;
+      }
+      if (resolvedSku) {
+        const offers = await getInventoryOffersBySku(env, accessToken, resolvedSku);
+        const list = Array.isArray(offers) ? offers : [];
+        const matched = list.find(o => String(o?.offerId || '') === String(resolvedOfferId || ''))
+          || list.find(o => String(o?.listing?.listingId || o?.listingId || '').trim() === cleanListingId)
+          || null;
+        const matchedPrice = extractEbayOfferPrice(matched);
+        if (matchedPrice !== null) {
+          price = matchedPrice;
+          offer = matched;
+          resolvedOfferId = resolvedOfferId || String(matched?.offerId || '') || null;
+        }
+      }
+    }
+    return {
+      ok: price !== null,
+      price,
+      offer_id: resolvedOfferId || String(offer?.offerId || '') || null
+    };
+  } catch (_) {
+    return { ok: false, price: null, offer_id: resolvedOfferId };
+  }
+}
+
+/**
  * eBay error 25002 means the Best Offer Auto Accept price is at or above the new Buy It Now price.
  * This coordinates a lower auto accept price in the SAME update by replaying the live offer with
  * only pricingSummary.price and listingPolicies.bestOfferTerms.autoAcceptPrice changed.
@@ -2489,36 +2656,60 @@ async function getEbayOfferById(env, accessToken, offerId) {
  *  - the live Sell Inventory offer omits listingDescription (partial_detached): a full-offer PUT
  *    would fail with 25016 or blank the public description, so the caller surfaces the exact 25002
  */
-async function tryCoordinateBestOfferAutoAccept(env, accessToken, offerId, newPrice) {
+async function tryCoordinateBestOfferAutoAccept(env, accessToken, offerId, newPrice, correlationId = null) {
   const liveOffer = await getEbayOfferById(env, accessToken, offerId);
   if (!liveOffer || typeof liveOffer !== 'object') return null;
-  const bo = liveOffer?.listingPolicies?.bestOfferTerms || null;
-  if (!bo || bo.bestOfferEnabled !== true) return null;
-  const autoAcceptRaw = bo.autoAcceptPrice;
-  const autoAccept = autoAcceptRaw == null || autoAcceptRaw === ''
-    ? null
-    : Number(typeof autoAcceptRaw === 'object' ? autoAcceptRaw.value : autoAcceptRaw);
-  if (autoAccept == null || !Number.isFinite(autoAccept) || autoAccept < newPrice) return null;
-  const desc = typeof liveOffer.listingDescription === 'string' ? liveOffer.listingDescription.trim() : '';
-  if (!desc) return null;
+  const plan = computeBestOfferAutoAcceptPlan(liveOffer, newPrice);
+  if (!plan || !plan.will_adjust_auto_accept) return null;
+  if (!plan.listing_description_present) {
+    console.warn(JSON.stringify({
+      scope: 'ebay_reprice',
+      correlation_id: correlationId,
+      offer_id: offerId,
+      outcome: 'best_offer_coordination_skipped',
+      reason: 'listing_description_omitted'
+    }));
+    return null;
+  }
 
   const body = { ...liveOffer };
   for (const key of OFFER_READ_ONLY_FIELDS) delete body[key];
-  const price = { currency: 'USD', value: newPrice.toFixed(2) };
-  const lowered = round2(newPrice - 0.01);
-  body.pricingSummary = { ...(body.pricingSummary && typeof body.pricingSummary === 'object' ? body.pricingSummary : {}), price };
+  const price = { currency: 'USD', value: Number(newPrice).toFixed(2) };
+  body.pricingSummary = {
+    ...(body.pricingSummary && typeof body.pricingSummary === 'object' ? body.pricingSummary : {}),
+    price
+  };
+  const nextBestOfferTerms = {
+    ...(body.listingPolicies?.bestOfferTerms || {}),
+    autoAcceptPrice: plan.proposed_auto_accept_price
+  };
+  if (plan.will_adjust_auto_decline) {
+    nextBestOfferTerms.autoDeclinePrice = plan.proposed_auto_decline_price;
+  }
   body.listingPolicies = {
     ...(body.listingPolicies && typeof body.listingPolicies === 'object' ? body.listingPolicies : {}),
-    bestOfferTerms: { ...bo, autoAcceptPrice: lowered }
+    bestOfferTerms: nextBestOfferTerms
   };
 
   try {
     await updateOffer(env, accessToken, offerId, body);
   } catch (e) {
     // Never mask the original 25002 cause with a coordination-side error.
+    console.warn(JSON.stringify({
+      scope: 'ebay_reprice',
+      correlation_id: correlationId,
+      offer_id: offerId,
+      outcome: 'best_offer_coordination_failed',
+      reason: String(e?.message || 'offer update failed')
+    }));
     return null;
   }
-  return { auto_accept_before: autoAccept, auto_accept_after: lowered };
+  return {
+    auto_accept_before: plan.auto_accept_price,
+    auto_accept_after: plan.proposed_auto_accept_price,
+    auto_decline_before: plan.auto_decline_price,
+    auto_decline_after: plan.proposed_auto_decline_price
+  };
 }
 
 /**
@@ -2555,6 +2746,7 @@ export async function updateEbayListingPrice(env, accessToken, listingId, newPri
   }
 
   const resolvedSku = String(offer.sku || skuHint || '').trim();
+  let coordinatedBestOffer = null;
   try {
     if (resolvedSku) {
       await bulkUpdateEbayPriceQuantity(env, accessToken, {
@@ -2570,21 +2762,55 @@ export async function updateEbayListingPrice(env, accessToken, listingId, newPri
     }
   } catch (priceErr) {
     if (Number(priceErr?.errorId) === 25002) {
-      const coordinated = await tryCoordinateBestOfferAutoAccept(env, accessToken, offer.offerId, numPrice);
+      const coordinated = await tryCoordinateBestOfferAutoAccept(
+        env,
+        accessToken,
+        offer.offerId,
+        numPrice,
+        options?.correlationId || null
+      );
       if (coordinated) {
-        return {
-          success: true,
-          message: `Price successfully updated to $${formattedPrice} on eBay listing #${cleanId}. Best Offer auto accept was lowered from $${coordinated.auto_accept_before.toFixed(2)} to $${coordinated.auto_accept_after.toFixed(2)} (below the new Buy It Now price).`,
-          ack: 'Success',
-          price: formattedPrice,
-          offer_id: offer.offerId,
-          sku: resolvedSku || null,
-          method: 'coordinated_offer_update',
-          coordinated_best_offer: coordinated
-        };
+        coordinatedBestOffer = coordinated;
+      } else {
+        throw priceErr;
       }
+    } else {
+      throw priceErr;
     }
-    throw priceErr;
+  }
+
+  // Read-back verification: the baseline may only advance after eBay confirms the new BIN price.
+  const readBack = await readBackEbayListingPrice(env, accessToken, {
+    offerId: offer.offerId,
+    listingId: cleanId,
+    skuHint: resolvedSku || skuHint || null
+  });
+  if (!readBack.ok || Math.abs(Number(readBack.price) - numPrice) >= 0.005) {
+    const readBackLabel = readBack.price != null ? `$${Number(readBack.price).toFixed(2)}` : 'no price';
+    const err = new Error(
+      `eBay price read-back mismatch on listing #${cleanId}: expected $${formattedPrice}, eBay shows ${readBackLabel}. Outpost was not changed.`
+    );
+    err.statusCode = 409;
+    err.code = 'EBAY_PRICE_NOT_PERSISTED';
+    err.expected_price = formattedPrice;
+    err.ebay_read_back_price = readBack.price;
+    err.correlationId = options?.correlationId || null;
+    throw err;
+  }
+
+  if (coordinatedBestOffer) {
+    return {
+      success: true,
+      message: `Price successfully updated to $${formattedPrice} on eBay listing #${cleanId}. Best Offer auto accept was lowered from $${coordinatedBestOffer.auto_accept_before.toFixed(2)} to $${coordinatedBestOffer.auto_accept_after.toFixed(2)} (below the new Buy It Now price).`,
+      ack: 'Success',
+      price: formattedPrice,
+      offer_id: offer.offerId,
+      sku: resolvedSku || null,
+      method: 'coordinated_offer_update',
+      read_back_price: readBack.price,
+      verified: true,
+      coordinated_best_offer: coordinatedBestOffer
+    };
   }
 
   return {
@@ -2594,7 +2820,9 @@ export async function updateEbayListingPrice(env, accessToken, listingId, newPri
     price: formattedPrice,
     offer_id: offer.offerId,
     sku: resolvedSku || null,
-    method: resolvedSku ? 'bulk_update_price_quantity' : 'update_offer'
+    method: resolvedSku ? 'bulk_update_price_quantity' : 'update_offer',
+    read_back_price: readBack.price,
+    verified: true
   };
 }
 

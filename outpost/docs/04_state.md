@@ -1978,4 +1978,5 @@ Outpost uses React Context and standard React hooks (`useState`, `useReducer`, `
   - Unmanaged / detached listing visibility: `LISTED_WITHOUT_EBAY_ID` promoted into `ACTIONABLE_RULES` (`55` rules total preserved) with `Fix now` -> `Adopt listing preview`.
 - **Zero D1 schema changes / zero new routes / zero new dependencies / zero em dashes**.
 - **Rollback target**: `a087dbc1-b985-43f9-be8d-e3e4efa8b912` (`npx wrangler rollback a087dbc1-b985-43f9-be8d-e3e4efa8b912`).
-- **Deployed live Worker Version ID**: pending deploy in this turn.
+- **Deployed live Worker Version ID**: **`8573d377-f232-4327-b564-1b74b458c8b3`** (commit `43014ef9`, superseding `a087dbc1-b985-43f9-be8d-e3e4efa8b912`, URL `https://techtrekgt.com/outpost/`, Total Upload `3532.92 KiB / gzip: 752.06 KiB`, startup `8 ms`, `17` assets uploaded).
+- **Live smoke checks**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`status: ok`), `GET https://techtrekgt.com/outpost/` -> `200` (`LEN=2834`).

@@ -475,15 +475,21 @@ describe('Finance OS: Interest -> Reg, Other -> Extra, and Unified Formatter', (
       dailyMatrix: {
         'acc-hoa_2026-11_30_other_amount': 0.02,
         'acc-hoa_2026-11_30_other_desc': '  Interest Paid  ',
-        'acc-hoa_2026-10_30_other_amount': -5.00,
-        'acc-hoa_2026-10_30_other_desc': 'Interest Paid | Fee'
+        'acc-hoa_2026-11_15_other_amount': -5.00,
+        'acc-hoa_2026-11_15_other_desc': 'Interest Paid | Fee'
       }
     };
 
+    // Pre-migration baseline with auto-estimation off so the V13 engine does not add a phantom
+    // estimated credit on the Nov 30 credit date (no interest_amount cell exists before migration).
+    const budgetNoEstimate = {
+      ...budget,
+      accounts: budget.accounts.map(a => ({ ...a, interestSettings: { ...a.interestSettings, enabled: false } }))
+    };
     const balBefore = calculateRunningBalanceAsOf({
       targetAccountId: 'acc-hoa',
       targetDate: '2026-12-01',
-      metadataState: budget,
+      metadataState: budgetNoEstimate,
       dailyMatrix: budget.dailyMatrix,
       detailed: true
     });
@@ -498,8 +504,8 @@ describe('Finance OS: Interest -> Reg, Other -> Extra, and Unified Formatter', (
     assert.equal(migrated.dailyMatrix['acc-hoa_2026-11_30_other_amount'], undefined);
     assert.equal(migrated.dailyMatrix['acc-hoa_2026-11_30_other_desc'], undefined);
     // Merged description untouched
-    assert.equal(migrated.dailyMatrix['acc-hoa_2026-10_30_other_amount'], -5.00);
-    assert.equal(migrated.dailyMatrix['acc-hoa_2026-10_30_other_desc'], 'Interest Paid | Fee');
+    assert.equal(migrated.dailyMatrix['acc-hoa_2026-11_15_other_amount'], -5.00);
+    assert.equal(migrated.dailyMatrix['acc-hoa_2026-11_15_other_desc'], 'Interest Paid | Fee');
     // Untouched V12 default upgraded to preceding_friday + apy_daily_compound + actual_or_scheduled
     assert.equal(migrated.accounts[0].interestSettings.businessDayAdjustment, 'preceding_friday');
     assert.equal(migrated.accounts[0].interestSettings.rateBasis, 'apy_daily_compound');

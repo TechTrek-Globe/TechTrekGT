@@ -22,7 +22,7 @@ import {
 } from '../utils/importer';
 import { getLedgerRunningBalanceAsOfDate } from '../utils/spreadsheet';
 import { useBudgetMetadataState, useBudgetMetadataDispatch, useLedgerDataDispatch } from '../context/BudgetContext';
-import { logDebug, logInfo, logWarn, logError } from '../utils/debugLogger';
+import { logDebug, logInfo, logWarn, logError } from '../utils/logger.js';
 import { round2, formatSafeLabel } from '../utils/formatters';
 
 // --- Stage constants ---

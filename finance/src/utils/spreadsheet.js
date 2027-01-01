@@ -1,7 +1,7 @@
 // @ts-nocheck
 import { normalizeIsoDate, mergeBills, mergeTransactions, detectTransactionConflicts, matchCreditToEarner } from './importer.js';
 import { findMatchingBill } from './spreadsheetParser.js';
-import { logDebug, logWarn, logInfo } from './debugLogger.js';
+import { logDebug, logWarn, logInfo } from './logger.js';
 import { isPersonDepositDay, getPersonDepositAmountForAccount, getPersonExtraSavingsDepositAmountForAccount, getPersonTargetPayDaysForMonth, getPersonDepositDatesForMonth, effectiveDueDay, isBillDueInMonth } from './paydayUtils.js';
 import { allocateEarnerCredit, calculateRunningBalanceAsOf } from './ledgerEngine.js';
 import { round2, parseMoney } from './formatters.js';

@@ -6,7 +6,7 @@
  * - Applies user-defined column maps to produce normalized records
  */
 import * as XLSX from 'xlsx';
-import { logDebug, logWarn, logInfo } from './debugLogger.js';
+import { logDebug, logWarn, logInfo } from './logger.js';
 import { getPersonDepositAmountForAccount } from './paydayUtils.js';
 import { round2, parseMoney } from './formatters.js';
 

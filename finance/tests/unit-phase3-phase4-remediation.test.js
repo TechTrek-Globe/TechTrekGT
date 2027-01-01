@@ -17,12 +17,6 @@ describe('Phase 3 & Phase 4 Remediation: Multi-User Isolation, Schema Integrity 
       expect(budgetRecordKey('usr_alice_123', 'usr_alice_123')).toBe('budget:usr_alice_123');
     });
 
-    it('falls back to legacy key when no user id is provided', () => {
-      expect(budgetRecordKey(null)).toBe('budget:legacy');
-      expect(budgetRecordKey(undefined)).toBe('budget:legacy');
-      expect(budgetRecordKey('')).toBe('budget:legacy');
-    });
-
     it('guarantees tenant isolation across multiple ledgers for the same user', () => {
       const personalKey = budgetRecordKey('usr_alice', null);
       const sharedKey = budgetRecordKey('usr_alice', 'ledger_business');

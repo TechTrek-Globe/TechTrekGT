@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx';
-import { logDebug, logWarn, logError } from './debugLogger.js';
+import { logDebug, logWarn, logError } from './logger.js';
 import { matchCreditToEarner, MAX_SPREADSHEET_FILE_SIZE, MAX_SPREADSHEET_ROW_COUNT, MAX_SPREADSHEET_SHEET, sanitizeFormulaCell, rejectMacroFile } from './importer.js';
 import { round2 } from './formatters.js';
 

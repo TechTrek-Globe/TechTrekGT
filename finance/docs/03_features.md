@@ -132,4 +132,6 @@ All queries use `?` placeholders with `.bind(...)`; zero template-literal interp
 
 ## 9. History
 
+Tranche 2 cleanup (2026-12-31): removed dead files (`NoYearCalendarPicker.jsx`, `debugLogger.js` bridge, `mockWorkerContext.js`, `backfill-deep-normalization.mjs`, `fix_fixture.py`); logging imports go directly to `src/utils/logger.js`; `tests/finance-interest-other-formatter.test.js` now runs under `npm test` (766 tests, was 750); `npm run test:unit` is 129 tests (was 130 after removing one duplicate).
+
 Superseded deploy logs, per-release verification lines, historical test counts, and the verbose FIX narratives are archived in [docs/archive/history-features-2026.md](archive/history-features-2026.md). Archived plans and incident reports live in [docs/archive/](archive/).

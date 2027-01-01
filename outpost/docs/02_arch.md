@@ -225,7 +225,7 @@ Outpost Tracker operates on its own dedicated Cloudflare D1 SQLite database (`ou
   - Normalized Fee Reconciliations (Migration 0011): `ebay_reconciliation_fee_lines` (replaces `fees_json` array in `ebay_fee_reconciliations`)
   - Normalized eBay Listings: `ebay_active_listings` (replaces `ebay_listings_cache.listings_json`)
   - Integration, Telemetry & OAuth: `ebay_oauth_tokens`, `ebay_webhook_events`, `ebay_fee_reconciliations`, `auction_item_analytics`, `listing_traffic`, `outpost_sync_settings`, `outpost_sync_history`, `api_integrations`, `ebay_listings_cache`
-  - Normalized Item Store Service: `functions/utils/normalizedItemStore.js` coordinates relational decomposition and reconstruction of items, images, specs, and platform listings using strict positional parameter bindings (`FIN-AUDIT-001`).
+  - Normalized Item Store: the Migration 0011 tables above are read and written directly by handlers using strict positional parameter bindings (`FIN-AUDIT-001`); no separate normalized item store service exists.
 - Schema Migrations: Database structure defined in `auction-schema.sql`, executed via `wrangler d1 execute outpost-db --file=./auction-schema.sql`.
 
 ## 6. Build & Deployment Lifecycle

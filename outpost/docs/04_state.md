@@ -34,6 +34,15 @@
   - `docs/archive/features-2026-12.md`: verbatim superseded 2026-12 feature, hotfix, Trading XML, deleted-component, and per-tranche history from `docs/03_features.md`
 - **Canonical 4-doc set**: `docs/01_identity.md`, `docs/02_arch.md`, `docs/03_features.md`, `docs/04_state.md` (plus root `docs/` counterparts)
 
+## Repo Hygiene: Unused-Files Cleanup Batch 1 (2026-12-31)
+
+- **Deleted (zero importers, zero references in `src/`, `functions/`, `tests/`, `scripts/`, `package.json`, `wrangler.jsonc`)**: `scripts/enrich-item-descriptions.js` (one-off AI description backfill runner), `functions/api/sync/item.js` (410 Gone stub; `POST /api/sync/item` stays served by `amazonImportHandler` in `functions/api/import/amazon.js`), `functions/utils/normalizedItemStore.js` (Migration 0011 relational item store helper, never imported).
+- **Docs synced**: `docs/02_arch.md` section 5 no longer describes a normalized item store service; the working plan `docs/_plans/outpost-unused-files-cleanup.md` was deleted after execution and all 7 prior `docs/_plans/*.md` files remain intact.
+- **Migration backup**: the 18 `migrations/*.sql` files that existed only locally because the parent repo `.gitignore` contains `*.sql` (`0010`-`0018`, `0020`, `0026`, `0029`-`0035`) were force-staged with `git add -f migrations/*.sql`. Zero D1 execution, zero schema change.
+- **Invariants**: zero runtime route, D1 schema, or Wrangler config changes; `.dev.vars` and all other ignored local files remain unstaged; zero secrets, cookies, or tokens recorded.
+- **Gates**: `npm run lint` PASS (`314 files syntax-checked, 324 files em-dash scanned, 0 errors`), `npm test` PASS (`1724` tests / `1724` pass / `0` fail / `0` skipped, `duration_ms 30106.2423`), `npm run build` PASS (`built in 6.13s`).
+
+
 ## Canonical Sync Diff State [ACTION ID: SYNC-020 / DIFF-001]
 
 - **As of**: 2026-12-31 (commit `49d7a161`, zero D1 schema change, zero migrations, zero new routes, zero new dependencies, zero secrets).

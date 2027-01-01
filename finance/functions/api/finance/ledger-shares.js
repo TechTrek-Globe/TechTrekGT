@@ -131,7 +131,7 @@ export async function handleLedgerShares(context, url, method) {
   // 2. Claim Invite: POST /api/invites/claim
   // ----------------------------------------------------------------
   if (seg[0] === 'invites' && seg[1] === 'claim' && method === 'POST') {
-    let body = {};
+    let body;
     try {
       body = await request.json();
     } catch {
@@ -295,7 +295,7 @@ export async function handleLedgerShares(context, url, method) {
         const limited = await enforceRateLimit(context, 'invite-create', 20, 3600, user.id);
         if (limited) return limited;
 
-        let body = {};
+        let body;
         try {
           body = await request.json();
         } catch {
@@ -401,7 +401,7 @@ export async function handleLedgerShares(context, url, method) {
 
       // PUT: Update collaborator role
       if (method === 'PUT') {
-        let body = {};
+        let body;
         try {
           body = await request.json();
         } catch {

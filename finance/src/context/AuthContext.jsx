@@ -1,5 +1,5 @@
-import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
-import { getApiUrl, apiFetch, setCsrfToken, getCsrfToken } from '../utils/api';
+import { createContext, useContext, useState, useEffect, useRef } from 'react';
+import { apiFetch, setCsrfToken } from '../utils/api';
 
 import { isNetworkError } from '../utils/networkError';
 import { getCurrentUserId } from '../utils/indexedDB';
@@ -124,7 +124,7 @@ export function AuthProvider({ children }) {
             setIsAuthModalOpen(false);
           }
         }
-      } catch (e) {
+      } catch {
         // No active session or network offline
       } finally {
         setIsLoading(false);
@@ -477,7 +477,7 @@ export function AuthProvider({ children }) {
     const signedInUserId = currentUserId || getCurrentUserId();
     try {
       await apiFetch('/api/auth/logout', { method: 'POST' });
-    } catch (e) {
+    } catch {
       // ignore
     } finally {
       window.dispatchEvent(new CustomEvent('techtrek:user-logout', { detail: { userId: signedInUserId, reason: 'logout' } }));

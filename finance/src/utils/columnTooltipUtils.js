@@ -2,7 +2,6 @@
 // Utility functions for column header tooltip calculations, date clamping,
 // and transaction/dailyMatrix reconciliation.
 
-import { fmtMoney } from './formatters.js';
 import { matchCreditToEarner } from './importerHelpers.js';
 
 /**
@@ -41,7 +40,7 @@ export function formatTxnDate(rawDate) {
  * @param {string} type
  * @returns {string[]}
  */
-export function getColumnAliases(column, type = 'bill') {
+export function getColumnAliases(column, _type = 'bill') {
   if (!column) return [];
   const raw = (column.bankMatchNames !== undefined && column.bankMatchNames !== '')
     ? column.bankMatchNames

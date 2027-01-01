@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { useBudgetMetadata, useLedgerDataState } from '../../../context/BudgetContext';
 import { useAuth } from '../../../context/AuthContext';
 import { 
@@ -14,8 +14,7 @@ import {
   Terminal, 
   Layers, 
   ArrowRight, 
-  Loader2, 
-  Check 
+  Loader2 
 } from 'lucide-react';
 import { apiFetch, getPendingSync, clearPendingSync, flushPendingCloudSync } from '../../../utils/api';
 import { BUILD_INFO } from '../../../generated/buildInfo.js';

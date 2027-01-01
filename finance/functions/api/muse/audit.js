@@ -93,7 +93,7 @@ export async function findIdempotentAudit(env, ledgerId, operation, idempotencyK
   const cleanKey = String(idempotencyKey || '').trim();
   if (!env?.DB || !ledgerId || !operation || !cleanKey) return { status: 'none' };
 
-  let rows = [];
+  let rows;
   try {
     const res = await env.DB.prepare(
       'SELECT * FROM finance_api_audit WHERE ledger_id = ? AND operation = ? AND idempotency_key = ? ORDER BY created_at DESC, rowid DESC LIMIT 5'

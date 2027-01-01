@@ -1,15 +1,12 @@
 // @ts-nocheck
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useBudgetMetadata, useLedgerDataState } from '../../context/BudgetContext';
 import { useAuth } from '../../context/AuthContext';
 import { 
   Cloud, 
-  FileSpreadsheet, 
   HardDrive, 
   Activity, 
-  Download, 
-  ShieldCheck, 
-  RefreshCw 
+  Download 
 } from 'lucide-react';
 import { CloudSyncSubPanel } from './datasync/CloudSyncSubPanel';
 import { ImportExportSubPanel } from './datasync/ImportExportSubPanel';

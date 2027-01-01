@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { Mail, Loader2, CheckCircle2, AlertCircle, LogOut, RefreshCw, Edit3 } from 'lucide-react';
 import headerLogoDark from '../assets/header-logo-dark.png';

@@ -1,3 +1,4 @@
+// eslint-disable-next-line no-unused-vars -- vitest (no React plugin) uses the classic JSX runtime and needs React in scope
 import React, { useState, useRef, useCallback, useEffect, useId } from 'react';
 import { Pencil, Check, X, Trash2 } from 'lucide-react';
 import { round2, formatSafeLabel } from '../utils/formatters';

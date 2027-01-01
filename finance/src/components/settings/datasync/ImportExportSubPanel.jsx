@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useState, useRef } from 'react';
+import { useState, useRef } from 'react';
 import { useBudgetMetadata, useLedgerDataDispatch } from '../../../context/BudgetContext';
 import { 
   Download, 
@@ -7,7 +7,6 @@ import {
   FileSpreadsheet, 
   CheckCircle2, 
   AlertTriangle,
-  FileText,
   FileCode,
   Sparkles,
   Lock,

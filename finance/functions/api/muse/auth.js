@@ -40,7 +40,7 @@ export async function resolveMuseUser(env) {
     return { response: jsonError('Server misconfiguration: missing DB binding', 500) };
   }
   const ownerId = (env.MUSE_OWNER_USER_ID || '').trim();
-  let user = null;
+  let user;
   try {
     user = await env.DB.prepare('SELECT id, email, status FROM users WHERE id = ?').bind(ownerId).first();
   } catch (dbErr) {

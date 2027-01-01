@@ -1,7 +1,7 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useBudget } from '../context/BudgetContext';
 import { useAuth } from '../context/AuthContext';
-import { fmtSignedMoney, formatErrorMessage } from '../utils/formatters';
+import { fmtSignedMoney } from '../utils/formatters';
 import { getPendingSync } from '../utils/api';
 import { deriveSyncStatus } from '../utils/syncStatus';
 import { ConfirmDialog } from './ConfirmDialog';
@@ -16,7 +16,6 @@ import {
   RotateCcw,
   ChevronLeft,
   ChevronRight,
-  DollarSign,
   Menu,
   X,
   Sun,
@@ -47,7 +46,7 @@ const NAV_ITEMS = [
 
 const SIDEBAR_KEY = 'trekledger_sidebar_collapsed';
 
-const SidebarContent = ({ collapsed, activeView = 'dashboard', cashOnHand, netIncome, netFlow, onNavigateView, setIsSettingsOpen, onClose, isLight = false, isAdmin = false, user, onLogout }) => {
+const SidebarContent = ({ collapsed, activeView = 'dashboard', onNavigateView, onClose, isLight = false, isAdmin = false, user, onLogout }) => {
   const logoSrc = isLight ? headerLogoLight : headerLogoDark;
   const handleViewClick = (viewId) => {
     if (onNavigateView) {
@@ -151,7 +150,7 @@ const SidebarContent = ({ collapsed, activeView = 'dashboard', cashOnHand, netIn
   );
 };
 
-export function AppLayout({ children, onNavigateHome, onNavigateView, activeView = 'dashboard' }) {
+export function AppLayout({ children, onNavigateView, activeView = 'dashboard' }) {
   const {
     budget,
     isDbLoaded,

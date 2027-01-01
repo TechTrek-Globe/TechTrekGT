@@ -1,18 +1,17 @@
 // @ts-nocheck
-import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { initialBudgetData } from '../initialData';
 import { fakeDemoBudgetData } from '../demoPresetData';
 import { useBudgetMetadata } from './BudgetMetadataContext';
 import { useAuth } from './AuthContext';
-import { apiFetch, pushCloudBackupOptimistic, flushPendingCloudSync, savePendingSync, getPendingSync, clearPendingSync, pendingSyncKey } from '../utils/api';
+import { apiFetch, pushCloudBackupOptimistic, flushPendingCloudSync, savePendingSync, clearPendingSync } from '../utils/api';
 import { enqueueDelta, initDeltaQueueLifecycle, clearDeltaQueue } from '../utils/deltaQueue';
-import { getBudgetData, saveBudgetData, clearAndRestoreBudgetData, clearBudgetData, migrateLegacyBudgetToUser, listBudgetRecordKeys, getCurrentUserId, budgetRecordKey, openDB, LEGACY_BUDGET_KEY } from '../utils/indexedDB';
+import { getBudgetData, saveBudgetData, clearAndRestoreBudgetData, clearBudgetData, migrateLegacyBudgetToUser, getCurrentUserId, budgetRecordKey, openDB, LEGACY_BUDGET_KEY } from '../utils/indexedDB';
 import { processSpreadsheetImport } from '../utils/spreadsheet';
-import { isBillDueInMonth, effectiveDueDay } from '../utils/paydayUtils';
-import { allocateEarnerCredit, calculateRunningBalanceAsOf, resolveBillMonthState } from '../utils/ledgerEngine';
+import { calculateRunningBalanceAsOf, resolveBillMonthState } from '../utils/ledgerEngine';
 import { round2, parseMoney } from '../utils/formatters';
 import { pruneInvalidMatrixDayKeys, runBudgetMigrations, migratePureInterestEntries, CURRENT_BUDGET_SCHEMA_VERSION } from '../migrations/budgetMigrations';
-import { logSync, logTransaction, logMatrix, logLedger, logState } from '../utils/logger';
+import { logSync, logTransaction, logLedger, logState } from '../utils/logger';
 import { AlertTriangle } from 'lucide-react';
 import { ALLOWED_BUDGET_KEYS } from '../utils/budgetSchema.js';
 import { encryptBackupJson } from '../utils/encryptedBackup';
@@ -94,10 +93,7 @@ export function LedgerDataProvider({ children }) {
     setIsDbLoaded: setMetadataIsDbLoaded,
     setNeedsCloudInit: setMetadataNeedsCloudInit,
     didMigrateOnLoad,
-    clearDidMigrateOnLoad,
-    isPersonDepositDay,
-    getPersonDepositAmountForAccount,
-    getPersonExtraSavingsDepositAmountForAccount
+    clearDidMigrateOnLoad
   } = metadata;
 
   const [dailyMatrix, setDailyMatrix] = useState({});
@@ -1599,7 +1595,7 @@ export function LedgerDataProvider({ children }) {
     for (const [key] of Object.entries(cleanMatrix)) {
       const match = key.match(creditKeyPattern);
       if (!match) continue;
-      const [, accountId, monthKey, dayStr] = match;
+      const [, , monthKey, dayStr] = match;
       const day = parseInt(dayStr, 10);
       const cellIso = `${monthKey}-${String(day).padStart(2, '0')}`;
 

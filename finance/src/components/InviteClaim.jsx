@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, Lock, Mail, User, UserPlus, AlertTriangle, ShieldCheck, Wallet } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
-import { getApiUrl, apiFetch } from '../utils/api';
+import { apiFetch } from '../utils/api';
 import { TurnstileWidget } from './TurnstileWidget';
 
 const PENDING_KEY = 'finance_pending_invite';
@@ -89,7 +89,7 @@ export function InviteClaim() {
           setInfo(data);
           setAuthMode(data.accountExists ? 'signin' : 'register');
         }
-      } catch (err) {
+      } catch {
         if (!cancelled) {
           setFailure('Unable to verify this invitation. Check your network connection and retry.');
         }

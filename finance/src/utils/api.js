@@ -138,8 +138,6 @@ export async function apiFetch(endpoint, options = {}) {
   return res;
 }
 
-const PENDING_SYNC_KEY = 'cf_pending_sync';
-
 /**
  * Returns the user-scoped localStorage key for the pending sync queue.
  * CRIT-002: The offline queue is scoped per user so a second signed-in user

@@ -79,7 +79,7 @@ describe('Residual HOLD (1): InlineEdit Clear safety confirmation, tooltip/aria,
       'acc-1_2026-12_15_bill_hoa': 312.45
     };
     const commits = [];
-    let confirmingClear = false;
+    let confirmingClear;
     let undoClearState = null;
 
     const onCellCommit = (monthKey, day, field, val, accountId, meta) => {
@@ -118,7 +118,6 @@ describe('Residual HOLD (1): InlineEdit Clear safety confirmation, tooltip/aria,
 
     // Click 2: confirms clear, zeroes cell, captures exact Undo snapshot
     if (confirmingClear) {
-      confirmingClear = false;
       onCellCommit('2026-12', 15, 'bill_hoa', resolveClearValue('currency'), 'acc-1', {
         previousDisplayValue: 312.45,
         label: 'HOA Dues'

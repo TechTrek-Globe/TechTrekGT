@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { useBudget, useLedgerDataDispatch } from '../../../context/BudgetContext';
 import { useAuth } from '../../../context/AuthContext';
 import { 
@@ -6,13 +6,10 @@ import {
   RotateCcw, 
   Trash2, 
   ShieldCheck, 
-  CheckCircle2, 
   AlertTriangle,
   FileSpreadsheet,
   Database,
-  RefreshCw,
-  Server,
-  Loader2
+  RefreshCw
 } from 'lucide-react';
 import { saveBudgetData, getCurrentUserId } from '../../../utils/indexedDB';
 

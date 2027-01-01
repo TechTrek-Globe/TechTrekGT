@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react';
+import { useState, useRef, useEffect, useCallback, useMemo } from 'react';
 import { useBudgetMetadata, useLedgerDataDispatch, useLedgerDataState } from '../../context/BudgetContext';
 import { 
   Plus, 
@@ -15,7 +15,6 @@ import {
   X,
   Target,
   PiggyBank,
-  Sparkles,
   Check,
   Percent,
   Calendar
@@ -23,21 +22,17 @@ import {
 import { parseSpreadsheetAsync, parseGenericFlatAsync, inspectWorkbookAsync } from '../../utils/spreadsheetWorkerClient';
 import { detectFileType, autoMatchColumns, applyTransactionMapping, MAX_SPREADSHEET_FILE_SIZE } from '../../utils/importer';
 import { fmtMoney, fmtSignedMoney, parseMoney, round2 } from '../../utils/formatters';
-import { buildAccountStartingBalancePatch, calculateRunningBalanceAsOf } from '../../utils/ledgerEngine';
+import { buildAccountStartingBalancePatch } from '../../utils/ledgerEngine';
 import {
   getPersonBillMonthlyPortionForAccount,
   getPersonBillPerPaycheckPortionForAccount,
   getPersonDepositAmountForAccount,
   getPersonDepositDatesForMonth,
   getPersonExtraSavingsDepositAmountForAccount,
-  getPersonNextOccurrences,
-  describeEarnerSchedule,
   normalizeEarnerSchedule,
   resolveEarnerScheduleDates,
-  goalPerPay,
   goalMonthlyDisplay,
-  calculateDashboardTotalsForContributor,
-  generatePaycheckTransactions
+  calculateDashboardTotalsForContributor
 } from '../../utils/paydayUtils';
 import {
   resolveAccountInterestConfig,
@@ -132,8 +127,7 @@ export function AccountsPeoplePanel() {
     updateBill,
     addFundingGoal,
     updateFundingGoal,
-    deleteFundingGoal,
-    setFundingGoals
+    deleteFundingGoal
   } = useBudgetMetadata();
 
   const {
@@ -1307,7 +1301,6 @@ export function AccountsPeoplePanel() {
             budget
           );
           const payFreq = allocEditingPerson.payFrequency || 'semi-monthly';
-          const goalsForPerson = (budget.fundingGoals || []).filter(g => g.contributorId === allocEditingPerson.id);
 
           // Generic goals-versus-bills coverage indicator
           const totalBillsMonthlyForPerson = (budget.accounts || []).reduce((sum, acc) => {
@@ -1440,7 +1433,6 @@ export function AccountsPeoplePanel() {
                           ) : (
                             accGoals.map(goal => {
                               const monthly = goalMonthlyDisplay(goal, payFreq);
-                              const perPay = goalPerPay(goal);
 
                               return (
                                 <div key={goal.id} className="flex flex-wrap items-center gap-2 p-2 rounded-lg bg-slate-900 border border-slate-800 text-xs">

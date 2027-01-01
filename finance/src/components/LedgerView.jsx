@@ -2,26 +2,15 @@ import React, { useState, useMemo, useCallback, useRef, useEffect, useLayoutEffe
 import { createPortal } from 'react-dom';
 import { useBudget } from '../context/BudgetContext';
 import {
-  Wallet,
   Calendar,
   Filter,
   Users,
-  Check,
-  ReceiptText,
-  Pencil,
-  AlertTriangle,
   ChevronDown,
-  ChevronRight,
   Sparkles,
-  ArrowUpRight,
-  ArrowDownRight,
-  Info,
   Archive,
   RotateCcw,
-  Trash2,
   GripVertical,
   Upload,
-  FileSpreadsheet,
   Search,
   X
 } from 'lucide-react';
@@ -29,8 +18,8 @@ import { InlineEdit } from './InlineEdit';
 import { SpreadsheetImporter } from './SpreadsheetImporter';
 import { ColumnHeaderHoverTooltip } from './ColumnHeaderHoverTooltip';
 
-import { fmtMoney, fmtNum, fmtGrid, fmtDebit, fmtSignedMoney, round2, parseMoney, formatSafeLabel } from '../utils/formatters';
-import { isBillDueInMonth, isPersonDepositDay, getPersonDepositDatesForMonth, effectiveDueDay, getPersonDepositAmountForAccount, getPersonExtraSavingsDepositAmountForAccount } from '../utils/paydayUtils';
+import { fmtMoney, fmtGrid, fmtDebit, fmtSignedMoney, round2, parseMoney, formatSafeLabel } from '../utils/formatters';
+import { getPersonDepositDatesForMonth } from '../utils/paydayUtils';
 import { allocateEarnerCredit, computeEffectiveLockBoundary, applyBucketRoutingAndSpillover, buildAccountStartingBalancePatch, resolveBillMonthState, resolveBillDayValue, calculateRunningBalanceAsOf, LEDGER_SOURCE } from '../utils/ledgerEngine';
 import {
   resolveAccountInterestConfig,
@@ -44,7 +33,7 @@ import {
 import { estimateAccountInterestForCreditDate } from '../utils/ledgerRows';
 import { createInterestTooltipHandlers } from '../utils/interestTooltipController';
 import { formatLocalIso } from '../utils/businessDays';
-import { logTransaction, logMatrix, logLedger } from '../utils/logger';
+import { logTransaction } from '../utils/logger';
 
 import {
   DndContext,
@@ -800,7 +789,6 @@ function DailySpreadsheetMatrix() {
     getDailyMatrix,
     matrixVersion,
     lineItems,
-    getBillMonthlyCost,
     getDailyMatrixCell,
     updateDailyMatrixCell,
     moveDailyMatrixCell,
@@ -1092,9 +1080,6 @@ function DailySpreadsheetMatrix() {
   }, [selectedAccountId, budget.accounts, updateAccount, getDailyMatrixCell, updateDailyMatrixCell]);
 
 
-  const monthKey = `${selectedYear}-${String(selectedMonth + 1).padStart(2, '0')}`;
-  const daysInMonth = new Date(selectedYear, selectedMonth + 1, 0).getDate();
-
   const todayRowRef = useRef(null);
 
   // Active account(s)
@@ -1102,8 +1087,6 @@ function DailySpreadsheetMatrix() {
 
   // Today's date matching
   const todayObj = useMemo(() => new Date(), []);
-  const isCurrentMonthView = todayObj.getMonth() === selectedMonth && todayObj.getFullYear() === selectedYear;
-  const currentDayNum = todayObj.getDate();
 
   // Tooltip as-of cutoff date: clamp to end of viewed month if past month, otherwise todayObj
   const tooltipCutoffDate = useMemo(() => {

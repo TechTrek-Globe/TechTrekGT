@@ -1,23 +1,15 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useBudget } from '../context/BudgetContext';
-import { InlineEdit } from './InlineEdit';
 import { AccountTransferSummary } from './AccountTransferSummary';
-import { getPersonDepositAmountForAccount, toMonthlyBudgetAmount, toPerPaycheckBudgetAmount } from '../utils/paydayUtils';
+import { toMonthlyBudgetAmount, toPerPaycheckBudgetAmount } from '../utils/paydayUtils';
 import { resolveBillMonthState } from '../utils/ledgerEngine';
 import {
   DollarSign,
   TrendingUp,
-  Clock,
   PieChart as PieIcon,
-  ShieldCheck,
-  Zap,
   GripVertical,
-  EyeOff,
   SlidersHorizontal,
-  Maximize2,
-  Minimize2,
   X,
-  Users,
   AlertCircle,
   Info,
   HelpCircle
@@ -273,14 +265,10 @@ export function DashboardView() {
     getAccountMonthlyExpenses,
     getUpcomingBills,
     getBillMonthlyCost,
-    getBillPersonMonthlyPortion,
     getPersonMonthlyTotal,
     getPersonPerPaycheckTotal,
-    getTotalActualExpenses,
     getAccountActualExpenses,
-    getAccountActualEndBalance,
     getCalculatedBalanceAsOf,
-    updateAccount,
     updateBillSplits,
     getPersonDepositAmountForAccount,
     getPersonExtraSavingsDepositAmountForAccount,
@@ -607,25 +595,13 @@ export function DashboardView() {
   );
 
   const projActualData = useMemo(() =>
-    (budget?.accounts || []).map((acc, i) => ({
+    (budget?.accounts || []).map((acc, _i) => ({
       name: (acc.name || '').split('-')[0].trim(),
       projected: parseFloat(getAccountMonthlyExpenses(acc.id).toFixed(2)),
       actual: parseFloat(getAccountActualExpenses(acc.id, monthKey).toFixed(2)),
     })).filter(d => d.projected > 0),
     [budget?.accounts, budget?.bills, budget?.lineItems, monthKey, matrixVersion, getAccountMonthlyExpenses, getAccountActualExpenses]
   );
-
-  const getWidthClass = (w) => {
-    switch (w) {
-      case 'full':
-        return 'col-span-1 md:col-span-2 lg:col-span-3';
-      case 'half':
-        return 'col-span-1 md:col-span-2 lg:col-span-2';
-      case 'third':
-      default:
-        return 'col-span-1';
-    }
-  };
 
   // Interactive Corner Drag Resizer Logic
   const startCornerResize = (e, widgetId, initialWidth, initialHeight) => {

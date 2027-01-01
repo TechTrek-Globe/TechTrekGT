@@ -19,9 +19,7 @@ import {
 export { estimateAccountInterestForCreditDate };
 import {
   getPersonDepositAmountForAccount,
-  getPersonExtraSavingsDepositAmountForAccount,
-  effectiveDueDay,
-  isBillDueInMonth
+  getPersonExtraSavingsDepositAmountForAccount
 } from './paydayUtils.js';
 import { round2, parseMoney } from './formatters.js';
 import { dollarsToCents } from './interestClassifier.js';

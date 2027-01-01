@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import { useState } from 'react';
 import { useBudget } from '../context/BudgetContext';
 import { ReceiptText, Plus, Filter } from 'lucide-react';
 import { InlineEdit } from './InlineEdit';
@@ -9,7 +9,6 @@ import { round2, fmtMoney } from '../utils/formatters';
 export function MainBudgetView({ onNavigateView }) {
   const {
     budget,
-    setIsSettingsOpen,
     setSettingsTab,
     getBillMonthlyCost,
     getBillPersonMonthlyPortion,

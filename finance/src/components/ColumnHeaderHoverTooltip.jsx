@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import { useState, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import { ReceiptText, Users, Tag, History, Calendar, Pencil, Plus, X, Percent } from 'lucide-react';
 import { fmtMoney, fmtSignedMoney } from '../utils/formatters';

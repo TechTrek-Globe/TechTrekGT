@@ -810,7 +810,7 @@ export async function authenticate(context, { requireCsrf = true, bypassCache = 
   if (museAuth) {
     return { payload: museAuth.payload, user: museAuth.user, source: 'muse', token: null };
   }
-  let tokens = [];
+  let tokens;
   try {
     tokens = getAllTokensFromRequest(request);
   } catch (err) {
@@ -1058,7 +1058,7 @@ export async function sendResetEmail(env, toEmail, code, securityQuestion) {
     '<h2 style="color: #0f172a; margin-top: 0; font-size: 20px;">TechTrek Password Reset</h2>',
     '<p style="font-size: 15px; line-height: 1.6; color: #334155;">You requested to reset your TechTrek password. Enter the code below to set a new password:</p>',
     '<div style="background-color: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 12px; padding: 20px 24px; text-align: center; margin: 24px 0;">',
-    `<span style="font-size: 32px; font-weight: 700; letter-spacing: 6px; color: #2563eb; font-family: \'Courier New\', Courier, monospace;">${code}</span>`,
+    `<span style="font-size: 32px; font-weight: 700; letter-spacing: 6px; color: #2563eb; font-family: 'Courier New', Courier, monospace;">${code}</span>`,
     '</div>',
     securityQuestion ? `<p style="font-size: 14px; color: #475569;">You will also be asked your security question: <b>${escapeHtml(securityQuestion)}</b></p>` : '',
     '<p style="font-size: 13px; color: #64748b; line-height: 1.5;">This code will expire in 15 minutes and can only be used once.</p>',
@@ -1105,7 +1105,7 @@ export async function sendVerificationEmail(env, toEmail, code, type = 'verify')
     `<p style="font-size: 15px; line-height: 1.6; color: #334155;">${greeting}</p>`,
     `<p style="font-size: 15px; line-height: 1.6; color: #334155;">${actionText}</p>`,
     '<div style="background-color: #f1f5f9; border: 1px solid #cbd5e1; border-radius: 12px; padding: 20px 24px; text-align: center; margin: 24px 0;">',
-    `<span style="font-size: 32px; font-weight: 700; letter-spacing: 6px; color: #2563eb; font-family: \'Courier New\', Courier, monospace;">${code}</span>`,
+    `<span style="font-size: 32px; font-weight: 700; letter-spacing: 6px; color: #2563eb; font-family: 'Courier New', Courier, monospace;">${code}</span>`,
     '</div>',
     '<p style="font-size: 13px; color: #64748b; line-height: 1.5;">This code will expire in 24 hours and can only be used once.</p>',
     '<hr style="border: none; border-top: 1px solid #e2e8f0; margin: 24px 0;" />',

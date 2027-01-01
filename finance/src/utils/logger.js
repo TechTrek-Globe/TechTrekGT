@@ -99,7 +99,7 @@ try {
       categoryStates = { ...DEFAULT_CATEGORY_STATES, ...parsed };
     }
   }
-} catch (e) {
+} catch {
   isDebugEnabled = false;
   categoryStates = { ...DEFAULT_CATEGORY_STATES };
 }
@@ -126,7 +126,7 @@ export function setDebugEnabled(enabled) {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(DEBUG_STORAGE_KEY, String(isDebugEnabled));
     }
-  } catch (e) {}
+  } catch {}
 
   notifySubscribers({
     type: 'STATUS_CHANGE',
@@ -162,7 +162,7 @@ export function setCategoryEnabled(catKey, enabled) {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(CATEGORIES_STORAGE_KEY, JSON.stringify(categoryStates));
     }
-  } catch (e) {}
+  } catch {}
 
   notifySubscribers({
     type: 'CATEGORIES_CHANGE',
@@ -180,7 +180,7 @@ export function setAllCategories(enabled) {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(CATEGORIES_STORAGE_KEY, JSON.stringify(categoryStates));
     }
-  } catch (e) {}
+  } catch {}
 
   notifySubscribers({
     type: 'CATEGORIES_CHANGE',
@@ -195,7 +195,7 @@ export function resetCategoryDefaults() {
     if (typeof localStorage !== 'undefined') {
       localStorage.setItem(CATEGORIES_STORAGE_KEY, JSON.stringify(categoryStates));
     }
-  } catch (e) {}
+  } catch {}
 
   notifySubscribers({
     type: 'CATEGORIES_CHANGE',

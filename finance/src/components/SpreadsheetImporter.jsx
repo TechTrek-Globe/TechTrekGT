@@ -1,28 +1,20 @@
 // @ts-nocheck
-import React, { useState, useRef, useCallback, useEffect } from 'react';
+import { useState, useRef, useCallback, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
   Upload, FileSpreadsheet, CheckCircle2, AlertTriangle,
   ChevronDown, ChevronRight, ArrowRight, RotateCcw,
   Users, Receipt, CreditCard, Loader2, X, Check, Eye,
-  Layers, Table, Sparkles, HelpCircle, ArrowLeft, Radio
+  Layers, Table, ArrowLeft
 } from 'lucide-react';
 import { parseSingleSheetAsync, inspectWorkbookAsync } from '../utils/spreadsheetWorkerClient';
 import {
-  detectFileType,
-  parseGenericFlat,
-  autoMatchColumns,
-  applyTransactionMapping,
-  applyBillMapping,
-  detectExtraHeaderRow,
   matchCreditToEarner,
-  INTERNAL_TRANSACTION_FIELDS,
-  INTERNAL_BILL_FIELDS,
   MAX_SPREADSHEET_FILE_SIZE,
 } from '../utils/importer';
 import { getLedgerRunningBalanceAsOfDate } from '../utils/spreadsheet';
 import { useBudgetMetadataState, useBudgetMetadataDispatch, useLedgerDataDispatch } from '../context/BudgetContext';
-import { logDebug, logInfo, logWarn, logError } from '../utils/logger.js';
+import { logDebug, logInfo, logError } from '../utils/logger.js';
 import { round2, formatSafeLabel } from '../utils/formatters';
 
 // --- Stage constants ---
@@ -69,25 +61,6 @@ function StrategyToggle({ value, onChange }) {
   );
 }
 
-// --- Column field select dropdown ---
-function FieldSelect({ value, onChange, schema }) {
-  const fields = schema === 'bills' ? INTERNAL_BILL_FIELDS : INTERNAL_TRANSACTION_FIELDS;
-  return (
-    <select
-      value={value}
-      onChange={e => onChange(e.target.value)}
-      className="w-full px-2 py-1.5 text-[11px] bg-slate-950 border border-slate-700 rounded-lg text-slate-200 focus:outline-none focus:border-blue-500"
-    >
-      <option value="__ignore__">-- Ignore --</option>
-      {fields.map(f => (
-        <option key={f.key} value={f.key}>
-          {f.label}{f.required ? ' *' : ''}
-        </option>
-      ))}
-    </select>
-  );
-}
-
 export function SpreadsheetImporter({
   targetAccountId = null,
   targetAccountName = null,
@@ -116,7 +89,7 @@ export function SpreadsheetImporter({
   // Wizard state
   const [stage, setStage] = useState(STAGE.IDLE);
   const [fileName, setFileName] = useState('');
-  const [fileType, setFileType] = useState(null);
+  const [, setFileType] = useState(null);
   const [parseError, setParseError] = useState('');
   const [resultMsg, setResultMsg] = useState('');
 
@@ -127,10 +100,9 @@ export function SpreadsheetImporter({
   const [sheetConfigs, setSheetConfigs] = useState({}); // { [sheetName]: { targetAccountId, headerRowIdx } }
 
   // Generic CSV state
-  const [flatHeaders, setFlatHeaders] = useState([]);
-  const [flatRows, setFlatRows] = useState([]);
-  const [mappingSchema, setMappingSchema] = useState('transactions');
-  const [columnMap, setColumnMap] = useState({});
+  const [, setFlatHeaders] = useState([]);
+  const [, setFlatRows] = useState([]);
+  const [, setColumnMap] = useState({});
 
   // Namespace selection
   const [nsEnabled, setNsEnabled] = useState({ people: false, accounts: false, bills: false, transactions: true, loans: false });
@@ -271,7 +243,7 @@ export function SpreadsheetImporter({
     });
   }, [budget?.bills, handleSaveAlias]);
 
-  const renderCell = (rec, col, nsKey = null) => {
+  const renderCell = (rec, col, _nsKey = null) => {
     const val = rec[col];
     if (col === 'accountId') return resolveAccountName(val);
     if (col === 'splits') return renderSplitsText(val);
@@ -1001,8 +973,6 @@ export function SpreadsheetImporter({
     targetAccountId: targetAccountId || selectedTargetAccountId || currentSheet?.suggestedAccountId || '',
     headerRowIdx: currentSheet?.hasExtraHeader ? currentSheet.suggestedHeaderIdx : 0
   };
-
-  const remainingSheets = workbookSheets.filter(s => !completedSheetNames.includes(s.name));
 
   return (
     <>

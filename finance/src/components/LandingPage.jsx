@@ -1,19 +1,13 @@
-import React from 'react';
 import {
   DollarSign,
   TrendingUp,
   ReceiptText,
   Calculator,
   ShieldCheck,
-  Zap,
   ArrowRight,
   Sparkles,
-  Layers,
-  BarChart3,
-  Lock,
   Globe,
   CheckCircle2,
-  ExternalLink,
   ChevronRight
 } from 'lucide-react';
 

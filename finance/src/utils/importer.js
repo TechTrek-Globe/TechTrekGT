@@ -6,7 +6,7 @@
  * - Applies user-defined column maps to produce normalized records
  */
 import * as XLSX from 'xlsx';
-import { logDebug, logWarn, logInfo } from './logger.js';
+import { logDebug, logWarn } from './logger.js';
 import { getPersonDepositAmountForAccount } from './paydayUtils.js';
 import { round2, parseMoney } from './formatters.js';
 
@@ -30,17 +30,13 @@ import {
   MAX_SPREADSHEET_FILE_SIZE,
   MAX_SPREADSHEET_ROW_COUNT,
   MAX_SPREADSHEET_SHEET,
-  SPREADSHEET_PARSE_TIMEOUT_MS,
   INTERNAL_TRANSACTION_FIELDS,
   INTERNAL_BILL_FIELDS,
   TRANSACTION_SYNONYMS,
   BILL_SYNONYMS,
   normalizeIsoDate,
-  findMatchingBill,
-  matchCreditToEarner,
   sanitizeFormulaCell,
-  rejectMacroFile,
-  withTimeout
+  rejectMacroFile
 } from './importerHelpers.js';
 
 // --- File Type Detection ---
@@ -1025,7 +1021,6 @@ export function detectExtraHeaderRow(rawRows = []) {
   const row1 = (rawRows[1] || []).map(c => String(c || '').trim());
 
   const row0Joined = row0.join(' ').toLowerCase();
-  const row1Joined = row1.join(' ').toLowerCase();
 
   // Check for grouping keywords in row0
   const groupingKeywords = ['credit', 'outgoing', 'debit', 'payment', 'expense', 'income', 'category', 'transfer'];

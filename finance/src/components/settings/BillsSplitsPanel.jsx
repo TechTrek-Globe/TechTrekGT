@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useState, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { useBudgetMetadata } from '../../context/BudgetContext';
 import { 
   Plus, 
@@ -10,15 +10,12 @@ import {
   Calendar, 
   Search, 
   Pencil, 
-  Tag, 
   AlertTriangle, 
   CheckCircle2, 
   DollarSign, 
-  Clock, 
   Receipt,
   X,
-  CreditCard,
-  Users
+  CreditCard
 } from 'lucide-react';
 import { MONTH_SHORT_NAMES, getBillDueMonths, formatBillDueMonths } from '../../utils/paydayUtils';
 import { fmtMoney } from '../../utils/formatters';
@@ -52,13 +49,6 @@ export function BillsSplitsPanel() {
   const [editorMode, setEditorMode] = useState('add'); // 'add' | 'edit'
   const [editingBill, setEditingBill] = useState(null);
   const [deleteConfirmBill, setDeleteConfirmBill] = useState(null);
-
-  // Active wage earners (non-credit role)
-  const allEarners = useMemo(() => {
-    return (budget?.people || []).filter(p => 
-      p.name.toLowerCase() !== 'credit' && p.role !== 'Credit'
-    );
-  }, [budget?.people]);
 
   // Filtered bills list
   const filteredBills = useMemo(() => {

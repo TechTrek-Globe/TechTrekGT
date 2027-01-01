@@ -104,7 +104,7 @@ export async function flushDeltaQueue(options = {}) {
         }
       }
     }
-  } catch (err) {
+  } catch {
     // Network failure - restore snapshot
     for (const [k, v] of snapshot) {
       if (!pendingOps.has(k)) {

@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useState } from 'react';
+import { useState } from 'react';
 import {
   ChevronDown,
   ChevronRight,
@@ -7,16 +7,10 @@ import {
   CheckCircle2,
   FileSpreadsheet,
   Layers,
-  ArrowRight,
   Code,
   Copy,
   Check,
-  Eye,
-  EyeOff,
-  Sparkles,
-  Hash,
-  CornerDownRight,
-  Table
+  CornerDownRight
 } from 'lucide-react';
 
 /**
@@ -213,7 +207,7 @@ function SkippedSamplesInspector({ samples, skippedCount }) {
 /**
  * Visual Inspector for Header Offset & First Row Sample
  */
-function FirstRowSampleInspector({ sample, headers }) {
+function FirstRowSampleInspector({ sample }) {
   const [isExpanded, setIsExpanded] = useState(true);
 
   if (!sample || typeof sample !== 'object') return null;
@@ -394,7 +388,7 @@ function MatchDetailsInspector({ matchDetails, confidence }) {
 /**
  * Main Payload Inspector Component
  */
-export function DebugPayloadInspector({ payload, logId }) {
+export function DebugPayloadInspector({ payload }) {
   const [viewMode, setViewMode] = useState('structured'); // 'structured' | 'raw'
   const [isCopied, setIsCopied] = useState(false);
 

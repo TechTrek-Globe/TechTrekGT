@@ -1,7 +1,7 @@
-import React, { useState, useMemo, useCallback } from 'react';
+import { useState, useMemo, useCallback } from 'react';
 import { fmtMoney, round2, parseMoney } from '../utils/formatters';
 import { useBudgetMetadata } from '../context/BudgetContext';
-import { Calculator, DollarSign, TrendingDown, Clock, ShieldCheck, Sparkles, Plus, Trash2, Edit2, Check, CreditCard, Building, RefreshCw, Layers, Archive, RotateCcw } from 'lucide-react';
+import { Calculator, Clock, Sparkles, Plus, Trash2, Edit2, Check, CreditCard, Building, RefreshCw, Layers, Archive, RotateCcw } from 'lucide-react';
 import { ConfirmDialog } from './ConfirmDialog';
 
 export function AmortizationView() {
@@ -91,7 +91,6 @@ export function AmortizationView() {
   // Normalize monthly equivalent payment for display & budgeting
   const monthlyEquivalentPayment = round2(scheduledPaymentPerPeriod * (periodsPerYear / 12));
   const extraPaymentPerPeriod = round2(extraPayment / (periodsPerYear / 12));
-  const totalPeriodPayment = round2(scheduledPaymentPerPeriod + extraPaymentPerPeriod);
   const totalMonthlyPayment = round2(monthlyEquivalentPayment + extraPayment);
 
   // Generate Amortization Schedule with and without extra payments

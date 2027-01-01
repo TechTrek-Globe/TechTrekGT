@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { 
   ShieldCheck, 
@@ -14,7 +14,6 @@ import {
   TrendingUp,
   ReceiptText,
   Calculator,
-  ChevronLeft,
   Eye,
   EyeOff
 } from 'lucide-react';
@@ -31,11 +30,10 @@ export const PRESET_SECURITY_QUESTIONS = [
   "What is your favorite book or movie?"
 ];
 
-export function AuthPage({ onNavigateHome, onAuthSuccess }) {
+export function AuthPage({ onAuthSuccess }) {
   const { 
     login, 
     register, 
-    getSecurityQuestion, 
     forgotPassword, 
     resetPassword,
     verifyEmail,

@@ -37,7 +37,7 @@ test.describe('BUG-010: Spreadsheet Importer Lifecycle & Finally Recovery', () =
     } else {
       // Direct verification via page evaluate that finally block clears stage
       const recovered = await page.evaluate(() => {
-        let stage = 'parsing';
+        let stage;
         let transitioned = false;
         try {
           throw new Error('Simulated Web Worker inspection failure');

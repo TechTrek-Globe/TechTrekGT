@@ -5,11 +5,8 @@ test.describe('Network Chaos, Offline Queueing & Replay Verification', () => {
 
   test('enqueues mutations into user-scoped offline storage during network interruption and flushes upon recovery', async ({ authenticatedPage: page }) => {
     const userId = 'usr_playwright_e2e';
-    let syncCallCount = 0;
-
     // 1. Intercept cloud sync endpoint
     await page.route('**/api/sync/backup', async (route) => {
-      syncCallCount++;
       // Simulate network connection failure
       await route.abort('failed');
     });
@@ -20,7 +17,6 @@ test.describe('Network Chaos, Offline Queueing & Replay Verification', () => {
     // 2. Populate and trigger offline save into IndexedDB & localStorage queue
     await page.evaluate(({ budget, uid }) => {
       // Direct local state simulation
-      const key = `current_budget:${uid}`;
       const queueKey = `cf_pending_sync:${uid}`;
       localStorage.setItem(queueKey, JSON.stringify({
         payload: budget,

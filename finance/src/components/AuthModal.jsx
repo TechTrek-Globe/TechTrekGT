@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { X, Lock, Mail, User, ShieldCheck, ArrowRight, Loader2, KeyRound, CheckCircle2, HelpCircle, Eye, EyeOff } from 'lucide-react';
 import { TurnstileWidget } from './TurnstileWidget';
@@ -21,7 +21,6 @@ export default function AuthModal() {
     setIsAuthModalOpen, 
     login, 
     register, 
-    getSecurityQuestion, 
     forgotPassword, 
     resetPassword,
     verifyEmail,

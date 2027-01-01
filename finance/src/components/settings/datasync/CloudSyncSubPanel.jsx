@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { fetchBackupVersions, restoreBackupVersion, deleteBackupVersion, getPendingSync } from '../../../utils/api';
 import { deriveSyncStatus, formatSyncTime } from '../../../utils/syncStatus';
 import { useBudgetMetadata, useLedgerDataState, useLedgerDataDispatch } from '../../../context/BudgetContext';
@@ -14,12 +14,10 @@ import {
   RefreshCw,
   Clock,
   ArrowUpRight,
-  ArrowDownLeft,
   History,
   RotateCcw,
   Trash2
 } from 'lucide-react';
-import { getApiUrl } from '../../../utils/api';
 import { formatErrorMessage } from '../../../utils/formatters';
 import { ConfirmDialog } from '../../ConfirmDialog';
 
@@ -32,7 +30,7 @@ export function CloudSyncSubPanel() {
     lastCloudSyncTime,
   } = useBudgetMetadata();
 
-  const { isAuthenticated, user, currentUserId } = useAuth();
+  const { isAuthenticated, currentUserId } = useAuth();
   const {
     isCloudSyncing: isContextSyncing,
     cloudSyncError,

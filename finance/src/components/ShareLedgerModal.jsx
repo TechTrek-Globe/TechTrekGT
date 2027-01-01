@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useState, useRef } from 'react';
-import { X, Copy, Check, Loader2, Send, Trash2, Users, Shield, ShieldAlert, Mail } from 'lucide-react';
+import { useCallback, useEffect, useState, useRef } from 'react';
+import { X, Copy, Check, Loader2, Send, Trash2, Users } from 'lucide-react';
 import { apiFetch } from '../utils/api';
 import { formatErrorMessage } from '../utils/formatters';
 import { useAuth } from '../context/AuthContext';

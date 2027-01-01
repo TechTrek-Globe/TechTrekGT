@@ -19,7 +19,7 @@ export class RateLimiter {
     let body;
     try {
       body = await request.json();
-    } catch (_) {
+    } catch {
       return new Response(JSON.stringify({ allowed: false, error: 'Invalid JSON', retryAfter: 60 }), {
         status: 400,
         headers: { 'Content-Type': 'application/json' }

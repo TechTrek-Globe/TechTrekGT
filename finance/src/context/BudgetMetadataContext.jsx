@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { initialBudgetData, DEFAULT_DASHBOARD_WIDGETS } from '../initialData';
 import { useAuth } from './AuthContext';
 import { 
@@ -16,11 +16,9 @@ import {
   calculateDashboardTotalsForContributor,
   generatePaycheckTransactions
 } from '../utils/paydayUtils';
-import { getApiUrl } from '../utils/api';
 import { round2, parseMoney } from '../utils/formatters';
 import { getBudgetData, getCurrentUserId, saveBudgetData } from '../utils/indexedDB';
-import { runBudgetMigrations, CURRENT_BUDGET_SCHEMA_VERSION, pruneInvalidMatrixDayKeys } from '../migrations/budgetMigrations';
-import { ALLOWED_BUDGET_KEYS } from '../utils/budgetSchema.js';
+import { runBudgetMigrations, CURRENT_BUDGET_SCHEMA_VERSION } from '../migrations/budgetMigrations';
 import { 
   getDebugEnabled, 
   setDebugEnabled, 

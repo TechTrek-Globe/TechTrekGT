@@ -220,7 +220,7 @@ export function healCorruptedLedgerRows(accounts = []) {
  * @param {Array} accounts
  * @returns {Array}
  */
-export function normalizeFundingGoals(goals = [], people = [], accounts = []) {
+export function normalizeFundingGoals(goals = [], _people = [], accounts = []) {
   if (!Array.isArray(goals)) return [];
   const accList = Array.isArray(accounts) ? accounts : [];
 

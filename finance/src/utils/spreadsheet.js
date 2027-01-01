@@ -1,9 +1,9 @@
 // @ts-nocheck
 import { normalizeIsoDate, mergeBills, mergeTransactions, detectTransactionConflicts, matchCreditToEarner } from './importer.js';
 import { findMatchingBill } from './spreadsheetParser.js';
-import { logDebug, logWarn, logInfo } from './logger.js';
-import { isPersonDepositDay, getPersonDepositAmountForAccount, getPersonExtraSavingsDepositAmountForAccount, getPersonTargetPayDaysForMonth, getPersonDepositDatesForMonth, effectiveDueDay, isBillDueInMonth } from './paydayUtils.js';
-import { allocateEarnerCredit, calculateRunningBalanceAsOf } from './ledgerEngine.js';
+import { logDebug, logWarn } from './logger.js';
+import { getPersonTargetPayDaysForMonth, getPersonDepositDatesForMonth } from './paydayUtils.js';
+import { calculateRunningBalanceAsOf } from './ledgerEngine.js';
 import { round2, parseMoney } from './formatters.js';
 
 /**
@@ -90,19 +90,6 @@ export function processSpreadsheetImport({
   let lineItemsChanged = false;
   let matrixChanged = false;
   let transactionsChanged = false;
-
-  // Derive date boundaries of incoming import data to prevent historical/future data wipes
-  const incomingTxDates = (Array.isArray(data.transactions) ? data.transactions : [])
-    .map(t => normalizeIsoDate(t.date))
-    .filter(Boolean);
-  const incomingLedgerDates = (data.importedLedgerRows && typeof data.importedLedgerRows === 'object')
-    ? Object.keys(data.importedLedgerRows).map(d => normalizeIsoDate(d)).filter(Boolean)
-    : [];
-  const allIncomingDates = [...new Set([...incomingTxDates, ...incomingLedgerDates])].sort();
-  const minImportDate = allIncomingDates.length > 0 ? allIncomingDates[0] : null;
-  const maxImportDate = allIncomingDates.length > 0 ? allIncomingDates[allIncomingDates.length - 1] : null;
-  const minImportMonth = minImportDate ? minImportDate.slice(0, 7) : null;
-  const maxImportMonth = maxImportDate ? maxImportDate.slice(0, 7) : null;
 
   // 1. Process People
   if (namespaces.people && Array.isArray(data.people)) {

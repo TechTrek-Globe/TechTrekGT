@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useState, useEffect, useMemo, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { 
   X, 
@@ -8,11 +8,9 @@ import {
   Calendar, 
   Tag, 
   Percent, 
-  CreditCard, 
   AlertTriangle, 
   CheckCircle2, 
   FileText, 
-  HelpCircle,
   Users
 } from 'lucide-react';
 import { MONTH_SHORT_NAMES, getBillDueMonths } from '../../utils/paydayUtils';

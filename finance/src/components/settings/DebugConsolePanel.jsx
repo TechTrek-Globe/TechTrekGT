@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useState, useMemo } from 'react';
+import { useState, useMemo } from 'react';
 import { useBudgetMetadata } from '../../context/BudgetContext';
 import { 
   Bug, 

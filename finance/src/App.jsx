@@ -76,7 +76,7 @@ class ErrorBoundary extends React.Component {
         }, 300);
         return;
       }
-    } catch (e) {}
+    } catch {}
     window.location.href = window.location.origin + window.location.pathname + '?v=' + Date.now();
   };
 

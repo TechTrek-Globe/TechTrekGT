@@ -168,7 +168,7 @@ export function parseSpreadsheet(fileData, fileName = '', existingBills = []) {
 
 
     // Track accounts by normalized search key
-    function getOrCreateAccount(rawName, type = 'checking', balance = 0) {
+    function getOrCreateAccount(rawName, type = 'checking', _balance = 0) {
       const name = cleanText(rawName);
       if (!name) return null;
 
@@ -794,7 +794,6 @@ export function parseSingleSheet({
   sheetName = 'Sheet',
   headerRowIdx = 0,
   targetAccountId = '',
-  targetAccountName = '',
   existingBills = [],
   existingPeople = [],
   existingAccounts = []

@@ -1,5 +1,4 @@
 // @ts-nocheck
-import React from 'react';
 import { useBudgetMetadata } from '../../context/BudgetContext';
 import { 
   Sun, 

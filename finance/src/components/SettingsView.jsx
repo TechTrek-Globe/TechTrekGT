@@ -1,5 +1,5 @@
 // @ts-nocheck
-import React, { useEffect } from 'react';
+import { useEffect } from 'react';
 import { useBudgetMetadata, useLedgerDataState } from '../context/BudgetContext';
 import { useAuth } from '../context/AuthContext';
 import { getPendingSync } from '../utils/api';

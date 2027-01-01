@@ -1,5 +1,4 @@
 // @ts-nocheck
-import React from 'react';
 import { Cloud, ArrowLeft } from 'lucide-react';
 import { DataSyncPanel } from './settings/DataSyncPanel';
 

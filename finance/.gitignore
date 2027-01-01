@@ -1,2 +1,3 @@
 src/generated/buildInfo.js
 !migrations/*.sql
+!finance-schema.sql

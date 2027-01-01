@@ -17,4 +17,4 @@ FIN-SEC-03 requires that logout clear the pending sync queue while making the In
 
 ## Historical note
 
-`docs/incident/DIAGNOSIS-2.md` (EV-01, dated 2026-10-06) states that `tt_remove_data_on_logout` defaults to `true` when absent. After a brief period defaulting to `false`, FIN-SEC-03 restored the safer default-ON (`true` unless explicitly set to `'false'`) posture on 2026-12-30. This ADR is the canonical source of truth.
+`docs/archive/DIAGNOSIS-2.md` (EV-01, dated 2026-10-06) states that `tt_remove_data_on_logout` defaults to `true` when absent. After a brief period defaulting to `false`, FIN-SEC-03 restored the safer default-ON (`true` unless explicitly set to `'false'`) posture on 2026-12-30. This ADR is the canonical source of truth.

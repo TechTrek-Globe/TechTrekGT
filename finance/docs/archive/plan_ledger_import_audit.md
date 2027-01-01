@@ -1,6 +1,6 @@
 # Implementation Plan & Architectural Audit: Ledger Deduplication, Import Reconciliation & Storage Engine
 
-**File:** `docs/plan_ledger_import_audit.md`  
+**File:** `docs/archive/plan_ledger_import_audit.md`  
 **Application:** TechTrekGT - Finance OS (`finance/`)  
 **Status:** DRAFT (Awaiting User Review)  
 
@@ -10,7 +10,7 @@
 
 This document presents a comprehensive diagnostic investigation and architectural audit for Finance OS, addressing the reported ledger discrepancies and establishing a robust architectural baseline:
 
-1. **Gym Membership Grid vs. Popover Discrepancy ($44.99 vs. $89.98):** Identified the exact regression mechanism—a legacy "self-healing doubled bill" heuristic introduced in commit `6121a87f` that forcibly clamps legitimate actual bill charges equal to `2 * expectedBillAmt` down to `1 * expectedBillAmt` in `dailyMatrix`, while preserving the true transaction in `transactions`. This creates a permanent split between the ledger cell, cash flow math, statement balance, and popover.
+1. **Gym Membership Grid vs. Popover Discrepancy ($44.99 vs. $89.98):** Identified the exact regression mechanism-a legacy "self-healing doubled bill" heuristic introduced in commit `6121a87f` that forcibly clamps legitimate actual bill charges equal to `2 * expectedBillAmt` down to `1 * expectedBillAmt` in `dailyMatrix`, while preserving the true transaction in `transactions`. This creates a permanent split between the ledger cell, cash flow math, statement balance, and popover.
 2. **Bank Balance Discrepancy Flags (Row 9/17: $44.99, Row 9/13: $85.00):**
    - **Row 9/17 ($44.99):** Directly caused by the anti-double clamp. The bank statement deducted $89.98, but the ledger only deducted $44.99, leaving `totalEnd` exactly $44.99 higher than the bank balance.
    - **Row 9/13 ($85.00):** Caused by USAA posting weekend payroll early on Sunday 9/13 ($417.38 bank balance) while the ledger's bi-weekly schedule places Jon's deposit on Monday 9/14 ($332.38 ledger balance). `processSpreadsheetImport` only zeroes out paydays on the 15th/end-of-month, failing to clamp or shift bi-weekly paydays.
@@ -45,7 +45,7 @@ This document presents a comprehensive diagnostic investigation and architectura
    ```javascript
    matrixUpdates['USAA Bills Checking - 7071_2026-09_17_bill_gym'] = 89.98;
    ```
-4. **The "Self-Healing" Saboteur in `LedgerDataContext.jsx` (Lines 186–214):**
+4. **The "Self-Healing" Saboteur in `LedgerDataContext.jsx` (Lines 186-214):**
    ```javascript
    // Self-healing: continuously correct bill matrix cells and line items doubled by prior import accumulation bug
    useEffect(() => {
@@ -68,7 +68,7 @@ This document presents a comprehensive diagnostic investigation and architectura
      }
    }, [isDbLoaded, metadataState.bills]);
    ```
-5. **The Display Clamp in `LedgerView.jsx` (Lines 828–830) and `spreadsheet.js` (Line 897):**
+5. **The Display Clamp in `LedgerView.jsx` (Lines 828-830) and `spreadsheet.js` (Line 897):**
    Even if the matrix cell had survived, `LedgerView.jsx` contains:
    ```javascript
    if (expectedBillAmt > 0 && Math.abs(amt - 2 * expectedBillAmt) < 0.02) {
@@ -125,7 +125,7 @@ This document presents a comprehensive diagnostic investigation and architectura
    - Variance: `$332.38 - $417.38 = -$85.00` -> Flags `Differs from bank by $85.00`.
 4. **Monday 9/14 State:**
    - Ledger adds `$85.00` -> Total End becomes `$428.63`, matching the bank. No variance alert.
-5. **Why Import Did Not Shift the Credit:** In `spreadsheet.js` lines 456–468:
+5. **Why Import Did Not Shift the Credit:** In `spreadsheet.js` lines 456-468:
    ```javascript
    const targetPayDay = actualDay <= 15
      ? (matchedPerson.payDay1 || 15)
@@ -192,7 +192,7 @@ Where `${field}` is:
   - Trivial snapshot export, restore, and 10-version rollback history.
   - Zero SQL migration complexity when adding UI features or widget options.
 - **Weaknesses:**
-  - **Full Document Rewrite:** A single 25-cent edit on row 9/17 serializes and saves a 2MB–5MB JSON string to IndexedDB and pushes it to D1.
+  - **Full Document Rewrite:** A single 25-cent edit on row 9/17 serializes and saves a 2MB-5MB JSON string to IndexedDB and pushes it to D1.
   - **Orphan Accumulation:** Deleted bills, obsolete accounts, and ghost keys accumulate silently in `dailyMatrix` because there are no foreign key constraints.
   - **Reconciliation Fragility:** Deduplicating bank statement transactions against a composite-string dictionary requires fragile heuristic matching (`MERGE_DATE_WINDOW_DAYS = 31`).
   - **No Multi-Device Concurrency:** If User A edits Account 1 on mobile while User B edits Account 2 on desktop, CAS rejects the second write with HTTP 409 `SYNC_CONFLICT`, forcing a manual full-document resolution.
@@ -205,20 +205,20 @@ Where `${field}` is:
 
 #### 1. Purge the "Anti-Double" Clamp Anti-Pattern
 Completely remove the legacy heuristic that assumes `2 * expectedBillAmt` is an error:
-- Remove lines 186–231 from `src/context/LedgerDataContext.jsx` (the `REPAIR_BILL_DOUBLE` self-healing `useEffect`).
-- Remove lines 828–830 from `src/components/LedgerView.jsx`:
+- Remove lines 186-231 from `src/context/LedgerDataContext.jsx` (the `REPAIR_BILL_DOUBLE` self-healing `useEffect`).
+- Remove lines 828-830 from `src/components/LedgerView.jsx`:
   ```diff
   - if (expectedBillAmt > 0 && Math.abs(amt - 2 * expectedBillAmt) < 0.02) {
   -   amt = expectedBillAmt;
   - }
   ```
-- Remove lines 1197–1199 from `src/context/LedgerDataContext.jsx`:
+- Remove lines 1197-1199 from `src/context/LedgerDataContext.jsx`:
   ```diff
   - if (expectedBillAmt > 0 && Math.abs(amt - 2 * expectedBillAmt) < 0.02) {
   -   amt = expectedBillAmt;
   - }
   ```
-- Remove lines 897–899 from `src/utils/spreadsheet.js`:
+- Remove lines 897-899 from `src/utils/spreadsheet.js`:
   ```diff
   - if (expectedBillAmt > 0 && Math.abs(amt - 2 * expectedBillAmt) < 0.02) {
   -   amt = expectedBillAmt;

@@ -63,6 +63,7 @@ API routes are registered in a centralized dispatch table (ROUTES) mapping HTTP 
 - GET /api/sync/versions: Lists up to 10 stored historical backup snapshots.
 - POST /api/sync/delta: Targeted atomic matrix cell delta sync against finance_daily_matrix (FIX-31).
 - POST /api/sync/restore-version: Atomic rollback to a selected historical snapshot.
+- Sync Enrollment (auth-only): all /api/sync/* endpoints authenticate via session cookies with resolveLedgerAccess tenant verification; the legacy sync-passcode enrollment gate is removed.
 
 ### 4.2 Authentication & Session Lifecycle Endpoints
 
@@ -92,19 +93,20 @@ API routes are registered in a centralized dispatch table (ROUTES) mapping HTTP 
 ### 4.4 Shared Ledger Collaboration & MUSE API v1 Endpoints
 
 - /api/finance/ledgers* and /api/finance/invites/*: Multi-user ledger listing, access checks, email invitations, SHA-256 token verification, atomic invite claims, and share role management.
-- MUSE API v1 (/finance/api/*, Schema V11): 10 read endpoints (health, dashboard, accounts, ledger, transactions, transaction detail, bills, loan amortization, reconcile, audit) and 5 idempotent CAS write endpoints (create/patch/void transactions, create/patch ledger entries) authenticated via WeakMap MUSE_API_KEY bridge. /api/admin/* and /api/auth/* remain strictly cookie-only.
+- MUSE API v1 (/finance/api/*, Schema V11): 10 read endpoints (health, dashboard, accounts, ledger, transactions, transaction detail, bills, loan amortization, reconcile, audit) and 5 idempotent CAS write endpoints (create/patch/void transactions, create/patch ledger entries) authenticated via WeakMap MUSE_API_KEY bridge. /api/admin/* and /api/auth/* remain strictly cookie-only. Client budget documents persist at client schema V13 (CURRENT_BUDGET_SCHEMA_VERSION = 13) alongside MUSE API V11.
 
 ## 5. Database Infrastructure & Persistence Bindings
 
 Finance OS connects to its dedicated Cloudflare D1 SQLite database (`finance-os-db`):
 
 - D1 Binding: DB bound to dedicated database `finance-os-db` (ID: `1746a2c8-2653-4136-8301-d217748621fa`), decoupled from `personal-budget-db` to isolate single-writer SQLite lock contention and quota metrics.
-- Structured Relational Schema (`finance/finance-schema.sql`, Migration 0012, & Migration 0014): Persists Finance OS domain entities across 24 discrete indexed SQLite tables (including `finance_api_audit` from Migration `0014_finance_muse_api.sql`):
+- Structured Relational Schema (`finance/finance-schema.sql`, Migrations 0012, 0014, & 0016): Persists Finance OS domain entities across 25 discrete indexed SQLite tables in the live `finance-os-db` D1 (including `finance_api_audit` from Migration `0014_finance_muse_api.sql` and `finance_admin_audit` from Migration `0016_admin_audit.sql`):
   - Identity & Auth: `users`, `email_verifications`, `password_resets`
   - Collaboration & Tenant Isolation: `finance_ledgers`, `ledger_invites`, `ledger_shares`
   - Domain Core: `finance_ledger_settings`, `finance_accounts`, `finance_people`, `finance_bills`, `finance_transactions`, `finance_line_items`, `finance_funding_goals`, `finance_loans`, `finance_daily_matrix`
   - Deep Relational Normalization (Migration 0012): `finance_account_statement_rows` (normalized `importedLedgerRows` compound-keyed by `ledger_id, account_id, date_key`), `finance_bill_splits`, `finance_person_allocations`, `finance_account_splits`, `finance_dashboard_widgets`, and `finance_categories`
   - Snapshot & Version History: `user_backups`, `user_backup_versions`
+  - Administrative Audit: `finance_admin_audit` (Migration `0016_admin_audit.sql`)
   - Scalar Column Promotions: Direct typed columns on `finance_accounts` (`starting_balance`, `extra_starting_balance`, `balance_as_of_date`, `start_date`, `ledger_mode`, `is_archived`), `finance_bills` (`bank_match_names`), `finance_transactions` (`person_id`, `is_other`), `finance_line_items` (`updated_at`), and `finance_funding_goals` (`contributor_id`, `frequency`, `amount_per_pay`), reducing `extra_json` payload sizes by up to 99.6%.
   - Decomposition & Reconstruction Service: `functions/utils/structuredBudgetStore.js` decomposes budget snapshots into normalized relational rows with delta-only `_p` (present keys) tracking, and reconstructs client payloads losslessly with strict positional parameter bindings (`FIN-AUDIT-001`).
 - Durable Object Rate Limiting: Bound to RATE_LIMITER (class RateLimiter) with SQLite storage migration tag v1 for coordinated brute-force defense.

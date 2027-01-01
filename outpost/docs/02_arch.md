@@ -157,8 +157,8 @@ Outpost manages 150 serverless endpoints organized into modular handler files in
 - POST /api/integrations: Issues new scoped integration API keys.
 - POST /api/integrations/:id/revoke: Revokes API access credentials with immediate invalidation.
 - DELETE /api/integrations/:id: Removes revoked integration keys.
-- GET /api/export/vinescout-sales: Exports sales data for external analytics.
-- GET /api/export/vinescout-inventory: Exports inventory catalogs.
+- GET /api/export/vinescout-sales: Exports sales data for external analytics (Vine-gated for P&L; the gate reads `attributes`, `notes`, `invoice_ref`, and the promoted `auction_items` columns `asin`, `order_id`, `is_vinescout`; `salePrice` and `saleDate` fail closed to `null`, never an invented today date).
+- GET /api/export/vinescout-inventory: Exports inventory catalogs (`data` for `Listed`/`Available` plus the additive `sold` array for `Sold`/`Returned` with a `LEFT JOIN auction_sales`, `LIMIT 500` positional bind, ordered by `COALESCE(i.date_sold, s.sale_date) DESC`, empty-SKU rows omitted, fail-closed `salePrice`/`saleDate`); both export routes emit correlation-ID structured logs.
 - GET /api/sync/vinescout-catalog: Pulls catalog items for synchronization.
 - POST /api/sync/vinescout-catalog: Pushes catalog updates.
 - GET /api/sync/settings: Retrieves synchronization intervals and flags.

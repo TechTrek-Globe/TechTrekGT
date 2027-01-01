@@ -8,12 +8,14 @@ import { fileURLToPath } from 'node:url';
 import { onRequestGet as vinescoutInventoryGet } from '../functions/api/export/vinescout-inventory.js';
 import { onRequestGet as vinescoutSalesGet } from '../functions/api/export/vinescout-sales.js';
 import { resolveIntegrationUserId, hashSecret, generateIntegrationSecret } from '../functions/utils/apiIntegrations.js';
+import worker from '../src/worker.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const auctionSchema = fs.readFileSync(path.join(__dirname, '../auction-schema.sql'), 'utf8');
 
 const TEST_JWT_SECRET = 'test-jwt-secret-key-32-bytes-minimum-length-for-hmac';
+const MUSE_TEST_KEY = 'vscout-sold-sync-muse-test-key';
 
 const EM_DASH = '\u2014';
 const TODAY = new Date().toISOString().slice(0, 10);
@@ -127,7 +129,12 @@ describe('VSCOUT-SOLD-01: Outpost to VScout sold-status export contract', () => 
 
   beforeEach(async () => {
     mockDb = createMockD1();
-    env = { DB: mockDb, JWT_SECRET: TEST_JWT_SECRET };
+    env = {
+      DB: mockDb,
+      JWT_SECRET: TEST_JWT_SECRET,
+      MUSE_API_KEY: MUSE_TEST_KEY,
+      MUSE_OWNER_USER_ID: userId
+    };
 
     mockDb._raw.prepare(
       "INSERT INTO users (id, name, email, password_hash) VALUES (?, ?, ?, 'hash')"
@@ -407,5 +414,138 @@ describe('VSCOUT-SOLD-01: Outpost to VScout sold-status export contract', () => 
     const salesBody = JSON.stringify(await getSales());
     assert.ok(!inventoryBody.includes(EM_DASH), 'Inventory export payload must contain zero em dashes');
     assert.ok(!salesBody.includes(EM_DASH), 'Sales export payload must contain zero em dashes');
+  });
+
+  test('8. sanctioned MUSE API key authenticates both export routes on legacy and v1 paths without any cookie', async () => {
+    const cases = [
+      { path: '/outpost/api/export/vinescout-inventory', alias: 'legacy' },
+      { path: '/outpost/api/v1/export/vinescout-inventory', alias: 'v1' },
+      { path: '/outpost/api/export/vinescout-sales', alias: 'legacy' },
+      { path: '/outpost/api/v1/export/vinescout-sales', alias: 'v1' }
+    ];
+
+    for (const entry of cases) {
+      const unauth = await worker.fetch(new Request(`https://techtrekgt.com${entry.path}`), env);
+      assert.strictEqual(unauth.status, 401, `${entry.path} must reject unauthenticated requests with 401`);
+    }
+
+    for (const entry of cases) {
+      const headerAuth = await worker.fetch(new Request(`https://techtrekgt.com${entry.path}`, {
+        headers: { 'X-Muse-Api-Key': MUSE_TEST_KEY }
+      }), env);
+      assert.strictEqual(headerAuth.status, 200, `${entry.path} must accept X-Muse-Api-Key without a cookie`);
+      const body = await headerAuth.json();
+      assert.strictEqual(body.success, true);
+      assert.ok(typeof body.correlation_id === 'string' && body.correlation_id.length > 0,
+        `${entry.path} must echo a correlation_id`);
+      if (entry.alias === 'legacy') {
+        assert.strictEqual(headerAuth.headers.get('X-Outpost-Api-Alias'), 'legacy');
+      } else {
+        assert.strictEqual(headerAuth.headers.get('X-Outpost-Api-Version'), '1');
+      }
+
+      const bearerAuth = await worker.fetch(new Request(`https://techtrekgt.com${entry.path}`, {
+        headers: { 'Authorization': `Bearer ${MUSE_TEST_KEY}` }
+      }), env);
+      assert.strictEqual(bearerAuth.status, 200, `${entry.path} must accept the MUSE key as a Bearer token`);
+
+      const vineAuth = await worker.fetch(new Request(`https://techtrekgt.com${entry.path}`, {
+        headers: { 'X-VineScout-Auth': integrationKey }
+      }), env);
+      assert.strictEqual(vineAuth.status, 200, `${entry.path} must keep accepting the VineScout integration key`);
+    }
+
+    // Handler-level parity: a standalone call resolves the MUSE key too.
+    const standalone = await vinescoutInventoryGet({
+      request: new Request('https://techtrekgt.com/outpost/api/export/vinescout-inventory', {
+        headers: { 'X-Muse-Api-Key': MUSE_TEST_KEY }
+      }),
+      env
+    });
+    assert.strictEqual(standalone.status, 200);
+
+    // A wrong MUSE key stays unauthenticated.
+    const wrongKey = await vinescoutInventoryGet({
+      request: new Request('https://techtrekgt.com/outpost/api/export/vinescout-inventory', {
+        headers: { 'X-Muse-Api-Key': 'not-the-muse-key' }
+      }),
+      env
+    });
+    assert.strictEqual(wrongKey.status, 401);
+  });
+
+  test('9. La Aurora x TUBR Gordo (OP-260820-3Z88) exports in sold with asin, order_id, sale date/price, match_basis and correlation_id', async () => {
+    const itemId = 'item-8a840c62-283c-4490-afcb-64c87b87a981';
+
+    insertItem({
+      id: itemId,
+      item_name: 'La Aurora x TUBR Gordo Collector Box',
+      sku: 'OP-260820-3Z88',
+      status: 'Sold',
+      asin: 'B0H4J81NNK',
+      order_id: '113-9792290-8645029',
+      is_vinescout: 1,
+      date_sold: '2026-08-25',
+      actual_sell_price: 19.99,
+      notes: 'Sold on eBay for 19.99 USD on 2026-08-25, order 06-15088-69557, listing 336715580473 | ASIN: B0H4J81NNK.'
+    });
+    insertSale({
+      id: 'sale-c4a2c813-02b7-4f51-87b0-1239759d4387',
+      item_id: itemId,
+      sale_date: '2026-08-25',
+      gross_sale_price: 19.99,
+      net_proceeds: 11.63,
+      net_profit: 11.63
+    });
+
+    const inventory = await getInventory();
+    const sold = inventory.sold.find(entry => entry.sku === 'OP-260820-3Z88');
+    assert.ok(sold, 'Expected OP-260820-3Z88 in the additive sold array');
+    assert.strictEqual(sold.status, 'Sold');
+    assert.strictEqual(sold.asin, 'B0H4J81NNK');
+    assert.strictEqual(sold.orderId, '113-9792290-8645029');
+    assert.strictEqual(sold.order_id, '113-9792290-8645029');
+    assert.strictEqual(sold.salePrice, 19.99);
+    assert.strictEqual(sold.sale_price, 19.99);
+    assert.strictEqual(sold.saleDate, '2026-08-25');
+    assert.strictEqual(sold.sale_date, '2026-08-25');
+    assert.strictEqual(sold.match_basis, 'asin_order_id');
+    assert.strictEqual(sold.isVine, true);
+    assert.ok(typeof sold.correlation_id === 'string' && sold.correlation_id.length > 0);
+    assert.strictEqual(sold.correlation_id, inventory.correlation_id, 'sold entries must echo the payload correlation_id');
+
+    // The Outpost SKU is never rewritten to the local VScout alias SKU.
+    const raw = JSON.stringify(inventory);
+    assert.ok(!raw.includes('OP-261023-GWZT'), 'Export must never emit the local alias SKU OP-261023-GWZT');
+
+    // match_basis degrades cleanly for weaker lineage.
+    insertItem({
+      id: 'item-basis-asin',
+      item_name: 'ASIN Only Sold Item',
+      sku: 'OP-261203-ASON',
+      status: 'Sold',
+      asin: 'B0GBASISON',
+      date_sold: '2026-12-03',
+      actual_sell_price: 12
+    });
+    insertItem({
+      id: 'item-basis-sku',
+      item_name: 'SKU Only Sold Item',
+      sku: 'OP-261203-SKUO',
+      status: 'Sold',
+      date_sold: '2026-12-03',
+      actual_sell_price: 13
+    });
+
+    const second = await getInventory();
+    const asinOnly = second.sold.find(entry => entry.sku === 'OP-261203-ASON');
+    const skuOnly = second.sold.find(entry => entry.sku === 'OP-261203-SKUO');
+    assert.ok(asinOnly, 'Expected the asin-only sold row');
+    assert.ok(skuOnly, 'Expected the sku-only sold row');
+    assert.strictEqual(asinOnly.match_basis, 'asin');
+    assert.strictEqual(asinOnly.order_id, null);
+    assert.strictEqual(skuOnly.match_basis, 'sku');
+    assert.strictEqual(skuOnly.asin, null);
+    assert.strictEqual(skuOnly.order_id, null);
   });
 });

@@ -1,6 +1,6 @@
-import { resolveIntegrationUserId } from '../../utils/apiIntegrations.js';
-import { getAllTokensFromRequest, hashTokenForLog } from '../../utils/auth.js';
+import { hashTokenForLog } from '../../utils/auth.js';
 import { checkRateLimit } from '../../utils/rateLimit.js';
+import { resolveExportAuth } from '../../utils/vinescoutExportAuth.js';
 
 /**
  * Fail closed on price: returns null when both gross_sale_price (auction_sales)
@@ -38,31 +38,25 @@ export async function onRequestGet({ request, env }) {
       });
     }
 
-    let rawAuth = (request.headers.get('X-VineScout-Auth') ||
-      (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '')).trim();
+    const auth = await resolveExportAuth(request, env);
 
-    if (!rawAuth) {
-      const tokens = getAllTokensFromRequest(request);
-      if (tokens.length > 0) rawAuth = tokens[0];
-    }
-
-    if (!rawAuth) {
-      return new Response(JSON.stringify({ error: 'Unauthorized: missing auth token' }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' }
-      });
-    }
-
-    const userId = await resolveIntegrationUserId(rawAuth, env);
-
-    if (!userId) {
-      const tokenHash = await hashTokenForLog(rawAuth);
+    if (!auth.userId) {
+      if (!auth.credential) {
+        return new Response(JSON.stringify({ error: 'Unauthorized: missing auth token', correlation_id: correlationId }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      const tokenHash = await hashTokenForLog(auth.credential);
       console.warn(`[VINESCOUT_SALES_EXPORT] Auth failed. Credential hash: ${tokenHash}`);
-      return new Response(JSON.stringify({ error: 'Unauthorized: invalid API token. Create an integration secret in Settings, API Integrations.' }), {
+      console.log(`[VINESCOUT_SALES_EXPORT] ${JSON.stringify({ event: 'auth_failed', correlation_id: correlationId, credential_hash: tokenHash })}`);
+      return new Response(JSON.stringify({ error: 'Unauthorized: invalid API token. Create an integration secret in Settings, API Integrations.', correlation_id: correlationId }), {
         status: 401,
         headers: { 'Content-Type': 'application/json' }
       });
     }
+
+    const userId = auth.userId;
 
     const query = `
       SELECT 
@@ -166,6 +160,7 @@ export async function onRequestGet({ request, env }) {
     console.log(`[VINESCOUT_SALES_EXPORT] ${JSON.stringify({
       event: 'export_ok',
       correlation_id: correlationId,
+      auth_basis: auth.basis,
       sale_count: salesList.length
     })}`);
 

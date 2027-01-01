@@ -18,6 +18,17 @@ export function isMuseAuthRequest(request) {
 }
 
 /**
+ * Returns the MUSE_API_KEY auth payload resolved upstream by worker.js, or null.
+ * Lets credential-scoped routes (export handlers) reuse the Worker-validated owner
+ * without requiring a session cookie.
+ * @param {Request} request
+ * @returns {{ userId: string, email?: string, name?: string }|null}
+ */
+export function getMuseAuthPayload(request) {
+  return (request && museAuthPayloads.get(request)) || null;
+}
+
+/**
  * Verifies the auth_token cookie and returns the decoded payload.
  * Returns { userId, email, name } on success, or throws a 401 Response.
  * @param {Request} request

@@ -1,6 +1,6 @@
-import { resolveIntegrationUserId } from '../../utils/apiIntegrations.js';
-import { getAllTokensFromRequest, hashTokenForLog } from '../../utils/auth.js';
+import { hashTokenForLog } from '../../utils/auth.js';
 import { checkRateLimit } from '../../utils/rateLimit.js';
+import { resolveExportAuth } from '../../utils/vinescoutExportAuth.js';
 import { DEFAULT_PLATFORM_FEE_PCT, DEFAULT_PLATFORM_FLAT_FEE } from '../../utils/constants.js';
 
 // Bounded sold-status export window: VScout reads the most recent 500 sold rows per user.
@@ -62,6 +62,18 @@ function resolveSoldVineLinkage(row) {
 }
 
 /**
+ * Names the key VScout should match this sold row on. asin + order_id is the
+ * authoritative cross-system key because a local SKU can legitimately differ
+ * from the Outpost SKU for the same physical unit.
+ */
+function resolveSoldMatchBasis(linkage) {
+  if (linkage.asin && linkage.orderId) return 'asin_order_id';
+  if (linkage.asin) return 'asin';
+  if (linkage.orderId) return 'order_id';
+  return 'sku';
+}
+
+/**
  * Fail closed on price: returns null when both gross_sale_price (auction_sales)
  * and actual_sell_price (auction_items) are absent or non-positive.
  */
@@ -97,25 +109,16 @@ export async function onRequestGet({ request, env }) {
       });
     }
 
-    let rawAuth = (request.headers.get('X-VineScout-Auth') ||
-      (request.headers.get('Authorization') || '').replace(/^Bearer\s+/i, '')).trim();
+    const auth = await resolveExportAuth(request, env);
 
-    if (!rawAuth) {
-      const tokens = getAllTokensFromRequest(request);
-      if (tokens.length > 0) rawAuth = tokens[0];
-    }
-
-    if (!rawAuth) {
-      return new Response(JSON.stringify({ error: 'Unauthorized: missing auth token' }), {
-        status: 401,
-        headers: { 'Content-Type': 'application/json' }
-      });
-    }
-
-    const userId = await resolveIntegrationUserId(rawAuth, env);
-
-    if (!userId) {
-      const tokenHash = await hashTokenForLog(rawAuth);
+    if (!auth.userId) {
+      if (!auth.credential) {
+        return new Response(JSON.stringify({ error: 'Unauthorized: missing auth token', correlation_id: correlationId }), {
+          status: 401,
+          headers: { 'Content-Type': 'application/json' }
+        });
+      }
+      const tokenHash = await hashTokenForLog(auth.credential);
       console.warn(`[VINESCOUT_INVENTORY_EXPORT] Auth failed. Credential hash: ${tokenHash}`);
       console.log(`[VINESCOUT_INVENTORY_EXPORT] ${JSON.stringify({ event: 'auth_failed', correlation_id: correlationId, credential_hash: tokenHash })}`);
       return new Response(JSON.stringify({ error: 'Unauthorized: invalid API token. Create an integration secret in Settings, API Integrations.', correlation_id: correlationId }), {
@@ -123,6 +126,8 @@ export async function onRequestGet({ request, env }) {
         headers: { 'Content-Type': 'application/json' }
       });
     }
+
+    const userId = auth.userId;
 
     const query = `
       SELECT 
@@ -250,6 +255,8 @@ export async function onRequestGet({ request, env }) {
 
     const soldList = (soldResults || []).map(row => {
       const linkage = resolveSoldVineLinkage(row);
+      const salePrice = resolveSoldPrice(row);
+      const saleDate = resolveSoldDate(row);
 
       return {
         id: row.id,
@@ -259,16 +266,23 @@ export async function onRequestGet({ request, env }) {
         title: row.item_name || '',
         status: row.status || 'Sold',
         platform: row.platform || 'eBay',
-        salePrice: resolveSoldPrice(row),
-        saleDate: resolveSoldDate(row),
+        salePrice,
+        saleDate,
         ebayListingId: row.ebay_listing_id || null,
-        isVine: linkage.isVine
+        isVine: linkage.isVine,
+        // Additive snake_case aliases plus the match key VScout reconciles on.
+        order_id: linkage.orderId,
+        sale_price: salePrice,
+        sale_date: saleDate,
+        match_basis: resolveSoldMatchBasis(linkage),
+        correlation_id: correlationId
       };
     });
 
     console.log(`[VINESCOUT_INVENTORY_EXPORT] ${JSON.stringify({
       event: 'export_ok',
       correlation_id: correlationId,
+      auth_basis: auth.basis,
       active_count: inventoryList.length,
       sold_count: soldList.length,
       sold_limit: SOLD_EXPORT_LIMIT

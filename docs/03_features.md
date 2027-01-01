@@ -163,7 +163,7 @@ Finance OS budgets can be shared via email invitations with `viewer`, `editor`, 
 Accounts in the shared D1 database (`personal-budget-db`) enforce strict application tenant isolation:
 - Accounts created in Wayfinder or Outpost are completely isolated and excluded from Finance OS (`/finance/admin`). Finance OS only queries, manages, and displays accounts belonging to Finance.
 - Administrators can govern collaborator permissions (`viewer`, `editor`, `admin`) on Finance household ledgers (`finance_ledgers`) or disconnect them via `POST /api/admin/ledger-membership/remove`.
-- Universal cascading account deletion (`POST /api/admin/user-delete` and `DELETE /api/admin/user`) permanently scrubs account records, credentials, backups, shares, and invitations atomically across all domain tables.
+- Universal cascading account deletion (`POST /api/admin/user-delete`) permanently scrubs account records, credentials, backups, shares, and invitations atomically across all domain tables.
 
 ## 9. D1 Write-Budget Protection, Database Isolation & Differential Upsert Governance
 

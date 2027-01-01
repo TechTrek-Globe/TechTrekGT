@@ -199,7 +199,7 @@ Shared-D1 tables owned by Finance OS: `finance_ledgers`, `ledger_invites`, and `
 The shared `users` table serves all TechTrekGT applications. Strict app-level isolation via `GET /api/admin/stats` guarantees zero cross-app visibility:
 - Finance accounts: strictly accounts with rows in `user_backups`, `user_backup_versions`, `finance_ledgers`, or `ledger_shares`, or `users.created_app = 'finance'`. Other platform accounts (Wayfinder, Outpost) are completely omitted from Finance Admin and API responses.
 - Collaborator Governance: `POST /api/admin/ledger-membership/remove` enables administrators to manage or disconnect collaborator memberships on Finance household ledgers.
-- Universal Deletion: `deleteUserAccount` (`POST /api/admin/user-delete` and `DELETE /api/admin/user`) performs atomic cascading cleanups across all domain tables (`ledger_shares`, `ledger_invites`, `user_backups`, `user_backup_versions`, `finance_ledgers`, `email_verifications`, `password_resets`, optional `wayfinder_*` and `auction_*` tables, and `users`).
+- Universal Deletion: `deleteUserAccount` (`POST /api/admin/user-delete`) performs atomic cascading cleanups across all domain tables (`ledger_shares`, `ledger_invites`, `user_backups`, `user_backup_versions`, `finance_ledgers`, `email_verifications`, `password_resets`, optional `wayfinder_*` and `auction_*` tables, and `users`).
 
 ## 10. Shared D1 Write-Volume Governance & Idempotency State (personal-budget-db)
 

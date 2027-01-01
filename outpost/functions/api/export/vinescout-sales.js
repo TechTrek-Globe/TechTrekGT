@@ -2,7 +2,31 @@ import { resolveIntegrationUserId } from '../../utils/apiIntegrations.js';
 import { getAllTokensFromRequest, hashTokenForLog } from '../../utils/auth.js';
 import { checkRateLimit } from '../../utils/rateLimit.js';
 
+/**
+ * Fail closed on price: returns null when both gross_sale_price (auction_sales)
+ * and actual_sell_price (auction_items) are absent or non-positive.
+ */
+function resolveSalePrice(row) {
+  const gross = row.gross_sale_price === null || row.gross_sale_price === undefined ? NaN : parseFloat(row.gross_sale_price);
+  if (Number.isFinite(gross) && gross > 0) return gross;
+  const actual = row.actual_sell_price === null || row.actual_sell_price === undefined ? NaN : parseFloat(row.actual_sell_price);
+  if (Number.isFinite(actual) && actual > 0) return actual;
+  return null;
+}
+
+/**
+ * Fail closed on date: sale_date, then date_sold, then null. Never invents today.
+ */
+function resolveSaleDate(row) {
+  const saleDate = row.sale_date === null || row.sale_date === undefined ? '' : String(row.sale_date).trim();
+  if (saleDate) return saleDate;
+  const dateSold = row.date_sold === null || row.date_sold === undefined ? '' : String(row.date_sold).trim();
+  if (dateSold) return dateSold;
+  return null;
+}
+
 export async function onRequestGet({ request, env }) {
+  const correlationId = crypto.randomUUID();
   try {
     // Rate limiting: 30 requests per 60 seconds per IP
     const ip = request.headers.get('CF-Connecting-IP') || 'export-unknown';
@@ -57,6 +81,11 @@ export async function onRequestGet({ request, env }) {
         i.sku,
         i.notes,
         i.attributes,
+        i.asin,
+        i.order_id,
+        i.is_vinescout,
+        i.date_sold,
+        i.actual_sell_price,
         v.invoice_ref
       FROM auction_sales s
       JOIN auction_items i ON s.item_id = i.id
@@ -106,6 +135,11 @@ export async function onRequestGet({ request, env }) {
         if (mInv) asin = mInv[1].toUpperCase();
       }
 
+      // 4. Promoted column lineage (parity with vinescout-catalog.js)
+      if (!asin && row.asin) asin = String(row.asin).trim().toUpperCase();
+      if (!orderId && row.order_id) orderId = String(row.order_id).trim();
+      if (Number(row.is_vinescout) === 1) isVine = true;
+
       if (asin || orderId || (row.invoice_ref && row.invoice_ref.startsWith('AMAZON-'))) {
         isVine = true;
       }
@@ -118,25 +152,39 @@ export async function onRequestGet({ request, env }) {
         orderId: orderId || null,
         title: row.item_name || '',
         platform: row.platform || 'Outpost',
-        salePrice: parseFloat(row.gross_sale_price) || 0,
+        salePrice: resolveSalePrice(row),
         netProceeds: (row.net_proceeds !== null && row.net_proceeds !== undefined) ? parseFloat(row.net_proceeds) : null,
         netProfit: (row.net_profit !== null && row.net_profit !== undefined) ? parseFloat(row.net_profit) : null,
         trueCost: (row.true_total_cost !== null && row.true_total_cost !== undefined) ? parseFloat(row.true_total_cost) : null,
         roiPct: (row.roi_pct !== null && row.roi_pct !== undefined) ? parseFloat(row.roi_pct) : null,
         platformFees: (row.platform_fees_amt !== null && row.platform_fees_amt !== undefined) ? parseFloat(row.platform_fees_amt) : 0,
         shippingCost: (row.actual_shipping_cost !== null && row.actual_shipping_cost !== undefined) ? parseFloat(row.actual_shipping_cost) : 0,
-        saleDate: row.sale_date || new Date().toISOString().slice(0, 10)
+        saleDate: resolveSaleDate(row)
       };
     }).filter(Boolean);
 
-    return new Response(JSON.stringify({ success: true, data: salesList }), {
+    console.log(`[VINESCOUT_SALES_EXPORT] ${JSON.stringify({
+      event: 'export_ok',
+      correlation_id: correlationId,
+      sale_count: salesList.length
+    })}`);
+
+    return new Response(JSON.stringify({
+      success: true,
+      correlation_id: correlationId,
+      data: salesList
+    }), {
       status: 200,
       headers: { 'Content-Type': 'application/json' }
     });
 
   } catch (error) {
-    console.error('[VINESCOUT_EXPORT] Error:', error);
-    return new Response(JSON.stringify({ error: 'Internal Server Error' }), {
+    console.error(`[VINESCOUT_SALES_EXPORT] ${JSON.stringify({
+      event: 'export_error',
+      correlation_id: correlationId,
+      message: error && error.message ? String(error.message) : 'unknown'
+    })}`);
+    return new Response(JSON.stringify({ error: 'Internal Server Error', correlation_id: correlationId }), {
       status: 500,
       headers: { 'Content-Type': 'application/json' }
     });

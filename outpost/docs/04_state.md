@@ -2,8 +2,8 @@
 
 ## Current Snapshot (Quick Read: Stop Here for Routine Tasks)
 
-- **As of**: 2026-12-31 (MUSE HOLD closure deployed; zero D1 schema change, zero migrations, zero new routes, zero new dependencies, zero secrets)
-- **Active Worker Version ID**: `585ccef8-6354-4f03-b7af-9c2ca88bedf6` (commit `6ab5e98f`, rollback target `f56e33ea-ca0d-4e6b-8fb1-dce706f6b482`)
+- **As of**: 2026-12-31 (cert-resolution hardening deployed; zero D1 schema change, zero migrations, zero new routes, zero new dependencies, zero secrets)
+- **Active Worker Version ID**: `827b3b5e-60e4-4fd5-ac98-53a6afac973e` (commit `32a796b3`, rollback target `585ccef8-6354-4f03-b7af-9c2ca88bedf6`, the MUSE HOLD closure version)
 - **Deploy identity check**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`api_version: "1"`, `current_prefix: "/outpost/api/v1"`, `status: "ok"`); SPA shell byte length is informational only
 - **Base path**: `/outpost/` (never redirect subpath to root `/`)
 - **Database**: `outpost-db` D1 binding (`env.DB`); multi-step writes use `env.DB.batch()` or compensating rollbacks
@@ -64,6 +64,9 @@
 - **Tests**: `tests/canonical-sync-diff-parity.test.js` is now 10 cases (was 7): pull/push `cert_mismatch`, eBay-only aspect key badge direction, and an SSR case for synthesized labels, count context, and Cover Mismatch fix/cleared states. Preview builders still assert `writes === 0`.
 - **Cert-resolution hardening (OP-261116-PG6L live re-verification)**: read-only re-read (zero writes) of `sync_reconcile_items` (`rec_12077afe-e3ea-4af5-adcf-d78cfa122dce`) shows `cert_number` three-way `outpost_value: CU30123`, `ebay_value: CU30123`, `outcome: no_changes`, hash-equal on all four slots; both `ebay_sync_snapshots` rows carry `CU30123` at aspect offset `76`, and `CU30128` matches zero rows in `auction_items`. Ebay and Outpost agree, so no user-visible `cert_mismatch` is expected for this listing; the fixture (`CU30128` live) stays as the synthetic regression. `buildEbayComparableState` now resolves the cert aspect through the `ebayAspects.js` alias table (`pickAspectByField` + `CERT_ASPECT_FALLBACK_KEYS`), and `stripCertNumberAspects` locks the live certification aspect on push in both `buildPushPreview` and `executePushWrite`, reported as `meta.cert_aspect_locked`. New suite `tests/cert-mismatch-live-shape.test.js` (5 cases, `writes === 0`).
 - **Gates**: `node scripts/lint-outpost.mjs` PASS (`317 files syntax-checked, 327 files em-dash scanned, 0 errors`), `node --test tests/*.test.js` PASS (`1724` tests / `1724` pass / `0` fail), `npm run build` PASS, `npx wrangler deploy --dry-run` PASS. Zero D1 schema change, zero migrations, zero new routes, zero new dependencies, zero secrets.
+- **Deploy report (2026-12-31, commit `32a796b3`)**: `npm run deploy` succeeded, `Uploaded techtrek-outpost (13.63 sec)`, `Deployed techtrek-outpost triggers (1.48 sec)`, `No updated asset files to upload` (worker-only change), `Total Upload: 3576.12 KiB / gzip: 761.42 KiB`, `Current Version ID: 827b3b5e-60e4-4fd5-ac98-53a6afac973e`. Rollback target: `npx wrangler rollback 585ccef8-6354-4f03-b7af-9c2ca88bedf6`.
+- **Live verification (real requests)**: `GET https://techtrekgt.com/outpost/api/version` -> `200` (`{"service":"techtrek-outpost","api_version":"1","current_prefix":"/outpost/api/v1","status":"ok"}`); `GET https://techtrekgt.com/outpost/` -> `200` (`2834` bytes) serving unchanged asset `assets/index-BkgZS9sU.js` (expected, the change is worker-side only); `GET https://techtrekgt.com/outpost/api/v1/items` -> `401` (auth guard intact).
+- **Not verified live**: authenticated pull/push preview response bodies (`cert_mismatch`, `meta.cert_aspect_locked`) because those routes need a session cookie; payload shape and the push write lock are covered by `tests/cert-mismatch-live-shape.test.js` and `tests/canonical-sync-diff-parity.test.js`. No mutation or apply path was executed.
 - **Invariants preserved**: zero secrets/cookies/tokens recorded, `outpost-db` binding, positional `?` bindings, `/outpost/` base path, and zero em dashes.
 
 ## State Architecture

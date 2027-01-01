@@ -121,12 +121,10 @@ describe('HIGH-001 / FUNC-001: Spreadsheet Web Worker & Offloaded Parsing Tests'
     });
   });
 
-  test('Component integrity: ImportView and SpreadsheetImporterModal source files correctly offload parsing', () => {
+  test('Component integrity: SpreadsheetImporterModal source file correctly offloads parsing', () => {
     const modalPath = path.resolve(__dirname, '../src/components/SpreadsheetImporterModal.jsx');
-    const importViewPath = path.resolve(__dirname, '../src/components/ImportView.jsx');
 
     assert.ok(fs.existsSync(modalPath), 'SpreadsheetImporterModal.jsx must exist');
-    assert.ok(fs.existsSync(importViewPath), 'ImportView.jsx must exist');
 
     const modalContent = fs.readFileSync(modalPath, 'utf8');
     assert.ok(
@@ -140,12 +138,6 @@ describe('HIGH-001 / FUNC-001: Spreadsheet Web Worker & Offloaded Parsing Tests'
     assert.ok(
       modalContent.includes('parseProgress'),
       'SpreadsheetImporterModal must track parseProgress for responsive UI'
-    );
-
-    const importViewContent = fs.readFileSync(importViewPath, 'utf8');
-    assert.ok(
-      importViewContent.includes('SpreadsheetImporterModal'),
-      'ImportView must wrap or delegate to SpreadsheetImporterModal'
     );
   });
 

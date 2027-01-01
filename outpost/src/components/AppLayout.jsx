@@ -14,7 +14,7 @@ import { TaxReportModal } from './TaxReportModal';
 import { ReconcileQueueModal } from './sync/ReconcileQueueModal';
 import { selectAttentionCounts } from '../utils/canonicalMetrics';
 
-import outpostLogo from '../assets/outpost-logo.webp';
+const outpostLogo = `${import.meta.env.BASE_URL}outpost-logo.webp`;
 
 const NAV_ITEMS = [
   { id: 'dashboard',   label: 'Dashboard',             icon: LayoutDashboard },

@@ -15,7 +15,6 @@ import {
   isPullPendingReviewRequired
 } from '../src/utils/aiGuardrails.js';
 import { stripInternalTrackingNotes } from '../src/utils/ebayTemplate.js';
-import { buildIdentityOnlyCompsQuery, isSiblingCompLeakage } from '../src/utils/compsQuery.js';
 
 test('F14a/F14b: vague dimensions normalized to blank while measured values pass', () => {
   assert.equal(isVagueDimensionValue('Custom Display'), true);
@@ -68,31 +67,6 @@ test('F17a: internal Pristine Lot/invoice/bin/SKU refs stripped while preserving
   assert.equal(tplClean.includes('Great item'), true);
 });
 
-test('F18a: identity-only comps query excludes invoice/lot/SKU/order and sibling certs', () => {
-  const item = {
-    sku: 'OP-261001-AAAA',
-    invoice_id: 'inv-999',
-    order_id: '112-9999999',
-    athlete_person: 'Ken Griffey Jr',
-    team_or_band: 'Mariners',
-    item_subtype: 'Baseball',
-    authenticator: 'Beckett',
-    cert_number: 'BK11111'
-  };
-  const q = buildIdentityOnlyCompsQuery(item, { pristine_lot: 'LOT8888' });
-  assert.ok(q.includes('Ken Griffey Jr'));
-  assert.ok(q.includes('Mariners'));
-  assert.ok(q.includes('Baseball'));
-  assert.ok(q.includes('Beckett'));
-  assert.equal(q.includes('inv-999'), false);
-  assert.equal(q.includes('LOT8888'), false);
-  assert.equal(q.includes('OP-261001-AAAA'), false);
-  assert.equal(q.includes('112-9999999'), false);
-
-  assert.equal(isSiblingCompLeakage('Signed ball cert BK22222', { item, siblingCerts: ['BK22222'] }), true);
-  assert.equal(isSiblingCompLeakage('Signed ball cert BK11111', { item, siblingCerts: ['BK22222'] }), false);
-});
-
 test('F19a/F19b: title token normalization handles ampersands, filler tokens, and COA derivation', () => {
   assert.equal(normalizeTitleToken('&'), 'and');
   assert.equal(normalizeTitleToken('&amp;'), 'and');
@@ -112,8 +86,8 @@ test('F20b: BottleBuddies OP-261023-JMXA and pending_review items require pull r
   assert.equal(isPullPendingReviewRequired({ sku: 'OP-261023-XXXX' }, {}), false);
 });
 
-test('F22a: zero em dashes in Tranche 3 test and compsQuery helper', () => {
-  for (const file of ['tests/ai-008-tranche-3-medium.test.js', 'src/utils/compsQuery.js']) {
+test('F22a: zero em dashes in Tranche 3 test', () => {
+  for (const file of ['tests/ai-008-tranche-3-medium.test.js']) {
     const content = fs.readFileSync(file, 'utf8');
     assert.equal(content.includes('\u2014'), false, `${file} must not contain em dash`);
     assert.equal(content.includes('\u2013'), false, `${file} must not contain en dash`);

@@ -16,8 +16,6 @@ import {
 } from '../src/utils/ebayTemplate.js';
 import { generateFacebookCopy, generateEbayCopy } from '../src/utils/listingCopyGenerator.js';
 import { computeUtf16Length } from '../src/utils/platformListingRules.js';
-import { resolveListingFormConfig } from '../src/utils/listingFormConfig.js';
-import { ITEM_TYPES } from '../src/utils/itemCategories.js';
 
 const MEMORABILIA_ITEM = {
   item_name: 'Brock Bowers Signed Black Georgia Bulldogs Custom Stitched Jersey',
@@ -178,71 +176,6 @@ test('Phase 2: Upgraded Facebook copy builds above-the-fold hook, delivery mode 
     deliveryMode: 'shipping'
   });
   assert.ok(fbShip.textBody.includes('Tracked Shipping:'), 'Reflects shipping deliveryMode');
-});
-
-test('Phase 2: Dynamic listingFormConfig hides Vehicle Compatibility & Wearable Size for Mini Helmet, shows per itemType', () => {
-  const miniHelmetCfg = resolveListingFormConfig({
-    category: 'Mini Helmet',
-    title: 'Signed Chicago Bears Mini Helmet HOF Hampton and Singletary',
-    athlete: 'Mike Singletary & Dan Hampton',
-    authenticator: 'JSA'
-  });
-  assert.equal(miniHelmetCfg.resolvedType, ITEM_TYPES.AUTOGRAPHED_SPORTS_EQUIPMENT);
-  assert.equal(miniHelmetCfg.showVehicleCompatibility, false, 'Mini Helmet must not show Vehicle Compatibility');
-  assert.equal(miniHelmetCfg.showSizeField, false, 'Mini Helmet must not show Wearable Size');
-  assert.equal(miniHelmetCfg.showWearableControls, false, 'Mini Helmet must not show Wearable Apparel checkbox');
-  assert.equal(miniHelmetCfg.showCustomJerseyCheckbox, false, 'Mini Helmet must not show Custom Jersey checkbox');
-  assert.equal(miniHelmetCfg.showPickguardGuitarCheckbox, false, 'Mini Helmet must not show Pickguard Guitar checkbox');
-  assert.equal(miniHelmetCfg.showMemorabiliaSection, true);
-  assert.equal(miniHelmetCfg.showAmazonLookup, false);
-  assert.equal(/KEMIMOTO|Kawasaki/i.test(JSON.stringify(miniHelmetCfg.placeholders)), false);
-
-  const jerseyCfg = resolveListingFormConfig({
-    category: 'Jersey',
-    title: 'Brock Bowers Signed Custom Jersey'
-  });
-  assert.equal(jerseyCfg.resolvedType, ITEM_TYPES.AUTOGRAPHED_APPAREL);
-  assert.equal(jerseyCfg.showSizeField, true);
-  assert.equal(jerseyCfg.showWearableControls, true);
-  assert.equal(jerseyCfg.showCustomJerseyCheckbox, true);
-  assert.equal(jerseyCfg.showVehicleCompatibility, false);
-
-  const guitarCfg = resolveListingFormConfig({
-    category: 'Pickguard',
-    title: 'Taylor Swift Signed Pickguard Display Acoustic Guitar'
-  });
-  assert.equal(guitarCfg.resolvedType, ITEM_TYPES.AUTOGRAPHED_MUSIC_INSTRUMENT);
-  assert.equal(guitarCfg.showPickguardGuitarCheckbox, true);
-  assert.equal(guitarCfg.showSizeField, false);
-  assert.equal(guitarCfg.showVehicleCompatibility, false);
-
-  const autoCfg = resolveListingFormConfig({
-    category: 'Automotive',
-    title: 'KEMIMOTO UTV Flip Windshield'
-  });
-  assert.equal(autoCfg.resolvedType, ITEM_TYPES.RETAIL_AUTOMOTIVE);
-  assert.equal(autoCfg.showVehicleCompatibility, true);
-  assert.equal(autoCfg.showMemorabiliaSection, false);
-  assert.equal(autoCfg.showAmazonLookup, true);
-
-  const elecCfg = resolveListingFormConfig({
-    category: 'Electronics',
-    title: 'Sony WH-1000XM5 Wireless Headphones'
-  });
-  assert.equal(elecCfg.resolvedType, ITEM_TYPES.RETAIL_ELECTRONICS);
-  assert.equal(elecCfg.showVehicleCompatibility, false);
-  assert.equal(elecCfg.showSizeField, false);
-  assert.equal(elecCfg.showMemorabiliaSection, false);
-  assert.equal(elecCfg.showAmazonLookup, true);
-
-  const retailApparelCfg = resolveListingFormConfig({
-    category: 'Shoes & Sneakers',
-    title: 'Nike Air Max 90 Size 10.5'
-  });
-  assert.equal(retailApparelCfg.resolvedType, ITEM_TYPES.RETAIL_CLOTHING_FOOTWEAR);
-  assert.equal(retailApparelCfg.showSizeField, true);
-  assert.equal(retailApparelCfg.showMemorabiliaSection, false);
-  assert.equal(retailApparelCfg.showCustomJerseyCheckbox, false);
 });
 
 // --- Merged from phase4-cross-channel-sync.test.js ---

@@ -42,6 +42,14 @@
 - **Invariants**: zero runtime route, D1 schema, or Wrangler config changes; `.dev.vars` and all other ignored local files remain unstaged; zero secrets, cookies, or tokens recorded.
 - **Gates**: `npm run lint` PASS (`314 files syntax-checked, 324 files em-dash scanned, 0 errors`), `npm test` PASS (`1724` tests / `1724` pass / `0` fail / `0` skipped, `duration_ms 30106.2423`), `npm run build` PASS (`built in 6.13s`).
 
+## Repo Hygiene: Unused-Files Cleanup Batch 2 (2026-12-31)
+
+- **Deleted (0 app importers re-verified before deletion)**: `src/components/ImportView.jsx` (dead wrapper, no route or component import; `SpreadsheetImporterModal.jsx` keeps its own `ImportView` export alias), `src/utils/listingFormConfig.js` (superseded after `ListingCopyModal`/`ListingDetailsForm` removal; only two test files imported it), `src/utils/compsQuery.js` (0 app importers; only `tests/ai-008-tranche-3-medium.test.js` imported it), and `src/assets/outpost-logo.webp` (duplicate; `public/outpost-logo.webp` is kept and is the copy referenced by `public/manifest.webmanifest`).
+- **Docs deleted**: `docs/_plans/muse-api-parity-relist-sync-all.md` (superseded/shipped). The other 6 files in `docs/_plans/` are untouched.
+- **Logo dedupe**: `src/components/AppLayout.jsx` loads `const outpostLogo = \`${import.meta.env.BASE_URL}outpost-logo.webp\`;` (resolves to `/outpost/outpost-logo.webp` under `base: '/outpost/'`). `npm run build` emits `dist/client/outpost-logo.webp`.
+- **Tests updated**: `tests/listing-form-config-category.test.js` deleted (it only covered `listingFormConfig.js`); `tests/high-001-spreadsheet-worker.test.js` drops the dead `ImportView.jsx` existence/text assertions while keeping all `SpreadsheetImporterModal` assertions; `tests/ai-008-tranche-3-medium.test.js` drops the `compsQuery` import and the F18a comps case and narrows F22a to the test file, leaving all other Tranche 3 guardrails intact; `tests/phase2-listing-creator.test.js` drops the `listingFormConfig` import, the `ITEM_TYPES` import, and the dynamic `listingFormConfig` case, leaving all other Phase 2/4 assertions intact.
+- **Invariants**: zero runtime route, D1 schema, or Wrangler config changes; no deploy and no D1 commands; `.dev.vars` and other ignored files remain unstaged; zero secrets, cookies, tokens, or em dashes recorded.
+- **Gates**: `npm run lint` PASS (`313 files syntax-checked, 320 files em-dash scanned, 0 errors`), `npm test` PASS (`1716` tests / `1716` pass / `0` fail / `0` skipped, `duration_ms 26292.9779`), `npm run build` PASS (`built in 7.08s`), `dist/client/outpost-logo.webp` present (`963650` bytes).
 
 ## Canonical Sync Diff State [ACTION ID: SYNC-020 / DIFF-001]
 

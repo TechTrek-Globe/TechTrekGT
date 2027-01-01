@@ -11,7 +11,6 @@ import * as apiIntegrationsModule from '../functions/utils/apiIntegrations.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const outpostRoot = path.join(__dirname, '..');
-const financeSchema = fs.readFileSync(path.join(__dirname, '../../finance/schema.sql'), 'utf8');
 const auctionSchema = fs.readFileSync(path.join(__dirname, '../auction-schema.sql'), 'utf8');
 
 const TEST_OUTPOST_SECRET_KEY = 'master-legacy-outpost-secret-key';
@@ -34,7 +33,6 @@ function collectSourceFiles(dir, exts) {
 
 function createMockD1() {
   const db = new DatabaseSync(':memory:');
-  db.exec(financeSchema);
   db.exec(auctionSchema);
 
   return {

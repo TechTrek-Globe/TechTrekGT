@@ -12,7 +12,6 @@ import { encryptToken } from '../functions/utils/tokenCrypto.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const financeSchema = fs.readFileSync(path.join(__dirname, '../../finance/schema.sql'), 'utf8');
 const auctionSchema = fs.readFileSync(path.join(__dirname, '../auction-schema.sql'), 'utf8');
 
 const TEST_JWT_SECRET = 'test-jwt-secret-key-32-bytes-minimum-length-for-hmac';
@@ -20,7 +19,6 @@ const TEST_TOKEN_ENCRYPTION_KEY = 'test-token-encryption-key-for-unit-tests-32-b
 
 function createMockD1() {
   const db = new DatabaseSync(':memory:');
-  db.exec(financeSchema);
   db.exec(auctionSchema);
 
   return {

@@ -27,7 +27,6 @@ import { normalizeSaleInput } from '../functions/utils/sales.js';
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const OUTPOST = path.join(__dirname, '..');
-const financeSchema = fs.readFileSync(path.join(__dirname, '../../finance/schema.sql'), 'utf8');
 const auctionSchema = fs.readFileSync(path.join(OUTPOST, 'auction-schema.sql'), 'utf8');
 
 function source(relPath) {
@@ -137,7 +136,6 @@ describe('T-12 item 2: no writer may advertise a reconciliation it did not perfo
 describe('T-12 item 3: exactly one sale row per item_id', () => {
   function freshDb() {
     const db = new DatabaseSync(':memory:');
-    db.exec(financeSchema);
     db.exec(auctionSchema);
     db.prepare(`
       INSERT INTO users (id, email, password_hash, name, status, email_verified)

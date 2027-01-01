@@ -19,13 +19,11 @@ import { onRequestPost as batchImportPost } from '../functions/api/import/batch.
 import { createToken } from '../functions/utils/auth.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const financeSchema = fs.readFileSync(path.join(__dirname, '../../finance/schema.sql'), 'utf8');
 const auctionSchema = fs.readFileSync(path.join(__dirname, '../auction-schema.sql'), 'utf8');
 const SECRET = 'test-jwt-secret-key-32-bytes-minimum-length-for-hmac';
 
 function createMockD1() {
   const db = new DatabaseSync(':memory:');
-  db.exec(financeSchema);
   db.exec(auctionSchema);
   return {
     _raw: db,

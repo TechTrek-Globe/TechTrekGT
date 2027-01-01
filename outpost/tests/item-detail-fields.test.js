@@ -347,7 +347,6 @@ import { round2, round2Nullable, daysBetween, computeItemProration, reprorateBat
 import { ITEM_STATUSES, normalizeItemStatus, invalidStatusError } from '../functions/utils/constants.js';
 
 const OUTPOST = path.join(__dirname, '..');
-const financeSchema = fs.readFileSync(path.join(__dirname, '../../finance/schema.sql'), 'utf8');
 
 const USER_ID = 'usr-t11';
 const ITEM_ID = 'item-t11';
@@ -359,7 +358,6 @@ function source(relPath) {
 
 function createT11MockD1() {
   const db = new DatabaseSync(':memory:');
-  db.exec(financeSchema);
   db.exec(auctionSchema);
 
   return {

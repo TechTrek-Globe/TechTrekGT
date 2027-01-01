@@ -18,15 +18,12 @@ import { BASE64_CHUNK_CHARS } from '../functions/utils/importBatches.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const financeSchema = fs.readFileSync(path.join(__dirname, '../../finance/schema.sql'), 'utf8');
 const auctionSchema = fs.readFileSync(path.join(__dirname, '../auction-schema.sql'), 'utf8');
 
 const TEST_JWT_SECRET = 'test-jwt-secret-key-32-bytes-minimum-length-for-hmac';
 
 function createMockD1({ includeAuctionSchema = true } = {}) {
   const db = new DatabaseSync(':memory:');
-  db.exec(financeSchema);
-  db.exec('ALTER TABLE users ADD COLUMN amazon_api_token TEXT;');
   if (includeAuctionSchema) {
     db.exec(auctionSchema);
   }
@@ -557,6 +554,16 @@ describe('Import History Archive & Non-Vine Cost vs Sold Standing', () => {
         invoice_ref TEXT NOT NULL,
         import_batch_id TEXT,
         created_at TEXT DEFAULT (datetime('now'))
+      );
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        email TEXT UNIQUE NOT NULL COLLATE NOCASE,
+        password_hash TEXT NOT NULL,
+        name TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'Active',
+        role TEXT NOT NULL DEFAULT 'user',
+        token_version INTEGER NOT NULL DEFAULT 1,
+        email_verified INTEGER NOT NULL DEFAULT 0
       );
     `);
     bareDb._raw.prepare(`

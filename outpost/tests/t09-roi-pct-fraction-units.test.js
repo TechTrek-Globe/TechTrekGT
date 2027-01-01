@@ -31,7 +31,6 @@ import { fmtPct } from '../src/utils/formulaPreview.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const financeSchema = fs.readFileSync(path.join(__dirname, '../../finance/schema.sql'), 'utf8');
 const auctionSchema = fs.readFileSync(path.join(__dirname, '../auction-schema.sql'), 'utf8');
 const migrationSql = fs.readFileSync(
   path.join(__dirname, '../migrations/0009_roi_pct_fraction.sql'), 'utf8'
@@ -161,7 +160,6 @@ describe('T-09: roi_pct unit is a fraction', () => {
 describe('T-09: the auction_sales.roi_pct constraint guards units, not range', () => {
   function schemaDb() {
     const db = new DatabaseSync(':memory:');
-    db.exec(financeSchema);
     db.exec(auctionSchema);
     db.prepare('INSERT INTO users (id, email, password_hash, name, status, email_verified) VALUES (?, ?, ?, ?, ?, ?)')
       .run('u1', 'u1@techtrek.test', 'h', 'T', 'Active', 1);

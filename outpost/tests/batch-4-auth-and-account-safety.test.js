@@ -23,7 +23,6 @@ import { onRequestPost as verifyEmailPost, onRequestGet as verifyEmailGet } from
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const financeSchema = fs.readFileSync(path.join(__dirname, '../../finance/schema.sql'), 'utf8');
 const auctionSchema = fs.readFileSync(path.join(__dirname, '../auction-schema.sql'), 'utf8');
 
 const TEST_JWT_SECRET = 'test-jwt-secret-key-32-bytes-minimum-length-for-hmac';
@@ -36,11 +35,8 @@ function getFreshIp() {
 
 function createMockD1() {
   const db = new DatabaseSync(':memory:');
-  db.exec(financeSchema);
-  db.exec("ALTER TABLE users ADD COLUMN amazon_api_token TEXT;");
   db.exec(auctionSchema);
   try {
-    db.exec("ALTER TABLE email_verifications ADD COLUMN change_type TEXT DEFAULT 'register';");
   } catch (_) {}
 
   return {

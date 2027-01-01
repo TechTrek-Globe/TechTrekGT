@@ -18,7 +18,6 @@ import { getEbayUserToken as getEbayUserTokenHelper } from '../functions/api/eba
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const financeSchema = fs.readFileSync(path.join(__dirname, '../../finance/schema.sql'), 'utf8');
 const auctionSchema = fs.readFileSync(path.join(__dirname, '../auction-schema.sql'), 'utf8');
 
 const TEST_JWT_SECRET = 'old-jwt-secret-key-for-sessions-32b';
@@ -26,8 +25,6 @@ const TEST_TOKEN_ENCRYPTION_KEY = 'new-dedicated-token-encryption-key-32b';
 
 function createMockD1() {
   const db = new DatabaseSync(':memory:');
-  db.exec(financeSchema);
-  db.exec("ALTER TABLE users ADD COLUMN amazon_api_token TEXT;");
   db.exec(auctionSchema);
 
   return {

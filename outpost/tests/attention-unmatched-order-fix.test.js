@@ -22,14 +22,12 @@ import {
 } from '../src/utils/attentionHelpers.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const financeSchema = fs.readFileSync(path.join(__dirname, '../../finance/schema.sql'), 'utf8');
 const auctionSchema = fs.readFileSync(path.join(__dirname, '../auction-schema.sql'), 'utf8');
 
 const USER_ID = 'usr-unmatched-fix-1';
 
 function createMockD1() {
   const db = new DatabaseSync(':memory:');
-  db.exec(financeSchema);
   db.exec(auctionSchema);
   return {
     _raw: db,

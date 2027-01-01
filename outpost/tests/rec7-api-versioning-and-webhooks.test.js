@@ -24,7 +24,6 @@ import { hashSecret } from '../functions/utils/apiIntegrations.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const financeSchema = fs.readFileSync(path.join(__dirname, '../../finance/schema.sql'), 'utf8');
 const auctionSchema = fs.readFileSync(path.join(__dirname, '../auction-schema.sql'), 'utf8');
 
 const TEST_JWT_SECRET = 'test-rec7-jwt-secret-32-bytes-minimum!';
@@ -34,7 +33,6 @@ const TEST_USER_ID = 'usr-rec7-owner';
 
 function createMockD1({ dropWebhookEvents = false } = {}) {
   const db = new DatabaseSync(':memory:');
-  db.exec(financeSchema);
   db.exec(auctionSchema);
   if (dropWebhookEvents) {
     db.exec('DROP TABLE IF EXISTS webhook_events;');

@@ -35,7 +35,6 @@ import { hashPassword } from '../functions/utils/auth.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const financeSchema = fs.readFileSync(path.join(__dirname, '../../finance/schema.sql'), 'utf8');
 const auctionSchema = fs.readFileSync(path.join(__dirname, '../auction-schema.sql'), 'utf8');
 
 const TEST_ENCRYPTION_KEY = 'test-dedicated-token-encryption-key-32b';
@@ -43,8 +42,6 @@ const TEST_JWT_SECRET = 'test-jwt-secret-completely-different-key';
 
 function createMockD1() {
   const db = new DatabaseSync(':memory:');
-  db.exec(financeSchema);
-  db.exec("ALTER TABLE users ADD COLUMN amazon_api_token TEXT;");
   db.exec(auctionSchema);
 
   return {

@@ -168,7 +168,6 @@ export function AppLayout({ children, onNavigateView, activeView = 'dashboard' }
     retryCloudSync,
     theme,
     setTheme,
-    setIsSettingsOpen,
     getTotalMonthlyNetIncome,
     getTotalMonthlyExpenses,
     getTotalActualExpenses,
@@ -349,7 +348,6 @@ export function AppLayout({ children, onNavigateView, activeView = 'dashboard' }
           user={user}
           onLogout={logout}
           onNavigateView={onNavigateView}
-          setIsSettingsOpen={setIsSettingsOpen}
         />
 
         {/* Collapse Toggle */}
@@ -395,7 +393,6 @@ export function AppLayout({ children, onNavigateView, activeView = 'dashboard' }
               user={user}
               onLogout={logout}
               onNavigateView={onNavigateView}
-              setIsSettingsOpen={setIsSettingsOpen}
               onClose={() => setMobileOpen(false)}
             />
           </aside>

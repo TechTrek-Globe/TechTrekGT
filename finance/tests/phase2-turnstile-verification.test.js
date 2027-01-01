@@ -12,7 +12,7 @@ import { hashPassword, ERROR_CODES } from '../functions/utils/auth.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const schemaSql = fs.readFileSync(path.join(__dirname, '../schema.sql'), 'utf8');
+const schemaSql = fs.readFileSync(path.join(__dirname, '../finance-schema.sql'), 'utf8');
 
 const TEST_JWT_SECRET = 'super-secret-jwt-key-32-bytes-long-for-testing';
 const TEST_CODE_HMAC_SECRET = 'test-code-hmac-secret-32-bytes-long';
@@ -402,7 +402,6 @@ describe('TurnstileWidget lifecycle stability (reset-loop regression)', () => {
   test('frontend TurnstileWidget contract passes matching action to turnstile.render across auth screens', () => {
     const widgetSrc = fs.readFileSync(path.join(__dirname, '../src/components/TurnstileWidget.jsx'), 'utf8');
     const authPageSrc = fs.readFileSync(path.join(__dirname, '../src/components/AuthPage.jsx'), 'utf8');
-    const authModalSrc = fs.readFileSync(path.join(__dirname, '../src/components/AuthModal.jsx'), 'utf8');
     const inviteClaimSrc = fs.readFileSync(path.join(__dirname, '../src/components/InviteClaim.jsx'), 'utf8');
     const loginSrc = fs.readFileSync(path.join(__dirname, '../functions/api/auth/login.js'), 'utf8');
     const registerSrc = fs.readFileSync(path.join(__dirname, '../functions/api/auth/register.js'), 'utf8');
@@ -411,7 +410,6 @@ describe('TurnstileWidget lifecycle stability (reset-loop regression)', () => {
     assert.match(loginSrc, /action:\s*'login'/);
     assert.match(registerSrc, /action:\s*'register'/);
     assert.match(authPageSrc, /action=\{mode === 'register' \? 'register' : 'login'\}/);
-    assert.match(authModalSrc, /action=\{mode === 'register' \? 'register' : 'login'\}/);
     assert.match(inviteClaimSrc, /action=\{authMode === 'register' \? 'register' : 'login'\}/);
   });
 

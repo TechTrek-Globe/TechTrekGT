@@ -16,7 +16,7 @@ import { hashPassword, issueSession, hmacHex, clearMemoryUserCache, issueOneTime
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const schemaSql = fs.readFileSync(path.join(__dirname, '../schema.sql'), 'utf8');
+const schemaSql = fs.readFileSync(path.join(__dirname, '../finance-schema.sql'), 'utf8');
 
 const TEST_JWT_SECRET = 'test-jwt-secret-key-for-session-tokens-32bytes';
 const TEST_CODE_HMAC_SECRET = 'test-code-hmac-secret-key-for-otps-32bytes';

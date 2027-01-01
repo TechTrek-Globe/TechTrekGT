@@ -16,7 +16,7 @@ import { isBillDueInMonth } from '../src/utils/paydayUtils.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const schemaSql = fs.readFileSync(path.join(__dirname, '../schema.sql'), 'utf8');
+const schemaSql = fs.readFileSync(path.join(__dirname, '../finance-schema.sql'), 'utf8');
 
 function createMockD1() {
   const db = new DatabaseSync(':memory:');

@@ -500,9 +500,17 @@ describe('Option A (C3): Clear future matrix credit overrides', () => {
   });
 
   test('listFutureCreditOverrideDiagnostics runs cleanly without reference errors', () => {
-    const results = listFutureCreditOverrideDiagnostics(fixture, fixture.dailyMatrix);
+    const now = new Date();
+    const currentYear = now.getFullYear();
+    const monthKey = `${currentYear}-10`;
+    const dynamicKey = `acc-mortgage-test_${monthKey}_18_credit_person-bob`;
+    const dynamicMatrix = {
+      ...fixture.dailyMatrix,
+      [dynamicKey]: 1222.61
+    };
+    const results = listFutureCreditOverrideDiagnostics(fixture, dynamicMatrix);
     assert.ok(Array.isArray(results));
     assert.ok(results.length > 0);
-    assert.ok(results.some(r => r.monthKey === '2026-10' && r.day === 18 && r.override === 1222.61));
+    assert.ok(results.some(r => r.monthKey === monthKey && r.day === 18 && r.override === 1222.61));
   });
 });

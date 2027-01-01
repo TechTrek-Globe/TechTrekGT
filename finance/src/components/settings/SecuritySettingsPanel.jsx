@@ -10,7 +10,7 @@ import {
   KeyRound,
   Loader2
 } from 'lucide-react';
-import { PRESET_SECURITY_QUESTIONS } from '../AuthModal';
+import { PRESET_SECURITY_QUESTIONS } from '../../utils/securityQuestions';
 
 export function SecuritySettingsPanel() {
   const { user, updateProfile, confirmEmailChange } = useAuth();

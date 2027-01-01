@@ -88,8 +88,8 @@ describe('P1 Trust, Safety, and Hygiene', () => {
       assert.match(logoutBlock, /fetchRememberedUser\(\)/);
     });
 
-    it('AuthPage and AuthModal default rememberMe to false, clear credentials on register switch, and set autocomplete/id/htmlFor', () => {
-      for (const rel of ['src/components/AuthPage.jsx', 'src/components/AuthModal.jsx']) {
+    it('AuthPage defaults rememberMe to false, clears credentials on register switch, and sets autocomplete/id/htmlFor', () => {
+      for (const rel of ['src/components/AuthPage.jsx']) {
         const src = readRel(rel);
         assert.match(src, /const \[rememberMe, setRememberMe\] = useState\(false\)/, `${rel} must default rememberMe to false`);
         assert.match(src, /if \(newMode === 'register'\)[\s\S]{0,250}setEmail\(''\);[\s\S]{0,120}setPassword\(''\);/, `${rel} must clear email and password when switching to register`);
@@ -106,10 +106,10 @@ describe('P1 Trust, Safety, and Hygiene', () => {
       assert.match(src, /We could not create an account with that email address\. If you already have an account, sign in or reset your password\./);
     });
 
-    it('AuthContext sets accountMayExist on 409 and AuthPage/AuthModal show Sign in instead and Reset password recovery links', () => {
+    it('AuthContext sets accountMayExist on 409 and AuthPage shows Sign in instead and Reset password recovery links', () => {
       const authCtx = readRel('src/context/AuthContext.jsx');
       assert.match(authCtx, /res\.status >= 500 \|\| res\.status === 409/);
-      for (const rel of ['src/components/AuthPage.jsx', 'src/components/AuthModal.jsx']) {
+      for (const rel of ['src/components/AuthPage.jsx']) {
         const src = readRel(rel);
         assert.match(src, /Sign in instead/, `${rel} must offer Sign in instead`);
         assert.match(src, /Reset password/, `${rel} must offer Reset password`);
@@ -212,8 +212,8 @@ describe('P1 Trust, Safety, and Hygiene', () => {
   });
 
   describe('P1-9: Hide Debugging tab from regular (non-admin) users', () => {
-    it('SettingsView, SettingsModal, and SyncQueueSubPanel gate Debugging strictly on isAdmin', () => {
-      for (const rel of ['src/components/SettingsView.jsx', 'src/components/SettingsModal.jsx']) {
+    it('SettingsView and SyncQueueSubPanel gate Debugging strictly on isAdmin', () => {
+      for (const rel of ['src/components/SettingsView.jsx']) {
         const src = readRel(rel);
         assert.match(src, /const isAdmin = user\?\.role === 'admin' \|\| Boolean\(user\?\.isAdmin\)/, `${rel} must compute isAdmin`);
         assert.match(src, /\.\.\.\(isAdmin \? \[\{[\s\S]{0,120}id: 'debug'/, `${rel} must hide debug nav item for non-admins`);

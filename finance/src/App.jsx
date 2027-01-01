@@ -2,7 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { BudgetMetadataProvider } from './context/BudgetMetadataContext';
 import { LedgerDataProvider } from './context/LedgerDataContext';
-import { useBudget, useBudgetMetadataState } from './context/BudgetContext';
+import { useBudget } from './context/BudgetContext';
 import { AppLayout } from './components/AppLayout';
 import { LandingPage } from './components/LandingPage';
 import { logState } from './utils/logger';
@@ -29,14 +29,12 @@ function lazyWithRetry(componentImport) {
   });
 }
 
-const SettingsModal = lazyWithRetry(() => import('./components/SettingsModal').then(m => ({ default: m.SettingsModal })));
 const SettingsView = lazyWithRetry(() => import('./components/SettingsView').then(m => ({ default: m.SettingsView })));
 const DashboardView = lazyWithRetry(() => import('./components/DashboardView').then(m => ({ default: m.DashboardView })));
 const MainBudgetView = lazyWithRetry(() => import('./components/MainBudgetView').then(m => ({ default: m.MainBudgetView })));
 const LedgerView = lazyWithRetry(() => import('./components/LedgerView').then(m => ({ default: m.LedgerView })));
 const AmortizationView = lazyWithRetry(() => import('./components/AmortizationView').then(m => ({ default: m.AmortizationView })));
 const AuthPage = lazyWithRetry(() => import('./components/AuthPage').then(m => ({ default: m.AuthPage })));
-const AuthModal = lazyWithRetry(() => import('./components/AuthModal'));
 const AdminView = lazyWithRetry(() => import('./components/AdminView').then(m => ({ default: m.AdminView })));
 const BackupSyncView = lazyWithRetry(() => import('./components/BackupSyncView').then(m => ({ default: m.BackupSyncView })));
 const InviteClaim = lazyWithRetry(() => import('./components/InviteClaim').then(m => ({ default: m.InviteClaim })));
@@ -134,7 +132,6 @@ function getViewFromPathname(pathname) {
 }
 
 function MainContent({ pathname, navigateTo, onNavigateHome }) {
-  const { isSettingsOpen } = useBudgetMetadataState();
   const { isAuthenticated, isLoading, user } = useAuth();
   const budgetContext = useBudget();
   const {
@@ -283,8 +280,6 @@ function MainContent({ pathname, navigateTo, onNavigateHome }) {
             )}
           </>
         )}
-        {isSettingsOpen && <SettingsModal />}
-        <AuthModal />
         {isShareModalOpen && (
           <ShareLedgerModal
             isOpen={isShareModalOpen}

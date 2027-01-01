@@ -12,7 +12,7 @@ import { createToken, newCsrfToken, sessionCookies, clearMemoryUserCache, hashPa
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const schemaSql = fs.readFileSync(path.join(__dirname, '../schema.sql'), 'utf8');
+const schemaSql = fs.readFileSync(path.join(__dirname, '../finance-schema.sql'), 'utf8');
 
 const TEST_JWT_SECRET = 'super-secret-jwt-key-32-bytes-long-for-testing';
 const TEST_CODE_HMAC = 'super-secret-hmac-key-32-bytes-long-for-testing';

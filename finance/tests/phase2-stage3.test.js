@@ -13,13 +13,50 @@ import { hashPassword, issueSession, verifyToken } from '../functions/utils/auth
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const schemaSql = fs.readFileSync(path.join(__dirname, '../schema.sql'), 'utf8');
+const schemaSql = fs.readFileSync(path.join(__dirname, '../finance-schema.sql'), 'utf8');
+
+const LEGACY_BAK_TABLES_SQL = `
+CREATE TABLE IF NOT EXISTS _bak_households (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL DEFAULT 'My Household',
+  currency TEXT NOT NULL DEFAULT 'USD',
+  created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS _bak_household_members (
+  id TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL,
+  user_id TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'owner',
+  joined_at TEXT NOT NULL DEFAULT (datetime('now')),
+  FOREIGN KEY (household_id) REFERENCES _bak_households(id) ON DELETE CASCADE,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  UNIQUE(household_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS _bak_people (
+  id TEXT PRIMARY KEY,
+  household_id TEXT NOT NULL,
+  name TEXT NOT NULL,
+  role TEXT NOT NULL DEFAULT 'Member',
+  pay_frequency TEXT NOT NULL DEFAULT 'bi-weekly',
+  pay_day1 TEXT NOT NULL DEFAULT '15',
+  pay_day2 TEXT DEFAULT 'last',
+  pay_offset_days INTEGER NOT NULL DEFAULT 0,
+  account_allocations TEXT DEFAULT '{}',
+  gross_per_pay REAL NOT NULL DEFAULT 0.0,
+  net_per_pay REAL NOT NULL DEFAULT 0.0,
+  color TEXT NOT NULL DEFAULT 'purple',
+  FOREIGN KEY (household_id) REFERENCES _bak_households(id) ON DELETE CASCADE
+);
+`;
 
 const TEST_JWT_SECRET = 'super-secret-jwt-key-32-bytes-long-for-testing';
 
 function createMockD1() {
   const db = new DatabaseSync(':memory:');
   db.exec(schemaSql);
+  db.exec(LEGACY_BAK_TABLES_SQL);
   return {
     _raw: db,
     prepare(sql) {

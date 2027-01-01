@@ -18,7 +18,7 @@ import { onRequestGet as securityQuestionGet } from '../functions/api/auth/secur
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const schemaSql = fs.readFileSync(path.join(__dirname, '../schema.sql'), 'utf8');
+const schemaSql = fs.readFileSync(path.join(__dirname, '../finance-schema.sql'), 'utf8');
 
 const TEST_JWT_SECRET = 'super-secret-jwt-key-32-bytes-long-for-testing';
 const TEST_CODE_HMAC_SECRET = 'test-code-hmac-secret-32-bytes-long';

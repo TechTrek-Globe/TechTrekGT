@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const defaultSchemaPath = path.resolve(__dirname, '../../schema.sql');
+const defaultSchemaPath = path.resolve(__dirname, '../../finance-schema.sql');
 
 /**
  * Creates an in-memory Cloudflare D1 mock powered by Node 24 DatabaseSync.

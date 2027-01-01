@@ -9,13 +9,11 @@ const __dirname = path.dirname(__filename);
 
 const authContextSrc = fs.readFileSync(path.join(__dirname, '../src/context/AuthContext.jsx'), 'utf8');
 const authPageSrc = fs.readFileSync(path.join(__dirname, '../src/components/AuthPage.jsx'), 'utf8');
-const authModalSrc = fs.readFileSync(path.join(__dirname, '../src/components/AuthModal.jsx'), 'utf8');
 
 describe('Trusted-device returning-user UI contracts (Tranche 2)', () => {
-  test('zero techtrek_saved_email localStorage usage remains in AuthContext, AuthPage, or AuthModal', () => {
+  test('zero techtrek_saved_email localStorage usage remains in AuthContext or AuthPage', () => {
     assert.ok(!authContextSrc.includes('techtrek_saved_email'), 'AuthContext must not reference techtrek_saved_email');
     assert.ok(!authPageSrc.includes('techtrek_saved_email'), 'AuthPage must not reference techtrek_saved_email');
-    assert.ok(!authModalSrc.includes('techtrek_saved_email'), 'AuthModal must not reference techtrek_saved_email');
   });
 
   test('AuthContext wires remembered-user, forget-device, useTrustedDevice, and 401 fallback reset', () => {
@@ -28,7 +26,7 @@ describe('Trusted-device returning-user UI contracts (Tranche 2)', () => {
     assert.ok(authContextSrc.includes('clearRememberedUser'), 'AuthContext must expose clearRememberedUser');
   });
 
-  for (const [label, src] of [['AuthPage', authPageSrc], ['AuthModal', authModalSrc]]) {
+  for (const [label, src] of [['AuthPage', authPageSrc]]) {
     test(`${label} implements State A (Welcome Back, This is not me, password-only, no Turnstile) and State B fallback`, () => {
       assert.ok(src.includes('Welcome Back'), `${label} must render Welcome Back heading`);
       assert.ok(src.includes('rememberedUser.displayName'), `${label} must render displayName`);

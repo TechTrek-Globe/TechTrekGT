@@ -16,7 +16,6 @@ export function AuthProvider({ children }) {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [csrfToken, setCsrfTokenState] = useState(null);
   const [isLoading, setIsLoading] = useState(true);
-  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false);
   const [currentUserId, setCurrentUserId] = useState(null);
   const [rememberedUser, setRememberedUser] = useState(null);
   const [turnstileConfig, setTurnstileConfig] = useState({ enabled: false, siteKey: null });
@@ -94,7 +93,6 @@ export function AuthProvider({ children }) {
       setCurrentUserId(null);
       // Dispatch user-logout event so LedgerDataContext can clean up user-scoped data
       window.dispatchEvent(new CustomEvent('techtrek:user-logout', { detail: { userId: e?.detail?.userId || null, reason: 'session-expired' } }));
-      setIsAuthModalOpen(true);
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new CustomEvent('techtrek:navigate', { detail: { path: '/finance' } }));
       }
@@ -121,7 +119,6 @@ export function AuthProvider({ children }) {
               setCsrfToken(data.csrfToken);
             }
             setIsAuthenticated(true);
-            setIsAuthModalOpen(false);
           }
         }
       } catch {
@@ -154,7 +151,6 @@ export function AuthProvider({ children }) {
         } else {
           logout();
         }
-        setIsAuthModalOpen(true);
       }, INACTIVITY_TIMEOUT);
     };
 
@@ -254,7 +250,6 @@ export function AuthProvider({ children }) {
         setCsrfTokenState(data.csrfToken);
         setCsrfToken(data.csrfToken);
       }
-      setIsAuthModalOpen(false);
       return data;
     } catch (err) {
       if (isNetworkError(err)) {
@@ -331,7 +326,6 @@ export function AuthProvider({ children }) {
         setCsrfTokenState(data.csrfToken);
         setCsrfToken(data.csrfToken);
       }
-      setIsAuthModalOpen(false);
       return data;
     } catch (err) {
       if (isNetworkError(err)) {
@@ -430,7 +424,6 @@ export function AuthProvider({ children }) {
         setCsrfTokenState(data.csrfToken);
         setCsrfToken(data.csrfToken);
       }
-      setIsAuthModalOpen(false);
     } else {
       setUser(prev => prev ? { ...prev, emailVerified: true } : prev);
     }
@@ -505,8 +498,6 @@ export function AuthProvider({ children }) {
       token: isAuthenticated ? 'cookie-active' : null, // alias for backwards compatibility with BudgetContext
       csrfToken,
       isLoading,
-      isAuthModalOpen,
-      setIsAuthModalOpen,
       login,
       register,
       getSecurityQuestion,

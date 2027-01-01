@@ -417,3 +417,24 @@ CREATE INDEX IF NOT EXISTS idx_finance_api_audit_ledger
 CREATE INDEX IF NOT EXISTS idx_finance_api_audit_idem
   ON finance_api_audit(ledger_id, operation, idempotency_key);
 
+-- -----------------------------------------------------------------------------
+-- 6. Finance OS Admin Action Audit Log (Migration 0016)
+-- -----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS finance_admin_audit (
+  id             TEXT PRIMARY KEY,
+  actor_user_id  TEXT NOT NULL,
+  target_user_id TEXT NOT NULL,
+  action         TEXT NOT NULL,
+  reason         TEXT,
+  ip             TEXT,
+  user_agent     TEXT,
+  request_id     TEXT,
+  created_at     TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_finance_admin_audit_actor
+  ON finance_admin_audit(actor_user_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_finance_admin_audit_target
+  ON finance_admin_audit(target_user_id, created_at DESC);
+

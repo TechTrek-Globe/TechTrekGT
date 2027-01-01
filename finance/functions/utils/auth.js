@@ -29,7 +29,7 @@ const PBKDF2_BITS = 256;
 
 // NOTE: ACCESS_TOKEN_TTL is 2 hours regardless of the longer sexp granted for
 // "remember me" (SESSION_TTL_REMEMBER = 30 days). The frontend MUST call
-// /api/auth/refresh on an interval comfortably inside ACCESS_TOKEN_TTL
+// /api/auth/me on an interval comfortably inside ACCESS_TOKEN_TTL
 // (for example every 90 minutes) for "remember me" sessions to actually last
 // SESSION_TTL_REMEMBER.
 export const ACCESS_TOKEN_TTL = 2 * 60 * 60;           // 2 hours

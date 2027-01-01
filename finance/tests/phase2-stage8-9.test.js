@@ -13,7 +13,7 @@ import { RateLimiter } from '../src/RateLimiter.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const schemaSql = fs.readFileSync(path.join(__dirname, '../schema.sql'), 'utf8');
+const schemaSql = fs.readFileSync(path.join(__dirname, '../finance-schema.sql'), 'utf8');
 
 const TEST_JWT_SECRET = 'super-secret-jwt-key-32-bytes-long-for-testing';
 
@@ -221,8 +221,8 @@ describe('Phase 2 Stage 8 & 9: Rate Limit Hardening, Request ID Threading & Obse
     }
   });
 
-  // Acceptance criteria: All 10 rate-limited endpoints return 503 in production without bindings
-  test('S8T7: all 10 rate-limited endpoints return 503 in production when no limiter is bound', async () => {
+  // Acceptance criteria: All 9 rate-limited endpoints return 503 in production without bindings
+  test('S8T7: all 9 rate-limited endpoints return 503 in production when no limiter is bound', async () => {
     const endpoints = [
       { method: 'POST', path: '/api/auth/login' },
       { method: 'POST', path: '/api/auth/register' },
@@ -232,8 +232,7 @@ describe('Phase 2 Stage 8 & 9: Rate Limit Hardening, Request ID Threading & Obse
       { method: 'POST', path: '/api/auth/verify-email' },
       { method: 'POST', path: '/api/auth/resend-verification' },
       { method: 'POST', path: '/api/auth/confirm-email-change' },
-      { method: 'POST', path: '/api/admin/user/usr_test_123/status' },
-      { method: 'POST', path: '/api/verify-sync-code' }
+      { method: 'POST', path: '/api/admin/user-status' }
     ];
 
     for (const ep of endpoints) {

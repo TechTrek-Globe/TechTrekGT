@@ -46,20 +46,20 @@ describe('Admin Cross-App Account Separation, Ledger Association, & Account Dele
       ENVIRONMENT: 'development'
     };
 
-    // Seed users
+    // Seed users with explicit created_app values (finance-schema.sql defaults created_app to 'finance')
     const users = [
-      { id: adminUserId, email: adminEmail, name: 'Master Admin', role: 'admin' },
-      { id: financeUserId, email: financeEmail, name: 'Finance User', role: 'user' },
-      { id: wayfinderUserId, email: wayfinderEmail, name: 'Wayfinder User', role: 'user' },
-      { id: unaffiliatedUserId, email: unaffiliatedEmail, name: 'Unaffiliated User', role: 'user' }
+      { id: adminUserId, email: adminEmail, name: 'Master Admin', role: 'admin', createdApp: 'finance' },
+      { id: financeUserId, email: financeEmail, name: 'Finance User', role: 'user', createdApp: 'finance' },
+      { id: wayfinderUserId, email: wayfinderEmail, name: 'Wayfinder User', role: 'user', createdApp: 'wayfinder' },
+      { id: unaffiliatedUserId, email: unaffiliatedEmail, name: 'Unaffiliated User', role: 'user', createdApp: null }
     ];
 
     const seededHash = await hashPassword('AdminPass123!');
     for (const u of users) {
       await db.prepare(
-        `INSERT INTO users (id, email, password_hash, name, status, role, token_version, email_verified)
-         VALUES (?, ?, ?, ?, 'Active', ?, 1, 1)`
-      ).bind(u.id, u.email, seededHash, u.name, u.role).run();
+        `INSERT INTO users (id, email, password_hash, name, status, role, token_version, email_verified, created_app)
+         VALUES (?, ?, ?, ?, 'Active', ?, 1, 1, ?)`
+      ).bind(u.id, u.email, seededHash, u.name, u.role, u.createdApp).run();
     }
 
     // Seed finance user with a backup and ledger

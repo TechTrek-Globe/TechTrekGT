@@ -106,8 +106,7 @@ describe('P0.1 Defect B: first mutation triggers automatic first backup and reac
       'src/components/settings/datasync/CloudSyncSubPanel.jsx',
       'src/components/settings/datasync/SyncQueueSubPanel.jsx',
       'src/components/settings/DataSyncPanel.jsx',
-      'src/components/SettingsView.jsx',
-      'src/components/SettingsModal.jsx'
+      'src/components/SettingsView.jsx'
     ]) {
       assert.match(readSrc(file), /isAutoPushPending/, `${file} must read isAutoPushPending`);
     }
@@ -189,7 +188,6 @@ describe('P0.1 Regressions: no false labels or em dashes', () => {
       'src/components/settings/datasync/CloudSyncSubPanel.jsx',
       'src/components/settings/datasync/SyncQueueSubPanel.jsx',
       'src/components/SettingsView.jsx',
-      'src/components/SettingsModal.jsx',
       'functions/api/auth/resend-verification.js'
     ];
     for (const f of files) {

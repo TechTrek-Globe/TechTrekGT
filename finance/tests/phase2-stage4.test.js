@@ -12,7 +12,7 @@ import { hashPassword, issueSession, ERROR_CODES } from '../functions/utils/auth
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const schemaSql = fs.readFileSync(path.join(__dirname, '../schema.sql'), 'utf8');
+const schemaSql = fs.readFileSync(path.join(__dirname, '../finance-schema.sql'), 'utf8');
 const migration0005Sql = fs.readFileSync(path.join(__dirname, '../migrations/0005_backfill_user_created_at.sql'), 'utf8');
 
 const TEST_JWT_SECRET = 'super-secret-jwt-key-32-bytes-long-for-testing';
@@ -100,17 +100,17 @@ describe('Phase 2 Stage 4: Schema and Data Integrity', () => {
 
     const { token, csrf } = await issueSession(env, adminUser, { rememberMe: false });
 
-    const req = new Request('http://localhost/api/admin/user/' + targetUser.id + '/status', {
+    const req = new Request('http://localhost/api/admin/user-status', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Cookie: `auth_token=${token}; csrf_token=${csrf}`,
         'X-CSRF-Token': csrf
       },
-      body: JSON.stringify({ status: 'Suspended', confirmation: true, stepUpPassword: 'AdminPass123!' })
+      body: JSON.stringify({ userId: targetUser.id, status: 'Suspended', confirmation: true, stepUpPassword: 'AdminPass123!' })
     });
 
-    const res = await adminUserStatusPost({ request: req, env, ctx: {}, params: { id: targetUser.id } });
+    const res = await adminUserStatusPost({ request: req, env, ctx: {} });
     assert.strictEqual(res.status, 200);
 
     const body = await res.json();
@@ -131,17 +131,17 @@ describe('Phase 2 Stage 4: Schema and Data Integrity', () => {
 
     const { token, csrf } = await issueSession(env, regularUser, { rememberMe: false });
 
-    const req = new Request('http://localhost/api/admin/user/some-id/status', {
+    const req = new Request('http://localhost/api/admin/user-status', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Cookie: `auth_token=${token}; csrf_token=${csrf}`,
         'X-CSRF-Token': csrf
       },
-      body: JSON.stringify({ status: 'Suspended' })
+      body: JSON.stringify({ userId: 'some-id', status: 'Suspended' })
     });
 
-    const res = await adminUserStatusPost({ request: req, env, ctx: {}, params: { id: 'some-id' } });
+    const res = await adminUserStatusPost({ request: req, env, ctx: {} });
     assert.strictEqual(res.status, 403);
   });
 
@@ -154,17 +154,17 @@ describe('Phase 2 Stage 4: Schema and Data Integrity', () => {
 
     const { token, csrf } = await issueSession(env, adminUser, { rememberMe: false });
 
-    const req = new Request('http://localhost/api/admin/user/' + adminUser.id + '/status', {
+    const req = new Request('http://localhost/api/admin/user-status', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Cookie: `auth_token=${token}; csrf_token=${csrf}`,
         'X-CSRF-Token': csrf
       },
-      body: JSON.stringify({ status: 'Suspended' })
+      body: JSON.stringify({ userId: adminUser.id, status: 'Suspended' })
     });
 
-    const res = await adminUserStatusPost({ request: req, env, ctx: {}, params: { id: adminUser.id } });
+    const res = await adminUserStatusPost({ request: req, env, ctx: {} });
     assert.strictEqual(res.status, 400);
 
     const body = await res.json();
@@ -180,17 +180,17 @@ describe('Phase 2 Stage 4: Schema and Data Integrity', () => {
 
     const { token, csrf } = await issueSession(env, adminUser, { rememberMe: false });
 
-    const req = new Request('http://localhost/api/admin/user/target-id/status', {
+    const req = new Request('http://localhost/api/admin/user-status', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Cookie: `auth_token=${token}; csrf_token=${csrf}`,
         'X-CSRF-Token': csrf
       },
-      body: JSON.stringify({ status: 'Deleted' })
+      body: JSON.stringify({ userId: 'target-id', status: 'Deleted' })
     });
 
-    const res = await adminUserStatusPost({ request: req, env, ctx: {}, params: { id: 'target-id' } });
+    const res = await adminUserStatusPost({ request: req, env, ctx: {} });
     assert.strictEqual(res.status, 400);
   });
 
@@ -209,17 +209,17 @@ describe('Phase 2 Stage 4: Schema and Data Integrity', () => {
 
     const { token, csrf } = await issueSession(env, adminUser, { rememberMe: false });
 
-    const req = new Request('http://localhost/api/admin/user/' + targetUser.id + '/status', {
+    const req = new Request('http://localhost/api/admin/user-status', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Cookie: `auth_token=${token}; csrf_token=${csrf}`,
         'X-CSRF-Token': csrf
       },
-      body: JSON.stringify({ status: 'Suspended', confirmation: true, stepUpPassword: 'AdminPass123!' })
+      body: JSON.stringify({ userId: targetUser.id, status: 'Suspended', confirmation: true, stepUpPassword: 'AdminPass123!' })
     });
 
-    const res = await adminUserStatusPost({ request: req, env, ctx: {}, params: { id: targetUser.id } });
+    const res = await adminUserStatusPost({ request: req, env, ctx: {} });
     assert.strictEqual(res.status, 200);
 
     const updated = await mockDb.prepare('SELECT token_version, status FROM users WHERE id = ?').bind(targetUser.id).first();
@@ -274,17 +274,17 @@ describe('Phase 2 Stage 4: Schema and Data Integrity', () => {
 
     const { token, csrf } = await issueSession(env, adminUser, { rememberMe: false });
 
-    const req = new Request('http://localhost/api/admin/user/' + targetUser.id + '/status', {
+    const req = new Request('http://localhost/api/admin/user-status', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Cookie: `auth_token=${token}; csrf_token=${csrf}`,
         'X-CSRF-Token': csrf
       },
-      body: JSON.stringify({ status: 'Active', confirmation: true, stepUpPassword: 'AdminPass123!' })
+      body: JSON.stringify({ userId: targetUser.id, status: 'Active', confirmation: true, stepUpPassword: 'AdminPass123!' })
     });
 
-    const res = await adminUserStatusPost({ request: req, env, ctx: {}, params: { id: targetUser.id } });
+    const res = await adminUserStatusPost({ request: req, env, ctx: {} });
     assert.strictEqual(res.status, 200);
 
     const updated = await mockDb.prepare('SELECT status FROM users WHERE id = ?').bind(targetUser.id).first();

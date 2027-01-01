@@ -142,8 +142,8 @@ describe('P0: verify-first gate, auto first sync, and DB error recovery wiring',
     assert.match(src, /retryCloudSync/);
   });
 
-  it('SettingsView and SettingsModal do not hardcode Auto-saved', () => {
-    for (const file of ['src/components/SettingsView.jsx', 'src/components/SettingsModal.jsx']) {
+  it('SettingsView does not hardcode Auto-saved', () => {
+    for (const file of ['src/components/SettingsView.jsx']) {
       const src = readSrc(file);
       assert.ok(!src.includes('>Auto-saved<'), `${file} still hardcodes Auto-saved`);
       assert.match(src, /deriveLocalSaveLabel/);

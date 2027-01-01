@@ -3,17 +3,10 @@ import { CheckCircle2, Loader2, Lock, Mail, User, UserPlus, AlertTriangle, Shiel
 import { useAuth } from '../context/AuthContext';
 import { apiFetch } from '../utils/api';
 import { TurnstileWidget } from './TurnstileWidget';
+import { PRESET_SECURITY_QUESTIONS } from '../utils/securityQuestions';
 
 const PENDING_KEY = 'finance_pending_invite';
 const DASHBOARD_PATH = '/finance/dashboard';
-
-const PRESET_SECURITY_QUESTIONS = [
-  "What was the make and model of your first car?",
-  "What is your mother's maiden name?",
-  "What was the name of your first elementary school?",
-  "In what city were you born?",
-  "What was the name of your first childhood pet?"
-];
 
 const ROLE_LABELS = {
   viewer: 'Viewer (Read-Only)',

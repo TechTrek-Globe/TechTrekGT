@@ -57,7 +57,6 @@ API routes are registered in a centralized dispatch table (ROUTES) mapping HTTP 
 
 ### 4.1 Cloud Vault & Concurrency Sync Endpoints
 
-- POST /api/verify-sync-code: Constant-time validation of SYNC_UNLOCK_CODE with dual IP and per-user rate limiting.
 - POST /api/sync/backup: Compare-And-Swap (CAS) cloud backup persistence with JSON payload schema validation, byte tracking, and snapshot versioning.
 - GET /api/sync/restore: Retrieves active user budget document with conditional HTTP 304 ETag support.
 - GET /api/sync/versions: Lists up to 10 stored historical backup snapshots.
@@ -69,8 +68,7 @@ API routes are registered in a centralized dispatch table (ROUTES) mapping HTTP 
 
 - POST /api/auth/register: User account creation with Turnstile verification, PBKDF2-SHA256 password hashing (100,000 iterations; Cloudflare Workers runtime limit), and compensating rollback.
 - POST /api/auth/login: User authentication with Turnstile check, session issuance, and transparent password rehashing.
-- GET /api/auth/me: Restores user session state without cookie clobbering.
-- POST /api/auth/refresh: Access token renewal within the valid session window.
+- GET /api/auth/me: Restores user session state and performs sliding renewal when < 30 min remain, without cookie clobbering.
 - POST /api/auth/logout: Revokes sessions by bumping token_version in D1 and invalidating cached session claims.
 - POST /api/auth/forgot-password: Issues single-use OTP reset token via email.
 - POST /api/auth/reset-password: Atomic password reset and token version invalidation.
@@ -88,7 +86,6 @@ API routes are registered in a centralized dispatch table (ROUTES) mapping HTTP 
 - POST /api/admin/user-delete: Permanently deletes a user account with atomic cascading cleanup across domain tables.
 - POST /api/admin/ledger-membership: Associates an unaffiliated account with a Finance ledger at a specified role (viewer, editor, admin).
 - POST /api/admin/ledger-membership/remove: Disconnects a collaborator from a Finance ledger.
-- POST /api/admin/user/:id/status: Parameterized endpoint updating targeted user account standing.
 
 ### 4.4 Shared Ledger Collaboration & MUSE API v1 Endpoints
 
@@ -100,7 +97,7 @@ API routes are registered in a centralized dispatch table (ROUTES) mapping HTTP 
 Finance OS connects to its dedicated Cloudflare D1 SQLite database (`finance-os-db`):
 
 - D1 Binding: DB bound to dedicated database `finance-os-db` (ID: `1746a2c8-2653-4136-8301-d217748621fa`), decoupled from `personal-budget-db` to isolate single-writer SQLite lock contention and quota metrics.
-- Structured Relational Schema (`finance/finance-schema.sql`, Migrations 0012, 0014, & 0016): Persists Finance OS domain entities across 25 discrete indexed SQLite tables in the live `finance-os-db` D1 (including `finance_api_audit` from Migration `0014_finance_muse_api.sql` and `finance_admin_audit` from Migration `0016_admin_audit.sql`):
+- Structured Relational Schema (`finance/finance-schema.sql`, sole canonical 25-table schema including Migrations 0012, 0014, & 0016; legacy `schema.sql` retired and deleted): Persists Finance OS domain entities across 25 discrete indexed SQLite tables matching live `finance-os-db` D1 (including `finance_api_audit` from Migration `0014_finance_muse_api.sql` and `finance_admin_audit` folded from Migration `0016_admin_audit.sql`):
   - Identity & Auth: `users`, `email_verifications`, `password_resets`
   - Collaboration & Tenant Isolation: `finance_ledgers`, `ledger_invites`, `ledger_shares`
   - Domain Core: `finance_ledger_settings`, `finance_accounts`, `finance_people`, `finance_bills`, `finance_transactions`, `finance_line_items`, `finance_funding_goals`, `finance_loans`, `finance_daily_matrix`

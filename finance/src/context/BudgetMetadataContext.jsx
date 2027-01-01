@@ -147,7 +147,6 @@ export function BudgetMetadataProvider({ children }) {
   });
   const isReadOnly = ledgerRole === 'viewer' || (ledgerPermissions && !ledgerPermissions.edit);
 
-  const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [settingsTab, setSettingsTab] = useState('accounts');
 
   // Debug Logging State & Real-time Subscription
@@ -1050,7 +1049,6 @@ export function BudgetMetadataProvider({ children }) {
     hideDashboardHeader: Boolean(metadataState.hideDashboardHeader),
     dashboardWidgets: getDashboardWidgets(),
     selectedPersonId,
-    isSettingsOpen,
     settingsTab,
     isDbLoaded,
     needsCloudInit,
@@ -1076,7 +1074,6 @@ export function BudgetMetadataProvider({ children }) {
     theme,
     getDashboardWidgets,
     selectedPersonId,
-    isSettingsOpen,
     settingsTab,
     isDbLoaded,
     needsCloudInit,
@@ -1108,7 +1105,6 @@ export function BudgetMetadataProvider({ children }) {
     reorderDashboardWidgets,
     resetDashboardWidgets,
     setSelectedPersonId,
-    setIsSettingsOpen,
     setSettingsTab,
     setSaveError,
     setDebugMode,

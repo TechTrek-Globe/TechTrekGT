@@ -20,14 +20,13 @@ import {
   ERROR_CODES
 } from '../functions/utils/auth.js';
 import { onRequestPost as loginPost } from '../functions/api/auth/login.js';
-import { onRequestPost as refreshPost } from '../functions/api/auth/refresh.js';
 import { onRequestPost as logoutPost } from '../functions/api/auth/logout.js';
 import { onRequestPost as resetPasswordPost } from '../functions/api/auth/reset-password.js';
 import { onRequestGet as meGet } from '../functions/api/auth/me.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const schemaSql = fs.readFileSync(path.join(__dirname, '../schema.sql'), 'utf8');
+const schemaSql = fs.readFileSync(path.join(__dirname, '../finance-schema.sql'), 'utf8');
 
 function createMockD1() {
   const db = new DatabaseSync(':memory:');
@@ -283,51 +282,6 @@ describe('FIN-AUDIT-002: Authentication, Authorization, and Session Lifecycle Au
 
     const setCookie = res.headers.get('Set-Cookie');
     assert.ok(setCookie && setCookie.includes('Max-Age=0'), 'Must clear cookies when account is suspended');
-  });
-
-  test('9. Refresh endpoint issues HttpOnly, Secure, SameSite=Strict cookies and clears cookies on expired sexp', async () => {
-    const mockDb = createMockD1();
-    const env = { DB: mockDb, JWT_SECRET: TEST_JWT_SECRET };
-
-    const user = { id: 'usr-refresh-audit', email: 'refresh-audit@example.com', name: 'Refresh Audit', role: 'user', token_version: 0 };
-    await mockDb.prepare(
-      'INSERT INTO users (id, email, password_hash, name, role, token_version, status, email_verified, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-    ).bind(user.id, user.email, 'hash', user.name, user.role, 0, 'Active', 1, new Date().toISOString()).run();
-
-    const { token, csrf } = await issueSession(env, user, { rememberMe: true });
-
-    // Valid refresh
-    const reqValid = new Request('http://localhost/api/auth/refresh', {
-      method: 'POST',
-      headers: {
-        Cookie: `auth_token=${token}; csrf_token=${csrf}`,
-        'X-CSRF-Token': csrf
-      }
-    });
-
-    const resValid = await refreshPost({ request: reqValid, env });
-    assert.strictEqual(resValid.status, 200);
-    const setCookieValid = resValid.headers.get('Set-Cookie');
-    assert.ok(setCookieValid.includes('HttpOnly'));
-    assert.ok(setCookieValid.includes('Secure'));
-    assert.ok(setCookieValid.includes('SameSite=Strict'));
-
-    // Expired sexp session token
-    const pastSexp = Math.floor(Date.now() / 1000) - 100;
-    const { token: expiredSexpToken } = await createToken({ userId: user.id, tv: 0 }, TEST_JWT_SECRET, 7200, pastSexp);
-
-    const reqExpired = new Request('http://localhost/api/auth/refresh', {
-      method: 'POST',
-      headers: {
-        Cookie: `auth_token=${expiredSexpToken}; csrf_token=${csrf}`,
-        'X-CSRF-Token': csrf
-      }
-    });
-
-    const resExpired = await refreshPost({ request: reqExpired, env });
-    assert.strictEqual(resExpired.status, 401);
-    const setCookieExpired = resExpired.headers.get('Set-Cookie');
-    assert.ok(setCookieExpired.includes('Max-Age=0'), 'Must clear cookies when session window has expired');
   });
 
 });

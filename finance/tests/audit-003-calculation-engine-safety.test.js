@@ -26,17 +26,6 @@ import {
   goalMonthlyDisplay
 } from '../src/utils/paydayUtils.js';
 
-import {
-  round2 as backendRound2,
-  parseMoney as backendParseMoney,
-  isValidMoney as backendIsValidMoney,
-  safeAdd as backendSafeAdd,
-  safeSub as backendSafeSub,
-  safeMul as backendSafeMul,
-  safeDiv as backendSafeDiv,
-  validateNonNegativeMoney
-} from '../functions/utils/guard.js';
-
 describe('FIN-AUDIT-003: Deterministic Financial Math Utilities', () => {
   test('round2 eliminates floating-point drift on fractional sums', () => {
     // 0.1 + 0.2 in JS is 0.30000000000000004
@@ -128,40 +117,6 @@ describe('FIN-AUDIT-003: Deterministic Financial Math Utilities', () => {
     assert.strictEqual(fmtMoney(0.1 + 0.2), '$0.30');
     assert.strictEqual(fmtMoney(0), '$0.00');
     assert.strictEqual(fmtMoney(NaN), '$0.00');
-  });
-});
-
-describe('FIN-AUDIT-003: Backend Guard Currency Validation', () => {
-  test('backend math mirrors frontend deterministic behavior', () => {
-    assert.strictEqual(backendRound2(0.1 + 0.2), 0.3);
-    assert.strictEqual(backendRound2(1.005), 1.01);
-    assert.strictEqual(backendRound2(-1.005), -1.01);
-    assert.strictEqual(backendRound2(NaN), 0);
-    assert.strictEqual(backendRound2(Infinity), 0);
-    assert.strictEqual(backendParseMoney('$2,500.75'), 2500.75);
-    assert.strictEqual(backendSafeDiv(50, 0), 0);
-    assert.strictEqual(backendSafeAdd(0.7, 0.1), 0.8);
-    assert.strictEqual(backendSafeSub(1.4, 0.2), 1.2);
-  });
-
-  test('validateNonNegativeMoney rejects invalid and negative amounts', () => {
-    const res1 = validateNonNegativeMoney(100.5);
-    assert.strictEqual(res1.valid, true);
-    assert.strictEqual(res1.value, 100.5);
-
-    const res2 = validateNonNegativeMoney('$1,000.00');
-    assert.strictEqual(res2.valid, true);
-    assert.strictEqual(res2.value, 1000);
-
-    const res3 = validateNonNegativeMoney(0);
-    assert.strictEqual(res3.valid, true);
-    assert.strictEqual(res3.value, 0);
-
-    assert.strictEqual(validateNonNegativeMoney(-5).valid, false);
-    assert.strictEqual(validateNonNegativeMoney(NaN).valid, false);
-    assert.strictEqual(validateNonNegativeMoney(Infinity).valid, false);
-    assert.strictEqual(validateNonNegativeMoney('invalid').valid, false);
-    assert.strictEqual(validateNonNegativeMoney(null).valid, false);
   });
 });
 

@@ -12,7 +12,6 @@ import { onRequestPost as updateProfileHandler } from '../functions/api/auth/upd
 import { onRequestPost as verifyEmailHandler } from '../functions/api/auth/verify-email.js';
 import { onRequestPost as resendVerificationHandler } from '../functions/api/auth/resend-verification.js';
 import { onRequestPost as confirmEmailChangeHandler } from '../functions/api/auth/confirm-email-change.js';
-import { onRequestPost as refreshHandler } from '../functions/api/auth/refresh.js';
 import { onRequestGet as adminStatsHandler } from '../functions/api/admin/stats.js';
 import { onRequestGet as adminAuditHandler } from '../functions/api/admin/audit.js';
 import { onRequestPost as adminUserStatusHandler } from '../functions/api/admin/user-status.js';
@@ -43,7 +42,7 @@ import {
   ERROR_CODES,
   emitMetric
 } from '../functions/utils/auth.js';
-import { enforceRateLimit, enforceMuseInvalidKeyRateLimit } from '../functions/utils/rateLimit.js';
+import { enforceMuseInvalidKeyRateLimit } from '../functions/utils/rateLimit.js';
 import { handleMuseRequest, isMuseApiPath } from '../functions/api/muse/index.js';
 import { BUILD_INFO } from './generated/buildInfo.js';
 
@@ -202,46 +201,6 @@ function addSecurityHeaders(response, options = {}) {
       .transform(rewritten);
   }
   return rewritten;
-}
-
-/* ------------------------------------------------------------------ */
-/* Sync Handlers (hardened)                                            */
-/* ------------------------------------------------------------------ */
-
-async function handleVerifySyncCode(context) {
-  const { request, env } = context;
-
-  // 1. IP rate limiting (5 attempts / 300s) & production binding check
-  const ipLimited = await enforceRateLimit(context, 'sync-code', 5, 300);
-  if (ipLimited) return ipLimited;
-
-  // 2. Authenticated session & CSRF check (breaking change: requires valid session)
-  const auth = await authenticate(context, { requireCsrf: true });
-  if (auth.error) return auth.error;
-  const userId = auth.user.id;
-
-  // 3. Per-account rate limiting (5 attempts / 300s keyed on auth.user.id) to throttle distributed brute force
-  const userLimited = await enforceRateLimit(context, 'sync-code-account', 5, 300, userId);
-  if (userLimited) return userLimited;
-
-  // Fails closed when unconfigured. No "123456" fallback (fix C4).
-  const secretCode = env?.SYNC_UNLOCK_CODE;
-  if (!secretCode) {
-    console.error('[verify-sync-code] SYNC_UNLOCK_CODE is not configured');
-    return fail(ERROR_CODES.SERVICE_UNAVAILABLE, 503, 'Service unavailable.');
-  }
-
-  try {
-    const body = await readJson(request, MAX_BODY_AUTH);
-    const code = body && typeof body.code === 'string' ? body.code.trim() : '';
-    if (!code || !(await constantTimeStringEqual(code, String(secretCode).trim()))) {
-      return fail(ERROR_CODES.UNAUTHORIZED, 401, 'Invalid access passcode');
-    }
-    return json({ success: true, verified: true });
-  } catch (err) {
-    console.error('[verify-sync-code] error:', err && err.message);
-    return fail(ERROR_CODES.INTERNAL_ERROR, 500, 'Verification failed');
-  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1255,10 +1214,6 @@ async function handleSyncDeleteVersion(context) {
 /* ------------------------------------------------------------------ */
 
 const ROUTES = {
-  // NOTE (Breaking Change): POST /api/verify-sync-code now requires a valid authenticated
-  // session (auth_token cookie/bearer + CSRF token) before code comparison runs.
-  // Pre-login invocation is no longer permitted. Per-account rate limiting is keyed on auth.user.id.
-  'POST /api/verify-sync-code': handleVerifySyncCode,
   'GET /api/health': handleHealth,
   'POST /api/sync/backup': handleSyncBackup,
   'POST /api/sync/delta': handleSyncDelta,
@@ -1276,7 +1231,6 @@ const ROUTES = {
   'POST /api/auth/verify-email': verifyEmailHandler,
   'POST /api/auth/resend-verification': resendVerificationHandler,
   'POST /api/auth/confirm-email-change': confirmEmailChangeHandler,
-  'POST /api/auth/refresh': refreshHandler,
   'GET /api/auth/me': meHandler,
   'POST /api/auth/logout': logoutHandler,
   'GET /api/auth/remembered-user': rememberedUserHandler,
@@ -1286,10 +1240,8 @@ const ROUTES = {
   'POST /api/admin/user-status': adminUserStatusHandler,
   'POST /api/admin/user-verify': adminUserVerifyHandler,
   'POST /api/admin/user-delete': handleUserDelete,
-  'DELETE /api/admin/user': handleUserDelete,
   'POST /api/admin/ledger-membership': handleLedgerMembership,
-  'POST /api/admin/ledger-membership/remove': handleLedgerMembership,
-  'DELETE /api/admin/ledger-membership': handleLedgerMembership
+  'POST /api/admin/ledger-membership/remove': handleLedgerMembership
 };
 
 async function fetchAsset(env, request, pathname) {
@@ -1308,8 +1260,7 @@ const MUSE_ELIGIBLE_SYNC_PATHS = new Set([
   '/api/sync/restore',
   '/api/sync/versions',
   '/api/sync/restore-version',
-  '/api/sync/delete-version',
-  '/api/verify-sync-code'
+  '/api/sync/delete-version'
 ]);
 
 function isJwtShape(token) {
@@ -1519,14 +1470,6 @@ const worker = {
 
       let handler = ROUTES[`${request.method} ${apiPath}`];
       let handlerContext = context;
-
-      if (!handler && request.method === 'POST') {
-        const userStatusMatch = apiPath.match(/^\/api\/admin\/user\/([^/]+)\/status$/);
-        if (userStatusMatch) {
-          handler = adminUserStatusHandler;
-          handlerContext = { ...context, params: { id: decodeURIComponent(userStatusMatch[1]) } };
-        }
-      }
 
       if (!handler && (
         apiPath.startsWith('/api/ledgers') ||

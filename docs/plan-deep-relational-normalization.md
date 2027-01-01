@@ -9,6 +9,8 @@ This implementation plan eliminates opaque nested JSON maps, parallel JSON array
 - **Strict SQL Parameterization (`FIN-AUDIT-001`)**: Every SQLite query uses `db.prepare(sql).bind(...)` with `?` positional parameters.
 - **Pure JavaScript (ESM)**: Zero TypeScript files or compilation steps.
 
+> **Status note (2026-12-31 cleanup)**: `outpost/functions/utils/normalizedItemStore.js` was retired. The Migration 0011 tables are read and written directly by Outpost handlers with strict positional parameter bindings; the references below are historical plan text.
+
 ---
 
 ## Part 1: Finance OS (`finance-os-db`) Relational Normalization Plan
@@ -244,7 +246,7 @@ CREATE INDEX IF NOT EXISTS idx_recon_fee_lines_order ON ebay_reconciliation_fee_
 
 ### 2.3 Backend Refactoring Steps in Outpost Tracker
 1. **Normalize Item Images & Specs on Ingestion & Update**:
-   - Create helper utility `outpost/functions/utils/normalizedItemStore.js` with strict `?` positional bindings (`FIN-AUDIT-001`):
+   - Create helper utility `outpost/functions/utils/normalizedItemStore.js` with strict `?` positional bindings (`FIN-AUDIT-001`) (retired in the 2026-12-31 cleanup; handlers now read and write Migration 0011 tables directly):
      - `buildItemMediaAndSpecsStatements(db, userId, itemId, attributesObj, otherPlatformIds)`: Writes `image_urls` / `images` into `auction_item_images`, `specs` / `features` into `auction_item_specs`, and `other_platform_listing_ids` into `auction_item_platform_listings`.
      - Strips redundant keys from `auction_items.attributes` so `attributes` remains lightweight or `{}`.
    - Wire into:
@@ -284,7 +286,7 @@ npx wrangler d1 execute outpost-db --remote --file=./migrations/0011_deep_normal
    - Run `npm test` and `npm run test:unit`, synchronize `finance/docs/*` and root `docs/*`, and run `npm run build` & `npm run deploy`.
 2. **Outpost Tracker (`outpost-db`)**:
    - Create `outpost/migrations/0011_deep_normalization.sql` and update `outpost/auction-schema.sql`.
-   - Create `outpost/functions/utils/normalizedItemStore.js` and update item/analytics/reconciliation handlers to use `auction_item_images`, `auction_item_specs`, `auction_item_platform_listings`, `ebay_reconciliation_fee_lines`, and `listing_traffic`.
+   - Create `outpost/functions/utils/normalizedItemStore.js` and update item/analytics/reconciliation handlers to use `auction_item_images`, `auction_item_specs`, `auction_item_platform_listings`, `ebay_reconciliation_fee_lines`, and `listing_traffic` (note: `normalizedItemStore.js` was retired in the 2026-12-31 cleanup; handlers read and write these tables directly).
    - Execute schema and backfill against local and remote `outpost-db`.
    - Run Outpost tests (`npm test`), synchronize `outpost/docs/*` and root `docs/*`, and run `npm run build` & `npm run deploy`.
 

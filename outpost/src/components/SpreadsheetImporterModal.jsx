@@ -581,5 +581,4 @@ export function SpreadsheetImporterModal({ isOpen, onClose, onImportSuccess }) {
   );
 }
 
-export { SpreadsheetImporterModal as ImportView };
 export default SpreadsheetImporterModal;

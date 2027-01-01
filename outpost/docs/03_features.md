@@ -1,6 +1,6 @@
 # Outpost Features Documentation
 
-Current-state feature reference for Outpost Tracker (`/outpost/`). Superseded 2026-12 tranches, hotfixes, Trading XML migration notes, deleted components (`ListingCopyModal`, `ListingCopySections`), and old 7-tab/5-tab iteration logs are archived verbatim in `docs/archive/features-2026-12.md`. For active deploy/open-issue state, see `docs/04_state.md`.
+Current-state feature reference for Outpost Tracker (`/outpost/`). Superseded 2026-12 tranches, hotfixes, Trading XML migration notes, deleted components (`ListingCopyModal`, `ListingCopySections`), and old 7-tab/5-tab iteration logs were captured in the 2026-12 archive snapshot, which was removed from the working tree on 2027-01-01; that 2026-12 verbatim history is preserved in git history. For active deploy/open-issue state, see `docs/04_state.md`.
 
 ## Core eBay Sell APIs Reference & Protocol Matrix
 
@@ -97,4 +97,4 @@ Closes MUSE HOLD correlation `7d345988-d71a-4b08-a300-ae7f38e6c40e` on Version I
 
 ## Archived History Reference
 
-All historical tranche notes, superseded deploy logs, Trading XML migration Phases 2A-2D, deleted components (`ListingCopyModal`, `ListingCopySections`), legacy 7-tab/5-tab iterations, and per-tranche bug logs are preserved verbatim in `docs/archive/features-2026-12.md`.
+All historical tranche notes, superseded deploy logs, Trading XML migration Phases 2A-2D, deleted components (`ListingCopyModal`, `ListingCopySections`), legacy 7-tab/5-tab iterations, and per-tranche bug logs were preserved verbatim in the 2026-12 archive snapshot, which was removed from the working tree on 2027-01-01. That 2026-12 verbatim history is preserved in git history.

@@ -16,12 +16,18 @@ value and the expected value. Resolve flags in order when a flag depends on anot
 
 ### Flags
 
-1. **Certification number mismatch (CU30123 vs CU30128)**: The live eBay page title/cert shows
-   `CU30123`, while Outpost records `CU30128`. Confirm the certification number against the
-   physical hologram before any push, then correct the Outpost record or the live listing so both
-   agree.
-   - Live page title/cert: `CU30123`
-   - Outpost records: `CU30128`
+1. **Certification number mismatch (RESOLVED - no mismatch exists)**: Live re-verification on
+   2026-12-31 (read-only D1, zero writes) shows eBay and Outpost agree on `CU30123`.
+   `sync_reconcile_items` (`rec_12077afe-e3ea-4af5-adcf-d78cfa122dce`) records three-way
+   `cert_number`: `outpost_value: CU30123`, `ebay_value: CU30123`, `outcome: no_changes`, with
+   hash-equal sides; both `ebay_sync_snapshots` rows carry `CU30123` at aspect offset `76`. The
+   string `CU30128` matches zero rows in `auction_items` (`attributes` or `cert_number`) and
+   appears on neither side, so no user-visible `cert_mismatch` flag is expected for this listing.
+   Preview
+   hardening keeps it that way: cert reads resolve through the `ebayAspects` alias table and a push
+   merge never overwrites the live certification aspect.
+   - Live eBay cert aspect: `CU30123`
+   - Outpost record: `CU30123`
 2. **Aspect misspelling ("Hollagram")**: A live page aspect carries the misspelled value
    `Hollagram` (expected `Hologram`). Correct the aspect spelling on push once the certification
    wording is confirmed.

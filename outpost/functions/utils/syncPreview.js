@@ -66,7 +66,8 @@ import {
   resolveOutpostComparableAspects,
   resolveEffectiveItemBrand,
   isBrandRequiredByCategory,
-  stripPlaceholderBrandFromAspects
+  stripPlaceholderBrandFromAspects,
+  resolveAspectFieldForName
 } from './ebayAspects.js';
 import {
   validateAspectSemantics,
@@ -751,6 +752,34 @@ function pickAspect(aspects, keys = []) {
 }
 
 /**
+ * Aspect names that always resolve to the cert_number field, beyond the alias table in
+ * ebayAspects.js. Used for reads (case-insensitive) and for push write locks.
+ */
+const CERT_ASPECT_FALLBACK_KEYS = Object.freeze(['certification number', 'certificate number', 'cert number', 'cert #']);
+
+/**
+ * Resolves an aspect value by Outpost item field using the ebayAspects alias table, so any
+ * casing or alias variant of the field name resolves. Falls back to explicit key names.
+ */
+function pickAspectByField(aspects, field, fallbackKeys = []) {
+  if (!aspects || typeof aspects !== 'object') return null;
+  for (const [k, v] of Object.entries(aspects)) {
+    if (resolveAspectFieldForName(k) !== field) continue;
+    const val = Array.isArray(v) ? String(v[0] || '').trim() : String(v || '').trim();
+    if (val) return val;
+  }
+  return fallbackKeys.length > 0 ? pickAspect(aspects, fallbackKeys) : null;
+}
+
+/** True when an aspect key names the cert number, in any casing or alias form. */
+function isCertAspectName(name) {
+  const low = String(name || '').trim().toLowerCase();
+  if (!low) return false;
+  if (CERT_ASPECT_FALLBACK_KEYS.includes(low)) return true;
+  return resolveAspectFieldForName(low) === 'cert_number';
+}
+
+/**
  * Normalizes live Sell Inventory Item + Offer into the canonical comparable snapshot.
  */
 export function buildEbayComparableState(liveInventory, liveOffer, fallbackListing = null, options = {}) {
@@ -847,7 +876,7 @@ export function buildEbayComparableState(liveInventory, liveOffer, fallbackListi
     aspects,
     category_id: String(liveOffer?.categoryId || fallbackListing?.category_id || '').trim() || null,
     condition: String((liveInventory ? liveInventory.condition : fallbackListing?.condition) || '').trim() || null,
-    cert_number: pickAspect(aspects, ['Certification Number', 'Certificate Number', 'Cert Number', 'Cert #']),
+    cert_number: pickAspectByField(aspects, 'cert_number', CERT_ASPECT_FALLBACK_KEYS),
     authenticator: pickAspect(aspects, ['Autograph Authentication', 'Authentication', 'Authenticator', 'Professional Grader']),
     athlete_person: pickAspect(aspects, ['Player/Athlete', 'Player', 'Athlete', 'Signer', 'Autographed By']),
     sport_genre: pickAspect(aspects, ['Sport', 'Genre']),
@@ -1408,6 +1437,25 @@ function buildCertMismatchNotice({ outpostState, ebayState }) {
   };
 }
 
+/**
+ * Removes cert-number aspect keys (any alias of the cert_number field) from an aspects
+ * map before a push merge, so a push can never overwrite the live certification number.
+ * Locked key names are appended to lockedKeys for diagnostics.
+ */
+export function stripCertNumberAspects(aspects, lockedKeys = []) {
+  const out = {};
+  for (const [rawKey, rawVal] of Object.entries(aspects || {})) {
+    const name = String(rawKey || '').trim();
+    if (!name) continue;
+    if (isCertAspectName(name)) {
+      if (!lockedKeys.includes(name)) lockedKeys.push(name);
+      continue;
+    }
+    out[rawKey] = rawVal;
+  }
+  return out;
+}
+
 function sanitizeImplicitAspectsPatch(rawAspects) {
   if (!rawAspects || typeof rawAspects !== 'object' || Array.isArray(rawAspects)) return null;
   const out = {};
@@ -1559,14 +1607,21 @@ export async function buildPushPreview({
   let aspectsChanged = false;
   const placeholderBrandRemovals = [];
   const storedOrPatchPlaceholderKeys = new Set(storedBrandStrip.removedKeys);
+  const certMismatch = buildCertMismatchNotice({ outpostState, ebayState });
   const rawAspectsInput = patch.aspects !== undefined ? patch.aspects : implicitAspects;
   const sanitizedInputRes = rawAspectsInput
     ? stripPlaceholderBrandFromAspects(rawAspectsInput)
     : { aspects: null, removedKeys: [] };
   for (const k of sanitizedInputRes.removedKeys) storedOrPatchPlaceholderKeys.add(k);
-  const aspectsInput = sanitizedInputRes.aspects && Object.keys(sanitizedInputRes.aspects).length > 0
+  // Cert identity is never mutated by a push: when Outpost and eBay disagree on the cert
+  // number, the certification aspect stays at the live value and cert_mismatch is surfaced.
+  const certAspectLockedKeys = [];
+  const sanitizedAspectsInput = sanitizedInputRes.aspects && Object.keys(sanitizedInputRes.aspects).length > 0
     ? sanitizedInputRes.aspects
     : null;
+  const aspectsInput = sanitizedAspectsInput && certMismatch
+    ? stripCertNumberAspects(sanitizedAspectsInput, certAspectLockedKeys)
+    : sanitizedAspectsInput;
   if (hasAspects && aspectsInput) {
     const merged = mergeAspects(liveAspects, aspectsInput);
     mergedAspects = merged.mergedAspects;
@@ -1700,7 +1755,6 @@ export async function buildPushPreview({
   const allRiskFlags = [];
   // Live-only eBay aspect keys are never removed by a push, so they cannot read as Outpost newer.
   const ebayOnlyAspectKeys = computeEbayOnlyAspectKeys(liveAspects, aspectsInput || outpostState.aspects || {});
-  const certMismatch = buildCertMismatchNotice({ outpostState, ebayState });
 
   // Title
   const titleDiffers = isImplicitCompare
@@ -2215,6 +2269,7 @@ export async function buildPushPreview({
       semantic_removals: semRemovalRes.semantic_removals,
       corrupt_aspects: corruptAspects,
       ebay_only_aspects: ebayOnlyAspectKeys,
+      cert_aspect_locked: certAspectLockedKeys,
       semantic_warnings: aspectSemanticCheck.warnings.filter(w => w.severity === 'warning')
     }
   });
@@ -2659,7 +2714,12 @@ export async function executePushWrite({
       mergedAspects = patch.aspects;
     } else if (patch.aspects) {
       const sanitizedPushAspects = stripPlaceholderBrandFromAspects(patch.aspects).aspects;
-      mergedAspects = mergeAspects(liveAspects, sanitizedPushAspects).mergedAspects;
+      // Cert identity is never mutated: keep the live cert aspect when the two sides disagree.
+      const execCertMismatch = buildCertMismatchNotice({ outpostState, ebayState });
+      const certSafePushAspects = execCertMismatch
+        ? stripCertNumberAspects(sanitizedPushAspects)
+        : sanitizedPushAspects;
+      mergedAspects = mergeAspects(liveAspects, certSafePushAspects).mergedAspects;
     }
     if (patch._replaceAspectsExact !== true) {
       if (!isBrandRequiredByCategory(item, attrsParsed.value)) {

@@ -168,7 +168,7 @@ function PhotoThumb({ url, badge, badgeClass }) {
 }
 
 /** Thumbnail grids with added, removed, cover-change, and reorder badges + counts. */
-function PhotosDiffView({ outpostValue, ebayValue }) {
+function PhotosDiffView({ outpostValue, ebayValue, direction = 'pull', onFixCover = null, coverSelected = false }) {
   const [showRaw, setShowRaw] = useState(false);
   const oUrls = useMemo(() => (Array.isArray(outpostValue) ? outpostValue.filter(Boolean) : []), [outpostValue]);
   const eUrls = useMemo(() => (Array.isArray(ebayValue) ? ebayValue.filter(Boolean) : []), [ebayValue]);
@@ -184,6 +184,11 @@ function PhotosDiffView({ outpostValue, ebayValue }) {
     const reordered = addedCount === 0 && removedCount === 0 && oIds.length === eIds.length && oIds.some((id, idx) => id !== eIds[idx]);
     return { oIds, eIds, oSet, eSet, addedCount, removedCount, coverChanged, reordered };
   }, [oUrls, eUrls]);
+
+  const isPush = direction === 'push';
+  const coverActionLabel = isPush
+    ? 'Fix: push the Outpost cover to eBay'
+    : 'Fix: pull the eBay cover into Outpost';
 
   return (
     <div className="space-y-2">
@@ -222,6 +227,47 @@ function PhotosDiffView({ outpostValue, ebayValue }) {
           <span>{showRaw ? 'Thumbnails' : 'Raw URLs'}</span>
         </button>
       </div>
+
+      {/* Cover Mismatch resolution path inside the preview */}
+      {analysis.coverChanged ? (
+        <div
+          className="rounded-lg bg-amber-500/10 border border-amber-500/35 p-2.5 space-y-1.5 text-[11px] text-amber-100"
+          data-testid="photo-preview-cover-mismatch"
+        >
+          <div className="font-bold text-amber-200">Cover Mismatch: the Outpost cover differs from the live eBay cover</div>
+          <div className="space-y-0.5 font-mono text-[10.5px] text-amber-100/90 break-all">
+            <div>{`Outpost cover: ${analysis.oIds[0] || '(none)'}`}</div>
+            <div>{`eBay cover: ${analysis.eIds[0] || '(none)'}`}</div>
+            <div>{`Order: Outpost ${oUrls.length} photo(s) vs eBay ${eUrls.length} photo(s)`}</div>
+          </div>
+          {onFixCover ? (
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); onFixCover(); }}
+              data-testid="photo-preview-cover-fix"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-[11px] font-bold bg-amber-500 hover:bg-amber-400 text-slate-950 cursor-pointer"
+            >
+              {coverActionLabel}
+            </button>
+          ) : null}
+          <div className="text-[10.5px] text-amber-200/90">
+            {coverSelected
+              ? (isPush
+                ? 'Photos are selected. Applying this push makes the Outpost cover the eBay cover and clears the Cover Mismatch.'
+                : 'Photos are selected. Applying this pull makes the eBay cover the Outpost cover and clears the Cover Mismatch.')
+              : (isPush
+                ? 'Select Photos to push the Outpost cover to eBay and clear the Cover Mismatch.'
+                : 'Select Photos to pull the eBay cover into Outpost and clear the Cover Mismatch.')}
+          </div>
+        </div>
+      ) : (analysis.oIds[0] && analysis.eIds[0]) ? (
+        <div
+          className="rounded-lg bg-emerald-500/10 border border-emerald-500/30 px-2.5 py-1.5 text-[11px] text-emerald-200"
+          data-testid="photo-preview-cover-matched"
+        >
+          Cover matches live eBay. Cover Mismatch cleared.
+        </div>
+      ) : null}
 
       {showRaw ? (
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 font-mono text-[11px]">
@@ -285,7 +331,7 @@ function PhotosDiffView({ outpostValue, ebayValue }) {
 }
 
 /** Name/value aspects comparison table highlighting changed rows. */
-function AspectsDiffView({ outpostValue, ebayValue }) {
+function AspectsDiffView({ outpostValue, ebayValue, direction = 'pull', synthesizedAspects = [] }) {
   const [showAll, setShowAll] = useState(false);
   const rows = useMemo(() => {
     const oObj = outpostValue && typeof outpostValue === 'object' && !Array.isArray(outpostValue) ? outpostValue : {};
@@ -343,6 +389,37 @@ function AspectsDiffView({ outpostValue, ebayValue }) {
       .sort((a, b) => (a.changed === b.changed ? a.label.localeCompare(b.label) : (a.changed ? -1 : 1)));
   }, [outpostValue, ebayValue]);
 
+  const synthByName = useMemo(() => {
+    const map = new Map();
+    for (const s of (Array.isArray(synthesizedAspects) ? synthesizedAspects : [])) {
+      const key = String(s?.name || '').trim().toLowerCase();
+      if (key) map.set(key, s);
+    }
+    return map;
+  }, [synthesizedAspects]);
+
+  const countContext = useMemo(() => {
+    let outpostKeys = 0;
+    let ebayKeys = 0;
+    let compared = 0;
+    for (const r of rows) {
+      const hasOutpost = Boolean(r.outpostStr);
+      const hasEbay = Boolean(r.ebayStr);
+      if (hasOutpost) outpostKeys += 1;
+      if (hasEbay) ebayKeys += 1;
+      if (hasOutpost && hasEbay) compared += 1;
+    }
+    return { outpostKeys, ebayKeys, compared, ebayOnly: Math.max(0, ebayKeys - compared) };
+  }, [rows]);
+
+  const synthLabelFor = (label) => {
+    const synth = synthByName.get(String(label || '').trim().toLowerCase());
+    if (!synth) return null;
+    if (synth.treatment === 'generated_on_push') return 'Generated on push';
+    if (synth.treatment === 'auto_fillable_on_pull') return 'Auto-fillable on pull';
+    return direction === 'push' ? 'Generated on push' : 'Auto-fillable on pull';
+  };
+
   const changedCount = rows.filter(r => r.changed).length;
   const visibleRows = showAll ? rows : rows.filter(r => r.changed || changedCount === 0);
 
@@ -364,6 +441,21 @@ function AspectsDiffView({ outpostValue, ebayValue }) {
           </button>
         ) : null}
       </div>
+      <div
+        className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-200"
+        data-testid="aspects-count-context"
+      >
+        <span>
+          Outpost <strong className="font-mono text-white">{countContext.outpostKeys}</strong> vs eBay{' '}
+          <strong className="font-mono text-cyan-200">{countContext.ebayKeys}</strong> aspect(s),{' '}
+          <strong className="font-mono text-white">{countContext.compared} compared</strong>
+        </span>
+        {countContext.ebayOnly > 0 && (
+          <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-cyan-500/15 text-cyan-200 border border-cyan-500/30">
+            {`eBay holds ${countContext.ebayOnly} extra key${countContext.ebayOnly === 1 ? '' : 's'} Outpost does not store`}
+          </span>
+        )}
+      </div>
       <div className="overflow-x-auto rounded-lg border border-slate-800 bg-slate-950">
         <table className="w-full text-left text-[11px] border-collapse">
           <thead className="bg-slate-900 text-slate-200 border-b border-slate-800">
@@ -378,13 +470,23 @@ function AspectsDiffView({ outpostValue, ebayValue }) {
               <tr>
                 <td colSpan={3} className="py-3 px-2 text-center text-slate-300">No aspects</td>
               </tr>
-            ) : visibleRows.map(r => (
+            ) : visibleRows.map(r => {
+              const synthLabel = synthLabelFor(r.label);
+              return (
               <tr key={r.label} className={r.changed ? 'bg-amber-500/10' : ''}>
                 <td className="py-1.5 px-2 font-semibold text-white align-top whitespace-nowrap">
                   {r.label}
                   {r.changed && (
                     <span className="ml-1.5 px-1 py-0.5 rounded text-[9px] font-bold bg-amber-500/20 text-amber-200 border border-amber-500/30">
                       diff
+                    </span>
+                  )}
+                  {synthLabel && (
+                    <span
+                      data-testid="aspect-synthesized-label"
+                      className="ml-1.5 px-1 py-0.5 rounded text-[9px] font-bold bg-emerald-500/15 text-emerald-200 border border-emerald-500/30"
+                    >
+                      {synthLabel}
                     </span>
                   )}
                 </td>
@@ -395,7 +497,8 @@ function AspectsDiffView({ outpostValue, ebayValue }) {
                   <ExpandableText text={r.ebayStr} limit={80} />
                 </td>
               </tr>
-            ))}
+              );
+            })}
           </tbody>
         </table>
       </div>
@@ -404,7 +507,7 @@ function AspectsDiffView({ outpostValue, ebayValue }) {
 }
 
 /** Dispatches to the appropriate human-readable diff view for each field type. */
-export function DiffFieldView({ field, outpostValue, ebayValue, omittedByEbayApi = false, ebayDisplayLabel = null }) {
+export function DiffFieldView({ field, outpostValue, ebayValue, omittedByEbayApi = false, ebayDisplayLabel = null, direction = 'pull', synthesizedAspects = [], onFixCover = null, coverSelected = false }) {
   if (field === 'description') {
     return (
       <DescriptionDiffView
@@ -416,10 +519,25 @@ export function DiffFieldView({ field, outpostValue, ebayValue, omittedByEbayApi
     );
   }
   if (field === 'image_urls') {
-    return <PhotosDiffView outpostValue={outpostValue} ebayValue={ebayValue} />;
+    return (
+      <PhotosDiffView
+        outpostValue={outpostValue}
+        ebayValue={ebayValue}
+        direction={direction}
+        onFixCover={onFixCover}
+        coverSelected={coverSelected}
+      />
+    );
   }
   if (field === 'aspects') {
-    return <AspectsDiffView outpostValue={outpostValue} ebayValue={ebayValue} />;
+    return (
+      <AspectsDiffView
+        outpostValue={outpostValue}
+        ebayValue={ebayValue}
+        direction={direction}
+        synthesizedAspects={synthesizedAspects}
+      />
+    );
   }
   const formatScalar = (v) => {
     if (v === null || v === undefined || v === '') return '(empty)';

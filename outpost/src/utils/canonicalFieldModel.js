@@ -228,6 +228,12 @@ export function resolveCanonicalFieldDirection({ field, entry = null, direction 
   if (!entry) {
     return { status: 'not_compared', reason: 'Not returned by eBay API; nothing to compare.', excluded: false };
   }
+  // Item Specifics: live eBay holds aspect keys Outpost does not store, and a push merges into
+  // live aspects instead of deleting them. That is a real difference, never Outpost newer or In sync.
+  const ebayOnlyAspects = Array.isArray(entry?.meta?.ebay_only_aspects) ? entry.meta.ebay_only_aspects : [];
+  if (field === 'aspects' && ebayOnlyAspects.length > 0) {
+    return { status: 'differs', reason: null, excluded: false };
+  }
   if (!entry.changed) {
     if (isBlankEbayValue(entry.ebay_value)) {
       return { status: 'not_compared', reason: 'No live eBay value returned to compare against.', excluded: false };

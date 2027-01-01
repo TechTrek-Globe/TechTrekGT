@@ -1051,6 +1051,8 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
   const fields = [];
   const allRiskFlags = [];
   const pullWarnings = [];
+  const ebayOnlyAspectKeys = computeEbayOnlyAspectKeys(ebayState.aspects, outpostState.aspects);
+  const certMismatch = buildCertMismatchNotice({ outpostState, ebayState });
 
   for (const field of candidateFields) {
     const outpostVal = outpostState[field];
@@ -1179,6 +1181,9 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     } else if (riskFlags.length > 0) {
       allRiskFlags.push(...riskFlags);
     }
+    if (field === 'aspects' && ebayOnlyAspectKeys.length > 0) {
+      entry.meta = { ...(entry.meta || {}), ebay_only_aspects: ebayOnlyAspectKeys };
+    }
     fields.push(entry);
   }
 
@@ -1221,6 +1226,8 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
       field: f.field,
       outpost_value: f.outpost_value,
       ebay_value: f.ebay_value,
+      non_mutating: true,
+      default_selected: false,
       message: f.risk_flags.map(r => r.message).join(' ') || `Conflict on ${f.label}`
     }))
   ];
@@ -1277,6 +1284,14 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     if (!Object.prototype.hasOwnProperty.call(syncMeta.field_sync_status, f.field)) {
       syncMeta.field_sync_status[f.field] = f.sync_status;
     }
+  }
+
+  // eBay holding extra aspect keys is never an "Outpost newer" or "In sync" Item Specifics
+  // badge: a push merges into live aspects and does not delete live-only keys.
+  if (ebayOnlyAspectKeys.length > 0) {
+    syncMeta.field_sync_status.aspects = 'differs';
+    const aspectsPullField = fields.find(f => f.field === 'aspects');
+    if (aspectsPullField) aspectsPullField.sync_status = 'differs';
   }
 
   // Canonical field model: one source of truth for the pull diff, the push preview, and badges.
@@ -1338,6 +1353,7 @@ export async function buildPullPreview({ env, userId, actor, item, liveInventory
     ebay_offer_metadata: syncMeta.ebay_offer_metadata,
     canonical,
     synthesized_aspects: synthesizedAspects,
+    cert_mismatch: certMismatch,
     condition_description_note: CONDITION_DESCRIPTION_TREATMENT.note
   };
 }
@@ -1346,6 +1362,50 @@ function snapshotValuesDiffer(field, a, b) {
   const normA = getHashPayloadForField(field, normalizeSnapshotFieldValue(field, a));
   const normB = getHashPayloadForField(field, normalizeSnapshotFieldValue(field, b));
   return canonicalizeJson(normA) !== canonicalizeJson(normB);
+}
+
+/**
+ * Live eBay aspect keys that Outpost does not store. A push merges into live aspects
+ * and never deletes live-only keys, so these keys must never let the Item Specifics
+ * badge claim Outpost newer (or In sync).
+ */
+function computeEbayOnlyAspectKeys(liveAspects, outpostAspects) {
+  const safeLive = liveAspects && typeof liveAspects === 'object' && !Array.isArray(liveAspects) ? liveAspects : {};
+  const safeOutpost = outpostAspects && typeof outpostAspects === 'object' && !Array.isArray(outpostAspects) ? outpostAspects : {};
+  const outpostAliases = new Set();
+  for (const k of Object.keys(safeOutpost)) {
+    const alias = normalizeAspectKeyAlias(k);
+    if (alias) outpostAliases.add(alias);
+  }
+  const extra = [];
+  for (const k of Object.keys(safeLive)) {
+    const alias = normalizeAspectKeyAlias(k);
+    if (alias && !outpostAliases.has(alias)) extra.push(String(k).trim());
+  }
+  return extra.sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()) || a.localeCompare(b));
+}
+
+/**
+ * Non-mutating cert identity discrepancy flag (for example Outpost CU30123 vs eBay CU30128).
+ * Both identity facts stay untouched: this notice is a warning only, never default-selected,
+ * and never part of a push patch.
+ */
+function buildCertMismatchNotice({ outpostState, ebayState }) {
+  const opCert = String(outpostState?.cert_number || '').trim();
+  const ebCert = String(ebayState?.cert_number || '').trim();
+  if (!opCert || !ebCert) return null;
+  if (opCert.toUpperCase() === ebCert.toUpperCase()) return null;
+  return {
+    code: 'cert_mismatch',
+    type: 'cert_mismatch',
+    field: 'cert_number',
+    severity: 'high',
+    non_mutating: true,
+    default_selected: false,
+    outpost_value: opCert,
+    ebay_value: ebCert,
+    message: `Cert mismatch: Outpost has "${opCert}", eBay has "${ebCert}". Verify physical hologram before overwriting. This flag never changes either cert number.`
+  };
 }
 
 function sanitizeImplicitAspectsPatch(rawAspects) {
@@ -1638,6 +1698,9 @@ export async function buildPushPreview({
 
   const fields = [];
   const allRiskFlags = [];
+  // Live-only eBay aspect keys are never removed by a push, so they cannot read as Outpost newer.
+  const ebayOnlyAspectKeys = computeEbayOnlyAspectKeys(liveAspects, aspectsInput || outpostState.aspects || {});
+  const certMismatch = buildCertMismatchNotice({ outpostState, ebayState });
 
   // Title
   const titleDiffers = isImplicitCompare
@@ -2151,6 +2214,7 @@ export async function buildPushPreview({
       placeholder_brand_removals: placeholderBrandRemovals,
       semantic_removals: semRemovalRes.semantic_removals,
       corrupt_aspects: corruptAspects,
+      ebay_only_aspects: ebayOnlyAspectKeys,
       semantic_warnings: aspectSemanticCheck.warnings.filter(w => w.severity === 'warning')
     }
   });
@@ -2233,6 +2297,12 @@ export async function buildPushPreview({
     isChanged: Boolean(photosDiffers),
     default_selected: Boolean(photosDiffers && (explicitSelectedSet ? explicitSelectedSet.has('image_urls') : patch.image_urls !== undefined))
   }));
+
+  // Non-mutating cert identity warning: cert_number is never a pushable field here.
+  if (certMismatch) {
+    warnings.push({ ...certMismatch });
+    allRiskFlags.push({ ...certMismatch });
+  }
 
   const changedFields = fields.filter(f => f.changed);
   const selectedForApply = changedFields.filter(f => f.default_selected).map(f => f.field);
@@ -2349,6 +2419,14 @@ export async function buildPushPreview({
     }
   }
 
+  // eBay holding extra aspect keys is never an "Outpost newer" or "In sync" Item Specifics
+  // badge: a push merges into live aspects and does not delete live-only keys.
+  if (ebayOnlyAspectKeys.length > 0) {
+    syncMeta.field_sync_status.aspects = 'differs';
+    const aspectsPushField = fields.find(f => f.field === 'aspects');
+    if (aspectsPushField) aspectsPushField.sync_status = 'differs';
+  }
+
   // Canonical field model: one source of truth for the push preview, the pull diff, and badges.
   const synthesizedAspects = describeSynthesizedAspects({
     ebayAspects: ebayState.aspects || {},
@@ -2413,6 +2491,8 @@ export async function buildPushPreview({
     ebay_offer_metadata: syncMeta.ebay_offer_metadata,
     canonical,
     synthesized_aspects: synthesizedAspects,
+    cert_mismatch: certMismatch,
+    conflicts: certMismatch ? [{ ...certMismatch }] : [],
     condition_description_note: CONDITION_DESCRIPTION_TREATMENT.note
   };
 }

@@ -275,6 +275,11 @@ export function SyncDiffModal({
   const requiresDowngradeAck = Boolean(hasDowngradeWarning && descriptionSelected);
   const applyBlocked = blockedByDup || blockedByGuard || (requiresDowngradeAck && !ackDescriptionDowngrade);
 
+  // Cover Mismatch fix inside the preview: select Photos so the cover is replaced on apply.
+  const handleFixCover = () => {
+    setSelectedFields(prev => (prev.includes('image_urls') ? prev : [...prev, 'image_urls']));
+  };
+
   const handleDismissField = async (fieldName) => {
     if (!item?.id) return;
     setDismissingField(fieldName);
@@ -948,6 +953,10 @@ export function SyncDiffModal({
                                       ebayValue={f.ebay_value}
                                       omittedByEbayApi={Boolean(f.omitted_by_ebay_api)}
                                       ebayDisplayLabel={f.ebay_display_label || null}
+                                      direction={activeDirection}
+                                      synthesizedAspects={preview?.synthesized_aspects || []}
+                                      onFixCover={handleFixCover}
+                                      coverSelected={selectedFields.includes('image_urls')}
                                     />
                                   )}
                                   {Array.isArray(f.risk_flags) && f.risk_flags.length > 0 && (
@@ -1078,6 +1087,8 @@ export function SyncDiffModal({
                                   ebayValue={f.ebay_value}
                                   omittedByEbayApi={Boolean(f.omitted_by_ebay_api)}
                                   ebayDisplayLabel={f.ebay_display_label || null}
+                                  direction={activeDirection}
+                                  synthesizedAspects={preview?.synthesized_aspects || []}
                                 />
                               </div>
                             )}

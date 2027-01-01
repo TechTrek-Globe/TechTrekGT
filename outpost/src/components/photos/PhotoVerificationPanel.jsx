@@ -220,7 +220,11 @@ export function PhotoVerificationPanel({ item, form, onStatusChange, onMakeCover
   const verif = detail?.verification || null;
   const healthMeta = HEALTH_BADGES[verif?.health_status || 'unchecked'] || HEALTH_BADGES.unchecked;
   const HealthIcon = healthMeta.icon;
-  const parityStatus = verif?.parity_status || detail?.live_parity?.parity_status || 'unknown';
+  // Live parity is computed from current Outpost photos vs the eBay snapshot, so a stored
+  // cover_mismatch clears as soon as the cover fix is saved instead of staying stale.
+  const liveParityStatus = detail?.live_parity?.parity_status || null;
+  const storedParityStatus = verif?.parity_status || 'unknown';
+  const parityStatus = liveParityStatus && liveParityStatus !== 'unknown' ? liveParityStatus : storedParityStatus;
   const parityMeta = PARITY_LABELS[parityStatus] || PARITY_LABELS.unknown;
   const outpostPhotos = Array.isArray(detail?.outpost_photos) ? detail.outpost_photos : [];
   const ebayPhotos = Array.isArray(detail?.ebay_photos) ? detail.ebay_photos : [];
@@ -280,7 +284,7 @@ export function PhotoVerificationPanel({ item, form, onStatusChange, onMakeCover
 
       {/* Cover Mismatch explanation + one-click fix (photo diff with cover identity and order) */}
       {parityStatus === 'cover_mismatch' && (() => {
-        const parityDetail = verif?.parity_detail || detail?.live_parity?.detail || {};
+        const parityDetail = detail?.live_parity?.detail || verif?.parity_detail || {};
         const outpostOrder = Array.isArray(parityDetail.outpost_identities) ? parityDetail.outpost_identities : [];
         const ebayOrder = Array.isArray(parityDetail.ebay_identities) ? parityDetail.ebay_identities : [];
         const outpostCover = outpostOrder[0] || null;

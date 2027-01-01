@@ -2,7 +2,10 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
+import { createServer } from 'vite';
+import react from '@vitejs/plugin-react';
 
 import { buildPullPreview, buildPushPreview } from '../functions/utils/syncPreview.js';
 import {
@@ -14,6 +17,8 @@ import {
 import { resolveSectionSyncStatus, SECTION_BY_KEY } from '../src/utils/listingSections.js';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const outpostRoot = fs.realpathSync.native(path.resolve(here, '..'));
+const requireFromOutpost = createRequire(path.join(outpostRoot, 'package.json'));
 const FIXTURE_PATH = path.join(here, 'fixtures', 'simpsons-op-261116-pg6l.json');
 const SECRET = 'test-secret-canonical-sync-parity-1234567890';
 const USER_ID = 'usr-simpsons';
@@ -249,6 +254,71 @@ describe('Canonical field model parity - Simpsons OP-261116-PG6L', () => {
     assert.deepEqual(fixture.identity_facts, after.identity_facts);
   });
 
+  it('emits a non-mutating cert_mismatch flag on both pull and push previews', async () => {
+    const { pull, push, writes } = await buildPreviews();
+    assert.equal(writes, 0, 'zero applies: the cert flag never writes to D1');
+
+    for (const preview of [pull, push]) {
+      const flag = preview.cert_mismatch;
+      assert.ok(flag, `${preview.direction}: cert_mismatch descriptor is present`);
+      assert.equal(flag.code, 'cert_mismatch');
+      assert.equal(flag.field, 'cert_number');
+      assert.equal(flag.non_mutating, true, `${preview.direction}: cert flag is non-mutating`);
+      assert.equal(flag.default_selected, false, `${preview.direction}: cert flag is never default-selected`);
+      assert.equal(flag.outpost_value, 'CU30123');
+      assert.equal(flag.ebay_value, 'CU30128');
+      assert.match(flag.message, /CU30123/);
+      assert.match(flag.message, /CU30128/);
+    }
+
+    assert.ok(
+      (pull.conflicts || []).some(c => c.type === 'cert_mismatch' && c.field === 'cert_number' && c.non_mutating === true && c.default_selected === false),
+      'pull raises cert_mismatch as its own non-mutating conflict row'
+    );
+    assert.ok(
+      (push.conflicts || []).some(c => c.type === 'cert_mismatch' && c.field === 'cert_number' && c.non_mutating === true && c.default_selected === false),
+      'push raises cert_mismatch as its own non-mutating conflict row'
+    );
+    assert.ok(
+      (push.warnings || []).some(w => w.code === 'cert_mismatch' && w.non_mutating === true && w.default_selected === false),
+      'push raises cert_mismatch as a warning'
+    );
+    assert.ok(
+      (push.risk_flags || []).some(f => f.code === 'cert_mismatch' && f.non_mutating === true),
+      'push risk_flags carries cert_mismatch'
+    );
+
+    assert.equal((push.fields || []).some(f => f.field === 'cert_number'), false, 'push has no cert_number field');
+    assert.equal(changedFieldNames(push).includes('cert_number'), false);
+    assert.equal((push.selected_fields_default || []).includes('cert_number'), false);
+    assert.equal(
+      Object.prototype.hasOwnProperty.call(push.proposed_patch || {}, 'cert_number'),
+      false,
+      'push patch never carries cert_number'
+    );
+
+    const after = loadFixture();
+    assert.equal(after.item.cert_number, 'CU30123');
+    assert.equal(after.live_inventory.product.aspects['Certification Number'][0], 'CU30128');
+  });
+
+  it('never shows Outpost newer for Item Specifics when eBay holds extra aspect keys', async () => {
+    const { pull, push } = await buildPreviews();
+    for (const preview of [pull, push]) {
+      const aspectsField = (preview.fields || []).find(f => f.field === 'aspects');
+      assert.ok(aspectsField, `${preview.direction}: aspects field present`);
+      const extra = aspectsField.meta?.ebay_only_aspects || [];
+      for (const synthesized of ['Autograph Format', 'MPN', 'Professional Grader', 'Type']) {
+        assert.ok(extra.includes(synthesized), `${preview.direction}: ${synthesized} is recorded as an eBay-only key`);
+      }
+      assert.equal(preview.field_sync_status.aspects, 'differs', `${preview.direction}: aspects status is Differs`);
+      assert.equal(preview.canonical.field_status.aspects, 'differs');
+      assert.equal(badgeStatus('aspects', preview), 'differs');
+      assert.notEqual(badgeStatus('aspects', preview), 'outpost_newer');
+      assert.notEqual(badgeStatus('aspects', preview), 'in_sync');
+    }
+  });
+
   it('builds a canonical comparison standalone from any preview-shaped payload', () => {
     const canonical = buildCanonicalComparison({
       fields: [
@@ -261,6 +331,120 @@ describe('Canonical field model parity - Simpsons OP-261116-PG6L', () => {
     assert.equal(canonical.field_status.subtitle, 'not_compared');
     assert.equal(canonical.counts.differs, 1);
     assert.ok(canonical.not_compared_fields.includes('best_offer_enabled'));
+  });
+});
+
+describe('Sync preview UI labels - synthesized aspects, aspect counts, and Cover Mismatch', () => {
+  it('labels synthesized aspects, count context, and the Cover Mismatch fix in SSR', async () => {
+    const { pull, push } = await buildPreviews();
+    const vite = await createServer({
+      root: outpostRoot,
+      configFile: false,
+      plugins: [react()],
+      logLevel: 'silent',
+      server: { middlewareMode: true, hmr: false },
+      resolve: { dedupe: ['react', 'react-dom'] },
+      ssr: { external: ['react', 'react-dom', 'react-dom/server', 'react/jsx-runtime', 'react/jsx-dev-runtime', 'lucide-react'] },
+      optimizeDeps: { noDiscovery: true, include: [] }
+    });
+    try {
+      const React = requireFromOutpost('react');
+      const { renderToString } = requireFromOutpost('react-dom/server');
+      const stripComments = (s) => s.replace(/<!--\s*-->/g, '');
+      const { DiffFieldView } = await vite.ssrLoadModule('/src/components/sync/DiffFieldView.jsx');
+
+      const pullAspects = (pull.fields || []).find(f => f.field === 'aspects');
+      assert.ok(pullAspects, 'pull preview carries an aspects row');
+      const pullAspectHtml = stripComments(renderToString(
+        React.createElement(DiffFieldView, {
+          field: 'aspects',
+          direction: 'pull',
+          outpostValue: pullAspects.outpost_value,
+          ebayValue: pullAspects.ebay_value,
+          synthesizedAspects: pull.synthesized_aspects
+        })
+      ));
+      assert.ok(pullAspectHtml.includes('data-testid="aspects-count-context"'), 'count context line renders');
+      assert.match(
+        pullAspectHtml,
+        /Outpost\s*<strong[^>]*>\d+<\/strong>\s*vs eBay\s*<strong[^>]*>\d+<\/strong>\s*aspect\(s\),\s*<strong[^>]*>\d+ compared<\/strong>/,
+        'Outpost vs eBay aspect counts with compared count render'
+      );
+      assert.match(pullAspectHtml, /eBay holds \d+ extra key/, 'eBay-only key count is explicit');
+      assert.equal(
+        (pullAspectHtml.match(/data-testid="aspect-synthesized-label"/g) || []).length,
+        4,
+        'the four synthesized aspects are labeled on pull'
+      );
+      assert.equal((pullAspectHtml.match(/Auto-fillable on pull/g) || []).length, 4);
+      for (const name of ['Autograph Format', 'MPN', 'Professional Grader', 'Type']) {
+        assert.ok(pullAspectHtml.includes(name), `synthesized aspect ${name} is visible in the pull preview`);
+      }
+
+      // Same Outpost/eBay values viewed as a push label the four aspects as generated by Outpost.
+      const pushAspectHtml = stripComments(renderToString(
+        React.createElement(DiffFieldView, {
+          field: 'aspects',
+          direction: 'push',
+          outpostValue: pullAspects.outpost_value,
+          ebayValue: pullAspects.ebay_value,
+          synthesizedAspects: push.synthesized_aspects
+        })
+      ));
+      assert.equal((pushAspectHtml.match(/Generated on push/g) || []).length, 4, 'four synthesized aspects are labeled generated on push');
+      assert.equal(pushAspectHtml.includes('Auto-fillable on pull'), false);
+
+      // Cover Mismatch: actionable fix inside the preview, then a cleared state once covers match.
+      const mismatchHtml = stripComments(renderToString(
+        React.createElement(DiffFieldView, {
+          field: 'image_urls',
+          direction: 'pull',
+          outpostValue: ['https://i.ebayimg.com/images/g/SimpB/s-l1600.jpg'],
+          ebayValue: ['https://i.ebayimg.com/images/g/SimpA/s-l1600.jpg'],
+          onFixCover: () => {},
+          coverSelected: false
+        })
+      ));
+      assert.ok(mismatchHtml.includes('data-testid="photo-preview-cover-mismatch"'));
+      assert.ok(mismatchHtml.includes('data-testid="photo-preview-cover-fix"'));
+      assert.ok(mismatchHtml.includes('Fix: pull the eBay cover into Outpost'));
+
+      const pushFixHtml = stripComments(renderToString(
+        React.createElement(DiffFieldView, {
+          field: 'image_urls',
+          direction: 'push',
+          outpostValue: ['https://i.ebayimg.com/images/g/SimpB/s-l1600.jpg'],
+          ebayValue: ['https://i.ebayimg.com/images/g/SimpA/s-l1600.jpg'],
+          onFixCover: () => {},
+          coverSelected: true
+        })
+      ));
+      assert.ok(pushFixHtml.includes('Fix: push the Outpost cover to eBay'));
+      assert.ok(pushFixHtml.includes('clears the Cover Mismatch'));
+
+      const matchedHtml = stripComments(renderToString(
+        React.createElement(DiffFieldView, {
+          field: 'image_urls',
+          direction: 'pull',
+          outpostValue: ['https://i.ebayimg.com/images/g/SimpA/s-l1600.jpg', 'https://i.ebayimg.com/images/g/SimpB/s-l1600.jpg'],
+          ebayValue: ['https://i.ebayimg.com/images/g/SimpA/s-l1600.jpg', 'https://i.ebayimg.com/images/g/SimpB/s-l1600.jpg']
+        })
+      ));
+      assert.ok(matchedHtml.includes('data-testid="photo-preview-cover-matched"'), 'matching covers clear the mismatch block');
+      assert.ok(matchedHtml.includes('Cover Mismatch cleared.'));
+      assert.equal(matchedHtml.includes('photo-preview-cover-mismatch'), false);
+
+      // Modal wiring and the photo panel live-parity clear path.
+      const modalSrc = fs.readFileSync(path.join(outpostRoot, 'src/components/sync/SyncDiffModal.jsx'), 'utf8');
+      assert.ok(modalSrc.includes('synthesizedAspects={preview?.synthesized_aspects || []}'));
+      assert.ok(modalSrc.includes('onFixCover={handleFixCover}'));
+      assert.ok(modalSrc.includes("prev.includes('image_urls')"));
+      const panelSrc = fs.readFileSync(path.join(outpostRoot, 'src/components/photos/PhotoVerificationPanel.jsx'), 'utf8');
+      assert.ok(panelSrc.includes('liveParityStatus'), 'photo panel prefers live parity so a stale cover mismatch clears');
+      assert.ok(panelSrc.includes('detail?.live_parity?.detail || verif?.parity_detail'));
+    } finally {
+      await vite.close();
+    }
   });
 });
 
